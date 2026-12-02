@@ -433,7 +433,7 @@ def _detach(exc: BaseException) -> None:
 
 
 def _result_status(
-    result: Any, held: int = 0, maximum: Optional[int] = None
+    result: Any, held: int = 0, maximum: Optional[int] = None, keep: bool = True
 ) -> Tuple[bool, Optional[str], List[Any]]:
     """Whether a processor's result succeeded, its error text if it failed, and
     the artifacts it holds to publish.
@@ -451,21 +451,26 @@ def _result_status(
     processor returned even if a later processor changes its own objects.
     With a `maximum`, each artifact's data is charged to the `held` bytes
     before it is validated or copied, and again at its exact size once
-    copied; going over refuses the input (`ProcessingLimitError`).
+    copied; going over refuses the input (`ProcessingLimitError`). Without
+    `keep` (the job is refused and publishes nothing) no artifact is read.
     """
     if result.success:
         snapshots = []
+        if not keep:
+            return True, None, snapshots
         for artifact in result.artifacts:
             fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
-            if maximum is not None:
-                size = _data_size(fields.get("data"), maximum - held)
-                if size is not None and held + size > maximum:
-                    raise ProcessingLimitError("artifact bytes", maximum, held + size)
             metadata = fields.get("metadata")
             if metadata is not None:
                 if not isinstance(metadata, dict):
                     raise TypeError(f"artifact metadata of type {type(metadata).__name__} is not a dict")
                 fields["metadata"] = _plain_metadata(metadata)
+            # Measured after the last processor code that runs before validation
+            # copies it (the metadata copy can call into the processor's objects).
+            if maximum is not None:
+                size = _data_size(fields.get("data"), maximum - held)
+                if size is not None and held + size > maximum:
+                    raise ProcessingLimitError("artifact bytes", maximum, held + size)
             try:
                 snapshot = ProcessorOutputArtifact.model_validate(fields)
             except ValidationError as exc:
@@ -739,6 +744,10 @@ class ProcessingService:
 
         try:
             for position, processor in enumerate(applicable_processors):
+                if refusal_known():
+                    # Including one recorded after its processor returned: a
+                    # refused job publishes nothing, so nothing stays held.
+                    outputs.clear()
                 result: Optional[ProcessorResult] = None
                 failure: Optional[Exception] = None
                 # Every limit check records its refusal with the processor running
@@ -771,8 +780,9 @@ class ProcessingService:
                         try:
                             # Artifacts are charged to the job's ceiling only while
                             # it may still publish them.
-                            maximum = None if refusal_known() else self.max_artifact_bytes
-                            status = _result_status(result, held_bytes, maximum)
+                            keep = not refusal_known()
+                            maximum = self.max_artifact_bytes if keep else None
+                            status = _result_status(result, held_bytes, maximum, keep)
                         except Exception as exc:
                             # A malformed result fails this processor alone, unless a
                             # refusal was recorded, which decides whatever was returned.

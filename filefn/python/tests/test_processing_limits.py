@@ -4568,3 +4568,114 @@ async def test_a_malformed_result_is_detached_without_calling_its_exception_meth
         tracemalloc.stop()
     _assert_refused_job_published_nothing(storage, service, result)
     assert len(result["errors"]) == 2 and len(seen) == 1 and seen[0] < mib
+
+
+class SharedTextProcessor:
+    """Returns four artifacts sharing one text it allocates."""
+
+    name = "shared"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        text = "a" * self.size
+        artifacts = [
+            ProcessorOutputArtifact.model_construct(kind=f"k{i}", data=text, mimeType="a/b", storageKey=f"k{i}")
+            for i in range(4)
+        ]
+        return ProcessorResult.model_construct(success=True, artifacts=artifacts, error=None)
+
+
+class FailingSlowProcessor:
+    name = "failing-slow"
+    supportedMimeTypes = ["*/*"]
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        await asyncio.sleep(0)
+        raise ConnectionError("test-transient-failure")
+
+
+class GrowingMetadata(dict):  # type: ignore[type-arg]
+    def __init__(self, data: bytearray, size: int) -> None:
+        super().__init__(note="test")
+        self.data, self.size = data, size
+
+    def items(self) -> Any:
+        self.data *= self.size  # grown in place, from one byte
+        return super().items()
+
+
+class GrowingProcessor:
+    name = "growing"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        data = bytearray(1)
+        artifact = ProcessorOutputArtifact.model_construct(
+            kind="k", data=data, mimeType="a/b", storageKey="k", metadata=GrowingMetadata(data, self.size)
+        )
+        return ProcessorResult.model_construct(success=True, artifacts=[artifact], error=None)
+
+
+@pytest.mark.asyncio
+async def test_no_artifact_is_read_or_held_once_a_refusal_is_known() -> None:
+    mib = 1024 * 1024
+    seen: List[int] = []
+
+    class Measuring:
+        name = "measuring"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            seen.append(tracemalloc.get_traced_memory()[0])
+            return ProcessorResult(success=True, artifacts=[])
+
+    # After a refusal, a result's artifacts are never encoded or copied.
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [SizedProcessor("over", 2 * mib), SharedTextProcessor(2 * mib)], max_artifact_bytes=mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert len(result["rejections"]) == 1 and peak < 5 * mib
+
+    # A refusal recorded while a failing sibling runs releases what was held
+    # before the next processor starts; the sibling's failure stays listed.
+    storage = ChunkedStorage([b"source"])
+    processors = [RefusingLaterProcessor("refusing", 2 * mib), FailingSlowProcessor(), Measuring()]
+    service = _service(storage, processors, max_artifact_bytes=3 * mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["errors"] == ["failing-slow: test-transient-failure"]
+    assert len(seen) == 1 and seen[0] < mib
+
+
+@pytest.mark.asyncio
+async def test_artifact_data_is_measured_after_its_metadata_is_read() -> None:
+    mib = 1024 * 1024
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [GrowingProcessor(4 * mib)], max_artifact_bytes=1024)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [
+        f"growing: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit ({4 * mib} > 1024)"
+    ]
+    # The grown buffer is never copied.
+    assert peak < 6 * mib
