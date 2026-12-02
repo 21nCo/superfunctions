@@ -317,6 +317,8 @@ export interface ResourceErasePlan {
   detach: Array<{ resource: string; field: string }>;
   /** Self-references that can be neither cleared nor deleted in bulk: delete leaves first. */
   leavesFirst: Array<{ resource: string; field: string }>;
+  /** Database cascades: deleting a `parent` row deletes the `resource` rows whose `field` holds its id. */
+  cascades: Array<{ resource: string; field: string; parent: string }>;
 }
 
 interface ResourceReference {
@@ -365,6 +367,7 @@ export function planResourceErase(schema: DatafnSchema): ResourceErasePlan {
   const references = new Map<string, Map<string, ResourceReference[]>>(names.map((name) => [name, new Map()]));
   const detach: ResourceErasePlan["detach"] = [];
   const leavesFirst: ResourceErasePlan["leavesFirst"] = [];
+  const cascades: ResourceErasePlan["cascades"] = [];
   for (const relation of schema.relations ?? []) {
     let children: string[];
     let parents: string[];
@@ -383,6 +386,7 @@ export function planResourceErase(schema: DatafnSchema): ResourceErasePlan {
     for (const child of children) {
       for (const parent of parents) {
         if (!known.has(child) || !known.has(parent)) continue;
+        if (constraint === "cascade") cascades.push({ resource: child, field, parent });
         if (child === parent) {
           if (constraint !== "blocking") continue;
           const target = clearable(child, field) ? detach : leavesFirst;
@@ -442,7 +446,7 @@ export function planResourceErase(schema: DatafnSchema): ResourceErasePlan {
     order.push(next);
     remaining.delete(next);
   }
-  return { order, detach, leavesFirst };
+  return { order, detach, leavesFirst, cascades };
 }
 
 /**
@@ -715,7 +719,7 @@ export async function eraseDatafnNamespace(
   }
   for (const resource of plan.order) {
     const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
-    add(resource, await deleteResourceRows(input, resource, selfReferences, fence, add, assertEraseOwner));
+    add(resource, await deleteResourceRows(input, resource, selfReferences, plan.cascades, fence, add, assertEraseOwner));
   }
   // A row a database cascade removed went without its revisions: drop each
   // live revision whose row is gone (kept rows keep theirs). A resource the
@@ -1601,6 +1605,37 @@ async function deindexRows(input: NamespaceEraseInput, model: string, ids: reado
 }
 
 /**
+ * De-indexes the rows a delete of `model`'s `ids` cascades to, and theirs: a
+ * database cascade deletes them unseen, after a write may have indexed them
+ * again since the tombstone pass.
+ */
+async function deindexCascades(
+  input: NamespaceEraseInput,
+  cascades: ResourceErasePlan["cascades"],
+  model: string,
+  ids: readonly string[],
+  seen: Set<string>,
+): Promise<void> {
+  if (!input.searchProvider) return;
+  const { db, namespace } = input;
+  for (const { resource, field } of cascades.filter((entry) => entry.parent === model)) {
+    for (const chunk of inChunks(ids)) {
+      const rows = await whenTargetExists(tableOf(db, resource, namespace, ["id", field]), () => db.findMany<Record<string, unknown>>({
+        model: resource,
+        where: [{ field, operator: "in", value: chunk }],
+        namespace,
+        select: ["id"],
+      }), []);
+      const children = rows.map((row) => row.id)
+        .filter((id): id is string => typeof id === "string" && !seen.has(JSON.stringify([resource, id])));
+      for (const id of children) seen.add(JSON.stringify([resource, id]));
+      await deindexRows(input, resource, children);
+      await deindexCascades(input, cascades, resource, children, seen);
+    }
+  }
+}
+
+/**
  * Deletes and de-indexes a resource's rows of the namespace (and their revisions), by id, leaving
  * each row written after `fence`. With non-null blocking self-references,
  * rows no other row references go first, round by round, as a database that
@@ -1611,6 +1646,7 @@ async function deleteResourceRows(
   input: NamespaceEraseInput,
   model: string,
   selfReferences: readonly string[],
+  cascades: ResourceErasePlan["cascades"],
   fence: number,
   add: (table: string, count: number) => void,
   assertEraseOwner: () => Promise<void>,
@@ -1620,6 +1656,7 @@ async function deleteResourceRows(
   // De-index, then revisions: an interrupted call leaves the row, so a retry finds both.
   const clearRows = async (ids: string[]) => {
     await deindexRows(input, model, ids);
+    await deindexCascades(input, cascades, model, ids, new Set());
     await assertEraseOwner();
     add(REVISIONS_TABLE, await db.internal.delete(REVISIONS_TABLE, [
       { field: "namespace", op: "eq", value: namespace },
@@ -1676,39 +1713,43 @@ async function deleteResourceRows(
     }
     // SQLite (D1) checks a RESTRICT key as each row goes, so no order or
     // statement deletes such a cycle, and a unique key leaves no value to
-    // point a row at. One statement renames the rows instead, each pointing
-    // at its own new id (the keys are checked at its end), so they can go.
-    // `ids` undefined: every row of the namespace.
-    const renameCycle = async (ids?: string[]): Promise<string[] | null> => {
-      const raw = input.crossNamespaceDb.rawSql;
-      if (raw?.dialect !== "sqlite") return null;
-      const columns = await tableColumns(raw, model);
-      const [namespaceColumn, ...references] = [input.namespaceColumn, ...selfReferences].map((field) => physicalColumnOf(columns, field));
-      if (!columns.has("id") || namespaceColumn === undefined || references.some((column) => column === undefined)) return null;
-      const suffix = `#erased-${globalThis.crypto.randomUUID()}`;
-      const q = (identifier: string) => quoteIdentifier(raw, identifier);
+    // point a row at. When the delete fails on a RESTRICT key of the table
+    // itself, one statement renames the rows, every self-reference the
+    // database lists pointing at the row's own new id (keys are checked at
+    // its end), and they go. `ids` undefined: every row of the namespace.
+    const deleteCycle = async (ids?: string[]): Promise<number> => {
+      const byId = (values: string[]) => [{ field: "id", operator: "in" as const, value: values }];
       await assertEraseOwner();
-      await raw.execute(
-        `UPDATE ${q(model)} SET ${["id", ...references as string[]].map((column) => `${q(column)} = ${q("id")} || ?`).join(", ")} ` +
-          `WHERE ${q(namespaceColumn)} = ?${ids ? ` AND ${q("id")} IN (${ids.map(() => "?").join(", ")})` : ""}`,
-        [...[null, ...references].map(() => suffix), namespace, ...(ids ?? [])],
-      );
-      return (ids ?? []).map((id) => id + suffix);
+      try {
+        return await db.deleteMany({ model, where: ids ? byId(ids) : [], namespace });
+      } catch (error) {
+        const raw = input.crossNamespaceDb.rawSql;
+        if (raw?.dialect !== "sqlite" || !errorChainMatches(error, new Set(["SQLITE_CONSTRAINT_FOREIGNKEY"]), /FOREIGN KEY constraint failed/i)) throw error;
+        const q = (identifier: string) => quoteIdentifier(raw, identifier);
+        const keys = (await raw.query(`PRAGMA foreign_key_list(${q(model)})`)).filter((key) => key.table === model);
+        const references = [...new Set(keys.filter((key) => key.to === "id").map((key) => String(key.from)))];
+        const namespaceColumn = physicalColumnOf(await tableColumns(raw, model), input.namespaceColumn);
+        if (!keys.some((key) => String(key.on_delete).toUpperCase() === "RESTRICT") || references.length === 0 || !namespaceColumn) throw error;
+        const suffix = `#erased-${globalThis.crypto.randomUUID()}`;
+        await assertEraseOwner();
+        await raw.execute(
+          `UPDATE ${q(model)} SET ${["id", ...references].map((column) => `${q(column)} = ${q("id")} || ?`).join(", ")} ` +
+            `WHERE ${q(namespaceColumn)} = ?${ids ? ` AND ${q("id")} IN (${ids.map(() => "?").join(", ")})` : ""}`,
+          [suffix, ...references.map(() => suffix), namespace, ...(ids ?? [])],
+        );
+        return await db.deleteMany({ model, where: ids ? byId(ids.map((id) => id + suffix)) : [], namespace });
+      }
     };
     // More of them than a statement binds go in one namespace-wide statement,
     // only when no row of the resource was written after the fence.
     if (pointable.length < selfReferences.length && parents.size > READ_CHUNK && fenced.rows === 0) {
       for (const chunk of inChunks([...parents.keys()])) await clearRows(chunk);
-      await renameCycle();
-      await assertEraseOwner();
-      return deleted + await db.deleteMany({ model, where: [], namespace });
+      return deleted + await deleteCycle();
     }
     if (pointable.length < selfReferences.length && parents.size > 0) {
       const ids = [...parents.keys()];
       await clearRows(ids);
-      const renamed = await renameCycle(ids);
-      await assertEraseOwner();
-      deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: renamed ?? ids }], namespace });
+      deleted += await deleteCycle(ids);
     }
   }
   await forEachFencedChunk(input, model, fence, [], fenced, (rows) => remove(rows.map((row) => row.id)));

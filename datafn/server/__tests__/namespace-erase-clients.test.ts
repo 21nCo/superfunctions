@@ -1353,6 +1353,27 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
     }
   });
 
+  it("wakes a namespace's connected clients when an erase fails while writing that namespace's changes", async () => {
+    const isMembershipDelete = (data: unknown) =>
+      (data as Record<string, unknown>).resource === "__datafn_principal_memberships" && (data as Record<string, unknown>).op === "delete";
+    const { inner, database } = failingOnce("__datafn_changes", "create", isMembershipDelete);
+    const { server } = await setup({}, database);
+    try {
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+      const bob = { send: vi.fn() };
+      server.websocketHandler.addClient(bob, { namespace: "user:bob" });
+
+      await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+
+      expect(bob.send.mock.calls.map(([message]) => JSON.parse(String(message)).type)).toContain("cursor");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("wakes connected clients of the erased namespace and of a namespace that got a held row's delete", async () => {
     const { server, database } = await setup();
     try {

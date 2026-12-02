@@ -2633,8 +2633,9 @@ export async function createDatafnServer<TContext = any>(
         "eraseNamespace requires a database with row-level namespace isolation",
       );
     }
-    // The highest change each namespace got: its connected clients are woken
-    // to pull once the erase stops (interrupted too), as after a push.
+    // The highest change sequence each namespace was given: its connected
+    // clients are woken to pull once the erase stops (interrupted too), as
+    // after a push.
     const recorded = new Map<string, number>();
     const result = await eraseDatafnNamespace({
       namespace,
@@ -2651,6 +2652,9 @@ export async function createDatafnServer<TContext = any>(
       recordDeletes: async (changeNamespace, changes) => {
         const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
         const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
+        // Counted before the write: a batch that fails part way may have stored some.
+        const last = seqs[seqs.length - 1];
+        if (last !== undefined) recorded.set(changeNamespace, Math.max(recorded.get(changeNamespace) ?? 0, last));
         await changeTracking.recordChanges(changes.map((change, index) => ({
           serverSeq: seqs[index],
           resource: change.resource,
@@ -2658,8 +2662,6 @@ export async function createDatafnServer<TContext = any>(
           op: "delete" as const,
           record: change.record,
         })));
-        const last = seqs[seqs.length - 1];
-        if (last !== undefined) recorded.set(changeNamespace, Math.max(recorded.get(changeNamespace) ?? 0, last));
       },
       logger,
     }).finally(() => {

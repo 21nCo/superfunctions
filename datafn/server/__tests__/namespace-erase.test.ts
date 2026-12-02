@@ -1020,7 +1020,7 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
       relationIntegrity: "database",
     } as unknown as DatafnSchema;
     // One cleared reference breaks the cycle: a.bId, then b goes before a.
-    expect(planResourceErase(cyclicSchema)).toEqual({ order: ["b", "a"], detach: [{ resource: "a", field: "bId" }], leavesFirst: [] });
+    expect(planResourceErase(cyclicSchema)).toEqual({ order: ["b", "a"], detach: [{ resource: "a", field: "bId" }], leavesFirst: [], cascades: [] });
     const server = await createDatafnServer<Ctx>({
       schema: cyclicSchema,
       database,
@@ -1116,10 +1116,11 @@ function sqliteDatabase(tables: readonly string[]) {
   return { sqlite, kysely, database };
 }
 
-function serverFor(schemaInput: DatafnSchema, database: Adapter, events: DataFnEvent[] = []) {
+function serverFor(schemaInput: DatafnSchema, database: Adapter, events: DataFnEvent[] = [], extra: { searchProvider?: SearchProvider } = {}) {
   return createDatafnServer<Ctx>({
     schema: schemaInput,
     database,
+    ...extra,
     allowUnknownResources: true,
     observability: { events: (event) => { events.push(event as DataFnEvent); } },
     context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
@@ -1200,6 +1201,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
         order: ["folder", "step", "b", "a", "d", "c"],
         detach: [{ resource: "folder", field: "parentId" }, { resource: "c", field: "dId" }],
         leavesFirst: [{ resource: "step", field: "prevId" }],
+        cascades: [],
       });
     } finally {
       await server.close();
@@ -1331,6 +1333,106 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     } finally {
       await pgServer.close();
       await pgKysely.destroy();
+    }
+  });
+
+  it("renames a RESTRICT unique cycle with a cascading second self-reference, and leaves a table the adapter does not map alone", async () => {
+    const cycleSchema = (onDelete?: string) => ({
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [
+        { name: "prevId", type: "string", required: true, unique: true },
+        { name: "backupId", type: "string" },
+      ] }],
+      relations: [
+        { from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete },
+        { from: "step", to: "step", type: "many-one", relation: "backup", fkField: "backupId", onDelete: "cascade" },
+      ],
+      relationIntegrity: "database",
+    }) as unknown as DatafnSchema;
+    const table = (name: string, onDelete: string) => `CREATE TABLE ${name} (id text, "__ns" text, "prevId" text NOT NULL, "backupId" text, ` +
+      `PRIMARY KEY ("__ns", id), UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES ${name} ("__ns", id)${onDelete}, ` +
+      `FOREIGN KEY ("__ns", "backupId") REFERENCES ${name} ("__ns", id) ON DELETE CASCADE)`;
+    const seed = (name: string, ns: string) =>
+      `INSERT INTO ${name} VALUES ('step:a', '${ns}', 'step:b', 'step:b'), ('step:b', '${ns}', 'step:a', NULL)`;
+
+    const restrict = sqliteDatabase(["step"]);
+    restrict.sqlite.exec(table("step", " ON DELETE RESTRICT"));
+    for (const ns of [ALICE, BOB]) restrict.sqlite.exec(seed("step", ns));
+    const restrictServer = await serverFor(cycleSchema("restrict"), restrict.database);
+    try {
+      expect((await restrictServer.eraseNamespace(ALICE)).deleted.step).toBe(2);
+      expect(restrict.sqlite.prepare(`SELECT "__ns", id FROM step ORDER BY "__ns", id`).all())
+        .toEqual([{ __ns: BOB, id: "step:a" }, { __ns: BOB, id: "step:b" }]);
+    } finally {
+      await restrictServer.close();
+      await restrict.kysely.destroy();
+    }
+
+    // The model maps to steps_live; a host table named step holds the same rows.
+    const sqlite = new BetterSqlite3(":memory:");
+    sqlite.pragma("foreign_keys = ON");
+    const kysely = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
+    for (const name of ["steps_live", "step"]) {
+      sqlite.exec(table(name, ""));
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed(name, ns));
+    }
+    const hostBefore = sqlite.prepare("SELECT * FROM step ORDER BY \"__ns\", id").all();
+    const mapped = await serverFor(cycleSchema(), kyselyAdapter({ db: kysely, dialect: "sqlite", schema: { step: "steps_live" } }) as Adapter);
+    try {
+      expect((await mapped.eraseNamespace(ALICE)).deleted.step).toBe(2);
+      expect(sqlite.prepare(`SELECT count(*) AS n FROM steps_live WHERE "__ns" = ?`).get(ALICE)).toEqual({ n: 0 });
+      expect(sqlite.prepare("SELECT * FROM step ORDER BY \"__ns\", id").all()).toEqual(hostBefore);
+    } finally {
+      await mapped.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("de-indexes a row a database cascade deletes after a write indexed it again", async () => {
+    const documents = new Set<string>();
+    let reindexed = false;
+    const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async ({ resource, records, operation }) => {
+      for (const record of records as Array<{ id: string; __ns: string }>) {
+        const key = `${record.__ns}|${resource}|${record.id}`;
+        if (operation !== "delete") documents.add(key);
+        else {
+          documents.delete(key);
+          // A write between the tombstone pass and the deletes indexes b:1 again.
+          if (!reindexed && key === `${ALICE}|b|b:1`) {
+            reindexed = true;
+            documents.add(key);
+          }
+        }
+      }
+    });
+    const { sqlite, kysely, database } = sqliteDatabase(["a", "b"]);
+    const fk = (column: string, target: string) => `FOREIGN KEY ("__ns", "${column}") REFERENCES ${target} ("__ns", id) ON DELETE CASCADE`;
+    sqlite.exec(`CREATE TABLE a (id text, "__ns" text, "bId" text, PRIMARY KEY ("__ns", id), ${fk("bId", "b")})`);
+    sqlite.exec(`CREATE TABLE b (id text, "__ns" text, "aId" text, PRIMARY KEY ("__ns", id), ${fk("aId", "a")})`);
+    for (const ns of [ALICE, BOB]) {
+      sqlite.exec(`INSERT INTO a VALUES ('a:1', '${ns}', NULL)`);
+      sqlite.exec(`INSERT INTO b VALUES ('b:1', '${ns}', 'a:1')`);
+      for (const key of [`${ns}|a|a:1`, `${ns}|b|b:1`]) documents.add(key);
+    }
+    // a and b reference each other with cascading keys: a goes first, and its delete takes b:1 with it.
+    const server = await serverFor({
+      resources: [
+        { name: "a", version: 1, idPrefix: "a", fields: [{ name: "bId", type: "string" }] },
+        { name: "b", version: 1, idPrefix: "b", fields: [{ name: "aId", type: "string" }] },
+      ],
+      relations: [
+        { from: "a", to: "b", type: "many-one", relation: "b", fkField: "bId", onDelete: "cascade" },
+        { from: "b", to: "a", type: "many-one", relation: "a", fkField: "aId", onDelete: "cascade" },
+      ],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema, database, [], { searchProvider: { name: "test-search", search: async () => [], updateIndices } as unknown as SearchProvider });
+    try {
+      await server.eraseNamespace(ALICE);
+
+      expect(reindexed).toBe(true);
+      expect([...documents].sort()).toEqual([`${BOB}|a|a:1`, `${BOB}|b|b:1`]);
+    } finally {
+      await server.close();
+      await kysely.destroy();
     }
   });
 
