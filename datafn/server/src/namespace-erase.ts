@@ -88,6 +88,10 @@ const REVISIONS_TABLE = "__datafn_revisions";
  */
 const CHANGE_PAGE_SIZE = 20;
 const ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
+/** Held-row delete changes per plan part (a few hundred bytes each, well below a 64 KiB text column). */
+const HELD_CHANGES_PER_PART = 100;
+/** Tombstones per change write between cursor saves (an adapter without createMany writes one per statement). */
+const TOMBSTONE_BATCH = 50;
 /** Marks a tombstone cursor of an erase in the idempotency rows (see readCursor). */
 const ERASE_CURSOR_MARKER = "datafn.namespace-erase.cursor";
 /** Keeps a plan row and a revocation change well below a 64 KiB text column. */
@@ -684,8 +688,11 @@ export async function eraseDatafnNamespace(
   await ensureInternalTable(db, REVISIONS_TABLE);
   const mark = await latestChangeSeq(db, namespace);
   const cursors = new Map<string, EraseCursor | undefined>();
-  if (writeTombstones) {
-    for (const table of tables) tombstones += await tombstoneTable(input, erase, mark, table, cursors, assertEraseOwner);
+  // Without tombstones the pass still de-indexes every row before any delete.
+  for (const table of tables) {
+    if (writeTombstones || table.deindex) {
+      tombstones += await tombstoneTable(input, erase, mark, table, cursors, writeTombstones, assertEraseOwner);
+    }
   }
   // The fence: a row with a change above it was written after the
   // tombstones and stays, and so do the changes above it.
@@ -696,7 +703,7 @@ export async function eraseDatafnNamespace(
   }
   for (const join of joins) add(join.name, await deleteJoinRows(input, join, fence, assertEraseOwner));
   for (const { resource, field } of plan.detach) {
-    await forEachFencedChunk(input, resource, fence, [], async (rows) => {
+    await forEachFencedChunk(input, resource, fence, [], { rows: 0 }, async (rows) => {
       await assertEraseOwner();
       await whenTargetExists(tableOf(db, resource, namespace, [field]), () => db.updateMany({
         model: resource,
@@ -1006,7 +1013,7 @@ async function eraseHeldRows(
   for (const { table, row, namespace: rowNamespace } of held.values()) {
     if (rowNamespace === input.namespace || (row.revokedAt !== undefined && row.revokedAt !== null)) continue;
     let part = heldChanges[heldChanges.length - 1];
-    if (part?.namespace !== rowNamespace || part.changes.length >= PLAN_GRANTS_PER_PART) {
+    if (part?.namespace !== rowNamespace || part.changes.length >= HELD_CHANGES_PER_PART) {
       part = { namespace: rowNamespace, changes: [] };
       heldChanges.push(part);
     }
@@ -1065,6 +1072,8 @@ interface ErasedTable {
   page(after: unknown): Promise<{ rows: Record<string, unknown>[]; done: boolean; next: unknown } | null>;
   /** De-indexes a page's rows before their tombstones (a cascade may delete them unseen). */
   deindex?(rows: Record<string, unknown>[]): Promise<void>;
+  /** The key a cursor resumes after, past `row`. */
+  keyOf(row: Record<string, unknown>): unknown;
   /** The delete change of a row, or of the record a change names (null: none). */
   tombstone(row: Record<string, unknown>): NamespaceEraseChange | null;
   retombstone(change: Record<string, unknown>): NamespaceEraseChange | null;
@@ -1093,7 +1102,8 @@ function resourceTableOf(input: NamespaceEraseInput, model: string, deindexed: S
       }), null);
       return rows && { rows, done: rows.length < PAGE_SIZE, next: rows[rows.length - 1]?.id ?? after };
     },
-    deindex: (rows) => deindexRows(input, model, rows.map((row) => row.id).filter((id): id is string => typeof id === "string"), deindexed),
+    keyOf: (row) => row.id,
+    deindex: !input.searchProvider ? undefined : (rows) => deindexRows(input, model, rows.map((row) => row.id).filter((id): id is string => typeof id === "string"), deindexed),
     tombstone: (row) => (typeof row.id === "string" ? { resource: model, id: row.id, record: null } : null),
     retombstone: (change) => ({ resource: model, id: String(change.record_id), record: null }),
   };
@@ -1146,6 +1156,7 @@ function joinTableOf(input: NamespaceEraseInput, table: string, relation: Datafn
     from,
     to,
     page,
+    keyOf: (row) => [row[from], row[to]],
     tombstone: (row) => {
       const fromId = typeof row[from] === "string" ? row[from] as string : "";
       const toId = typeof row[to] === "string" ? row[to] as string : "";
@@ -1219,6 +1230,7 @@ async function tombstoneTable(
   mark: number,
   table: ErasedTable,
   cursors: Map<string, EraseCursor | undefined>,
+  writeTombstones: boolean,
   assertEraseOwner: () => Promise<void>,
 ): Promise<number> {
   const saved = await readCursor(input, table.key, erase.startSeq);
@@ -1231,11 +1243,18 @@ async function tombstoneTable(
     const page = await table.page(cursor.after);
     if (page === null) return tombstones;
     await table.deindex?.(page.rows);
-    const changes = page.rows.map(table.tombstone).filter((change) => change !== null);
-    if (changes.length > 0) {
-      await assertEraseOwner();
-      await input.recordDeletes(input.namespace, changes);
-      tombstones += changes.length;
+    // An adapter without createMany writes a change per statement: the
+    // cursor moves after each batch.
+    for (let start = 0; writeTombstones && start < page.rows.length; start += TOMBSTONE_BATCH) {
+      const batch = page.rows.slice(start, start + TOMBSTONE_BATCH);
+      const changes = batch.map(table.tombstone).filter((change) => change !== null);
+      if (changes.length > 0) {
+        await assertEraseOwner();
+        await input.recordDeletes(input.namespace, changes);
+        tombstones += changes.length;
+      }
+      cursor.after = table.keyOf(batch[batch.length - 1]!);
+      if (start + TOMBSTONE_BATCH < page.rows.length) await saveCursor(input, table.key, cursor);
     }
     cursor.after = page.next;
     cursor.done = page.done;
@@ -1315,6 +1334,7 @@ async function forEachFencedChunk(
   model: string,
   fence: number,
   fields: readonly string[],
+  fenced: { rows: number },
   visit: (rows: Array<Record<string, unknown> & { id: string }>) => Promise<void>,
 ): Promise<boolean> {
   const { db, namespace } = input;
@@ -1336,6 +1356,7 @@ async function forEachFencedChunk(
         { field: "record_id", op: "in", value: chunk.map((row) => row.id) },
       ], fence, (change) => String(change.record_id));
       const kept = chunk.filter((row) => !written.has(row.id));
+      fenced.rows += chunk.length - kept.length;
       if (kept.length > 0) await visit(kept);
     }
     if (rows.length < PAGE_SIZE || keyed.length === 0) return true;
@@ -1544,17 +1565,19 @@ async function deleteResourceRows(
   const remove = async (ids: string[]) => {
     await deindexRows(input, model, ids, deindexed);
     await assertEraseOwner();
-    deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace });
+    // Revisions first: an interrupted call leaves the row, so a retry finds both.
     add(REVISIONS_TABLE, await db.internal.delete(REVISIONS_TABLE, [
       { field: "namespace", op: "eq", value: namespace },
       { field: "resource", op: "eq", value: model },
       { field: "record_id", op: "in", value: ids },
     ]));
+    deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace });
   };
+  const fenced = { rows: 0 };
   if (selfReferences.length > 0) {
     const parents = new Map<string, string[]>();
     // Without the table or the column there is no key: the id-order delete below.
-    await forEachFencedChunk(input, model, fence, selfReferences, async (rows) => {
+    await forEachFencedChunk(input, model, fence, selfReferences, fenced, async (rows) => {
       for (const row of rows) {
         parents.set(row.id, selfReferences.map((field) => row[field])
           .filter((parent): parent is string => typeof parent === "string" && parent !== row.id));
@@ -1593,9 +1616,15 @@ async function deleteResourceRows(
         namespace,
       });
     }
-    // More of them than a statement binds fails (D1) instead of reaching unfenced rows.
+    // More of them than a statement binds go in one namespace-wide statement,
+    // only when no row of the resource was written after the fence.
+    if (pointable.length < selfReferences.length && parents.size > READ_CHUNK && fenced.rows === 0) {
+      for (const chunk of inChunks([...parents.keys()])) await deindexRows(input, model, chunk, deindexed);
+      await assertEraseOwner();
+      return deleted + await db.deleteMany({ model, where: [], namespace });
+    }
     if (pointable.length < selfReferences.length && parents.size > 0) await remove([...parents.keys()]);
   }
-  await forEachFencedChunk(input, model, fence, [], (rows) => remove(rows.map((row) => row.id)));
+  await forEachFencedChunk(input, model, fence, [], fenced, (rows) => remove(rows.map((row) => row.id)));
   return deleted;
 }

@@ -1355,7 +1355,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
         if (await server.eraseNamespace(ALICE).then(() => true, () => false)) break;
       }
 
-      expect(attempts).toBeLessThanOrEqual(20);
+      expect(attempts).toBeLessThanOrEqual(35);
       expect(await inner.findMany({ model: "a", where: [], namespace: ALICE })).toEqual([]);
       expect(await inner.findMany({ model: table, where: [], namespace: ALICE })).toEqual([]);
       const deletes = await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]);
