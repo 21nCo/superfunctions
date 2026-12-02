@@ -1120,19 +1120,21 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
       }
       return true;
     }
-    const held = new Set((await resolveEffectivePrincipals({
-      namespace: part.namespace, actorId: part.actorId,
-      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty) }),
-    })).effectivePrincipals);
+    // Grants still there come first: the actor's principals matter only for them.
+    const kept = new Set<string>();
     for (const principal of new Set(part.lostGrants.map((grant) => String(grant.principalId)))) {
-      if (!held.has(principal)) continue;
       const active = (await left(GLOBAL_PERMISSIONS_TABLE, [{ field: "principalId", operator: "eq", value: principal }]))
         .filter((row) => row.revokedAt === undefined || row.revokedAt === null);
       const same = (grant: Record<string, unknown>) => (row: Record<string, unknown>) =>
         GRANT_PULL_FIELDS.every((key) => (row[key] ?? null) === (grant[key] ?? null));
-      if (part.lostGrants.some((grant) => grant.principalId === principal && active.some(same(grant)))) return false;
+      if (part.lostGrants.some((grant) => grant.principalId === principal && active.some(same(grant)))) kept.add(principal);
     }
-    return true;
+    if (kept.size === 0) return true;
+    const held = (await resolveEffectivePrincipals({
+      namespace: part.namespace, actorId: part.actorId,
+      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty) }),
+    })).effectivePrincipals;
+    return !held.some((principal) => kept.has(principal));
   } catch (error) {
     if (error === uninspectable) return false;
     // As in planRevocations: such an actor reads nothing there.
@@ -1813,7 +1815,7 @@ async function deleteResourceRows(
         // Read only: the table named after the model is the adapter's when it
         // holds, under the same namespace and ids, exactly the rows the
         // adapter does, and no other table (DataFn's own aside) has one of
-        // their ids in its primary key, whatever that column is named.
+        // their ids in its primary key or a unique key, whatever the column.
         const [held] = await raw.query("SELECT count(*) AS n FROM " + q(model) + " " + scope(""), params);
         if (Number(held?.n) !== (ids ? ids.length : await db.count({ model, where: [], namespace }))) {
           throw refuse("the table \"" + model + "\" does not hold the rows the adapter reads");
@@ -1826,6 +1828,12 @@ async function deleteResourceRows(
           const other = String(listed.table_name);
           if (same(other, model) || /^(sqlite|_cf)_/i.test(other)) continue;
           const otherKey = other.startsWith("__datafn_") ? [] : await primaryKeyOf(other);
+          for (const index of other.startsWith("__datafn_") ? [] : await raw.query("PRAGMA index_list(" + q(other) + ")")) {
+            if (Number(index.unique) !== 1) continue;
+            for (const column of await raw.query("PRAGMA index_info(" + q(String(index.name)) + ")")) {
+              if (column.name !== null && column.name !== undefined) otherKey.push(String(column.name));
+            }
+          }
           if (otherKey.length > 0 && (await raw.query("SELECT 1 AS n FROM " + q(other) + " WHERE ? IN (" +
             otherKey.map(q).join(", ") + ") LIMIT 1", [String(sample)])).length > 0) {
             throw refuse("the table \"" + other + "\" holds a row with the same id, so the adapter's table is not certain");

@@ -1418,6 +1418,26 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       }
     });
 
+    it("refuses when the mapped table keeps the ids in a unique key behind a surrogate primary key", async () => {
+      const sqlite = new BetterSqlite3(":memory:");
+      sqlite.pragma("foreign_keys = ON");
+      const kysely = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
+      for (const name of ["steps_live", "step"]) {
+        sqlite.exec(`CREATE TABLE ${name} (pk integer PRIMARY KEY, id text, "__ns" text, "prevId" text NOT NULL, UNIQUE ("__ns", id), ` +
+          `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES ${name} ("__ns", id) ON DELETE RESTRICT)`);
+        for (const ns of [ALICE, BOB]) sqlite.exec(`INSERT INTO ${name} (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`);
+      }
+      const hostBefore = sqlite.prepare(`SELECT * FROM step ORDER BY pk`).all();
+      const server = await serverFor(cycleSchema, kyselyAdapter({ db: kysely, dialect: "sqlite", schema: { step: "steps_live" } }) as Adapter);
+      try {
+        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+        expect(sqlite.prepare(`SELECT * FROM step ORDER BY pk`).all()).toEqual(hostBefore);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
     it("leaves no renamed row once a retry follows a delete that failed after the rename", async () => {
       const { sqlite, kysely, database } = sqliteDatabase(["step"]);
       sqlite.exec(table("step"));
