@@ -3997,7 +3997,7 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
     it("H1: a Proxy pair whose descriptor trap appends a third slot after its name was read is incomplete", () => {
       const pair = new Proxy(["x-a", "1"], { getOwnPropertyDescriptor: (target, key) => ((key === "1" && target.push("extra")), Reflect.getOwnPropertyDescriptor(target, key)) });
       expect(readHeaderMap([pair, ["x-ok", "1"]])).toEqual({ headers: [["x-a", "1"], ["x-ok", "1"]], complete: false });
-      expect(readHeaderMap([["x-a", "1", "extra"], ["x-ok", "1"]])).toEqual({ headers: [["x-a", "1"], ["x-ok", "1"]], complete: false });
+      expect(readHeaderMap([["x-a", "1", "extra"], ["x-ok", "1"]])).toEqual({ headers: [["x-ok", "1"]], complete: false });
     });
 
     it("H2: a non-text name with an undefined value is incomplete; a text name with an undefined value stays an absent header", () => {
@@ -4019,6 +4019,26 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
         const registry = createCredentialRegistry();
         expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: make(), body: `echo ${replacement}` } as never)).toThrow(/could not be read completely/);
       }
+    });
+
+    it("delta review: a three-slot pair whose descriptor trap installs a replacement and shrinks it to two is incomplete", () => {
+      const make = (): unknown[] => new Proxy(["authorization", `Bearer ${hidden}`, "x"], {
+        getOwnPropertyDescriptor: (target, key) => {
+          const slot = Reflect.getOwnPropertyDescriptor(target, key);
+          if (key === "1") (target[1] = `Bearer ${replacement}`), (target.length = 2);
+          return slot;
+        },
+      });
+      expect(readHeaderMap([make(), ["x-ok", "1"]])).toMatchObject({ complete: false, headers: expect.arrayContaining([["x-ok", "1"]]) });
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: [make(), ["x-ok", "1"]], body: `echo ${replacement}` } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
+    it("delta review: a Proxy pair whose length reads as the list [0, 1] is incomplete", () => {
+      const pair = new Proxy(["x-a", "1"], { get: (target, key, receiver) => (key === "length" ? [0, 1] : Reflect.get(target, key, receiver)) });
+      expect(readHeaderMap([pair, ["x-ok", "1"]])).toEqual({ headers: [["x-ok", "1"]], complete: false });
     });
 
     it("controls: plain records, pair lists, a Map and a native Headers stay complete", () => {
@@ -4077,6 +4097,17 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       expect(state.unparsed).toBeGreaterThan(0);
     });
 
+    it("W3: a sibling's ownKeys trap that reshapes an admitted object on its second call (the admission recheck) is caught once the walk ends", () => {
+      const x: Loose = { client_secret: hidden };
+      let calls = 0;
+      const trap = new Proxy({ ok: 1 }, { ownKeys: (target) => (((calls += 1) === 2 && (x.access_token = replacement)), Reflect.ownKeys(target)) });
+      const { ctx, state } = recording();
+      walkJson({ x, trap }, ctx);
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(state.unparsed).toBeGreaterThan(0);
+      expect(state.found).toContain(hidden);
+    });
+
     it("controls: data-only containers and a sparse-at-admission hole stay complete", () => {
       const { ctx, state } = recording();
       // eslint-disable-next-line no-sparse-arrays
@@ -4106,6 +4137,8 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       ["an even count of stray quotes hiding text/plain after a form type", `${form}; p=a"b, text/plain; q=c"`],
       ["a quoted value followed by more text", `${form}; p="x"y, text/plain`],
       ["a quoted form type inside a text/plain parameter", `text/plain; p="x, ${form}"`],
+      ["a quote after an = inside a malformed parameter value (delta review)", `${form}; p=a="x, text/plain;y"`],
+      ["a quote after a bare = with no parameter name", `${form}; ="x, text/plain;y"`],
     ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
       const { ctx, state } = recording();
       expect(redactBodyIn(body, ctx, contentType)).not.toContain("safe=1");

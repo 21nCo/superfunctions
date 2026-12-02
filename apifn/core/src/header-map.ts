@@ -47,7 +47,7 @@ export function ownSlots(value: object, keys: number | ReadonlyArray<string | sy
 }
 
 /** A container's width read again after its snapshot (an array's length, a record's own enumerable keys): a shift between reads (a Proxy) leaves the snapshot's provenance incomplete. */
-export const sameWidth = (value: object, slots: Slot[]): boolean => safeRead(() => { const now = Array.isArray(value) ? value.length : Object.keys(value); return Array.isArray(now) ? now.length === slots.length && now.every((key, i) => key === slots[i][0]) : now === slots.length; });
+export const sameWidth = (value: object, slots: Slot[]): boolean => safeRead(() => { if (Array.isArray(value)) return value.length === slots.length; const now = Object.keys(value); return now.length === slots.length && now.every((key, i) => key === slots[i][0]); });
 /** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */ export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
 const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
 
@@ -59,8 +59,8 @@ function readInto(headers: object, out: Pairs): boolean {
   if (Array.isArray(headers)) {
     const { count, complete } = listLength(headers);
     all = complete;
-    // A hole, a pair that is not two own data slots (its width rechecked after both are read), or a malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
-    const read = (slot: Slot[1]): boolean => { const pair = slotValue(headers, slot) as object; const slots = Array.isArray(pair) ? ownSlots(pair, 2, lost) : []; const [name, value] = slots; return slot !== undefined && name?.[1] !== undefined && value?.[1] !== undefined && push(out, slotValue(pair, name[1]), slotValue(pair, value[1])) && sameWidth(pair, slots); };
+    // A hole, a pair that is not two own data slots (its length exactly 2 at admission and again after both are read), or a malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
+    const read = (slot: Slot[1]): boolean => { const pair = slotValue(headers, slot) as object; const slots = Array.isArray(pair) && pair.length === 2 ? ownSlots(pair, 2, lost) : []; const [name, value] = slots; return slot !== undefined && name?.[1] !== undefined && value?.[1] !== undefined && push(out, slotValue(pair, name[1]), slotValue(pair, value[1])) && sameWidth(pair, slots); };
     const slots = ownSlots(headers, count, lost); for (const [, slot] of slots) all = safeRead(() => read(slot)) && all; return sameWidth(headers, slots) && all;
   }
   // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
