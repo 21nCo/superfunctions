@@ -291,10 +291,10 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. A type/subtype read with quotes ignored is listed too when a quote is stray (not the whole value right after a parameter's "; name=") or the quoted reading is not all form, so a quote never hides a form type (a coalesced field), and a form's own well-formed quoted parameter never names a type. */
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. A type/subtype read with quotes ignored (kept as written) is listed too when a quote is stray (not the whole value right after a parameter's "; name=") or the quoted reading is not all form, so a quote never hides a form type (a coalesced field), and a form's own well-formed quoted parameter never names a type. */
 export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
   let [open, stray] = [false, false]; const types = (list: string): string[] => list.split(",").map((type) => type.split(";")[0].trim().toLowerCase()); const form = (type: string): boolean => type === "application/x-www-form-urlencoded"; const read = contentType === undefined ? undefined : types(contentType.replace(/(;[ \t]*[\w!#$%&'*+.^`|~-]+=)?"(?:[^"\\\n]|\\[^\n])*("?)(?=([ \t]*(?:[;,\n]|$))|)/g, (_quoted, eq?: string, close?: string, end?: string) => ((open ||= !close), (stray ||= eq === undefined || end === undefined), `${eq ?? ""}""`)));
-  const forms = read && [...read, ...(stray || !read.every(form) ? types(contentType!.replace(/"/g, "")).filter((type) => /^[^\s/]+\/[^\s/]+/.test(type)) : [])].map(form);
+  const forms = read && [...read, ...(stray || !read.every(form) ? types(contentType!).filter((type) => /^[^\s"/]+\/[^\s/]+/.test(type)) : [])].map(form);
   if (forms !== undefined) return open ? undefined : forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }

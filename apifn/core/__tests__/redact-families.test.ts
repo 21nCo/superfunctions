@@ -4133,10 +4133,19 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       }
     });
 
+    it("a text/plain field whose well-formed quoted parameter mentions the form type stays on the text path, collection complete (delta review)", () => {
+      const contentType = `text/plain; note="examples, ${form}"`;
+      const { ctx, state } = recording();
+      const out = redactBodyIn(body, ctx, contentType);
+      expect(out).toContain("safe=1");
+      expect(out).not.toContain(hidden);
+      expect(state.unparsed).toBe(0);
+      for (const collect of collects) createCredentialRegistry()[collect]({ url: "https://h.example.test/", status: 200, headers: new Headers({ "content-type": contentType }), body } as never);
+    });
+
     it.each([
       ["an even count of stray quotes hiding text/plain after a form type", `${form}; p=a"b, text/plain; q=c"`],
       ["a quoted value followed by more text", `${form}; p="x"y, text/plain`],
-      ["a quoted form type inside a text/plain parameter", `text/plain; p="x, ${form}"`],
       ["a quote after an = inside a malformed parameter value (delta review)", `${form}; p=a="x, text/plain;y"`],
       ["a quote after a bare = with no parameter name", `${form}; ="x, text/plain;y"`],
     ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
