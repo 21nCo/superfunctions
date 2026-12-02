@@ -157,6 +157,19 @@ function createResourceCell(
   });
 }
 
+/**
+ * Runs `run` with the host's clock (`new Date()`, read by account deletion)
+ * set to the cells' test clock, so issuance, deletion and the index share one clock.
+ */
+async function onTestClock<T>(now: Date, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'], now });
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 async function cookieSession(config: AuthFnRuntimeConfig, userId: string) {
   const issued = await issueSession(config, {}, {
     request: new Request(`${AUTHORITY}/auth/session`),
@@ -374,7 +387,7 @@ describe('AuthFn API key credential placements', () => {
     for (const key of [claimed, deleted]) expect((await harness.call(key.secret)).status).toBe(200);
 
     await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
-    await deleteAccountForUser(us.config, {}, { user: grace });
+    await onTestClock(harness.clock.now(), () => deleteAccountForUser(us.config, {}, { user: grace }));
     expect(await listApiKeysForUser(us.config, ada.id)).toEqual([]);
     for (const [key, owner] of [[claimed, ada], [legacy, ada], [deleted, grace]] as const) {
       expect(await harness.index.resolve(key.record.secretHash)).toBeNull();
@@ -462,8 +475,9 @@ describe('AuthFn API key credential placements', () => {
 
       // Neither waits on the index for long, and neither fails.
       await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
-      const deletion = await deleteAccountForUser(us.config, {}, { user: grace });
-      expect(deletion.counts).toMatchObject({ apiKeys: 0, apiKeysAwaitingPlacementRetirement: 2, users: 1 });
+      const deletion = await onTestClock(harness.clock.now(), () => deleteAccountForUser(us.config, {}, { user: grace }));
+      // The expired key no longer routes, so its row goes at once.
+      expect(deletion.counts).toMatchObject({ apiKeys: 1, apiKeysAwaitingPlacementRetirement: 1, users: 1 });
       // The keys are revoked at the cell; their entries still route there and are refused.
       for (const key of [claimed, deleted]) {
         await expect(authenticateApiKey(us.config, key.secret, { now: harness.clock.now })).rejects.toThrow();
@@ -475,7 +489,7 @@ describe('AuthFn API key credential placements', () => {
       // still name, and deletes the deleted account's rows once nothing routes them.
       broken.value = false;
       expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
-        .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 2, skipped: { 'expired:api_key': 1 } });
+        .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 1, skipped: {} });
       for (const key of [claimed, deleted]) {
         expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
       }
@@ -581,6 +595,22 @@ describe('AuthFn API key credential placements', () => {
     await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
     await expect(authenticateApiKey(us.config, beforeRead.secret, { now: harness.clock.now })).rejects.toThrow();
     expect(await harness.call(beforeRead.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+
+    // A key stored after the final pass read the keys, while it retires them,
+    // is revoked before the claim returns; a backfill then fences its entry.
+    retireFails.value = false;
+    let afterFinalRead!: Awaited<ReturnType<typeof issue>>;
+    duringRead.push({}, { after: async () => { afterFinalRead = await issue('after-final-read'); } });
+    await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+    await expect(authenticateApiKey(us.config, afterFinalRead.secret, { now: harness.clock.now })).rejects.toThrow();
+    expect(await harness.call(afterFinalRead.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now })).toMatchObject({ indexed: 0, retired: 1 });
+    expect(await harness.call(afterFinalRead.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+    await expect(harness.index.put({
+      credentialHash: afterFinalRead.record.secretHash,
+      identityKey: idOf(ada.id),
+      expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
+    })).rejects.toBeInstanceOf(AuthFnConflictError);
     expect(harness.executed).toEqual([]);
   });
 

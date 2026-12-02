@@ -585,14 +585,15 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
           limit: pageSize,
           namespace: namespace(store)
         });
+        // Read once per page, and only for a row that needs it; each read is awaited where it starts.
         const grants = new Map<string, Promise<OAuthGrantRecord | null>>();
         const owners = new Map<string, Promise<boolean>>();
+        const lookups = {
+          grant: (grantId: string) => cached(grants, grantId, () => findGrant(store, grantId)),
+          ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId))
+        };
         for (const record of page) {
-          if (!grants.has(record.grantId)) grants.set(record.grantId, findGrant(store, record.grantId));
-          if (!owners.has(record.userId)) owners.set(record.userId, userExists(store, record.userId));
-          const status = record.expiresAt.getTime() > now.getTime() && !(await owners.get(record.userId)!) // NOSONAR S9382: paged scan
-            ? 'orphaned'
-            : await storedTokenStatus(store, record, await grants.get(record.grantId)!, now); // NOSONAR S9382: paged scan
+          const status = await scannedTokenStatus(store, record, now, lookups); // NOSONAR S9382: paged scan
           yield { kind: `oauth_${record.kind}_token`, ...tokenCredential(record), status };
         }
         if (page.length < pageSize) return;
@@ -602,13 +603,31 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
   };
 }
 
-async function storedTokenStatus(
+function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  let pending = cache.get(key);
+  if (!pending) {
+    pending = read();
+    cache.set(key, pending);
+  }
+  return pending;
+}
+
+/**
+ * Expiry first, with no read at all; then the owner, then the grant, so an
+ * expired token never waits on (or fails with) a lookup it does not need.
+ */
+async function scannedTokenStatus(
   store: OAuthStore,
   record: OAuthTokenRecord,
-  grant: OAuthGrantRecord | null,
-  now: Date
+  now: Date,
+  lookups: {
+    grant: (grantId: string) => Promise<OAuthGrantRecord | null>;
+    ownerExists: (userId: string) => Promise<boolean>;
+  }
 ): Promise<AuthFnStoredCredentialStatus> {
   if (record.expiresAt.getTime() <= now.getTime()) return 'expired';
+  if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
+  const grant = await lookups.grant(record.grantId);
   if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
   if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';

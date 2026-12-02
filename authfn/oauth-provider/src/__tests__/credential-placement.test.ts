@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRouter, type Router } from '@superfunctions/http';
 import type { AuthFnRuntimeConfig } from 'authfn';
 import {
@@ -10,6 +10,8 @@ import {
 import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
+import { authenticateApiKey, createApiKey } from 'authfn/core/api-keys';
+import { authenticateSessionToken } from 'authfn/core/sessions';
 import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
@@ -45,6 +47,8 @@ interface IndexFaults {
   beforePut?: { value: ((credentialHash: string) => Promise<void>) | null };
   /** `fail` rejects every retire; `hang` never settles one. */
   retires?: { value: 'ok' | 'fail' | 'hang' };
+  /** Called as each retire starts. */
+  onRetire?: { value: (() => void) | null };
 }
 
 /** The index reads the cells' shared test clock. */
@@ -59,6 +63,7 @@ function createIndex(options: IndexFaults = {}) {
       return inner.put(input);
     },
     retire: async (input) => {
+      options.onRetire?.value?.();
       if (options.retires?.value === 'fail') throw new Error('index connection reset');
       if (options.retires?.value === 'hang') return new Promise<never>(() => undefined);
       return inner.retire(input);
@@ -168,6 +173,19 @@ async function issueCode(provider: Provider, store: OAuthStore) {
 }
 
 const challenged = { status: 401, body: { error: 'host-challenge' } };
+
+/**
+ * Runs `run` with the host's clock (`new Date()`, read by account deletion)
+ * set to the cells' test clock, so issuance, deletion and the index share one clock.
+ */
+async function onTestClock<T>(now: Date, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'], now });
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 describe('OAuth provider credential placements', () => {
   it('routes committed access tokens to their issuing cell and challenges revoked and expired ones', async () => {
@@ -499,8 +517,8 @@ describe('OAuth provider credential placements', () => {
     } as unknown as AuthFnRuntimeConfig;
     retires.value = 'fail';
 
-    // The deletion completes (on the host's clock); the tokens' entries are left for a backfill.
-    const deletion = await deleteAccountForUser(config, {}, { user: us.user });
+    // The deletion completes; the tokens' entries are left for a backfill.
+    const deletion = await onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }));
     expect(deletion.counts).toMatchObject({ users: 1 });
     expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBeGreaterThan(0);
     expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
@@ -533,5 +551,78 @@ describe('OAuth provider credential placements', () => {
     });
     expect(await call(tokens.access_token)).toEqual(challenged);
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+  });
+
+  it.each(['claim', 'deletion'] as const)(
+    'refuses OAuth tokens and sessions before an account %s waits on a hanging index',
+    async (operation) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const onRetire = { value: null as (() => void) | null };
+      const { index, us, call } = await createCells({ retires, onRetire });
+      const tokens = await us.obtainTokens();
+      // API keys and the OAuth provider both installed on the opted-in cell.
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        scopes: { memotron: ['read'] },
+        plugins: [authFnOAuthProviderPlugin(), { name: 'apiKey' }, { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+      } as unknown as AuthFnRuntimeConfig;
+      const key = await createApiKey(config, { userId: us.user.id, name: 'pre-verification' }, { now: us.now });
+      expect(await call(tokens.access_token)).toEqual({ status: 200, body: { executedIn: 'us-east-1' } });
+      retires.value = 'hang';
+      const firstRetire = new Promise<void>((resolve) => { onRetire.value = resolve; });
+
+      const removal = operation === 'claim'
+        ? onTestClock(us.now(), () => removePreVerificationAccess(config, us.user.id, us.now()))
+        : onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }).then(() => undefined));
+      await firstRetire;
+      // The index is still holding the first retirement: every local removal has already committed.
+      expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+      const plain = { database: us.database, namespace: 'authfn', plugins: [] } as unknown as AuthFnRuntimeConfig;
+      expect(await authenticateSessionToken(plain, us.session.sessionToken)).toBeNull();
+      await expect(authenticateApiKey(config, key.secret, { now: us.now })).rejects.toThrow();
+      await removal;
+    },
+    15_000
+  );
+
+  it('skips expired tokens without reading their grant, so a failed read cannot abort the scan', async () => {
+    const { index, us } = await createCells();
+    const expired = await us.obtainTokens();
+    const expiredGrantId = (await findToken({ database: us.database }, expired.access_token))!.grantId;
+    us.advance(31 * 24 * 60 * 60);
+    const live = await us.obtainTokens();
+    const findOne = us.database.findOne.bind(us.database);
+    us.database.findOne = (async (args: Parameters<typeof findOne>[0]) => {
+      if (args.model === 'oauth_provider_grants' && args.where.some((clause) => clause.value === expiredGrantId)) {
+        throw new Error('grant read failed');
+      }
+      return findOne(args);
+    }) as typeof us.database.findOne;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        plugins: [authFnOAuthProviderPlugin()]
+      } as unknown as AuthFnRuntimeConfig;
+      const placement = { index, identityKeyForUserId: idOf };
+      expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now })).toEqual({
+        indexed: 0,
+        unchanged: 2,
+        retired: 0,
+        conflicts: 0,
+        removed: 0,
+        skipped: { 'expired:oauth_access_token': 1, 'expired:oauth_refresh_token': 1 }
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(await index.resolve(hashAuthFnCredential(live.access_token))).toMatchObject({ identityKey: idOf(us.user.id) });
   });
 });

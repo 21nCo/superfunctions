@@ -232,72 +232,62 @@ async function fenceAndRetire(
  */
 export const AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS = 1_000;
 
+/** A user's API keys an account claim or deletion has removed or revoked locally. */
+export interface AuthFnUserApiKeyRemoval {
+  /** Rows deleted outright, on a cell that has not opted in. */
+  deleted: number;
+  /** Revoked rows this pass read; each is deleted by ID once its entry is retired. */
+  pending: Array<{ id: string; credential: AuthFnStoredCredential }>;
+}
+
 /**
- * Removes a user's API keys for an account claim or deletion. The cell's own
- * state comes first and never waits on the placement index. Without opt-in
- * the rows are deleted as before. On an opted-in cell every key is revoked,
- * then the keys this pass read are retired (waiting at most
- * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`) and deleted by ID only once
- * that succeeded; a key stored after the read is left for the next pass.
- * Otherwise the revoked rows stay: the cell refuses them, and a backfill
- * retires their entries (and deletes the rows once their owner is deleted).
+ * The local half of removing a user's API keys for an account claim or
+ * deletion; it never touches the placement index. Without opt-in the rows
+ * are deleted as before. On an opted-in cell every key is revoked and the
+ * revoked rows are read, so the cell refuses each of them before anything
+ * waits on the index; `retireAuthFnUserCredentials` then retires their
+ * entries and deletes the rows by ID.
  */
-export async function removeAuthFnUserApiKeys(
+export async function revokeAuthFnUserApiKeys(
   config: AuthFnRuntimeConfig,
   userId: string,
   now: Date
-): Promise<{ deleted: number; kept: number }> {
-  const placement = resolveAuthFnCredentialPlacement(config);
-  const byUser = [{ field: 'userId', operator: 'eq' as const, value: userId }];
-  const revoke = (where: Array<{ field: string; operator: 'eq'; value: unknown }>) => config.database.updateMany({
-    model: 'api_keys',
-    where: [...where, { field: 'revokedAt', operator: 'eq', value: null }],
-    data: { revokedAt: now, updatedAt: now },
-    namespace: namespace(config)
-  });
-  if (!placement) {
-    const removed = await config.database.deleteMany({ model: 'api_keys', where: byUser, namespace: namespace(config) });
+): Promise<AuthFnUserApiKeyRemoval> {
+  if (!resolveAuthFnCredentialPlacement(config)) {
+    const removed = await config.database.deleteMany({
+      model: 'api_keys',
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: namespace(config)
+    });
     // Some adapters report a count they could not read as NaN.
-    return { deleted: Number.isFinite(removed) && removed > 0 ? removed : 0, kept: 0 };
+    return { deleted: Number.isFinite(removed) && removed > 0 ? removed : 0, pending: [] };
   }
-  await revoke(byUser);
+  await revokeApiKeyRows(config, userId, now);
   const keys = await config.database.findMany<{
     id: string;
     secretHash: string;
     userId?: string | null;
     expiresAt?: Date | null;
     revokedAt?: Date | null;
-  }>({ model: 'api_keys', where: byUser, namespace: namespace(config) });
+  }>({ model: 'api_keys', where: [{ field: 'userId', operator: 'eq', value: userId }], namespace: namespace(config) });
   // A key stored between the revoke and the read is revoked here, so every key this pass acts on is refused by the cell.
   for (const key of keys) {
-    if (!key.revokedAt) await revoke([{ field: 'id', operator: 'eq', value: key.id }]); // NOSONAR S9382: rare; one row at a time
+    if (!key.revokedAt) await revokeApiKeyRows(config, userId, now, key.id); // NOSONAR S9382: rare; one row at a time
   }
-  const credentials = keys.map((key) => ({
-    credentialHash: key.secretHash,
-    userId: key.userId ?? null,
-    expiresAt: key.expiresAt ?? null
-  }));
-  if (await retireAuthFnCredentialPlacementsWithinWait(placement, credentials, now) > 0) {
-    return { deleted: 0, kept: keys.length };
-  }
-  let deleted = 0;
-  for (const key of keys) {
-    // By ID: a key stored after the read above was neither revoked nor retired by this pass.
-    const removed = await config.database.deleteMany({ // NOSONAR S9382: one row at a time
-      model: 'api_keys',
-      where: [...byUser, { field: 'id', operator: 'eq', value: key.id }],
-      namespace: namespace(config)
-    });
-    deleted += Number.isFinite(removed) && removed > 0 ? removed : 0;
-  }
-  return { deleted, kept: 0 };
+  return {
+    deleted: 0,
+    pending: keys.map((key) => ({
+      id: key.id,
+      credential: { credentialHash: key.secretHash, userId: key.userId ?? null, expiresAt: key.expiresAt ?? null }
+    }))
+  };
 }
 
 /**
  * Reads the hashes of a user's OAuth tokens, for retiring their entries
- * (`retireAuthFnUserCredentialPlacements`) once an account claim has revoked
- * their grants or an account deletion has removed the user. Empty when the
- * cell has not opted in or has no OAuth provider.
+ * (`retireAuthFnUserCredentials`) once an account claim has revoked their
+ * grants or an account deletion has removed the user. Empty when the cell
+ * has not opted in or has no OAuth provider.
  */
 export async function readAuthFnUserOAuthTokenCredentials(
   config: AuthFnRuntimeConfig,
@@ -325,51 +315,115 @@ export async function readAuthFnUserOAuthTokenCredentials(
   return credentials;
 }
 
-/**
- * Retires the entries of credentials an account claim or deletion has
- * already removed or revoked locally, waiting at most
- * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`. Never throws: resolves the
- * number of unexpired credentials whose retirement was not confirmed (0 when
- * all were retired); a backfill retires what is left.
- */
-export async function retireAuthFnUserCredentialPlacements(
-  config: AuthFnRuntimeConfig,
-  credentials: AuthFnStoredCredential[],
-  now: Date
-): Promise<number> {
-  const placement = resolveAuthFnCredentialPlacement(config);
-  return placement ? retireAuthFnCredentialPlacementsWithinWait(placement, credentials, now) : 0;
+export interface AuthFnUserCredentialRetirement {
+  /** API key rows deleted: outright without opt-in, otherwise once their entries were retired. */
+  apiKeysDeleted: number;
+  /** Revoked API key rows kept because their retirement was not confirmed in time. */
+  apiKeysKept: number;
+  /** Unexpired OAuth tokens whose retirement was not confirmed in time. */
+  oauthTokensUnretired: number;
 }
 
 /**
- * Retires the unexpired credentials' entries. Resolves 0 once all are
- * retired, or the number of unexpired credentials on an index failure or when
- * the wait elapses first (the retirement then carries on in the background).
+ * The second half of an account claim or deletion, run once every local
+ * revocation and deletion has committed: one retirement of the API keys' and
+ * OAuth tokens' entries, waiting at most `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`
+ * and never failing on the index, then deletion by ID of the key rows whose
+ * entries were retired. A key stored while this ran is revoked at the end, so
+ * the cell refuses it; its row stays for the next pass or a backfill. What
+ * the wait left behind is retired by a backfill (which also deletes a deleted
+ * account's kept rows). Storage errors still throw.
  */
-async function retireAuthFnCredentialPlacementsWithinWait(
+export async function retireAuthFnUserCredentials(
+  config: AuthFnRuntimeConfig,
+  userId: string,
+  removed: { apiKeys?: AuthFnUserApiKeyRemoval; oauthTokens: AuthFnStoredCredential[] },
+  now: Date
+): Promise<AuthFnUserCredentialRetirement> {
+  const placement = resolveAuthFnCredentialPlacement(config);
+  const pending = removed.apiKeys?.pending ?? [];
+  let apiKeysDeleted = removed.apiKeys?.deleted ?? 0;
+  if (!placement) return { apiKeysDeleted, apiKeysKept: 0, oauthTokensUnretired: 0 };
+  const settled = await retireWithinWait(
+    placement,
+    [...pending.map((key) => key.credential), ...removed.oauthTokens],
+    now
+  );
+  let apiKeysKept = 0;
+  for (const key of pending) {
+    if (!settled.has(key.credential.credentialHash)) {
+      apiKeysKept += 1;
+      continue;
+    }
+    const count = await config.database.deleteMany({ // NOSONAR S9382: one row at a time
+      model: 'api_keys',
+      where: [{ field: 'userId', operator: 'eq', value: userId }, { field: 'id', operator: 'eq', value: key.id }],
+      namespace: namespace(config)
+    });
+    apiKeysDeleted += Number.isFinite(count) && count > 0 ? count : 0;
+  }
+  // A key stored after the pass read the keys was neither revoked nor retired by it.
+  if (removed.apiKeys) await revokeApiKeyRows(config, userId, now);
+  const oauthTokensUnretired = removed.oauthTokens
+    .filter((token) => !settled.has(token.credentialHash)).length;
+  return { apiKeysDeleted, apiKeysKept, oauthTokensUnretired };
+}
+
+function revokeApiKeyRows(config: AuthFnRuntimeConfig, userId: string, now: Date, id?: string): Promise<number> {
+  return config.database.updateMany({
+    model: 'api_keys',
+    where: [
+      { field: 'userId', operator: 'eq', value: userId },
+      ...(id === undefined ? [] : [{ field: 'id', operator: 'eq' as const, value: id }]),
+      { field: 'revokedAt', operator: 'eq', value: null }
+    ],
+    data: { revokedAt: now, updatedAt: now },
+    namespace: namespace(config)
+  });
+}
+
+/**
+ * Retires the credentials' entries one at a time, each failure aside, until
+ * all are done or the wait elapses (the rest then carries on in the
+ * background). Resolves the hashes that no longer route: retired, or expired.
+ */
+async function retireWithinWait(
   placement: AuthFnResolvedCredentialPlacement,
   credentials: AuthFnStoredCredential[],
   now: Date
-): Promise<number> {
-  const live = credentials.filter((credential) =>
-    credential.expiresAt === null || credential.expiresAt.getTime() > now.getTime());
-  if (live.length === 0) return 0;
+): Promise<Set<string>> {
+  const settled = new Set<string>();
+  const live: AuthFnStoredCredential[] = [];
+  for (const credential of credentials) {
+    if (credential.expiresAt !== null && credential.expiresAt.getTime() <= now.getTime()) {
+      settled.add(credential.credentialHash);
+    } else {
+      live.push(credential);
+    }
+  }
+  if (live.length === 0) return settled;
   const clock = clockFrom(now);
   const retireAll = async () => {
     for (const credential of live) {
-      await retireAuthFnCredentialPlacement(placement, credential, clock); // NOSONAR S9382: one entry at a time bounds index load
+      try {
+        await retireAuthFnCredentialPlacement(placement, credential, clock); // NOSONAR S9382: one entry at a time bounds index load
+        settled.add(credential.credentialHash);
+      } catch {
+        // Unconfirmed: a backfill retires it.
+      }
     }
-    return 0;
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<number>((resolve) => {
-    timer = setTimeout(() => resolve(live.length), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+  const waited = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
   });
   try {
-    return await Promise.race([retireAll().catch(() => live.length), waited]);
+    await Promise.race([retireAll(), waited]);
   } finally {
     clearTimeout(timer);
   }
+  // A snapshot: retirements still running in the background do not count.
+  return new Set(settled);
 }
 
 /**
