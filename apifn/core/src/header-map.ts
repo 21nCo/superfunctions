@@ -31,8 +31,7 @@ export function listLength(list: object): { count: number; complete: boolean } {
   return { count, complete: read && count === length };
 }
 
-/** One own slot, snapshotted at admission: its key and its descriptor (undefined for a hole). */
-export type Slot = [key: string | number, slot: PropertyDescriptor | undefined];
+/** One own slot, snapshotted at admission: its key and its descriptor (undefined for a hole). */ export type Slot = [key: string | number, slot: PropertyDescriptor | undefined];
 
 /** A container's own slots, snapshotted once at admission (no getter run), every later read taken from them and never the prototype chain: each index below a length (a hole kept in place; one the prototype backs, or a throwing descriptor read, calls lost) or each own enumerable string key of a key list. */
 export function ownSlots(value: object, keys: number | ReadonlyArray<string | symbol>, lost: () => void): Slot[] {
@@ -46,8 +45,8 @@ export function ownSlots(value: object, keys: number | ReadonlyArray<string | sy
   return slots;
 }
 
-/** A snapshotted slot's value: a data slot's admitted value, or its getter run once (a throw propagates). */
-export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? slot.get.call(value) : slot?.value);
+/** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */
+export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
 const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
 
 /** A record's own enumerable string keys (ownSlots): one whose descriptor read throws calls lost and never hides its siblings. */

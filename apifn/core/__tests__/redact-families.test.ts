@@ -3286,7 +3286,7 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       const { out, unparsed } = walked({ shifting });
       expect(ran).toBe(0);
       expect(JSON.stringify(out)).not.toContain(hidden);
-      expect([reads, unparsed]).toEqual([1, 0]);
+      expect([reads, unparsed > 0]).toEqual([2, from === 2]);
     });
 
     it.each([
@@ -3723,6 +3723,33 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       expect(JSON.stringify(out)).not.toContain("test-inherited-value");
     });
 
+    it.each([
+      ["a JSON member getter", (call: () => string): unknown => ({ data: Object.defineProperty({}, "client_secret", { enumerable: true, get: Object.assign(() => hidden, { call }) }) })],
+      ["a [name, value] pair getter", (call: () => string): unknown => ({ data: Object.defineProperty(["client_secret", "x"], 1, { enumerable: true, get: Object.assign(() => hidden, { call }) }) })],
+    ])("%s whose function carries its own call member: the admitted getter itself runs and its value is captured", (_case, make) => {
+      const call = (): string => "test-decoy-value";
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", body: make(call) } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+      expect(JSON.stringify(redactJsonValue(make(call)))).not.toContain(hidden);
+    });
+
+    it("a Proxy pair whose length reads 1 at admission and 2 afterwards reports capture incomplete", () => {
+      const make = (): unknown[] => {
+        let reads = 0;
+        return new Proxy(["client_secret", hidden], { get: (target, key, receiver) => (key === "length" ? ((reads += 1) === 1 ? 1 : 2) : Reflect.get(target, key, receiver)) });
+      };
+      const { ctx, state } = recording();
+      expect(JSON.stringify(walkJson({ data: make() }, ctx))).not.toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
     it("an array sparse at admission reports nothing unparsed and keeps its positions", () => {
       const { ctx, state } = recording();
       // eslint-disable-next-line no-sparse-arrays
@@ -3751,7 +3778,7 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       const { ctx, state } = recording();
       expect(walkJson([proxy], ctx)).toEqual([["client_secret", REDACTED]]);
       expect(state.found).toContain(hidden);
-      expect([...counts.values()].every((n) => n === 1)).toBe(true);
+      expect([...counts].every(([key, n]) => n === (key === "get length" ? 2 : 1))).toBe(true);
     });
   });
 
@@ -3817,6 +3844,7 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
 
     it.each([
       ["an unterminated quote", `${form}; profile="a,b`],
+      ["an unterminated quote hiding a later form type", `text/plain; profile="unfinished, ${form}`],
       ["a quoted comma, then text/plain", `${form}; profile="a,b", text/plain`],
     ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
       const { ctx, state } = recording();
@@ -3824,8 +3852,19 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       expect(state.unparsed).toBeGreaterThan(0);
     });
 
+    it("a quote opened in one Content-Type field never closes in the next: the fields stay apart and the body is withheld", () => {
+      const encoded = `a=1&next=${encodeURIComponent(`https://test-user:${hidden}@h.example.test/x`)}`;
+      for (const headers of [[["content-type", `text/plain; profile="unfinished`], ["content-type", form]], [["content-type", `${form}; p="x`], ["content-type", `text/plain"`]]]) {
+        for (const collect of ["collectRequest", "collectResponse"] as const) {
+          const registry = createCredentialRegistry();
+          expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers, body: encoded } as never)).toThrow(/could not be read completely/);
+        }
+        expect(redactBody(encoded, { contentType: headerValue(headers as Array<[string, string]>, "content-type") })).not.toContain(hidden);
+      }
+    });
+
     it("every Content-Type field is read: a form field followed by a text/plain field withholds the body for both request and response", () => {
-      expect(headerValue([["Content-Type", form], ["x-a", "1"], ["content-type", "text/plain"]], "content-type")).toBe(`${form}, text/plain`);
+      expect(headerValue([["Content-Type", form], ["x-a", "1"], ["content-type", "text/plain"]], "content-type")).toBe(`${form},\ntext/plain`);
       for (const collect of ["collectRequest", "collectResponse"] as const) {
         for (const headers of [[["content-type", "text/plain"], ["content-type", form]], [["content-type", form], ["Content-Type", "text/plain"]]]) {
           const registry = createCredentialRegistry();

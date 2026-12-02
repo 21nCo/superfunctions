@@ -291,10 +291,11 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; an unterminated quote adds an unreadable type. */
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. */
 export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
-  const forms = contentType?.replace(/"(?:[^"\\]|\\.)*("?)/g, (_quoted, close: string) => (close ? '""' : ",?")).split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
-  if (forms !== undefined) return forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
+  let open = false;
+  const forms = contentType?.replace(/"(?:[^"\\\n]|\\[^\n])*("?)/g, (_quoted, close: string) => ((open ||= !close), '""')).split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
+  if (forms !== undefined) return open ? undefined : forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
 
@@ -628,10 +629,10 @@ export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): st
   return url;
 }
 
-/** @internal Shared with report-redaction.ts. Every field of that name, joined as one list (RFC 9110 5.3), so no repeated Content-Type is left unread. */
+/** @internal Shared with report-redaction.ts. Every field of that name, joined as one list (RFC 9110 5.3) with a line break (which no field value holds) ending each, so no repeated Content-Type is left unread and no quote spans two fields. */
 export function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
   const values = headers.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value);
-  return values.length > 0 ? values.join(", ") : undefined;
+  return values.length > 0 ? values.join(",\n") : undefined;
 }
 
 export function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -641,16 +642,18 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
 export type Shape = Slot[];
 
-/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. */
+/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width read again after the snapshot that differs (a Proxy whose length or keys shift between reads) leaves its provenance incomplete. */
 export function slotBudget(limit: number, lost: () => void): (value: object) => Shape | undefined {
-  const rejected = new Set<object>();
+  const [rejected, read] = [new Set<object>(), (value: object): unknown => safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined)];
   let used = 0;
   return (value) => {
-    const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
+    const keys = rejected.has(value) ? undefined : read(value);
     const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
     if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
     used += width;
-    return ownSlots(value, keys as number | string[], lost);
+    const [slots, again] = [ownSlots(value, keys as number | string[], lost), read(value)];
+    if (Array.isArray(keys) && Array.isArray(again) ? keys.length !== again.length || keys.some((key, i) => key !== again[i]) : keys !== again) lost();
+    return slots;
   };
 }
 
