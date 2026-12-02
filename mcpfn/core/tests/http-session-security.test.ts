@@ -229,8 +229,11 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
 
     try {
       await entered;
-      if (reason === "server shutdown") await server.close();
-      else abort.abort();
+      if (reason === "server shutdown") {
+        const shutdown = server.close();
+        if (cleanupFails) await expect(shutdown).rejects.toBe(cleanupError);
+        else await shutdown;
+      } else abort.abort();
       expect((await pending).status).toBe(status);
       if (cleanupFails) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
       else expect((await initialize()).status).toBe(200);
@@ -302,21 +305,21 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     expect(response.status).toBe(status);
   });
 
-  it("reports a cleanup failure once after a stateless SSE response was returned", async () => {
+  it.each([true, false])("rejects failed stateless SSE shutdown with a reporter configured: %s", async (hasReporter) => {
     const cleanupError = new Error("test stream cleanup failure");
     const onError = vi.fn();
     const { handler, server } = await setup({
       sessionIdGenerator: undefined,
       configureRequestServer(child) {
         child.protocol.onclose = () => { throw cleanupError; };
-        child.protocol.onerror = onError;
+        if (hasReporter) child.protocol.onerror = onError;
       },
     });
     const stream = await handler(statelessStreamRequest());
     expect(stream.status).toBe(200);
-    await server.close();
+    await expect(server.close()).rejects.toBe(cleanupError);
     expect(await stream.text()).toBe("");
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
+    if (hasReporter) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
   });
 
   it("keeps principals from different issuers apart", async () => {

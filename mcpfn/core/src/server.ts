@@ -1545,7 +1545,7 @@ export class McpFnServer<TContext = undefined> {
       };
       admitted.add(session);
       this.requestServers.add(requestServer);
-      this.httpTransportClosers.set(requestServer, stopSession);
+      this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
 
       // Report an interrupted setup promptly. Pending host hooks retain their
       // capacity until their work and cleanup finish.
@@ -1771,7 +1771,7 @@ export class McpFnServer<TContext = undefined> {
     this.requestServers.clear();
     await Promise.all(requestServers.map((server) => {
       const closeTransport = this.httpTransportClosers.get(server);
-      return closeTransport ? closeTransport().catch(() => undefined) : server.close();
+      return closeTransport ? closeTransport() : server.close();
     }));
     this.pendingResourceSubscriptions.clear();
     this.resourceSubscriptions.clear();
