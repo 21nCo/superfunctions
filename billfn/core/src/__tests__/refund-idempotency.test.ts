@@ -839,6 +839,42 @@ describe('refund settlement by provider refund events', () => {
     expect(result).not.toHaveProperty('data.refund.clientAction');
   });
 
+  it('returns the newer settlement observed before a failed refund row update', async () => {
+    const env = await setup();
+    const answer = heldAnswer(env);
+    const input = { subject: SUBJECT, idempotencyKey: 'settlement-during-projection' };
+    const pending = env.billfn.refundCharge(input);
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([refundEvent('evt_failed_first', env.charge, { billfnRefundId, outcome: 'failed', scope: 'transaction' })]);
+    env.hooks.afterFindOne = async ({ model }) => {
+      if (model === 'refunds') {
+        env.hooks.afterFindOne = undefined;
+        await env.deliver([
+          refundEvent(
+            'evt_succeeded_later',
+            env.charge,
+            { billfnRefundId, outcome: 'succeeded', scope: 'transaction' },
+            '2026-11-30T11:00:00.000Z'
+          )
+        ]);
+        env.hooks.beforeUpdateMany = ({ model: updatedModel }) => {
+          if (updatedModel === 'refunds') {
+            throw new Error('refund write unavailable');
+          }
+        };
+      }
+    };
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_late' });
+
+    const expected = { ok: true, data: { refund: { status: 'succeeded' }, operationStatus: 'applied' } };
+    await expect(pending).resolves.toMatchObject(expected);
+    env.hooks.beforeUpdateMany = undefined;
+    await expect(env.billfn.refundCharge(input)).resolves.toMatchObject(expected);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the customer action until a refund settles', async () => {
     const env = await setup();
     const clientAction = { type: 'manage-subscription' } as const;

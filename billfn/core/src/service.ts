@@ -5489,7 +5489,9 @@ async function recordRefundDispatchResult(
       answer = { ...refund, ...projectRefundEntry(refund, entry) };
       return true;
     });
-    const written = await syncRefundRow(deps, key, refund.id, operation.raw);
+    const written = await syncRefundRow(deps, key, refund.id, operation.raw, (projected) => {
+      answer = projected;
+    });
     if (written) {
       return written;
     }
@@ -5544,7 +5546,8 @@ async function syncRefundRow(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   refundId: string,
-  raw?: Record<string, unknown>
+  raw?: Record<string, unknown>,
+  onProjection?: (refund: BillFnRefund) => void
 ): Promise<BillFnRefund | null> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const row = await getRefundById(deps, refundId);
@@ -5553,6 +5556,7 @@ async function syncRefundRow(
       return row;
     }
     const data = projectRefundEntry(row, entry, raw);
+    onProjection?.({ ...row, ...data });
     if (
       !raw &&
       (Object.keys(data) as Array<keyof BillFnRefund>).every(
