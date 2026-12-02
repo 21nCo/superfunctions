@@ -94,6 +94,7 @@ describe('semantic token validation', () => {
       $type: 'color',
       $description: 'Semantic colors',
       $extensions: { $type: 'number', $value: 1 },
+      unused: { $type: 'color' },
     });
 
     expect(flattenTokens(theme.tokens)).toEqual(flattened);
@@ -105,7 +106,8 @@ describe('semantic token validation', () => {
     ['array', []],
     ['number', 0],
     ['null', null],
-  ])('reports the path of a bare %s', (_, value) => {
+    ['token missing $type', { $value: '#fff' }],
+  ])('reports the path of a malformed leaf (%s)', (_, value) => {
     const theme = completeTheme();
     Object.assign(theme.tokens.color, { invalid: value });
     const expected = expect.objectContaining({
