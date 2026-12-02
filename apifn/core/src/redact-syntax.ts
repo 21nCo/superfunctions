@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { ownSlots, slotValue, type Slot } from "./header-map.js";
+import { ownSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
 import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
@@ -291,10 +291,10 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. */
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. A type/subtype a stray or coalesced quote hides (read with quotes ignored) is listed too. */
 export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
-  let open = false;
-  const forms = contentType?.replace(/"(?:[^"\\\n]|\\[^\n])*("?)/g, (_quoted, close: string) => ((open ||= !close), '""')).split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
+  let open = false; const types = (list: string): string[] => list.split(",").map((type) => type.split(";")[0].trim().toLowerCase());
+  const forms = contentType === undefined ? undefined : [...types(contentType.replace(/"(?:[^"\\\n]|\\[^\n])*("?)/g, (_quoted, close: string) => ((open ||= !close), '""'))), ...types(contentType).filter((type) => /^[^\s"/]+\/[^\s/]+/.test(type))].map((type) => type === "application/x-www-form-urlencoded");
   if (forms !== undefined) return open ? undefined : forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
@@ -642,18 +642,17 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
 export type Shape = Slot[];
 
-/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width read again after the snapshot that differs (a Proxy whose length or keys shift between reads) leaves its provenance incomplete. */
+/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width that shifts by the snapshot's end (sameWidth) leaves its provenance incomplete. */
 export function slotBudget(limit: number, lost: () => void): (value: object) => Shape | undefined {
-  const [rejected, read] = [new Set<object>(), (value: object): unknown => safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined)];
+  const rejected = new Set<object>();
   let used = 0;
   return (value) => {
-    const keys = rejected.has(value) ? undefined : read(value);
+    const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
     const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
     if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
     used += width;
-    const [slots, again] = [ownSlots(value, keys as number | string[], lost), read(value)];
-    if (Array.isArray(keys) && Array.isArray(again) ? keys.length !== again.length || keys.some((key, i) => key !== again[i]) : keys !== again) lost();
-    return slots;
+    const slots = ownSlots(value, keys as number | string[], lost);
+    return sameWidth(value, slots) || lost(), slots;
   };
 }
 

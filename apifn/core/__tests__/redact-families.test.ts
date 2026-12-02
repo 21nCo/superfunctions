@@ -3750,6 +3750,26 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       }
     });
 
+    it("a record Proxy whose credential member turns enumerable after its descriptor was read reports capture incomplete", () => {
+      const make = (): object => {
+        let flipped = false;
+        return new Proxy({ client_secret: hidden, ok: 1 }, {
+          getOwnPropertyDescriptor: (target, key) => {
+            const slot = Reflect.getOwnPropertyDescriptor(target, key);
+            if (key === "ok") flipped = true;
+            return key === "client_secret" && slot ? { ...slot, enumerable: flipped } : slot;
+          },
+        });
+      };
+      const { ctx, state } = recording();
+      expect(JSON.stringify(walkJson({ data: make() }, ctx))).not.toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
     it("an array sparse at admission reports nothing unparsed and keeps its positions", () => {
       const { ctx, state } = recording();
       // eslint-disable-next-line no-sparse-arrays
@@ -3808,17 +3828,39 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       expect(() => registry.collectRequest({ url: "https://h.example.test/", headers: make() } as never)).toThrow(/could not be read completely/);
     });
 
-    it("a record whose getter deletes a later key: the admitted value is read, masked and captured", () => {
+    it.each([
+      ["a pair list", (): unknown => [["x-ok", "1"], ["authorization", bearer]]],
+      ["a record", (): unknown => Object.assign(Object.create(null) as object, { "x-ok": "1", authorization: bearer })],
+    ])("%s Proxy whose width shrinks on its first read: incomplete, the readable header kept", (_case, make) => {
+      const shrinking = (): unknown => {
+        let reads = 0;
+        return new Proxy(make() as object, {
+          get: (target, key, receiver) => (key === "length" && (reads += 1) === 1 ? 1 : Reflect.get(target, key, receiver)),
+          ownKeys: (target) => ((reads += 1) === 1 ? ["x-ok"] : Reflect.ownKeys(target)),
+        });
+      };
+      const map = readHeaderMap(shrinking());
+      expect(map).toEqual({ headers: [["x-ok", "1"]], complete: false });
+      const { ctx, state } = recording();
+      expect(JSON.stringify(redactHeaderMap(shrinking(), ctx, undefined))).not.toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", headers: shrinking() } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
+    it("a record whose getter deletes a later key: the admitted value is read, masked and captured, and the shifted width reports the map incomplete", () => {
       const make = (): Loose => {
         const record: Loose = {};
         Object.defineProperty(record, "x-a", { enumerable: true, configurable: true, get: () => (delete record.authorization, "1") });
         record.authorization = bearer;
         return record;
       };
-      expect(readHeaderMap(make())).toEqual({ headers: [["x-a", "1"], ["authorization", bearer]], complete: true });
+      expect(readHeaderMap(make())).toEqual({ headers: [["x-a", "1"], ["authorization", bearer]], complete: false });
       expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
       const registry = createCredentialRegistry();
-      registry.collectRequest({ url: "https://h.example.test/", headers: make() } as never);
+      expect(() => registry.collectRequest({ url: "https://h.example.test/", headers: make() } as never)).toThrow(/could not be read completely/);
       expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
     });
   });
@@ -3845,11 +3887,24 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
     it.each([
       ["an unterminated quote", `${form}; profile="a,b`],
       ["an unterminated quote hiding a later form type", `text/plain; profile="unfinished, ${form}`],
+      ["two fields a native Headers coalesced, the first quote closed by the second", `text/plain; p="unfinished, ${form}; profile="`],
+      ["a stray quote in an unquoted parameter hiding a form type", `text/plain; p=a"b, ${form}; q="c"`],
+      ["a stray quote hiding a text type after a form type", `${form}; p=a"b, text/plain; q="c"`],
       ["a quoted comma, then text/plain", `${form}; profile="a,b", text/plain`],
     ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
       const { ctx, state } = recording();
       expect(redactBodyIn(body, ctx, contentType)).not.toContain("safe=1");
       expect(state.unparsed).toBeGreaterThan(0);
+    });
+
+    it("native Headers fields coalesced with a quote spanning them withhold a form body with encoded userinfo", () => {
+      const encoded = `a=1&next=${encodeURIComponent(`https://test-user:${hidden}@h.example.test/x`)}`;
+      const headers = (): Headers => new Headers([["content-type", `text/plain; p="unfinished`], ["content-type", `${form}; profile="`]]);
+      expect(redactBody(encoded, { contentType: headers().get("content-type")! })).not.toContain(hidden);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: headers(), body: encoded } as never)).toThrow(/could not be read completely/);
+      }
     });
 
     it("a quote opened in one Content-Type field never closes in the next: the fields stay apart and the body is withheld", () => {

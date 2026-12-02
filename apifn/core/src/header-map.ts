@@ -45,12 +45,12 @@ export function ownSlots(value: object, keys: number | ReadonlyArray<string | sy
   return slots;
 }
 
-/** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */
-export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
+/** A container's width read again after its snapshot (an array's length, a record's own enumerable keys): a shift between reads (a Proxy) leaves the snapshot's provenance incomplete. */
+export const sameWidth = (value: object, slots: Slot[]): boolean => safeRead(() => { const now = Array.isArray(value) ? value.length : Object.keys(value); return Array.isArray(now) ? now.length === slots.length && now.every((key, i) => key === slots[i][0]) : now === slots.length; });
+/** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */ export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
 const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
 
-/** A record's own enumerable string keys (ownSlots): one whose descriptor read throws calls lost and never hides its siblings. */
-export const ownKeys = (value: object, lost: () => void): string[] => recordSlots(value, lost).map(([key]) => key as string);
+/** A record's own enumerable string keys (ownSlots): one whose descriptor read throws calls lost and never hides its siblings. */ export const ownKeys = (value: object, lost: () => void): string[] => recordSlots(value, lost).map(([key]) => key as string);
 
 function readInto(headers: object, out: Pairs): boolean {
   let all = true;
@@ -59,18 +59,17 @@ function readInto(headers: object, out: Pairs): boolean {
     const { count, complete } = listLength(headers);
     all = complete;
     // A hole, a pair that is not two own slots, or a malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
-    const pairOf = (pair: unknown): Slot[] => (Array.isArray(pair) && pair.length === 2 ? ownSlots(pair, 2, lost) : []);
-    const read = (slot: Slot[1]): boolean => { const pair = slotValue(headers, slot) as object; const [name, value] = pairOf(pair); return slot !== undefined && name?.[1] !== undefined && value?.[1] !== undefined && push(out, slotValue(pair, name[1]), slotValue(pair, value[1])); };
-    for (const [, slot] of ownSlots(headers, count, lost)) all = safeRead(() => read(slot)) && all;
-    return all;
+    const read = (slot: Slot[1]): boolean => { const pair = slotValue(headers, slot) as object; const [name, value] = Array.isArray(pair) && pair.length === 2 ? ownSlots(pair, 2, lost) : []; return slot !== undefined && name?.[1] !== undefined && value?.[1] !== undefined && push(out, slotValue(pair, name[1]), slotValue(pair, value[1])); };
+    const slots = ownSlots(headers, count, lost); for (const [, slot] of slots) all = safeRead(() => read(slot)) && all;
+    return sameWidth(headers, slots) && all;
   }
   // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
   // {authorization: ...} has its VM realm's) is read by its own enumerable string properties; any other object
   // as a Map or native Headers (by internal slot) through its brand's intrinsic entries, never an own member (Node 18's Headers forEach reads the instance's own iterator), or as Headers-like (get, append, forEach). A Set is unreadable, whatever methods it carries.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
-    for (const [name, slot] of recordSlots(headers, lost)) all = safeRead(() => push(out, name, slotValue(headers, slot))) && all;
-    return all;
+    const slots = recordSlots(headers, lost); for (const [name, slot] of slots) all = safeRead(() => push(out, name, slotValue(headers, slot))) && all;
+    return sameWidth(headers, slots) && all;
   }
   const visit = (value: unknown, name: unknown): void => void (all = push(out, name, value) && all);
   const branded = (brand?: { has(name: string): unknown }): boolean => brand !== undefined && safeRead(() => (brand.has.call(headers, "x"), true));
