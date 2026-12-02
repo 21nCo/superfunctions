@@ -60,6 +60,27 @@ function normalizeGraphForHash(graph) {
   return JSON.stringify(graph);
 }
 
+export function validateReleaseRows(graph, rows) {
+  const stableNodes = graph.stable ?? [];
+  const publicPaths = new Map(
+    [...stableNodes, ...(graph.experimental ?? [])].map(({ name, path }) => [name, path])
+  );
+  const releaseRows = rows.filter(({ name }) => name?.startsWith('@uifn/'));
+  const releaseNames = new Set(releaseRows.map(({ name }) => name));
+  const failures = [];
+  for (const { name } of stableNodes) {
+    if (!releaseNames.has(name)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', { package: name }));
+  }
+  // Experimental targets are optional here. Full graph validation separately
+  // checks their manifest's dist-tag and release lane.
+  for (const { name, path } of releaseRows) {
+    if (!publicPaths.has(name) || publicPaths.get(name) !== path) {
+      failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path }));
+    }
+  }
+  return failures;
+}
+
 function graphHash(graph) {
   return createHash('sha256').update(normalizeGraphForHash(graph)).digest('hex');
 }
@@ -319,14 +340,7 @@ export function runPackageGraphVerification(options = {}) {
     for (const workspace of ['uifn/*', 'uifn/catalogs/*', 'uifn/examples/*']) {
       if (!rootPackage.workspaces?.includes(workspace)) failures.push(issue('UIFN_PACKAGE_GRAPH_WORKSPACE_PATTERN_MISSING', { workspace }));
     }
-    const releaseRows = readJson(repoRoot, 'release-packages.json').filter((entry) => entry.name?.startsWith('@uifn/'));
-    const releaseNames = new Set(releaseRows.map((entry) => entry.name));
-    for (const packageName of stableNames) {
-      if (!releaseNames.has(packageName)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', { package: packageName }));
-    }
-    for (const row of releaseRows) {
-      if (!stableNames.has(row.name)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: row.name, path: row.path }));
-    }
+    failures.push(...validateReleaseRows(graph, readJson(repoRoot, 'release-packages.json')));
   } else {
     for (const node of nodes) manifests.set(node.name, { dependencies: Object.fromEntries((node.fixtureDependencies ?? node.allowedDependencies ?? []).map((dependency) => [dependency, '*'])) });
   }
