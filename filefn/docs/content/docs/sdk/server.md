@@ -163,9 +163,13 @@ const { file, version, created } = await fileFn.services.files.importObject({
   upload has added versions. Use the returned `file.fileId`: it is the first
   importer's, which may not be the `fileId` you passed. `createdAt` is checked
   first: one outside years 0000-9999 is refused with `400 FILEFN_INVALID_REQUEST`
-  even when the object is already imported. To fix the list order of a file
-  imported earlier with such a `createdAt`, delete it and import it again with a
-  `createdAt` in range.
+  even when the object is already imported. A file imported earlier with such a
+  `createdAt` has no in-place fix. Don't delete it to import it again: deleting a
+  file deletes its stored object, the only copy, and the import then fails with
+  `FILEFN_IMPORT_OBJECT_NOT_FOUND`. To fix its list order without losing the
+  bytes, copy the object to a new storage key with your storage provider's tools,
+  import the copy with a `createdAt` in range (a new file with its own file ID and
+  no grants), and only then delete the old file.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
   Of two imports racing on one object, the first version insert creates the file
