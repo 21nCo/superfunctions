@@ -6,6 +6,7 @@ import {
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
+  AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS,
   awaitAuthFnPlacementDeadline,
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
@@ -374,15 +375,13 @@ export async function revokeGrantWithBoundedRetirement(
 
 /**
  * Retires the routing entries of every unexpired token issued under revoked
- * grants, staged ones included, read a chunk of grants at a time. The response waits,
- * at most `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, only for the tokens that
- * are not rotated (and `presented`, the token a client revoked), so it does
- * not grow with the grants' rotation history:
- * rotated refresh tokens, whose rotation already retired their entries, are
- * retired again after them in the background (in case a rotation's retirement
- * was not confirmed), and a backfill retires any left. Index failures and
- * timeouts throw the retryable `AuthFnPlacementDirectoryUnavailableError`;
- * the grants stay revoked.
+ * grants, staged ones included, within `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`
+ * (`retireGrantChunksInTurn`). A rotated refresh token whose rotation already
+ * confirmed its retirement (`isRotationRetired`) is skipped unless it is
+ * `presented`, the token a client revoked, so the wait does not grow with the
+ * grants' rotation history; every other one, an unconfirmed rotation
+ * included, is awaited. Index or inventory failures and timeouts throw the
+ * retryable `AuthFnPlacementDirectoryUnavailableError`; the grants stay revoked.
  */
 async function retireGrantTokenPlacements(
   store: OAuthStore,
@@ -392,41 +391,109 @@ async function retireGrantTokenPlacements(
 ): Promise<void> {
   const placement = placementOf(store);
   if (!placement || grantIds.length === 0) return;
-  const inventory = readGrantTokens(store, grantIds, now);
-  const awaited = (token: OAuthTokenRecord) => !token.rotatedAt || token.id === presented?.id;
-  const retire = (tokens: OAuthTokenRecord[], wait: boolean) => retireAuthFnCredentialPlacementsInTurn(
-    placement,
-    tokens.filter((token) => awaited(token) === wait).map(tokenCredential),
-    now
-  );
-  const current = inventory.then((tokens) => retire(tokens, true));
-  try {
-    if (!(await awaitAuthFnPlacementDeadline(current))) {
-      throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
-    }
-  } finally {
-    // In the background, never awaited, and also when a current token's retirement stalls.
-    inventory.then((tokens) => retire(tokens, false)).catch(() => undefined);
+  if (!(await awaitAuthFnPlacementDeadline(retireGrantChunksInTurn(store, placement, grantIds, now, presented)))) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
 }
 
 /** Grants per inventory query, within the bind-parameter limits of supported adapters. */
 const GRANT_INVENTORY_CHUNK = 50;
 
-/** The unexpired tokens of the grants, read a chunk of grants at a time. */
-async function readGrantTokens(store: OAuthStore, grantIds: string[], now: Date): Promise<OAuthTokenRecord[]> {
-  const tokens: OAuthTokenRecord[] = [];
+/**
+ * Reads the grants' tokens a chunk of grants at a time, starting the next
+ * read once the previous one has settled or `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`
+ * has passed, and starts retiring a chunk's tokens as soon as it is read. A
+ * chunk whose read fails or stalls neither drops the retirement of tokens
+ * already read nor keeps later chunks unread. Resolves whether every chunk
+ * was read and every retirement confirmed; never rejects.
+ */
+async function retireGrantChunksInTurn(
+  store: OAuthStore,
+  placement: AuthFnResolvedCredentialPlacement,
+  grantIds: string[],
+  now: Date,
+  presented?: OAuthTokenRecord
+): Promise<boolean> {
+  const chunks: Array<Promise<boolean>> = [];
   for (let start = 0; start < grantIds.length; start += GRANT_INVENTORY_CHUNK) {
-    tokens.push(...await store.database.findMany<OAuthTokenRecord>({ // NOSONAR S9382: one chunk at a time
+    const read = store.database.findMany<OAuthTokenRecord>({
       model: MODELS.tokens,
       where: [
         { field: 'grantId', operator: 'in', value: grantIds.slice(start, start + GRANT_INVENTORY_CHUNK) },
         { field: 'expiresAt', operator: 'gt', value: now }
       ],
       namespace: namespace(store)
-    }));
+    });
+    chunks.push(read.then((tokens) => retireGrantTokens(store, placement, tokens, now, presented), () => false));
+    await settledOrAfter(read, AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS); // NOSONAR S9382: one chunk read at a time bounds storage load
   }
-  return tokens;
+  return (await Promise.all(chunks)).every(Boolean);
+}
+
+/** Resolves once `work` settles or `ms` passes, whichever is first; never rejects. */
+async function settledOrAfter(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const elapsed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([work.then(() => undefined, () => undefined), elapsed]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Retires one inventory chunk's entries in turn, skipping rotated refresh
+ * tokens whose retirement is already confirmed (but not `presented`), and
+ * records each rotated one it confirms (`recordRotationRetired`). Resolves
+ * whether every one was confirmed.
+ */
+async function retireGrantTokens(
+  store: OAuthStore,
+  placement: AuthFnResolvedCredentialPlacement,
+  tokens: OAuthTokenRecord[],
+  now: Date,
+  presented?: OAuthTokenRecord
+): Promise<boolean> {
+  const pending = new Map(tokens
+    .filter((token) => !isRotationRetired(token) || token.id === presented?.id)
+    .map((token) => [tokenCredential(token), token] as const));
+  const rotated: string[] = [];
+  const confirmed = await retireAuthFnCredentialPlacementsInTurn(placement, [...pending.keys()], now, (credential) => {
+    const token = pending.get(credential);
+    if (token?.kind === 'refresh' && token.rotatedAt) rotated.push(token.id);
+  });
+  void recordRotationRetired(store, rotated, now);
+  return confirmed;
+}
+
+/**
+ * A rotated refresh token whose entry's retirement was confirmed: recorded
+ * in its `revokedAt`, which nothing else sets on a refresh token (revoking
+ * one revokes its grant), so its grant's revocation need not wait on it again.
+ */
+function isRotationRetired(token: OAuthTokenRecord): boolean {
+  return token.kind === 'refresh' && Boolean(token.rotatedAt) && Boolean(token.revokedAt);
+}
+
+/**
+ * Records on rotated refresh tokens that their entries' retirement was
+ * confirmed (`isRotationRetired`). Best effort and never rejects: a token
+ * left unrecorded is retired again by its grant's revocation.
+ */
+async function recordRotationRetired(store: OAuthStore, tokenIds: string[], now: Date): Promise<void> {
+  if (tokenIds.length === 0) return;
+  await store.database.updateMany({
+    model: MODELS.tokens,
+    where: [
+      { field: 'id', operator: 'in', value: tokenIds },
+      { field: 'kind', operator: 'eq', value: 'refresh' },
+      { field: 'revokedAt', operator: 'eq', value: null }
+    ],
+    data: { revokedAt: now },
+    namespace: namespace(store)
+  }).catch(() => undefined);
 }
 
 /**
@@ -460,6 +527,23 @@ export function retireTokenPlacementsAfterCommit(
   now: Date
 ): Promise<void> {
   return waitBrieflyForRetirement(store, () => retireTokenPlacements(store, records, now));
+}
+
+/**
+ * `retireTokenPlacementsAfterCommit` for the refresh token a rotation has just
+ * spent; once its retirement is confirmed, that is recorded on its row
+ * (`recordRotationRetired`), so revoking its grant later does not wait on it.
+ * An unconfirmed one is retired, and awaited, by that revocation.
+ */
+export function retireRotatedTokenPlacementAfterCommit(
+  store: OAuthStore,
+  record: OAuthTokenRecord,
+  now: Date
+): Promise<void> {
+  return waitBrieflyForRetirement(store, async () => {
+    await retireTokenPlacements(store, [record], now);
+    await recordRotationRetired(store, [record.id], now);
+  });
 }
 
 /**
@@ -701,8 +785,10 @@ async function scannedTokenStatus(
   if (record.expiresAt.getTime() <= now.getTime()) return 'expired';
   if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
   const grant = await lookups.grant(record.grantId);
-  if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
-  if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
+  const rotated = record.kind === 'refresh' && Boolean(record.rotatedAt);
+  // A rotated refresh token's `revokedAt` only records its retirement (`isRotationRetired`).
+  if ((record.revokedAt && !rotated) || !grant || grant.revokedAt) return 'revoked';
+  if (rotated) return 'rotated';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
 }
 

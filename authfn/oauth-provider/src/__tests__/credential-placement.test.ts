@@ -61,6 +61,8 @@ interface IndexFaults {
   onRetire?: { value: (() => void) | null };
   /** Delays each retire, as a healthy but distant index does. */
   retireLatencyMs?: { value: number };
+  /** Rejects the retire of these credential hashes only. */
+  failRetiresOf?: Set<string>;
 }
 
 /** The index reads the cells' shared test clock. */
@@ -78,7 +80,7 @@ function createIndex(options: IndexFaults = {}) {
       options.onRetire?.value?.();
       const latency = options.retireLatencyMs?.value ?? 0;
       if (latency > 0) await new Promise((resolve) => setTimeout(resolve, latency));
-      if (options.retires?.value === 'fail') throw new Error('index connection reset');
+      if (options.retires?.value === 'fail' || options.failRetiresOf?.has(input.credentialHash)) throw new Error('index connection reset');
       if (options.retires?.value === 'hang') return new Promise<never>(() => undefined);
       return inner.retire(input);
     }
@@ -726,15 +728,15 @@ describe('OAuth provider credential placements', () => {
     expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
   }, 20_000);
 
-  it('revokes a grant without waiting on its rotation history, and still retires an unconfirmed rotation', async () => {
+  it('revokes a grant without waiting on its confirmed rotation history, and only once an unconfirmed rotation is retired', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };
-    const { index, us, call } = await createCells({ retires, retireLatencyMs });
+    const failRetiresOf = new Set<string>();
+    const { index, us, call } = await createCells({ retires, retireLatencyMs, failRetiresOf });
     const spent = await us.obtainTokens();
     // The first rotation's retirement of the spent token fails: its entry still routes (to a refusing cell).
-    retires.value = 'fail';
+    failRetiresOf.add(hashAuthFnCredential(spent.refresh_token));
     let tokens = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
-    retires.value = 'ok';
     expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
     for (let rotation = 0; rotation < 20; rotation += 1) {
       us.advance(3601);
@@ -742,19 +744,53 @@ describe('OAuth provider credential placements', () => {
     }
     retireLatencyMs.value = 100;
 
+    // While the unconfirmed rotation still fails to retire, the revocation stands but is not confirmed.
+    expect((await withinRetirementDeadline(() => us.revoke(tokens.refresh_token))).status).toBe(503);
+    expect(await call(tokens.access_token)).toEqual(challenged);
+    expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
+
+    failRetiresOf.clear();
     const started = performance.now();
     expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
-    // Only the live access and refresh tokens are awaited (21 rotated ones would take over 2 s).
+    // The confirmed rotations are not awaited (20 of them would take over 2 s).
     expect(performance.now() - started).toBeLessThan(1_000);
-    expect(await call(tokens.access_token)).toEqual(challenged);
-    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
-    // The rotated tokens are retired after the response, the unconfirmed one included.
-    const deadline = performance.now() + 10_000;
-    while (performance.now() < deadline && await index.resolve(hashAuthFnCredential(spent.refresh_token))) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    // Success means the unconfirmed rotation's entry no longer routes, with no background work left.
     expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
   }, 30_000);
+
+  it.each(['reject', 'stall'] as const)(
+    'retires every inventory chunk a disconnect could read when another chunk\'s read %ss',
+    async (fault) => {
+      const { index, us, call, runtimeConfig } = await createCells();
+      // 51 grants of one app: two inventory chunks of 50 grants.
+      const issued: Array<Awaited<ReturnType<typeof us.obtainTokens>>> = [];
+      for (let grant = 0; grant < 51; grant += 1) issued.push(await us.obtainTokens());
+      const faulty = fault === 'reject' ? 2 : 1;
+      const findMany = us.database.findMany.bind(us.database);
+      let reads = 0;
+      us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+        const inventory = args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId' && clause.operator === 'in');
+        if (inventory && ++reads === faulty) {
+          if (fault === 'reject') throw new Error('token inventory read failed');
+          return new Promise<never>(() => undefined);
+        }
+        return findMany(args);
+      }) as typeof us.database.findMany;
+      const grantId = (await findToken(runtimeConfig(us), issued[0].access_token))!.grantId;
+
+      await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now })))
+        .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+      // The chunk that was read is retired: the first 50 grants when the second read fails, the last one when the first stalls.
+      const readable = fault === 'reject' ? issued.slice(0, 50) : issued.slice(50);
+      for (const tokens of readable) {
+        expect(await index.resolve(hashAuthFnCredential(tokens.access_token))).toBeNull();
+        expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+      }
+      expect(await call(readable[0].access_token)).toEqual(challenged);
+    },
+    60_000
+  );
 
   it.each(['healthy', 'failing'] as const)(
     'retires a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',

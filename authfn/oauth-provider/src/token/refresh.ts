@@ -5,6 +5,7 @@ import {
   claimRefreshToken,
   findLiveGrant,
   findToken,
+  retireRotatedTokenPlacementAfterCommit,
   retireTokenPlacementsAfterCommit,
   revokeGrantWithBoundedRetirement,
   stageTokens,
@@ -66,6 +67,6 @@ export async function refreshAccessToken(
   // a failing or slow index must neither lose nor hold them back: the cell
   // refuses the spent token by itself, and a later revocation or backfill
   // retires its entry.
-  await retireTokenPlacementsAfterCommit(runtime.store, [record], now);
+  await retireRotatedTokenPlacementAfterCommit(runtime.store, record, now);
   return tokens;
 }
