@@ -758,9 +758,13 @@ export async function eraseDatafnNamespace(
     await ensureInternalTable(db, table);
     await assertEraseOwner();
     if (table === IDEMPOTENCY_TABLE) {
-      // A plan part another call wrote is recorded before the rows go. The
-      // tombstone cursors are the erase's own, not the namespace's data.
-      await replayPlan(input);
+      // A plan part still here is another call's, whose held rows may not be
+      // deleted yet: dated past the fence, it stays for that call (or a later
+      // one) to record. The tombstone cursors are the erase's own, not the
+      // namespace's data.
+      await db.internal.update(table, planWhere(namespace), {
+        created_at: new Date(Math.max(Date.now(), Date.parse(fencedAt) + 1)).toISOString(),
+      });
       await db.internal.delete(table, [
         { field: "namespace", op: "eq", value: namespace },
         { field: "mutation_id", op: "eq", value: ERASE_CURSOR_MARKER },

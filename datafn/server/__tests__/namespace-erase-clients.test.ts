@@ -1339,6 +1339,10 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
         });
       };
       await server.eraseNamespace("org:acme");
+      // The other call's part stays until a call that deletes its held rows records it.
+      expect((await inner.internal.findMany("__datafn_idempotency", [{ field: "namespace", op: "eq", value: "org:acme" }])).map((row) => row.id))
+        .toEqual([`${PLAN}:org:acme:other-call:0`]);
+      await server.eraseNamespace("org:acme");
 
       expect(written).toBe(true);
       const deletesIn = async (namespace: string) => (await inner.internal.findMany("__datafn_changes", [
@@ -1348,6 +1352,35 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       expect(await deletesIn("user:bob")).toEqual([["delete", "membership-charlie"]]);
       expect(await deletesIn("user:carol")).toEqual([["delete", "membership-dave"]]);
       expect(await inner.internal.findMany("__datafn_idempotency", [{ field: "namespace", op: "eq", value: "org:acme" }])).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("publishes no plan on a retry that erases no held rows", async () => {
+    const isMembershipDelete = (data: unknown) =>
+      (data as Record<string, unknown>).resource === "__datafn_principal_memberships" && (data as Record<string, unknown>).op === "delete";
+    const { inner, database } = failingOnce("__datafn_changes", "create", isMembershipDelete);
+    const { server } = await setup({}, database);
+    try {
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+      // The first call plans the membership's removal, deletes it, then fails to record it.
+      await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-dana", __ns: "user:bob", actorId: "dana", principalId: "org:acme" },
+      });
+
+      await server.eraseNamespace("org:acme", { principalIds: [] });
+
+      expect(await inner.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: "user:bob" },
+        { field: "resource", op: "eq", value: "__datafn_principal_memberships" },
+      ])).toEqual([]);
+      expect((await inner.findMany({ model: "__datafn_principal_memberships", where: [] })).map((row) => row.id)).toEqual(["membership-dana"]);
     } finally {
       await server.close();
     }
