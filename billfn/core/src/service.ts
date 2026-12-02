@@ -864,7 +864,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
    * runner holds, fails and waits for the next. It is retried until a deferral decided at or after its event's
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
-   * none of it; it is marked exhausted only then (`exhaustWebhookRetry`). With a queue, a backfill puts those recorded
+   * none of it. A terminal error exhausts the failed run immediately. With a queue, a backfill puts those recorded
    * while there was none on it, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
@@ -891,11 +891,19 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         continue;
       }
       await runReconciliationJobInternal(retry.id).catch(async (error: unknown) => {
-        deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' });
-        if (isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error)) {
-          // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
-          await exhaustWebhookRetry(retry.id, error, false);
-        }
+        const retryable = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
+        deps.metrics.track('reconciliation.event.skipped', {
+          provider,
+          jobId: retry.id,
+          reason: retryable ? 'deferred_retry_pending' : 'deferred_retry_terminal'
+        });
+        await exhaustWebhookRetry(retry.id, error, retryable ? 'retry-budget' : 'terminal-error').catch((markError: unknown) => {
+          if (retryable) {
+            throw markError;
+          }
+          // A failed terminal mark leaves the job visible for the next backfill and the current backfill can continue.
+          deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_mark_failed' });
+        });
       });
     }
   }
@@ -906,7 +914,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * (`atDeliveryCap`), whether the job could be marked spent. A spent job is marked `exhausted` (`deferredHistoryRetry`,
    * one write) before its message is dead-lettered, so no backfill runs it again and a redelivery is dead-lettered
    * without running (`exhaustedWebhookRetry`). The mark is written only on the failed record of the run whose failure it
-   * judged (`failedRunAttempts`), and moves its `updatedAt`, which the claim of a run fences on
+   * judged (`failedRunAttempts`), including a terminal failure of a history retry run without a queue. It moves the
+   * job's `updatedAt`, which the claim of a run fences on
    * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When another run
    * claimed it first, it is reported spent only once that is recorded; otherwise its message is retried and meets the
    * newer run's outcome. At the delivery cap the message is dead-lettered whatever this returns: a job whose last run is
@@ -914,7 +923,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * retry the queue held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
    * queues it again and its event's settlement deadline still decides it.
    */
-  async function exhaustWebhookRetry(jobId: string, error: unknown, atDeliveryCap: boolean) {
+  async function exhaustWebhookRetry(jobId: string, error: unknown, trigger: 'retry-budget' | 'delivery-cap' | 'terminal-error') {
+    const atDeliveryCap = trigger === 'delivery-cap';
     const job = await getReconciliationJobRecord(deps, jobId);
     if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
@@ -925,7 +935,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (
       job.status !== 'failed' ||
       failedRunAttempts.get(error as object) !== job.attempts ||
-      (!atDeliveryCap && !webhookRetryExhausted(job, error))
+      (trigger === 'retry-budget' && !webhookRetryExhausted(job, error))
     ) {
       // Only the failure this run recorded is judged: when its claim or record was lost, or another run holds or
       // replaced it (with its own budget), the message is retried and meets that run's outcome, or ends at the cap.
@@ -950,7 +960,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       namespace: deps.namespace
     });
     if (marked === 1) {
-      deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
+      if (trigger !== 'terminal-error') {
+        deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
+      }
       return true;
     }
     // Another run claimed it first: spent only if that is now recorded, otherwise the message is retried.
@@ -2312,7 +2324,11 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
             // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
-            const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
+            const exhausted = await exhaustWebhookRetry(
+              claimed.payload.jobId,
+              error,
+              atDeliveryCap ? 'delivery-cap' : 'retry-budget'
+            ).catch((markError: unknown) => {
               // At the cap a failed job-store write does not keep the message alive: it is dead-lettered all the same,
               // and its event stays unprocessed for an operator (a by-ID run or a new replay).
               if (atDeliveryCap) {

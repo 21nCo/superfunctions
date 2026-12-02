@@ -1660,17 +1660,14 @@ describe('refund events deferred for an answer on every processing path', () => 
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('runs a newer deferred history retry without a queue while older ones keep failing', async () => {
+  it('exhausts terminal history retries without a queue and processes a newer retry', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
     const run = async () => {
       now += 1_000;
-      const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
-      if (!enqueued.ok) {
-        throw new Error('expected a job');
-      }
-      await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+      await backfill(env);
     };
+    const terminalRetries = async () => (await deferredRetries(env)).filter((job) => job.id.startsWith('rcj_stuck_'));
     // Twenty older retries whose events can never be processed.
     for (let index = 0; index < 20; index += 1) {
       await env.db.create({
@@ -1694,12 +1691,18 @@ describe('refund events deferred for an answer on every processing path', () => 
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
     env.history.push(refundEvent('evt_history_newer', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
     await run();
+    const exhausted = await terminalRetries();
+    expect(exhausted).toHaveLength(20);
+    for (const retry of exhausted) {
+      expect(retry).toMatchObject({ attempts: 2, status: 'failed', deferredHistoryRetry: 'exhausted' });
+    }
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
 
     await run();
     await run();
 
+    expect(await terminalRetries()).toEqual(exhausted);
     expect((await env.refunds())[0]).toMatchObject({
       status: 'failed',
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_newer' }) }
