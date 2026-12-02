@@ -68,6 +68,13 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
   const webhookSignatureHeader = (config.webhookSignatureHeader ?? 'webhook-signature').toLowerCase();
   const get = (...segments: string[]) =>
     requestJson(fetchImpl, dodoUrl(baseUrl, segments), { method: 'GET', headers: createHeaders(config.apiKey) });
+  const getPayment = async (paymentId: string) => {
+    const payment = asPlainRecord(await get('payments', paymentId));
+    if (!payment || readString(payment, ['payment_id']) !== paymentId) {
+      throw unusableDodoRead(`payment ${paymentId}`);
+    }
+    return payment;
+  };
   /**
    * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
    * refund's line items and currency). It may record the payment total in BillFn. Its provider calls are all reads.
@@ -77,7 +84,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       assertDodoRefundAmount(input.amount);
       // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
       // the currency the customer paid, so the two must be shown to be the same before any money moves.
-      const payment = await get('payments', paymentId);
+      const payment = await getPayment(paymentId);
       const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
       const currency = assertDodoRefundCurrency(input, payment, markers);
       // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
@@ -98,10 +105,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
       // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
       // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
-      const payment = await get('payments', paymentId);
-      if (readString(payment, ['payment_id']) !== paymentId) {
-        throw unusableDodoRead(`payment ${paymentId}`);
-      }
+      const payment = await getPayment(paymentId);
       const chargeTotal = readDodoChargeAmount(payment);
       const paid = readString(payment, ['currency'])?.toUpperCase();
       if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
@@ -132,10 +136,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       return undefined;
     }
     const observedAt = (config.now?.() ?? new Date()).toISOString();
-    const payment = asPlainRecord(await get('payments', paymentId));
-    if (!payment || readString(payment, ['payment_id']) !== paymentId) {
-      throw unusableDodoRead(`payment ${paymentId}`);
-    }
+    const payment = await getPayment(paymentId);
     const kind = classifyDodoPayment(payment);
     if (kind === 'unknown') {
       throw unusableDodoRead(`payment ${paymentId}`);
