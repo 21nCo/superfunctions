@@ -5,6 +5,7 @@ import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import type { AuthFnRateLimitConfig, AuthFnRateLimitMode } from '../types.js';
 import { createAuthFnRateLimitMiddleware, warnAboutRateLimitConfig } from '../core/rate-limit.js';
+import { createTestServer } from './test-server.js';
 
 const middlewareByConfig = new WeakMap<AuthFnRuntimeConfig, ReturnType<typeof createAuthFnRateLimitMiddleware>>();
 
@@ -397,7 +398,7 @@ describe('rate limit startup warnings (AF-12)', () => {
     expect(warned).toEqual([expect.stringMatching(/'unknown'/)]);
   });
 
-  it('is quiet when it is on with resolveClientIp, and warns only once per process', () => {
+  it('is quiet when it is on with resolveClientIp, and warns only once per realm', () => {
     const warned: string[] = [];
     const seen = new Set<string>();
     warnAboutRateLimitConfig({ rateLimit: { enabled: true, resolveClientIp: () => '203.0.113.1' } }, (message) => warned.push(message), seen);
@@ -418,9 +419,9 @@ describe('rate limit startup warnings (AF-12)', () => {
       const first = await import('../core/rate-limit.js');
       // Importing creates no shared state; setting up a server does.
       expect((globalThis as Record<symbol, unknown>)[key]).toBeUndefined();
-      const config = { database: memoryAdapter({ debug: false }), namespace: 'authfn', plugins: [] } as AuthFnRuntimeConfig;
-      first.createAuthFnRateLimitMiddleware(config);
-      first.createAuthFnRateLimitMiddleware(config);
+      const config = { database: memoryAdapter({ debug: false }), namespace: 'authfn', plugins: [] };
+      createTestServer(config);
+      createTestServer(config);
       // A second copy of the module (as two bundles of AuthFn would load) shares the set.
       vi.resetModules();
       const second = await import('../core/rate-limit.js');

@@ -5,7 +5,7 @@ description: What authfn does and doesn't enforce, and how to add the limits you
 
 # Rate limiting
 
-**Rate limiting is off by default.** Until you enable it, AuthFn does not throttle sign-in, OTP, password-reset or 2FA requests per client, and it logs this once when the server starts:
+**The AuthFn HTTP rate limiter is off by default.** AuthFn logs this startup warning once per JavaScript realm. The built-in OTP and other route protections described below still apply.
 
 ```text
 [authfn] WARNING: rate limiting is OFF. ...
@@ -26,7 +26,7 @@ resolveClientIp: (request) => request.headers.get('x-forwarded-for')?.split(',')
 
 Each example holds only under its condition:
 
-- **Cloudflare:** this holds for requests that reach the Worker from the internet. When another Worker calls AuthFn (a subrequest), the calling Worker can set `cf-connecting-ip` in the same zone, and across zones Cloudflare supplies a shared address. Have that caller pass a client IP it verified, and read it only from that caller.
+- **Cloudflare:** use this example for direct internet ingress. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
 - **Reverse proxy:** AuthFn's origin must accept traffic only from that proxy (a private network, firewall rules or mutual TLS). If the origin is also reachable directly, a client can send its own `x-forwarded-for`.
 
 Never read a header a client can set directly (such as the first `x-forwarded-for` entry, or `x-real-ip` without a proxy that overwrites it): a client could then choose its own key and escape the limits.
