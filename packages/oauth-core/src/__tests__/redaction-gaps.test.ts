@@ -1118,6 +1118,26 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     }
   });
 
+  it("reads a hash-route fragment's data # as part of an unclosed later quoted value", () => {
+    for (const quote of ['"', "'"]) {
+      expect(redactOAuthValue(`/cb#/r?status+state=${quote}test-left&oauthCode=${quote}test-oauth-code#test-suffix&view=ok`))
+        .toBe(`/cb#/r?status+state=${quote}[REDACTED]${quote}&view=ok`);
+    }
+  });
+
+  it("keeps a later credential key after a # continuation recognizable with any marker", () => {
+    for (const redactionMarker of ["MASKED", "[REDACTED]", "a#b&c"]) {
+      for (const value of [
+        `see https://app.test/?next=https://h&code=test-left${AT}test-right#test-tail&token=test-link-token statusCode=500`,
+        `see /cb?next=https://h&code=test-left${AT}test-right#test-tail&oauthCode=test-oauth-code statusCode=500`,
+      ]) {
+        const redacted = redactOAuthValue(value, { redactionMarker }) as string;
+        expect(redacted).not.toMatch(/test-left|test-right|test-tail|test-link-token|test-oauth-code/);
+        expect(redacted).toMatch(/ statusCode=500$/);
+      }
+    }
+  });
+
   it("masks the furthest free-text extent of every reading of an embedded authority's @", () => {
     for (const [first, second] of [["token", "state"], ["state", "token"]]) {
       const query = `https://h&${first}=test-left;${second}=b${AT}test-right test-tail statusCode=500`;
