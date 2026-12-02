@@ -4778,3 +4778,14 @@ async def test_text_checked_after_a_refusal_is_bounded_by_the_artifact_ceiling()
     _assert_refused_job_published_nothing(storage, service, result)
     unchecked = "artifact text past the refused job's validation budget was not checked"
     assert result["errors"] == [f"raw: {unchecked}", f"late: {unchecked}"]
+
+    # Past the budget, the other fields and later artifacts are still validated.
+    storage = ChunkedStorage([b"source"])
+    alone = await _service(storage, [RawProcessor("raw", b"b", None)]).run_processing(_input(6), _ctx())
+    assert len(alone["errors"]) == 1
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor("over", 16), RawProcessor("raw", "a" * 11, b"b", None)]
+    service = _service(storage, processors, max_artifact_bytes=10)
+    result = await service.run_processing(_input(6), _ctx())
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["errors"] == [f"{alone['errors'][0]}; {unchecked}"]

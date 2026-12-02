@@ -414,23 +414,26 @@ def _data_size(data: Any, room: int) -> Optional[int]:
         return None  # validation refuses it
 
 
-def _unencodable_slice(data: str, budget: List[int]) -> Any:
+_UNCHECKED_TEXT = "artifact text past the refused job's validation budget was not checked"
+
+
+def _unencodable_slice(data: str, budget: List[int]) -> Tuple[Any, bool]:
     # The first slice (of at most 64 Ki characters) of str artifact data that
-    # strict UTF-8 (as validation encodes it) refuses, or b"" when it all
-    # encodes; nothing encoded is kept. Every character checked is taken from
-    # the job's `budget`, and data past it is reported, not checked.
+    # strict UTF-8 (as validation encodes it) refuses, or b"" when none does;
+    # nothing encoded is kept. Every character checked is taken from the
+    # job's `budget`; the flag is False when data past it went unchecked.
     start, length = 0, str.__len__(data)
     while start < length:
         if budget[0] <= 0:
-            raise ValueError("artifact text past the refused job's validation budget was not checked")
+            return b"", False
         piece = str.__getitem__(data, slice(start, start + min(65536, budget[0])))
         start += len(piece)
         budget[0] -= len(piece)
         try:
             str.encode(piece, "utf-8")
         except UnicodeEncodeError:
-            return piece
-    return b""
+            return piece, True
+    return b"", True
 
 
 def _detach(exc: BaseException) -> None:
@@ -478,6 +481,7 @@ def _result_status(
     """
     if result.success:
         snapshots: List[Any] = []
+        unchecked = False
         for artifact in result.artifacts:
             fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
             metadata = fields.get("metadata")
@@ -490,7 +494,8 @@ def _result_status(
                 # Validated as it would be, without a copy: str data must encode
                 # as UTF-8, checked a slice at a time, and only a slice that
                 # does not is handed on, so validation reports it.
-                fields["data"] = _unencodable_slice(data, budget if budget is not None else [0])
+                fields["data"], checked = _unencodable_slice(data, budget if budget is not None else [0])
+                unchecked = unchecked or not checked
             elif not keep and isinstance(data, (bytes, bytearray)):
                 fields["data"] = b""
             # Measured after the last processor code that runs before validation
@@ -502,7 +507,9 @@ def _result_status(
             try:
                 snapshot = ProcessorOutputArtifact.model_validate(fields)
             except ValidationError as exc:
-                raise ValueError(_validation_summary(exc)) from None
+                summary = _validation_summary(exc)
+                # Text left unchecked is reported beside the failure, never instead of it.
+                raise ValueError(f"{summary}; {_UNCHECKED_TEXT}" if unchecked else summary) from None
             if not keep:
                 continue
             if type(snapshot.data) is not bytes:
@@ -514,6 +521,8 @@ def _result_status(
             if maximum is not None and held > maximum:
                 raise ProcessingLimitError("artifact bytes", maximum, held)
             snapshots.append(snapshot)
+        if unchecked:
+            raise ValueError(_UNCHECKED_TEXT)
         return True, None, snapshots
     # The error text is made an exact, bounded str here, inside the refusal
     # scope: a str subclass (set after the result was built) survives str(),
