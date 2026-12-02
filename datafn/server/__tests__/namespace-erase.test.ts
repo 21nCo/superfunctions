@@ -1326,7 +1326,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
-  it("deletes the revisions of rows a cascading self-reference removed with their parent", async () => {
+  it("deletes the revisions of rows a cascading self-reference removed with their parent, and of a retired resource", async () => {
     const cascadeSchema = {
       resources: [{ name: "node", version: 1, idPrefix: "node", fields: [{ name: "parentId", type: "string", required: false }] }],
       relations: [{ from: "node", to: "node", type: "many-one", relation: "parent", fkField: "parentId", onDelete: "cascade" }],
@@ -1343,9 +1343,9 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       for (const ns of [ALICE, BOB]) {
         sqlite.exec(`INSERT INTO node (id, "__ns", "parentId") VALUES ('node:a', '${ns}', NULL), ` +
           children.map((id) => `('${id}', '${ns}', 'node:a')`).join(", "));
-        for (const id of ["node:a", ...children]) {
+        for (const [resource, id] of [["retired", "retired:a"], ...["node:a", ...children].map((id) => ["node", id])]) {
           await database.internal.create("__datafn_revisions", {
-            id: `${ns}|${id}`, namespace: ns, resource: "node", record_id: id, rev: 1, deleted: 0, updated_at: "1",
+            id: `${ns}|${id}`, namespace: ns, resource, record_id: id, rev: 1, deleted: 0, updated_at: "1",
           });
         }
       }
@@ -1356,7 +1356,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
 
       expect(count(`SELECT COUNT(*) AS n FROM node WHERE "__ns" = ?`, ALICE)).toBe(0);
       expect(revisionsOf(ALICE)).toBe(0);
-      expect(revisionsOf(BOB)).toBe(600);
+      expect(revisionsOf(BOB)).toBe(601);
       expect(count(`SELECT COUNT(*) AS n FROM node WHERE "__ns" = ?`, BOB)).toBe(600);
     } finally {
       await server.close();

@@ -718,19 +718,19 @@ export async function eraseDatafnNamespace(
     add(resource, await deleteResourceRows(input, resource, selfReferences, fence, deindexed, add, assertEraseOwner));
   }
   // A row a database cascade removed went without its revisions: drop each
-  // live revision of an erased resource whose row is gone (kept rows keep theirs).
+  // live revision whose row is gone (kept rows keep theirs). A resource the
+  // schema no longer has keeps no rows here, so all its revisions go.
   for (let after = ""; ;) {
     const page = await db.internal.findMany(REVISIONS_TABLE, [
       { field: "namespace", op: "eq", value: namespace },
       { field: "deleted", op: "eq", value: 0 },
       { field: "id", op: "gt", value: after },
     ], { orderBy: "id", limit: READ_CHUNK });
-    for (const resource of plan.order) {
+    for (const resource of new Set(page.map((row) => String(row.resource)))) {
       const ids = page.filter((row) => row.resource === resource).map((row) => String(row.record_id));
-      if (ids.length === 0) continue;
-      const live = new Set((await whenTargetExists(tableOf(db, resource, namespace, ["id"]), () => db.findMany<{ id: string }>({
-        model: resource, where: [{ field: "id", operator: "in", value: ids }], namespace, select: ["id"],
-      }), [])).map((row) => row.id));
+      const rows = !plan.order.includes(resource) ? [] : await whenTargetExists(tableOf(db, resource, namespace, ["id"]), () =>
+        db.findMany<{ id: string }>({ model: resource, where: [{ field: "id", operator: "in", value: ids }], namespace, select: ["id"] }), []);
+      const live = new Set(rows.map((row) => row.id));
       const gone = ids.filter((id) => !live.has(id));
       if (gone.length === 0) continue;
       await assertEraseOwner();
