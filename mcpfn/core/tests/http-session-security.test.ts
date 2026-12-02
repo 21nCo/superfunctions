@@ -45,7 +45,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     sessionIdGenerator: () => `session-${++next}`,
     ...options,
   });
-  const post = (body: unknown, init: { sessionId?: string; auth?: AuthInfo; headers?: Record<string, string> } = {}) =>
+  const post = (body: unknown, init: { sessionId?: string; auth?: AuthInfo; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
     handler(new Request("http://127.0.0.1:8080/mcp", {
       method: "POST",
       headers: {
@@ -55,6 +55,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
         ...init.headers,
       },
       body: JSON.stringify(body),
+      signal: init.signal,
     }), init.auth ? { authInfo: init.auth } : undefined);
   const initialize = async (auth?: AuthInfo, headers?: Record<string, string>) => {
     const response = await post({
@@ -195,39 +196,69 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
       .resolves.toBeTypeOf("function");
   });
 
-  it("settles a running stateless JSON request when the server closes", async () => {
+  it.each([
+    { reason: "server shutdown", status: 503, cleanupFails: false },
+    { reason: "server shutdown", status: 503, cleanupFails: true },
+    { reason: "client abort", status: 499, cleanupFails: true },
+  ])("settles a running stateless JSON request after $reason (cleanup fails: $cleanupFails)", async ({ reason, status, cleanupFails }) => {
     let enter!: () => void;
     let release!: () => void;
     const entered = new Promise<void>((resolve) => { enter = resolve; });
     const hold = new Promise<void>((resolve) => { release = resolve; });
-    const { post, initialize, server } = await setup({ sessionIdGenerator: undefined });
+    const cleanupError = new Error("test cleanup failure");
+    const onError = vi.fn();
+    const abort = new AbortController();
+    const { post, initialize, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(child) {
+        if (cleanupFails) child.protocol.onclose = () => { throw cleanupError; };
+        child.protocol.onerror = onError;
+      },
+    });
     gate = async () => { enter(); await hold; };
     const pending = post({
       jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { value: "hi" } },
-    });
+    }, { signal: abort.signal });
 
     try {
       await entered;
-      await server.close();
-      expect((await pending).status).toBe(503);
-      expect((await initialize()).status).toBe(200);
+      if (reason === "server shutdown") await server.close();
+      else abort.abort();
+      expect((await pending).status).toBe(status);
+      if (cleanupFails) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
+      else expect((await initialize()).status).toBe(200);
     } finally {
       release();
     }
   });
 
-  it("does not connect a stateless request after shutdown interrupts its configuration", async () => {
+  it.each([
+    { stage: "configuration", connectFails: false },
+    { stage: "connection", connectFails: false },
+    { stage: "connection", connectFails: true },
+  ])("cleans up a stateless request after shutdown during $stage (connect fails: $connectFails)", async ({ stage, connectFails }) => {
     let enter!: () => void;
     let resume!: () => void;
     const entered = new Promise<void>((resolve) => { enter = resolve; });
     const hold = new Promise<void>((resolve) => { resume = resolve; });
     const connects = vi.fn();
+    const closed = vi.fn();
     const { initialize, server } = await setup({
       sessionIdGenerator: undefined,
-      configureRequestServer(requestServer) {
-        vi.spyOn(requestServer, "connect").mockImplementation(connects);
-        enter();
-        return hold;
+      configureRequestServer(child) {
+        if (stage === "configuration") {
+          vi.spyOn(child, "connect").mockImplementation(connects);
+          enter();
+          return hold;
+        }
+        const connect = child.connect.bind(child);
+        child.protocol.onclose = closed;
+        vi.spyOn(child, "connect").mockImplementation(async (transport) => {
+          enter();
+          await hold;
+          await connect(transport);
+          if (connectFails) throw new Error("test connection failure");
+        });
       },
     });
     const pending = initialize();
@@ -240,7 +271,8 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
       resume();
     }
     await hold;
-    expect(connects).not.toHaveBeenCalled();
+    if (stage === "configuration") expect(connects).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
   });
 
   it("keeps principals from different issuers apart", async () => {

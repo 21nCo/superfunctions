@@ -1314,6 +1314,11 @@ export class McpFnServer<TContext = undefined> {
           statelessTransportOptions,
         );
         const stopResponses = new Set<() => void>();
+        const reportCleanupError = (error: unknown) => {
+          void Promise.resolve().then(() => requestServer.protocol.onerror?.(
+            error instanceof Error ? error : new Error("Stateless HTTP cleanup failed", { cause: error }),
+          )).catch(() => undefined);
+        };
         let closing: Promise<void> | undefined;
         const release = () => {
           if (closing) return closing;
@@ -1331,7 +1336,15 @@ export class McpFnServer<TContext = undefined> {
             async (signal) => {
               await configureRequestServer?.(requestServer);
               if (signal.aborted) return serverClosed();
-              await requestServer.connect(transport);
+              try {
+                await requestServer.connect(transport);
+              } finally {
+                if (signal.aborted && closing) {
+                  // A configured connect() can bind the transport after release began.
+                  await closing.catch(() => undefined);
+                  await requestServer.close().catch(reportCleanupError);
+                }
+              }
               if (signal.aborted) return serverClosed();
               const sdkRequest = requestWithInterruptibleBody(request, handleOptions, signal);
               return transport.handleRequest(sdkRequest, handleOptions);
@@ -1340,6 +1353,10 @@ export class McpFnServer<TContext = undefined> {
             serverClosed,
             request.signal,
           );
+          if (closing || request.signal.aborted) {
+            void release().catch(reportCleanupError);
+            return response;
+          }
           return releaseAfterResponse(response, release);
         } catch (error) {
           await release();
