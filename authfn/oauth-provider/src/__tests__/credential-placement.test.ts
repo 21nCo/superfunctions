@@ -7,7 +7,10 @@ import {
   hashAuthFnCredential,
   type AuthFnCredentialPlacementIndex
 } from 'authfn/core/credential-placement';
-import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
+import {
+  AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
+  backfillAuthFnCredentialPlacements
+} from 'authfn/core/credential-placement-lifecycle';
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
 import { authenticateApiKey, createApiKey, createApiKeyCredentialPlacementSource } from 'authfn/core/api-keys';
@@ -56,6 +59,8 @@ interface IndexFaults {
   retires?: { value: 'ok' | 'fail' | 'hang' };
   /** Called as each retire starts. */
   onRetire?: { value: (() => void) | null };
+  /** Delays each retire, as a healthy but distant index does. */
+  retireLatencyMs?: { value: number };
 }
 
 /** The index reads the cells' shared test clock. */
@@ -71,6 +76,8 @@ function createIndex(options: IndexFaults = {}) {
     },
     retire: async (input) => {
       options.onRetire?.value?.();
+      const latency = options.retireLatencyMs?.value ?? 0;
+      if (latency > 0) await new Promise((resolve) => setTimeout(resolve, latency));
       if (options.retires?.value === 'fail') throw new Error('index connection reset');
       if (options.retires?.value === 'hang') return new Promise<never>(() => undefined);
       return inner.retire(input);
@@ -216,6 +223,16 @@ function failTokenInventoryReads(provider: Provider, failing: { value: boolean }
     }
     return findMany(args);
   }) as typeof provider.database.findMany;
+}
+
+/** Runs a revocation and checks it settled within the placement retirement deadline (with slack). */
+async function withinRetirementDeadline<T>(run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try {
+    return await run();
+  } finally {
+    expect(performance.now() - started).toBeLessThan(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS + 1_000);
+  }
 }
 
 /**
@@ -641,6 +658,50 @@ describe('OAuth provider credential placements', () => {
     }
     for (const token of [first.access_token, second.access_token]) expect(await call(token)).toEqual(challenged);
   });
+
+  it('answers token, grant and app revocations with the retryable error in bounded time when the index hangs', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const { us, call, runtimeConfig } = await createCells({ retires });
+    const first = await us.obtainTokens();
+    const second = await us.obtainTokens();
+    const third = await us.obtainTokens();
+    retires.value = 'hang';
+    const refused = { status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } };
+
+    // RFC 7009: an access token alone, then a refresh token with its whole grant.
+    for (const token of [first.access_token, second.refresh_token]) {
+      const response = await withinRetirementDeadline(() => us.revoke(token));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    }
+    // A host disconnecting the app, by grant.
+    const grantId = (await findToken(runtimeConfig(us), third.access_token))!.grantId;
+    await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now })))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    // Every revocation committed at the cell before the index was waited on.
+    for (const token of [first.access_token, second.access_token, third.access_token]) expect(await call(token)).toEqual(refused);
+  }, 20_000);
+
+  it('revokes a grant without walking its rotation history on a slow index', async () => {
+    const retireLatencyMs = { value: 0 };
+    let retired = 0;
+    const { index, us, call } = await createCells({ retireLatencyMs, onRetire: { value: () => { retired += 1; } } });
+    let tokens = await us.obtainTokens();
+    for (let rotation = 0; rotation < 20; rotation += 1) {
+      us.advance(3601);
+      tokens = await (await us.refresh(tokens.refresh_token)).json() as typeof tokens;
+    }
+    retireLatencyMs.value = 100;
+    retired = 0;
+
+    const started = performance.now();
+    expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    // Only the live access and refresh tokens; the rotated ones were retired at rotation.
+    expect(retired).toBe(2);
+    expect(await call(tokens.access_token)).toEqual(challenged);
+    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+  }, 20_000);
 
   it.each(['healthy', 'failing'] as const)(
     'retires a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',

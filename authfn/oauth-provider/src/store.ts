@@ -6,8 +6,10 @@ import {
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
+  authFnPlacementRetirementDeadline,
+  awaitAuthFnPlacementWork,
   indexAuthFnCredentialPlacement,
-  retireAuthFnCredentialPlacement,
+  retireAuthFnCredentialPlacements,
   selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
@@ -323,7 +325,10 @@ export async function findLiveGrant(store: OAuthStore, grantId: string): Promise
 
 /**
  * Revokes a grant. Every code, access token and refresh token issued under it
- * stops working at once, because each validity check reads the grant.
+ * stops working at once, because each validity check reads the grant. Its
+ * tokens' entries are then retired within `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`;
+ * past it, or on an index failure, the retryable
+ * `AuthFnPlacementDirectoryUnavailableError` is thrown with the grant revoked.
  */
 export async function revokeGrant(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
   const revoked = await markGrantRevoked(store, grantId, reason, now);
@@ -361,35 +366,49 @@ export async function revokeGrantWithBoundedRetirement(
 
 /**
  * Retires the routing entries of every unexpired token issued under a revoked
- * grant, staged ones included. Index failures propagate; the grant stays revoked.
+ * grant, staged ones included, reading and retiring them before `deadline`.
+ * A rotated refresh token is skipped, so the work does not grow with the
+ * grant's rotation history: its rotation retired its entry, and a backfill
+ * retires one that rotation left (the cell refuses it meanwhile). Index
+ * failures and timeouts throw the retryable
+ * `AuthFnPlacementDirectoryUnavailableError`; the grant stays revoked.
  */
-async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, now: Date): Promise<void> {
+async function retireGrantTokenPlacements(
+  store: OAuthStore,
+  grantId: string,
+  now: Date,
+  deadline = authFnPlacementRetirementDeadline()
+): Promise<void> {
   if (!placementOf(store)) return;
-  const tokens = await store.database.findMany<OAuthTokenRecord>({
+  const tokens = await awaitAuthFnPlacementWork(store.database.findMany<OAuthTokenRecord>({
     model: MODELS.tokens,
-    where: [{ field: 'grantId', operator: 'eq', value: grantId }],
+    where: [
+      { field: 'grantId', operator: 'eq', value: grantId },
+      { field: 'expiresAt', operator: 'gt', value: now },
+      { field: 'rotatedAt', operator: 'eq', value: null }
+    ],
     namespace: namespace(store)
-  });
-  await retireTokenPlacements(store, tokens, now);
+  }), deadline);
+  await retireTokenPlacements(store, tokens, now, deadline);
 }
 
 /**
  * Retires the routing entries of tokens that can no longer be used (revoked,
- * rotated, or issued under a grant that ended). An expired token is skipped:
- * its entry no longer routes. Index failures throw the retryable
+ * rotated, or issued under a grant that ended), before `deadline`
+ * (`retireAuthFnCredentialPlacements`). An expired token is skipped: its
+ * entry no longer routes. Index failures and timeouts throw the retryable
  * `AuthFnPlacementDirectoryUnavailableError`.
  */
-export async function retireTokenPlacements(store: OAuthStore, records: OAuthTokenRecord[], now: Date): Promise<void> {
+export async function retireTokenPlacements(
+  store: OAuthStore,
+  records: OAuthTokenRecord[],
+  now: Date,
+  deadline = authFnPlacementRetirementDeadline()
+): Promise<void> {
   const placement = placementOf(store);
   if (!placement) return;
-  // Advances from `now` with the host clock, so a fence written late still lasts its full TTL.
-  const startedAt = Date.now();
-  const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
-  for (const record of records) {
-    if (record.expiresAt.getTime() > now.getTime()) {
-      await retireAuthFnCredentialPlacement(placement, tokenCredential(record), clock); // NOSONAR S9382: one entry at a time bounds index load
-    }
-  }
+  const unexpired = records.filter((record) => record.expiresAt.getTime() > now.getTime());
+  await retireAuthFnCredentialPlacements(placement, unexpired.map(tokenCredential), now, deadline);
 }
 
 /**
@@ -521,7 +540,10 @@ export function claimRefreshToken(store: OAuthStore, tokenId: string, now: Date,
   return claimIfUnset(store, MODELS.tokens, tokenId, ['rotatedAt', 'revokedAt'], { rotatedAt: now }, claimId);
 }
 
-/** Revokes one token and retires its routing entry; repeating it retires what a failed one left. */
+/**
+ * Revokes one token and retires its routing entry within
+ * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`; repeating it retires what a failed one left.
+ */
 export async function revokeToken(store: OAuthStore, record: OAuthTokenRecord, now: Date): Promise<void> {
   await store.database.updateMany({
     model: MODELS.tokens,
@@ -748,12 +770,14 @@ export async function disconnectOAuthClient(
   }
   // Only once every grant is revoked locally, so the placement index never
   // holds back a revocation: retire their tokens' entries, earlier revoked
-  // grants' too (a retry retires what a failed disconnect left), and report
-  // an index failure as retryable once all were attempted.
+  // grants' too (a retry retires what a failed disconnect left), within one
+  // deadline, and report an index failure or timeout as retryable once all
+  // were attempted.
+  const deadline = authFnPlacementRetirementDeadline();
   let failure: unknown;
   for (const grant of grants) {
     try {
-      await retireGrantTokenPlacements(store, grant.id, now); // NOSONAR S9382: one grant at a time bounds index load
+      await retireGrantTokenPlacements(store, grant.id, now, deadline); // NOSONAR S9382: one grant at a time bounds index load
     } catch (error) {
       failure ??= error;
     }

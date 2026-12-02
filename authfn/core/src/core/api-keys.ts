@@ -7,7 +7,7 @@ import type {
 } from '../types.js';
 import {
   indexAuthFnCredentialPlacement,
-  retireAuthFnCredentialPlacement,
+  retireAuthFnCredentialPlacements,
   selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
@@ -125,9 +125,11 @@ export async function createApiKey(
     });
   } catch (error) {
     // The secret is never returned, so the key is unusable either way; the
-    // retired entry keeps it from routing. The storage error is what is reported.
+    // retired entry keeps it from routing. The storage error is what is
+    // reported, without waiting past the retirement deadline for the index.
     if (placement) {
-      await retireAuthFnCredentialPlacement(placement, apiKeyCredential(record), options?.now ?? now).catch(() => undefined);
+      await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(record)], options?.now ?? now)
+        .catch(() => undefined);
     }
     throw error;
   }
@@ -176,8 +178,10 @@ export async function revokeApiKeyById(
     /**
      * An opted-in cell's credential placement; defaults as for `createApiKey`.
      * After the key is revoked, its entry is retired so it no longer routes.
-     * An index failure throws `AuthFnPlacementDirectoryUnavailableError` with
-     * the key already revoked; repeating the call retires the entry.
+     * An index failure, or no confirmation within
+     * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, throws
+     * `AuthFnPlacementDirectoryUnavailableError` with the key already
+     * revoked; repeating the call retires the entry.
      */
     credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
   }
@@ -191,7 +195,7 @@ export async function revokeApiKeyById(
   const revoked = record.revokedAt ? record : await markApiKeyRevoked(config, keyId, now);
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
-    await retireAuthFnCredentialPlacement(placement, apiKeyCredential(revoked), options?.now ?? now);
+    await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(revoked)], options?.now ?? now);
   }
   return revoked;
 }

@@ -15,9 +15,11 @@ import {
 } from '../core/credential-placement.js';
 import {
   AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY,
+  AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
   AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS,
   backfillAuthFnCredentialPlacements,
   resolveAuthFnCredentialPlacement,
+  retireAuthFnCredentialPlacements,
   type AuthFnCredentialPlacementSource
 } from '../core/credential-placement-lifecycle.js';
 import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from '../core/errors.js';
@@ -464,6 +466,68 @@ describe('AuthFn API key credential placements', () => {
     expect(await harness.call(routed.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
     expect(harness.executed).toEqual([]);
   });
+
+  it('bounds key revocation, issuance cleanup and each retirement when the index hangs', async () => {
+    const hanging = new Set<string>();
+    const harness = createHarness({
+      wrapIndex: (working) => ({
+        ...working,
+        retire: async (input) => (hanging.has('*') || hanging.has(input.credentialHash)
+          ? new Promise<never>(() => undefined)
+          : working.retire(input))
+      })
+    });
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const us = harness.cell('us-east-1');
+    const server = createTestServer(us.config);
+    const headers = await cookieSession(us.config, ada.id);
+    const first = await createApiKey(us.config, { userId: ada.id, name: 'first' }, { now: harness.clock.now });
+    const second = await createApiKey(us.config, { userId: ada.id, name: 'second' }, { now: harness.clock.now });
+    const refused = { status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } };
+    const bounded = async <T>(run: () => Promise<T>): Promise<T> => {
+      const started = performance.now();
+      try {
+        return await run();
+      } finally {
+        expect(performance.now() - started).toBeLessThan(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS + 1_000);
+      }
+    };
+    hanging.add('*');
+
+    // The route and a direct call answer the retryable error, with each key revoked.
+    const response = await bounded(() =>
+      server.router.handle(new Request(`${AUTHORITY}/auth/api-keys/${first.keyId}`, { method: 'DELETE', headers })));
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE');
+    await expect(bounded(() => revokeApiKeyById(us.config, second.keyId, { now: harness.clock.now })))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    for (const key of [first, second]) expect(await harness.call(key.secret)).toEqual(refused);
+
+    // A storage failure during issuance is reported without waiting on the hanging cleanup.
+    const database = us.config.database;
+    const create = database.create.bind(database);
+    database.create = (async (args: Parameters<typeof create>[0]) => {
+      if (args.model === 'api_keys') throw new Error('api key write failed');
+      return create(args);
+    }) as typeof database.create;
+    await expect(bounded(() => createApiKey(us.config, { userId: ada.id, name: 'unstored' }, { now: harness.clock.now })))
+      .rejects.toThrow('api key write failed');
+    database.create = create;
+
+    // One stalled entry does not starve the next: only it is left for a retry.
+    hanging.clear();
+    hanging.add(first.record.secretHash);
+    const placement = resolveAuthFnCredentialPlacement(us.config)!;
+    const credentials = [first, second].map((key) => ({ credentialHash: key.record.secretHash, userId: ada.id, expiresAt: null }));
+    await expect(bounded(() => retireAuthFnCredentialPlacements(placement, credentials, harness.clock.now)))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    expect(await harness.call(second.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+    expect(await harness.call(first.secret)).toEqual(refused);
+    hanging.clear();
+    expect((await revokeApiKeyById(us.config, first.keyId, { now: harness.clock.now })).revokedAt).toBeInstanceOf(Date);
+    expect(await harness.call(first.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+    expect(harness.executed).toEqual([]);
+  }, 20_000);
 
   it.each(['fail', 'hang'] as const)(
     'removes keys locally on a claim or deletion when the index retire %ss, and a backfill or retry retires them',
