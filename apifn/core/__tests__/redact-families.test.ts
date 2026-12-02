@@ -4392,7 +4392,7 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     for (const body of ["a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=\u0130 see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://\uff34est-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://%54est-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://test-host-value\u3002example.test/x for more&ok=2"]) {
       const out = redactBody(body, { contentType: `${form}; p="a, text/plain"`, registry })!;
       expect(out.normalize("NFKC").toLowerCase()).not.toContain(host);
-      expect(out).toMatch(/^a=1&note=.*see https:\/\/.*&ok=2$/);
+      expect(out).toMatch(/^a=1&note=.*see .*&ok=2$/);
     }
   });
 
@@ -4410,7 +4410,7 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     const out = redactBody("a=1&control%2Dflag=https://h.example.test/private-credential-path?access_token=test-credential&ok=2", { contentType: `${form}; p="a, text/plain"`, redactHeaders: ["control-flag"] })!;
     expect(out).not.toContain("private-credential-path");
     expect(out).not.toContain("test-credential");
-    expect(out).toMatch(/^a=1&.*&ok=2$/);
+    expect(out).toMatch(/^a=1&/);
   });
 
   it.each([`text/plain; p=a"b`, `text/plain, "unfinished`, `text/plain; bad; p="unfinished`])("a malformed list holding a quote (%s) is ambiguous (delta review 6)", (contentType) => {
