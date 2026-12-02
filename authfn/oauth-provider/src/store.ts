@@ -457,9 +457,13 @@ async function retireGrantTokens(
   now: Date,
   presented?: OAuthTokenRecord
 ): Promise<boolean> {
-  // Current tokens (and `presented`) first, then rotations not yet confirmed.
-  const current = tokens.filter((token) => !token.rotatedAt || token.id === presented?.id);
-  const unconfirmed = tokens.filter((token) => !current.includes(token) && !isRotationRetired(token));
+  // Current tokens (and `presented`) first, then rotations not yet confirmed; one linear pass.
+  const current: OAuthTokenRecord[] = [];
+  const unconfirmed: OAuthTokenRecord[] = [];
+  for (const token of tokens) {
+    if (!token.rotatedAt || token.id === presented?.id) current.push(token);
+    else if (!isRotationRetired(token)) unconfirmed.push(token);
+  }
   const pending = new Map([...current, ...unconfirmed].map((token) => [tokenCredential(token), token] as const));
   return retireAuthFnCredentialPlacementsInTurn(placement, [...pending.keys()], now, (credential) => {
     const token = pending.get(credential);
