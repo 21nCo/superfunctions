@@ -4387,10 +4387,22 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     const host = `${word("test", "host", "value")}.example.test`;
     const registry = createCredentialRegistry();
     registry.add(host);
-    const body = "a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2";
-    const out = redactBody(body, { contentType: `${form}; p="a, text/plain"`, registry })!;
-    expect(out.toLowerCase()).not.toContain(host);
-    expect(out).toMatch(/^a=1&note=see https:\/\/.*&ok=2$/);
+    // As written, beside a character that expands when lowercased (delta review 5), and with a full-width letter the host parser folds.
+    for (const body of ["a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=\u0130 see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://\uff34est-Host-Value.Example.Test/x for more&ok=2"]) {
+      const out = redactBody(body, { contentType: `${form}; p="a, text/plain"`, registry })!;
+      expect(out.normalize("NFKC").toLowerCase()).not.toContain(host);
+      expect(out).toMatch(/^a=1&note=.*see https:\/\/.*&ok=2$/);
+    }
+  });
+
+  it("an unterminated quote is ambiguous whatever the type: the body is withheld and collection is incomplete (delta review 5)", () => {
+    const body = `a=1&control%2Dflag=${value}&ok=2`;
+    expect(isFormBody(body, `text/plain; p="unfinished`)).toBeUndefined();
+    expect(redactBody(body, { contentType: `text/plain; p="unfinished`, redactHeaders: ["control-flag"] })).toBe(REDACTED);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry(["control-flag"]);
+      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": `text/plain; p="unfinished` }, body } as never)).toThrow(/could not be read completely/);
+    }
   });
 
   it.each([
