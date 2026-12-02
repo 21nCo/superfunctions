@@ -1,4 +1,4 @@
-import type { DesignTokenTheme } from '@uifn/tokens';
+import { resolveTokenReferences, type DesignTokenTheme } from '@uifn/tokens';
 import { themeToVars } from './mount';
 import { createPreferenceMedia } from './preference-media';
 import type { ThemeDensity, ThemeDirection, ThemePreference, ThemePreferenceEnvironment } from './preferences';
@@ -59,7 +59,7 @@ export interface CreateAppearanceOptions {
 }
 
 export interface AppearanceFallback {
-  readonly axis: 'scheme.light' | 'scheme.dark' | 'shape' | 'typeface';
+  readonly axis: 'scheme.mode' | 'scheme.light' | 'scheme.dark' | 'shape' | 'typeface' | 'size' | 'density' | 'direction' | 'contrast';
   readonly requested: string;
   readonly resolved: string | null;
 }
@@ -94,19 +94,19 @@ const SHAPES: Record<string, AppearanceShape> = {
     '--uifn-shape-control-radius': '0',
     '--uifn-shape-panel-radius': '0',
     '--uifn-shape-tab-radius': '0',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-2)',
+    '--uifn-shape-shell-gap': 'var(--uifn-space-2, .5rem)',
   },
   soft: {
     '--uifn-shape-control-radius': 'var(--uifn-radius-md)',
     '--uifn-shape-panel-radius': 'var(--uifn-radius-lg)',
     '--uifn-shape-tab-radius': 'var(--uifn-radius-sm)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-3)',
+    '--uifn-shape-shell-gap': 'var(--uifn-space-3, .75rem)',
   },
   round: {
     '--uifn-shape-control-radius': 'var(--uifn-radius-full)',
     '--uifn-shape-panel-radius': 'var(--uifn-radius-xl)',
     '--uifn-shape-tab-radius': 'var(--uifn-radius-full)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-4)',
+    '--uifn-shape-shell-gap': 'var(--uifn-space-4, 1rem)',
   },
 };
 
@@ -118,6 +118,13 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   const themes = new Map(Object.entries({ ...FIRST_PARTY_APPEARANCE_THEMES, ...options.themes }));
   const shapes = new Map(Object.entries({ ...SHAPES, ...options.shapes }));
   const typefaces = new Map(options.typefaces?.map((typeface) => [typeface.id, typeface]));
+  const fallbacks: AppearanceFallback[] = [];
+  function choice<T extends string | number>(axis: AppearanceFallback['axis'], requested: T | undefined, allowed: readonly T[], fallback: T) {
+    if (requested === undefined) return fallback;
+    if (allowed.includes(requested)) return requested;
+    fallbacks.push(Object.freeze({ axis, requested: String(requested), resolved: String(fallback) }));
+    return fallback;
+  }
   const defaults = {
     light: defaultId(themes, options.defaults?.scheme?.light, FIRST_PARTY_SCHEME.light)!,
     dark: defaultId(themes, options.defaults?.scheme?.dark, FIRST_PARTY_SCHEME.dark)!,
@@ -126,18 +133,17 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   };
   const value: AppearanceValue = Object.freeze({
     scheme: Object.freeze({
-      mode: options.scheme?.mode ?? 'system',
-      light: options.scheme?.light ?? options.defaults?.scheme?.light ?? defaults.light,
-      dark: options.scheme?.dark ?? options.defaults?.scheme?.dark ?? defaults.dark,
+      mode: choice('scheme.mode', options.scheme?.mode, ['light', 'dark', 'system'], 'system'),
+      light: options.scheme?.light ?? defaults.light,
+      dark: options.scheme?.dark ?? defaults.dark,
     }),
-    shape: options.shape ?? options.defaults?.shape ?? defaults.shape,
-    typeface: options.typeface ?? options.defaults?.typeface,
-    size: APPEARANCE_SIZES.find((size) => size === options.size) ?? 1,
-    density: options.density ?? 'comfortable',
-    direction: options.direction ?? 'ltr',
-    contrast: options.contrast ?? 'standard',
+    shape: options.shape ?? defaults.shape,
+    typeface: options.typeface ?? defaults.typeface,
+    size: choice('size', options.size, APPEARANCE_SIZES, 1),
+    density: choice('density', options.density, ['compact', 'comfortable', 'spacious'], 'comfortable'),
+    direction: choice('direction', options.direction, ['ltr', 'rtl'], 'ltr'),
+    contrast: choice('contrast', options.contrast, ['standard', 'more'], 'standard'),
   });
-  const fallbacks: AppearanceFallback[] = [];
   function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], requested: string, fallback: string | undefined) {
     if (registry.has(requested)) return requested;
     fallbacks.push(Object.freeze({ axis, requested, resolved: fallback ?? null }));
@@ -153,13 +159,15 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   const face = typeface === undefined ? undefined : typefaces.get(typeface);
   const media = createPreferenceMedia(options.environment);
   const listeners = new Set<(snapshot: ResolvedAppearance) => void>();
+  const reportedFallbacks = Object.freeze(fallbacks);
   let destroyed = false;
-  function getSnapshot(): ResolvedAppearance {
-    const { resolvedMode, forcedColors, reducedMotion } = media.getSnapshot(scheme.mode);
+  function resolve({ resolvedMode, forcedColors, reducedMotion }: ReturnType<typeof media.getSnapshot>): ResolvedAppearance {
     const themeId = scheme[resolvedMode];
     const pair = themes.get(themeId)!;
     const useHighContrast = forcedColors || value.contrast === 'more';
-    const theme = useHighContrast ? (pair.highContrast ?? pair.theme) : pair.theme;
+    const candidate = useHighContrast ? (pair.highContrast ?? pair.theme) : pair.theme;
+    const { theme: resolvedTheme, resolvedReferences } = resolveTokenReferences(candidate);
+    const theme = resolvedReferences > 0 ? resolvedTheme : candidate;
     const vars = themeToVars(theme);
     if (face) {
       vars['--uifn-typography-family-sans'] = face.family;
@@ -174,17 +182,23 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     return Object.freeze({
       ...value, scheme, shape, typeface, resolvedMode, themeId, theme, forcedColors, reducedMotion,
       vars: Object.freeze(vars),
-      fallbacks: Object.freeze([...fallbacks]),
+      fallbacks: reportedFallbacks,
     });
   }
+  let currentMedia = media.getSnapshot(scheme.mode);
+  let snapshot = resolve(currentMedia);
   const stop = media.subscribe(() => {
-    if (destroyed || listeners.size === 0) return;
-    const snapshot = getSnapshot();
+    if (destroyed) return;
+    const next = media.getSnapshot(scheme.mode);
+    if (next.resolvedMode === currentMedia.resolvedMode && next.forcedColors === currentMedia.forcedColors &&
+        next.reducedMotion === currentMedia.reducedMotion) return;
+    snapshot = resolve(next);
+    currentMedia = next;
     for (const listener of listeners) listener(snapshot);
   });
   return {
     value,
-    getSnapshot,
+    getSnapshot: () => snapshot,
     subscribe(listener) {
       if (destroyed) throw new Error('UIFN_APPEARANCE_DESTROYED');
       listeners.add(listener);

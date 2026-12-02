@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { APPEARANCE_SIZES, createAppearance, type AppearanceShape } from '../index';
+import { APPEARANCE_SIZES, createAppearance, type AppearanceShape, type CreateAppearanceOptions } from '../index';
 import { FIRST_PARTY_THEMES } from '../provider';
 
 function media() {
@@ -25,9 +25,15 @@ describe('appearance', () => {
     const listener = vi.fn();
     const unsubscribe = appearance.subscribe(listener);
 
-    expect(appearance.getSnapshot()).toMatchObject({ themeId: 'light-option', theme: lightTheme, resolvedMode: 'light' });
+    const initial = appearance.getSnapshot();
+    expect(initial).toMatchObject({ themeId: 'light-option', theme: lightTheme, resolvedMode: 'light' });
+    dark.set(false);
+    expect(appearance.getSnapshot()).toBe(initial);
+    expect(listener).not.toHaveBeenCalled();
     dark.set(true);
-    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ themeId: 'dark-option', theme: darkTheme, resolvedMode: 'dark' }));
+    const next = appearance.getSnapshot();
+    expect(next).toMatchObject({ themeId: 'dark-option', theme: darkTheme, resolvedMode: 'dark' });
+    expect(listener.mock.lastCall?.[0]).toBe(next);
     unsubscribe();
     dark.set(false);
     expect(listener).toHaveBeenCalledTimes(1);
@@ -47,6 +53,20 @@ describe('appearance', () => {
       shape: 'soft', contrast: 'standard', forcedColors: false, reducedMotion: false, fallbacks: [],
     });
     expect(createAppearance().getSnapshot().themeId).toBe('uifn-light');
+  });
+
+  it('uses a complete legacy media-listener pair when the modern pair is incomplete', () => {
+    const query = {
+      matches: false,
+      addEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    };
+    const appearance = createAppearance({ environment: { matchMedia: () => query } });
+    appearance.destroy();
+    expect(query.addEventListener).not.toHaveBeenCalled();
+    expect(query.addListener).toHaveBeenCalledTimes(1);
+    expect(query.removeListener).toHaveBeenCalledWith(query.addListener.mock.lastCall?.[0]);
   });
 
   it('selects a high-contrast variant when requested or forced colours are active', () => {
@@ -73,10 +93,22 @@ describe('appearance', () => {
     expect(appearance.getSnapshot().theme).toBe(theme);
   });
 
+  it('resolves referenced tokens for CSS and provides a shell gap for a theme without spacing', () => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    delete theme.tokens.space;
+    Object.assign(theme.tokens.radius, {
+      md: { $type: 'dimension', $value: '{radius.sm}', $extensions: { uifn: { fallbackValue: '4px' } } },
+    });
+    const { vars } = createAppearance({ scheme: { light: 'custom' }, themes: { custom: { theme } } }).getSnapshot();
+    expect(vars['--uifn-radius-md']).toBe(vars['--uifn-radius-sm']);
+    expect(vars['--uifn-space-3']).toBeUndefined();
+    expect(vars['--uifn-shape-shell-gap']).toBe('var(--uifn-space-3, .75rem)');
+  });
+
   it.each([
-    ['square', '0', '0', '0', 'var(--uifn-space-2)'],
-    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3)'],
-    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4)'],
+    ['square', '0', '0', '0', 'var(--uifn-space-2, .5rem)'],
+    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3, .75rem)'],
+    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4, 1rem)'],
   ])('resolves all four properties for the %s preset', (shape, control, panel, tab, gap) => {
     expect(createAppearance({ shape }).getSnapshot().vars).toMatchObject({
       '--uifn-shape-control-radius': control,
@@ -111,6 +143,16 @@ describe('appearance', () => {
     expect(snapshot.vars['--uifn-size-scale']).toBe(String(size));
   });
 
+  it('reports invalid enum and size values supplied by an untyped caller', () => {
+    const options = { scheme: { mode: 'auto' }, size: 1.5 } as unknown as CreateAppearanceOptions;
+    const appearance = createAppearance(options).getSnapshot();
+    expect(appearance).toMatchObject({ scheme: { mode: 'system' }, resolvedMode: 'light', size: 1 });
+    expect(appearance.fallbacks).toEqual([
+      { axis: 'scheme.mode', requested: 'auto', resolved: 'system' },
+      { axis: 'size', requested: '1.5', resolved: '1' },
+    ]);
+  });
+
   it('reports removed IDs and uses registered defaults before built-ins', () => {
     const theme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'app-light' };
     const appearance = createAppearance({
@@ -136,5 +178,14 @@ describe('appearance', () => {
     expect(createAppearance({ typeface: 'unknown' }).getSnapshot().fallbacks).toEqual([
       { axis: 'typeface', requested: 'unknown', resolved: null },
     ]);
+  });
+
+  it('uses built-ins when an app default is unregistered and no user choice was supplied', () => {
+    const { value, getSnapshot } = createAppearance({
+      defaults: { scheme: { light: 'missing' }, shape: 'missing', typeface: 'missing' },
+    });
+    expect(value).toMatchObject({ scheme: { light: 'uifn-light' }, shape: 'soft' });
+    expect(value.typeface).toBeUndefined();
+    expect(getSnapshot().fallbacks).toEqual([]);
   });
 });
