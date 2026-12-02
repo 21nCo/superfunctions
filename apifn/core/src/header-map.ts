@@ -31,28 +31,38 @@ export function listLength(list: object): { count: number; complete: boolean } {
   return { count, complete: read && count === length };
 }
 
-/** Own enumerable string keys, each descriptor read on its own: one that throws calls lost and never hides its siblings. */
-export function ownKeys(value: object, lost: () => void): string[] {
-  let all: Array<string | symbol> = [];
-  if (!safeRead(() => ((all = Reflect.ownKeys(value)), true))) lost();
-  const keys: string[] = [];
-  for (const key of all) {
-    let enumerable = false;
-    if (typeof key === "string" && !safeRead(() => ((enumerable = Reflect.getOwnPropertyDescriptor(value, key)?.enumerable === true), true))) lost();
-    if (enumerable) keys.push(key as string);
+/** One own slot, snapshotted at admission: its key and its descriptor (undefined for a hole). */
+export type Slot = [key: string | number, slot: PropertyDescriptor | undefined];
+
+/** A container's own slots, snapshotted once at admission (no getter run), every later read taken from them and never the prototype chain: each index below a length (a hole kept in place; one the prototype backs, or a throwing descriptor read, calls lost) or each own enumerable string key of a key list. */
+export function ownSlots(value: object, keys: number | ReadonlyArray<string | symbol>, lost: () => void): Slot[] {
+  const slots: Slot[] = [];
+  for (let i = 0; i < (typeof keys === "number" ? keys : keys.length); i += 1) {
+    const key = typeof keys === "number" ? i : keys[i];
+    let slot: PropertyDescriptor | undefined;
+    if (typeof key !== "symbol" && !safeRead(() => ((slot = Reflect.getOwnPropertyDescriptor(value, key)), slot !== undefined || typeof key !== "number" || !(key in value)))) lost();
+    if (typeof key === "number" || slot?.enumerable) slots.push([key as string | number, slot]);
   }
-  return keys;
+  return slots;
 }
+
+/** A snapshotted slot's value: a data slot's admitted value, or its getter run once (a throw propagates). */
+export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? slot.get.call(value) : slot?.value);
+const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
+
+/** A record's own enumerable string keys (ownSlots): one whose descriptor read throws calls lost and never hides its siblings. */
+export const ownKeys = (value: object, lost: () => void): string[] => recordSlots(value, lost).map(([key]) => key as string);
 
 function readInto(headers: object, out: Pairs): boolean {
   let all = true;
+  const lost = (): void => void (all = false);
   if (Array.isArray(headers)) {
     const { count, complete } = listLength(headers);
     all = complete;
-    for (let i = 0; i < count; i += 1) {
-      // A malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
-      all = safeRead(() => ((pair: unknown) => Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1]))(headers[i])) && all;
-    }
+    // A hole, a pair that is not two own slots, or a malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
+    const pairOf = (pair: unknown): Slot[] => (Array.isArray(pair) && pair.length === 2 ? ownSlots(pair, 2, lost) : []);
+    const read = (slot: Slot[1]): boolean => { const pair = slotValue(headers, slot) as object; const [name, value] = pairOf(pair); return slot !== undefined && name?.[1] !== undefined && value?.[1] !== undefined && push(out, slotValue(pair, name[1]), slotValue(pair, value[1])); };
+    for (const [, slot] of ownSlots(headers, count, lost)) all = safeRead(() => read(slot)) && all;
     return all;
   }
   // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
@@ -60,13 +70,7 @@ function readInto(headers: object, out: Pairs): boolean {
   // as a Map or native Headers (by internal slot) through its brand's intrinsic entries, never an own member (Node 18's Headers forEach reads the instance's own iterator), or as Headers-like (get, append, forEach). A Set is unreadable, whatever methods it carries.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
-    for (const name of ownKeys(headers, () => (all = false))) {
-      try {
-        all = push(out, name, (headers as Record<string, unknown>)[name]) && all;
-      } catch {
-        all = false;
-      }
-    }
+    for (const [name, slot] of recordSlots(headers, lost)) all = safeRead(() => push(out, name, slotValue(headers, slot))) && all;
     return all;
   }
   const visit = (value: unknown, name: unknown): void => void (all = push(out, name, value) && all);

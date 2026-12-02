@@ -3246,11 +3246,12 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       expect(unparsed).toBeGreaterThan(0);
     }, 60_000);
 
-    it("a container grown by a getter after its width was reserved is incomplete", () => {
+    // Architecture reset (PR round 3): a container is read from the own slots snapshotted at its admission, so a key added later is never read.
+    it("a container grown by a getter after its width was reserved is emitted as admitted: the later key is never read", () => {
       const grown: Loose = { y: 1 };
       const root = { grown, trigger: { get x() { grown.extra = hidden; return 1; } } };
-      const { out, unparsed } = walked(root);
-      expect(unparsed).toBeGreaterThan(0);
+      const { out } = walked(root);
+      expect(out).toEqual({ grown: { y: 1 }, trigger: { x: 1 } });
       expect(JSON.stringify(out)).not.toContain(hidden);
     });
 
@@ -3285,7 +3286,7 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       const { out, unparsed } = walked({ shifting });
       expect(ran).toBe(0);
       expect(JSON.stringify(out)).not.toContain(hidden);
-      if (from === 2) expect(unparsed).toBeGreaterThan(0);
+      expect([reads, unparsed]).toEqual([1, 0]);
     });
 
     it.each([
@@ -3455,7 +3456,7 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       expect(registry.scrub(`echo ${other}`)).toBe(`echo ${REDACTED}`);
     });
 
-    it("an earlier getter that deletes a later key leaks no inherited value and reports capture incomplete", () => {
+    it("an earlier getter that deletes a later key leaks no inherited value: the admitted value is emitted", () => {
       const make = (): Loose => {
         const value = Object.create({ note: hidden }) as Loose;
         Object.defineProperty(value, "first", { enumerable: true, get: () => (delete value.note, 1) });
@@ -3463,20 +3464,20 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
         return value;
       };
       const { out, unparsed } = walked(make());
-      expect(out).toEqual({ first: 1 });
-      expect(unparsed).toBeGreaterThan(0);
+      expect(out).toEqual({ first: 1, note: "safe-note" });
+      expect(unparsed).toBe(0);
       expect(JSON.stringify(redactJsonValue({ list: [make()] }))).not.toContain(hidden);
     });
 
-    it("an earlier getter that deletes a later array index keeps its position, leaks no inherited value and reports capture incomplete", () => {
+    it("an earlier getter that deletes a later array index leaks no inherited value: the admitted value keeps its position", () => {
       const make = (): unknown[] => {
         const list: unknown[] = Object.setPrototypeOf([0, "safe"], Object.assign(Object.create(Array.prototype), { 1: hidden }));
         Object.defineProperty(list, 0, { enumerable: true, get: () => (delete list[1], 1) });
         return list;
       };
       const { out, unparsed } = walked({ list: make() });
-      expect(out).toEqual({ list: [1, undefined] });
-      expect(unparsed).toBeGreaterThan(0);
+      expect(out).toEqual({ list: [1, "safe"] });
+      expect(unparsed).toBe(0);
       expect(JSON.stringify(redactJsonValue({ list: make() }))).not.toContain(hidden);
     });
 
@@ -3491,13 +3492,13 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       }
     });
 
-    it("a slot whose descriptor read throws after admission is lost on its own: readable siblings are still masked and captured", () => {
+    it("a slot whose descriptor read throws at admission is lost on its own: readable siblings are still masked and captured", () => {
       const make = (): Loose => {
         const reads = new Map<PropertyKey, number>();
         return new Proxy({ broken: "safe", client_secret: other, ok: 1 }, {
           getOwnPropertyDescriptor: (target, key) => {
             reads.set(key, (reads.get(key) ?? 0) + 1);
-            if (key === "broken" && reads.get(key)! > 1) throw new Error("unreadable slot");
+            if (key === "broken" && reads.get(key)! > 0) throw new Error("unreadable slot");
             return Reflect.getOwnPropertyDescriptor(target, key);
           },
         });
@@ -3668,5 +3669,211 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       const body = JSON.stringify({ text: `a \\" 98765432 \\"`, n: 98765432 });
       expect(JSON.parse(redactBody(body, { contentType: "application/json", registry: registryOf("98765432") })!)).toEqual({ text: `a \\" ${REDACTED} \\"`, n: REDACTED });
     });
+  });
+});
+
+describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content-Type lists, linear key naming", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const bearer = `Bearer ${hidden}`;
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  /** A context whose capture records found values and counts unparsed() calls. */
+  const recording = (options: RedactionOptions = {}) => {
+    const state = { found: [] as unknown[], unparsed: 0 };
+    const ctx = { ...contextOf(options), capture: { found: (_key: string, values: readonly unknown[]) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) } };
+    return { ctx, state };
+  };
+  const inherited = (slots: Record<number, unknown>): object => Object.assign(Object.create(Array.prototype) as object, slots);
+
+  describe("walkjson-unbounded-container-expansion: every slot is read from the own slots snapshotted at admission", () => {
+    it("a [name, value] pair whose index-0 getter deletes own index 1 (no prototype value): the value is masked and captured", () => {
+      const make = (): unknown[] => {
+        const pair: unknown[] = [undefined, hidden];
+        Object.defineProperty(pair, 0, { enumerable: true, configurable: true, get: () => (delete pair[1], "client_secret") });
+        return pair;
+      };
+      const { ctx, state } = recording();
+      expect(walkJson(make(), ctx)).toEqual(["client_secret", REDACTED]);
+      expect(state.found).toContain(hidden);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it.each([
+      ["no prototype value", (): object => ({})],
+      ["a prototype holding the same name", (): object => ({ client_secret: "test-inherited-value" })],
+    ])("an object member deleted by an earlier getter, %s: the admitted value is masked and captured, never an inherited one", (_proto, proto) => {
+      const make = (): Loose => {
+        const value = Object.create(proto()) as Loose;
+        Object.defineProperty(value, "first", { enumerable: true, get: () => (delete value.client_secret, 1) });
+        value.client_secret = hidden;
+        return value;
+      };
+      const { ctx, state } = recording();
+      const out = walkJson({ data: make() }, ctx);
+      expect(out).toEqual({ data: { first: 1, client_secret: REDACTED } });
+      expect(state.found).toContain(hidden);
+      expect(JSON.stringify(out)).not.toContain("test-inherited-value");
+    });
+
+    it("an array sparse at admission reports nothing unparsed and keeps its positions", () => {
+      const { ctx, state } = recording();
+      // eslint-disable-next-line no-sparse-arrays
+      expect(walkJson({ list: ["a", , "b"] }, ctx)).toEqual({ list: ["a", undefined, "b"] });
+      expect(state.unparsed).toBe(0);
+    });
+
+    it("a hole the prototype backs at admission is never read: capture incomplete, siblings kept", () => {
+      const list: unknown[] = Object.setPrototypeOf(["client_secret"], inherited({ 1: hidden }));
+      list.length = 2;
+      const { ctx, state } = recording();
+      const out = walkJson({ list, ok: ["client_secret", "test-other-value"] }, ctx);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+      expect(out).toMatchObject({ ok: ["client_secret", REDACTED] });
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
+
+    it("a Proxy array's traps run at most once per slot", () => {
+      const counts = new Map<string, number>();
+      const count = (key: string): void => void counts.set(key, (counts.get(key) ?? 0) + 1);
+      const proxy = new Proxy(["client_secret", hidden], {
+        getOwnPropertyDescriptor: (target, key) => (count(`descriptor ${String(key)}`), Reflect.getOwnPropertyDescriptor(target, key)),
+        get: (target, key, receiver) => (count(`get ${String(key)}`), Reflect.get(target, key, receiver)),
+        has: (target, key) => (count(`has ${String(key)}`), Reflect.has(target, key)),
+      });
+      const { ctx, state } = recording();
+      expect(walkJson([proxy], ctx)).toEqual([["client_secret", REDACTED]]);
+      expect(state.found).toContain(hidden);
+      expect([...counts.values()].every((n) => n === 1)).toBe(true);
+    });
+  });
+
+  describe("header-map-incomplete-sibling-capture: header lists and records are read from their own slots only", () => {
+    const ok: [string, string] = ["x-ok", "1"];
+    const pairWith = (own: unknown[], slots: Record<number, unknown>): unknown[] => {
+      const pair: unknown[] = Object.setPrototypeOf(own, inherited(slots));
+      pair.length = 2;
+      return pair;
+    };
+    it.each([
+      // eslint-disable-next-line no-sparse-arrays
+      ["an outer hole a prototype pair backs", (): unknown[] => Object.setPrototypeOf([, ok], inherited({ 0: ["authorization", bearer] }))],
+      ["an inherited pair[0]", (): unknown[] => [pairWith([], { 0: "authorization" }), ok]],
+      ["an inherited pair[1]", (): unknown[] => [pairWith(["authorization"], { 1: bearer }), ok]],
+      // eslint-disable-next-line no-sparse-arrays
+      ["an outer hole with nothing behind it", (): unknown[] => [, ok]],
+    ])("%s: nothing inherited is emitted, the map is incomplete and its readable siblings are read", (_case, make) => {
+      const map = readHeaderMap(make());
+      expect(map).toEqual({ headers: [ok], complete: false });
+      const { ctx, state } = recording();
+      const out = redactHeaderMap(make(), ctx, undefined);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+      expect(out).toMatchObject({ "x-ok": "1" });
+      expect(state.unparsed).toBeGreaterThan(0);
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectRequest({ url: "https://h.example.test/", headers: make() } as never)).toThrow(/could not be read completely/);
+    });
+
+    it("a record whose getter deletes a later key: the admitted value is read, masked and captured", () => {
+      const make = (): Loose => {
+        const record: Loose = {};
+        Object.defineProperty(record, "x-a", { enumerable: true, configurable: true, get: () => (delete record.authorization, "1") });
+        record.authorization = bearer;
+        return record;
+      };
+      expect(readHeaderMap(make())).toEqual({ headers: [["x-a", "1"], ["authorization", bearer]], complete: true });
+      expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ url: "https://h.example.test/", headers: make() } as never);
+      expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("form-body-media-type-parameter-match: a comma inside a quoted parameter does not split the list", () => {
+    const form = "application/x-www-form-urlencoded";
+    const body = `safe=1&client_secret=${hidden}&ok=2`;
+    it.each([
+      ["a quoted comma", `${form}; profile="a,b"`],
+      ["an escaped quote and a comma", `${form}; profile="a\\",b"`],
+      ["a quoted ; and , before a charset", `${form}; note="x;y,z"; charset=utf-8`],
+      ["two form fields, one with a quoted comma", `${form}; profile="a,b", ${form}`],
+    ])("%s selects the form pass: safe fields kept, the secret masked, capture complete", (_case, contentType) => {
+      const { ctx, state } = recording();
+      expect(redactBodyIn(body, ctx, contentType)).toBe(`safe=1&client_secret=${REDACTED}&ok=2`);
+      expect(state.unparsed).toBe(0);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it.each([
+      ["an unterminated quote", `${form}; profile="a,b`],
+      ["a quoted comma, then text/plain", `${form}; profile="a,b", text/plain`],
+    ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
+      const { ctx, state } = recording();
+      expect(redactBodyIn(body, ctx, contentType)).not.toContain("safe=1");
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
+
+    it("every Content-Type field is read: a form field followed by a text/plain field withholds the body for both request and response", () => {
+      expect(headerValue([["Content-Type", form], ["x-a", "1"], ["content-type", "text/plain"]], "content-type")).toBe(`${form}, text/plain`);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        for (const headers of [[["content-type", "text/plain"], ["content-type", form]], [["content-type", form], ["Content-Type", "text/plain"]]]) {
+          const registry = createCredentialRegistry();
+          expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers, body } as never)).toThrow(/could not be read completely/);
+        }
+      }
+    });
+  });
+
+  describe("json-redaction-masked-key-collision: the naming work across walkJson and the dropped-member pass is linear", () => {
+    /** Characters every registry scrub is handed while run runs (the walker's and the dropped-member pass's local registry share the class). */
+    const scrubbed = (run: () => string): { chars: number; size: number } => {
+      const proto = Object.getPrototypeOf(createCredentialRegistry()) as { scrub(text: string): string };
+      const original = proto.scrub;
+      let chars = 0;
+      const spy = vi.spyOn(proto, "scrub").mockImplementation(function (this: unknown, text: string) {
+        chars += text.length;
+        return original.call(this, text);
+      });
+      try {
+        const out = run();
+        return { chars, size: out.length };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    /** n long keys that all mask alike, n literal "<masked> (k)" keys holding the suffixes tried first, and two duplicate credential members, in each of 4 sibling objects. */
+    const input = (n: number): { body: string; registry: CredentialRegistry } => {
+      const pad = "k".repeat(200);
+      const values = Array.from({ length: n }, (_, i) => word("test", "reg", String(i)));
+      const member = (key: string, value: string): string => `${JSON.stringify(key)}:${JSON.stringify(value)}`;
+      const object = (g: number): string =>
+        `{${[...values.map((value, i) => member(`${pad}${value}`, `safe-${i}`)), ...values.map((_, k) => member(`${pad}${REDACTED} (${k + 2})`, `literal-${k}`)), member("access_token", word("test", "first", String(g))), member("access_token", word("test", "second", String(g)))].join(",")}}`;
+      return { body: `{${Array.from({ length: 4 }, (_, g) => `"s${g}":${object(g)}`).join(",")}}`, registry: registryOf(...values) };
+    };
+    it("the characters scrubbed grow linearly with input plus output, and every member is kept", () => {
+      const measure = (n: number): number => {
+        const { body, registry } = input(n);
+        let out = "";
+        const { chars, size } = scrubbed(() => (out = redactBody(body, { contentType: "application/json", registry })!));
+        const parsed = JSON.parse(out) as Record<string, Loose>;
+        for (const object of Object.values(parsed)) expect(Object.keys(object)).toHaveLength(2 * n + 1);
+        expect(out).not.toContain(word("test", "reg"));
+        return chars / (body.length + size);
+      };
+      const [small, large] = [measure(40), measure(320)];
+      expect(large).toBeLessThan(small * 1.5);
+      expect(large).toBeLessThan(10);
+    }, 60_000);
   });
 });

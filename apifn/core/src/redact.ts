@@ -31,7 +31,7 @@ import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
 import { urlTokens } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
-  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, sameShape, entriesOf, type Shape, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
+  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, entriesOf, type Shape, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
 import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
@@ -958,7 +958,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS), { names: new Set<string>(), n: 1 }];
+  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }];
   const admit = (value: object): Shape | undefined => budget(value) ?? void ctx.capture?.unparsed();
   const rootShape = admit(root); if (rootShape === undefined) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
@@ -980,9 +980,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    // One snapshot per container (its admitted slots: indices below its length, or its keys, each read once) classifies, names, captures and emits it.
-    if (!sameShape(source, shape)) ctx.capture?.unparsed();
-    const [entries, keys] = [entriesOf(source, shape, () => ctx.capture?.unparsed()), new Set(isArray ? [] : (shape as string[]))];
+    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it.
+    const [entries, keys] = [entriesOf(source, shape), new Set(isArray ? [] : shape.map(([key]) => key as string))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
@@ -1009,7 +1008,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
         } else {
           const deep = !credential && depth >= MAX_JSON_DEPTH;
           const read = (!credential && !deep) || ctx.capture;
-          const shape = seen.size >= MAX_JSON_NODES ? void ctx.capture?.unparsed() : read ? admit(value) : 0;
+          const shape = seen.size >= MAX_JSON_NODES ? void ctx.capture?.unparsed() : read ? admit(value) : [];
           next = shape === undefined ? TOO_LARGE : credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
           if (read && shape !== undefined) {
             seen.add(value);

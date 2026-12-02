@@ -2,6 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
+import { ownSlots, slotValue, type Slot } from "./header-map.js";
 import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
@@ -290,9 +291,9 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). */
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; an unterminated quote adds an unreadable type. */
 export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
-  const forms = contentType?.split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
+  const forms = contentType?.replace(/"(?:[^"\\]|\\.)*("?)/g, (_quoted, close: string) => (close ? '""' : ",?")).split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
   if (forms !== undefined) return forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
@@ -627,42 +628,34 @@ export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): st
   return url;
 }
 
-/** @internal Shared with report-redaction.ts. */
+/** @internal Shared with report-redaction.ts. Every field of that name, joined as one list (RFC 9110 5.3), so no repeated Content-Type is left unread. */
 export function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
-  return headers.find(([key]) => key.toLowerCase() === name)?.[1];
+  const values = headers.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value);
+  return values.length > 0 ? values.join(", ") : undefined;
 }
 
 export function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
-/** A container's shape, read once and never its slots: an array's declared length (a sparse one holds none), an object's own enumerable string keys. */
-export type Shape = number | string[];
-const shapeOf = (value: object): Shape => (Array.isArray(value) ? value.length : Object.keys(value));
+/** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
+export type Shape = Slot[];
 
-/** One walk's slot budget: a container is admitted with its shape (read once) and its width reserved; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. */
-export function slotBudget(limit: number): (value: object) => Shape | undefined {
+/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. */
+export function slotBudget(limit: number, lost: () => void): (value: object) => Shape | undefined {
   const rejected = new Set<object>();
   let used = 0;
   return (value) => {
-    const shape = rejected.has(value) ? undefined : safe(() => shapeOf(value), undefined);
-    const width = typeof shape === "number" ? shape : Array.isArray(shape) && !Array.isArray(value) ? shape.length : NaN;
+    const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
+    const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
     if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
     used += width;
-    return shape;
+    return ownSlots(value, keys as number | string[], lost);
   };
 }
 
-/** Whether a container still has its admitted shape (one length or key read, no getter run). */
-export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(value), undefined)): boolean {
-  return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
-}
-
-/** The admitted slots, each read only while it is still an own index or own enumerable key: a lost slot or a throwing membership check calls lost (an array keeps its position, undefined), never an inherited value; a throwing getter still ends the walk. */
-export function entriesOf(value: object, shape: Shape, lost: () => void): Array<[string | number, unknown]> {
-  const read = (key: string | number): Array<[string | number, unknown]> => { let own = false; try { own = typeof key === "number" ? Object.hasOwn(value, key) : Object.prototype.propertyIsEnumerable.call(value, key); if (!own && (typeof key === "string" || key in value)) lost(); } catch { lost(); } return own ? [[key, (value as Record<string | number, unknown>)[key]]] : typeof key === "number" ? [[key, undefined]] : []; };
-  return (typeof shape === "number" ? Array.from({ length: shape }, (_, i) => i) : shape).flatMap(read);
-}
+/** The admitted slots' values, each from its snapshot (a getter run once; a throwing getter still ends the walk): a hole keeps its position, undefined. */
+export const entriesOf = (value: object, shape: Shape): Array<[string | number, unknown]> => shape.map(([key, slot]) => [key, slotValue(value, slot)]);
 
 /** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
