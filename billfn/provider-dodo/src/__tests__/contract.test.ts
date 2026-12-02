@@ -877,6 +877,55 @@ describe('refundCharge -> POST /refunds', () => {
     });
   });
 
+  it('reports the payment total with a partial refund, so BillFn can tell when partial refunds cover it', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    const totals: Array<{ total: number; callsBefore: number }> = [];
+    const recordChargeTotal = async (total: number) => {
+      totals.push({ total, callsBefore: api.calls.length });
+    };
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ mode: 'custom', amount: 600 }), recordChargeTotal });
+    const fullStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'USD' }), recordChargeTotal });
+    const otherCurrencyStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'JPY' }), recordChargeTotal });
+
+    // Recorded once the payment was read and before the refund was posted, for a full refund too (so BillFn can
+    // refuse it when partial refunds already cover the payment); a total in another currency is not recorded.
+    const total = (recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount;
+    expect(totals).toEqual([
+      { total, callsBefore: 1 },
+      { total, callsBefore: fullStart + 1 }
+    ]);
+    expect(paths(api.calls.slice(fullStart, otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+    expect(paths(api.calls.slice(otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+  });
+
+  it.each([
+    ['partial', { mode: 'custom', amount: 600 }],
+    ['full', { currency: 'USD' }]
+  ])('sends no %s refund when BillFn cannot record the payment total', async (_kind, patch) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(
+      provider(api.fetchMock).refundCharge?.({
+        ...refundInput(patch),
+        recordChargeTotal: async () => {
+          throw new Error('ledger store unavailable');
+        }
+      })
+    ).rejects.toMatchObject({ details: { refundDispatch: 'not_sent' } });
+    expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`]);
+  });
+
   it('refuses a partial amount in another currency than the payment before creating a refund', async () => {
     const api = dodoApi({
       [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
@@ -1357,6 +1406,36 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
   });
 
+  // refund-settlement-unknown-failure-unreachable: a refund's webhooks carry back the metadata its POST /refunds sent,
+  // so a BillFn refund whose answer was lost is named by its own refund.succeeded or refund.failed.
+  it.each([
+    ['refund.succeeded', 'succeeded'],
+    ['refund.failed', 'failed']
+  ] as const)('names the BillFn refund in a documented %s payload carrying the metadata its refund request sent', async (type, outcome) => {
+    const api = dodoApi({ 'POST /refunds': recorded.createRefund.response });
+    await provider(api.fetchMock).refundCharge?.({
+      billingAccount,
+      subscription: subscription(),
+      mode: 'full',
+      reason: 'requested_by_customer',
+      refundId: 'rfd_contract'
+    });
+    const sent = api.calls[0]!.body!.metadata;
+    // The documented refund record keeps metadata, in the POST /refunds answer and in each refund webhook.
+    expect(recorded.createRefund.response).toHaveProperty('metadata');
+    expect(refund.data).toHaveProperty('metadata');
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse({ ...refund, type, data: { ...refund.data, status: outcome, metadata: sent } }, fetchMock);
+
+    expect(event.refund).toMatchObject({
+      outcome,
+      providerRefundId: refund.data.refund_id,
+      billfnRefundId: 'rfd_contract',
+      billfnBillingAccountId: billingAccount.id
+    });
+  });
+
   it('fails the delivery for a partial refund the payment does not list yet, so Dodo retries it', async () => {
     const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'partial' } });
 
@@ -1452,6 +1531,28 @@ describe('parseWebhook with recorded Dodo payloads', () => {
 
     expect(event.occurredAt).not.toBe(refund.timestamp);
     expect(Date.parse(event.occurredAt!)).toBeGreaterThanOrEqual(before - 1000);
+    // The refund's settlement keeps Dodo's own time, which dates it against the refunds BillFn sent.
+    expect(event.refund?.occurredAt).toBe(refund.timestamp);
+  });
+
+  it("dates a refund settlement by the payload's created_at, not the revocation read, when it has no timestamp", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, created_at: '2026-11-19T09:00:00Z' }, fetchMock);
+
+    expect(event.refund?.occurredAt).toBe('2026-11-19T09:00:00Z');
+    expect(event.occurredAt).not.toBe('2026-11-19T09:00:00Z');
+  });
+
+  it("leaves a refund settlement undated when the event has no time of its own, even when the refund record has one", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, data: { ...untimed.data, created_at: '2026-11-17T09:00:00Z' } }, fetchMock);
+
+    expect(event.refund).toMatchObject({ outcome: 'succeeded', providerRefundId: refund.data.refund_id });
+    expect(event.refund).not.toHaveProperty('occurredAt');
   });
 
   it('dates a revocation with the configured clock', async () => {

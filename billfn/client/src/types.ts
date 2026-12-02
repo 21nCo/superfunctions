@@ -72,6 +72,13 @@ export interface BillFnClient {
     mode?: import('@billfn/core').BillFnRefundMode;
     amount?: number;
     reason?: string;
+    /**
+     * 1 to 200 printable ASCII characters, scoped to the billing account. Send the same key when retrying a refund:
+     * the server answers the refund it already holds for the key instead of refunding again. An error whose
+     * `details.retryWithNewIdempotencyKey` is `true` means the refund was recorded as not sent: that key answers the
+     * failed refund from now on, so retry with a new key.
+     */
+    idempotencyKey?: string;
   }): Promise<BillFnRefundChargeResponse | BillFnClientErrorEnvelope>;
   syncSubscription(input: {
     subject?: import('@billfn/core').BillableSubject;
