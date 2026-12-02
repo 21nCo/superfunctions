@@ -1053,7 +1053,6 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  // "both": the text pass reads the input (an element's start tag intact), then the form pass its output; a capture also reads the input's form values, so each is recorded under its key.
   if (form !== false) return form ? ((pass: (text: string) => string) => pass(form === "both" ? (ctx.capture && pass(body), redactTextIn(body, ctx)) : body))((text) => emit(text, readTop(text, ctx, (view, l) => redactParams(view, l)))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
