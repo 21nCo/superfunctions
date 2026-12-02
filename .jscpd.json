@@ -20,6 +20,8 @@
     "*/bare/bin/cli.mjs",
     "*/bare/test/front-door.test.mjs",
     "*/bare/index.js",
-    "*/bare/index.d.ts"
+    "*/bare/index.d.ts",
+    "packages/superfunctions/bin/cli.mjs",
+    "packages/superfunctions/test/front-door.test.mjs"
   ]
 }
