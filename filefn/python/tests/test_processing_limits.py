@@ -4209,12 +4209,17 @@ _RC4_AND_AES = b"/StdCF << /CFM /V2 /Length 16 >> /StrCF << /CFM /AESV2 /Length 
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /None >>"), (None, False)),
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV3 >>"), (None, False)),
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF (AESV2)"), (None, False)),
+        # A key length of the wrong type, or one the method does not have.
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length (16) >>"), (None, False)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length 24 >>"), (None, False)),
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /Length 128 >>"), (None, True)),
         # Only strings encrypted: the object stream holds no ciphertext.
         (_v4(b"Identity", b"StdCF"), (None, False)),
     ],
     ids=[
         "aes-both", "rc4-streams-aes-strings", "identity-strings", "no-strf", "undefined", "string-name",
-        "none-method", "wrong-version", "malformed-entry", "strings-only",
+        "none-method", "wrong-version", "malformed-entry", "length-type", "length-value", "length-bits",
+        "strings-only",
     ],
 )
 def test_the_string_filter_must_be_supported_too(fields: bytes, expected: Any) -> None:
@@ -4237,7 +4242,11 @@ async def test_a_readable_pdf_that_encrypts_only_strings_reaches_the_decoder(pdf
         assert len(pdf_opener["opened"]) == 3
 
     # An undefined or unsupported string filter is never opened.
-    for fields in (_v4(b"Identity", b"OtherCF"), _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /None >>")):
+    for fields in (
+        _v4(b"Identity", b"OtherCF"),
+        _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /None >>"),
+        _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /AESV2 /Length (16) >>"),
+    ):
         pdf_opener["opened"] = []
         assert preflight_pdf_pages(_readable(_handler(fields)), stop_after=100) == (None, False)
         placeholder = await _pdf_preview(_readable(_handler(fields)))
@@ -4344,3 +4353,75 @@ def test_the_artifact_ceiling_defaults_to_200_mib_and_rejects_invalid_values() -
         FileFnConfig(db=FakeDB(), storage=ChunkedStorage([]), processing=ProcessingConfig(maxArtifactBytes=4096))
     )
     assert filefn.processing_service.max_artifact_bytes == 4096
+
+
+class RawProcessor:
+    """Returns artifacts built without validation, as a custom processor may."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, *data: Any) -> None:
+        self.name, self.data = name, data
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        artifacts = [
+            ProcessorOutputArtifact.model_construct(
+                kind=f"{self.name}-{index}", data=data, mimeType="application/octet-stream", storageKey=f"k-{index}"
+            )
+            for index, data in enumerate(self.data)
+        ]
+        return ProcessorResult.model_construct(success=True, artifacts=artifacts, error=None)
+
+
+class LyingBytes(bytes):
+    def __len__(self) -> int:
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_artifact_data_is_charged_before_it_is_validated_or_copied() -> None:
+    # Over the ceiling at the first artifact: the malformed one after it is
+    # never read, and the job is refused, not retried.
+    for first in (bytearray(b"a" * 9), memoryview(b"a" * 9), LyingBytes(b"a" * 9), "a" * 9):
+        storage = ChunkedStorage([b"source"])
+        service = _service(storage, [SizedProcessor("a", 4), RawProcessor("raw", first, None)], max_artifact_bytes=12)
+        result = await service.run_processing(_input(6), _ctx())
+        _assert_refused_job_published_nothing(storage, service, result)
+        assert result["rejections"] == [f"raw: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit (13 > 12)"]
+        assert result["errors"] == []
+
+    # Within the ceiling, data that validates is published.
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [RawProcessor("raw", "a" * 6, b"b" * 6)], max_artifact_bytes=12)
+    assert (await service.run_processing(_input(6), _ctx()))["artifactsCreated"] == 2
+
+
+@pytest.mark.asyncio
+async def test_refused_artifacts_are_released_before_the_next_processor_runs() -> None:
+    mib = 1024 * 1024
+    seen: List[int] = []
+
+    class Measuring:
+        name = "measuring"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            await asyncio.sleep(0)
+            seen.append(tracemalloc.get_traced_memory()[0])
+            return ProcessorResult(success=True, artifacts=[])
+
+    for processors in (
+        # Held, then over the ceiling; or over it at once, in one result.
+        [SizedProcessor("held", 2 * mib), SizedProcessor("over", 2 * mib), Measuring()],
+        [SizedProcessor("over", 2 * mib, 3), Measuring()],
+    ):
+        seen.clear()
+        storage = ChunkedStorage([b"source"])
+        service = _service(storage, processors, max_artifact_bytes=3 * mib)
+        tracemalloc.start()
+        try:
+            result = await service.run_processing(_input(6), _ctx())
+        finally:
+            tracemalloc.stop()
+        _assert_refused_job_published_nothing(storage, service, result)
+        assert len(seen) == 1 and seen[0] < mib

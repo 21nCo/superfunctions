@@ -396,7 +396,20 @@ def _validation_summary(exc: ValidationError) -> str:
     return f"artifact does not validate ({exc.error_count()} errors): " + "; ".join(problems)
 
 
-def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
+def _data_size(data: Any) -> Optional[int]:
+    # The bytes artifact data holds, read from its buffer before validation or
+    # a copy allocates it (str data encodes to at least as many bytes).
+    if isinstance(data, str):
+        return str.__len__(data)
+    try:
+        return memoryview(data).nbytes
+    except TypeError:
+        return None  # validation refuses it
+
+
+def _result_status(
+    result: Any, held: int = 0, maximum: Optional[int] = None
+) -> Tuple[bool, Optional[str], List[Any]]:
     """Whether a processor's result succeeded, its error text if it failed, and
     the artifacts it holds to publish.
 
@@ -411,11 +424,18 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     data copied into exact bytes here. Publication (len, put_object, the
     artifact row) therefore runs no processor code and stores what the
     processor returned even if a later processor changes its own objects.
+    With a `maximum`, each artifact's data is charged to the `held` bytes
+    before it is validated or copied, and again at its exact size once
+    copied; going over refuses the input (`ProcessingLimitError`).
     """
     if result.success:
         snapshots = []
         for artifact in result.artifacts:
             fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
+            if maximum is not None:
+                size = _data_size(fields.get("data"))
+                if size is not None and held + size > maximum:
+                    raise ProcessingLimitError("artifact bytes", maximum, held + size)
             metadata = fields.get("metadata")
             if metadata is not None:
                 if not isinstance(metadata, dict):
@@ -430,6 +450,9 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
                 snapshot.data = memoryview(snapshot.data).tobytes()
                 if len(snapshot.data) != size:
                     raise ValueError(f"artifact {snapshot.kind!r} reports {size} bytes of data but holds {len(snapshot.data)}")
+            held += len(snapshot.data)
+            if maximum is not None and held > maximum:
+                raise ProcessingLimitError("artifact bytes", maximum, held)
             snapshots.append(snapshot)
         return True, None, snapshots
     # The error text is made an exact, bounded str here, inside the refusal
@@ -690,6 +713,9 @@ class ProcessingService:
                 # result is read.
                 status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
                 malformed: Optional[Exception] = None
+                # Nothing from an earlier processor's result stays reachable
+                # while this one runs, other than what is held to publish.
+                artifacts: List[Any] = []
                 with recording_refusals(refusal_recorded) as recorder:
                     recorders.append(recorder)
                     try:
@@ -708,15 +734,23 @@ class ProcessingService:
                             record_refusal(exc)
                     if failure is None:
                         try:
-                            status = _result_status(result)
+                            # Artifacts are charged to the job's ceiling only while
+                            # it may still publish them.
+                            holding = not rejections and source_rejection is None
+                            maximum = self.max_artifact_bytes if holding else None
+                            status = _result_status(result, held_bytes, maximum)
                         except Exception as exc:
                             # A malformed result fails this processor alone, unless a
                             # refusal was recorded, which decides whatever was returned.
-                            malformed = exc
+                            # Its traceback would keep the frame reading the result,
+                            # and the artifact data in it, alive for the whole job.
+                            malformed = exc.with_traceback(None)
                             if isinstance(exc, ProcessingLimitError):
                                 record_refusal(exc)
                 reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
                 if recorder.refusal is not None or reported_too_large:
+                    # A refused job publishes nothing: what it held is released.
+                    outputs.clear()
                     rejected_positions.add(position)
                     refusal_text = INPUT_TOO_LARGE_ERROR
                     if not reported_too_large and recorder.refusal is not None:
@@ -736,15 +770,7 @@ class ProcessingService:
                 if succeeded and not rejections and source_rejection is None:
                     # A refused job publishes nothing, so its artifacts are not held.
                     held_bytes += sum(len(artifact.data) for artifact in artifacts)
-                    if held_bytes <= self.max_artifact_bytes:
-                        outputs.append((processor, artifacts))
-                    else:
-                        # Over the job's artifact ceiling: what was held is released
-                        # and the job is refused, as for any other limit.
-                        outputs.clear()
-                        rejected_positions.add(position)
-                        over = ProcessingLimitError("artifact bytes", self.max_artifact_bytes, held_bytes)
-                        rejections.append(f"{processor.name}: {over}")
+                    outputs.append((processor, artifacts))
         finally:
             reads_open = False
         # Every read the processors started settles before anything is decided,

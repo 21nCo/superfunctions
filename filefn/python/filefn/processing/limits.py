@@ -512,12 +512,21 @@ def _aes_opens(revision: int, user: bytes, user_key: bytes, perms: bytes, permis
     return block[8:12] == flag + b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
 
 
+# The key lengths a crypt filter's /Length may give for its method, in bytes
+# or in bits (writers use both): RC4 40 to 128 bits, AES-128 or AES-256.
+_CRYPT_LENGTHS = {
+    b"V2": frozenset(range(5, 17)) | frozenset(range(40, 129, 8)),
+    b"AESV2": frozenset((16, 128)),
+    b"AESV3": frozenset((32, 256)),
+}
+
+
 def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[bytes, bytes]]:
     # The crypt methods of a version 4 or 5 handler's streams (/StmF) and
     # strings (/StrF): b"Identity" for the reserved /Identity (also when the
     # entry is absent), else the /CFM of the /CF entry the name selects. None
-    # when either is malformed, undefined or unsupported for `version`, or
-    # when /CF redefines /Identity.
+    # when either is malformed, undefined or unsupported for `version` (its
+    # /Length included), or when /CF redefines /Identity.
     filters = handler.get(b"CF", {})
     if not isinstance(filters, dict) or b"Identity" in filters:
         return None
@@ -531,8 +540,13 @@ def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[by
             methods.append(b"Identity")
             continue
         crypt = filters.get(bytes(name))
-        method = crypt.get(b"CFM") if isinstance(crypt, dict) else None
+        if not isinstance(crypt, dict):
+            return None
+        method = crypt.get(b"CFM")
         if not isinstance(method, _Name) or method not in supported:
+            return None
+        length = crypt.get(b"Length")
+        if length is not None and (type(length) is not int or length not in _CRYPT_LENGTHS[bytes(method)]):
             return None
         methods.append(bytes(method))
     return methods[0], methods[1]
