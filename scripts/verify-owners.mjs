@@ -48,7 +48,10 @@ export function readReleaseEntries(root, repo) {
       if (!["slug", "path", "name"].every((field) => typeof entry?.[field] === "string" && entry[field] !== "")) {
         throw new OwnersError("malformed-manifest", `${file}: entry ${index} needs a non-empty slug, path and name`, { file, index });
       }
-      entries.push({ slug: entry.slug, path: entry.path, name: entry.name, source: file });
+      const release = { slug: entry.slug, path: entry.path, name: entry.name, source: file };
+      // A bare (front-door) entry names the release slugs of the product's core and CLI (resolve-release-tag.mjs).
+      if (entry.kind === "bare") release.bare = { core: entry.core ?? null, cli: entry.cli ?? null };
+      entries.push(release);
     }
   }
   return entries;
@@ -122,6 +125,13 @@ export const REUSABLE_CALL_INPUT = "called_as_reusable_workflow";
  * in-repo caller carries the plain guard).
  */
 export const REUSABLE_WORKFLOW_GUARD = `${REPOSITORY_GUARD} || inputs.${REUSABLE_CALL_INPUT} == true`;
+
+/**
+ * The same guard for a reusable workflow's job that must run whatever the result of the jobs it needs (so a failed or
+ * cancelled job it depends on fails it instead of skipping it, and a skipped required check never passes). always() is
+ * joined by `&&` to the parenthesised guard, so the job runs exactly when the guard holds; no other status form counts.
+ */
+export const REUSABLE_WORKFLOW_GUARD_ALWAYS = `always() && (${REUSABLE_WORKFLOW_GUARD})`;
 
 /** Index of the first YAML comment (`#` at the start or after whitespace, outside an expression string) or -1. */
 function commentAt(text) {
@@ -345,10 +355,10 @@ function callsSharedWorkflowLocally(uses) {
 
 /**
  * Errors for one workflow file. Outside the shared list every job must carry the repository guard in its `if:`; a job
- * of a reusable workflow may carry REUSABLE_WORKFLOW_GUARD instead when reusableGuardError accepts the workflow. On the
- * shared list every job with a job-level `uses:` must carry the guard unless it calls another shared workflow by its
- * local `./.github/workflows/<shared>.yml` path (an allow-list), so no reusable workflow runs on next through a shared
- * caller. An `if:` with a `${{ }}` that does not wrap its whole value never counts as guarded.
+ * of a reusable workflow may carry REUSABLE_WORKFLOW_GUARD or REUSABLE_WORKFLOW_GUARD_ALWAYS instead when
+ * reusableGuardError accepts the workflow. On the shared list every job with a job-level `uses:` must carry the guard
+ * unless it calls another shared workflow by its local `./.github/workflows/<shared>.yml` path (an allow-list), so no
+ * reusable workflow runs on next through a shared caller. An `if:` with a `${{ }}` that does not wrap its whole value never counts as guarded.
  * Workflows are read line by line (block style, as every workflow here is written); a layout or key the reader does
  * not model fails closed.
  */
@@ -360,7 +370,8 @@ export function workflowGuardErrors(file, source) {
   const errors = [];
   for (const { name, condition, uses } of read.jobs) {
     if (condition !== undefined && hasRepositoryGuard(condition)) continue;
-    if (condition !== undefined && normalizeCondition(condition) === REUSABLE_WORKFLOW_GUARD) {
+    const normalized = condition === undefined ? null : normalizeCondition(condition);
+    if (normalized === REUSABLE_WORKFLOW_GUARD || normalized === REUSABLE_WORKFLOW_GUARD_ALWAYS) {
       const reason = reusableGuardError(source);
       if (reason !== null) errors.push(`${file}: job "${name}" carries the reusable-workflow guard, but ${reason}`);
       continue;
@@ -798,6 +809,23 @@ function releaseOwnerErrors({ owners, repo, listedIn }, entry, errors) {
 }
 
 /**
+ * A bare package belongs to and publishes from the repository that publishes the product's scoped core and CLI, so
+ * one release can hold the three at one version: its core and CLI slugs have the bare slug's owner.
+ */
+function bareOwnerErrors({ owners, repo }, entry, errors) {
+  const owner = tryOwner(() => owners.ownerOfRelease(entry.slug, { repo }));
+  if (owner === null) return;
+  for (const field of ["core", "cli"]) {
+    const slug = entry.bare[field];
+    if (slug === null || slug === entry.slug) continue;
+    const linkedOwner = tryOwner(() => owners.ownerOfRelease(slug, { repo }));
+    if (linkedOwner !== null && linkedOwner !== owner) {
+      errors.push(`${entry.path}: bare release ${JSON.stringify(entry.slug)} is ${owner}-published but its ${field} ${JSON.stringify(slug)} is ${linkedOwner}-published; a bare package publishes from its product's repository`);
+    }
+  }
+}
+
+/**
  * Release entries: each slug and each npm name has exactly one entry, in the release file of the repository that
  * publishes it (release-packages.json for public, release-packages.next.json for next), and is listed in the
  * manifests with a path its publisher owns. Listed slugs without an entry are stale.
@@ -811,6 +839,7 @@ function findReleaseErrors({ owners, repo, releases, listed }, errors) {
     if (duplicate) errors.push(duplicate);
     releaseOwnerErrors({ owners, repo, listedIn }, entry, errors);
   }
+  for (const entry of releases) if (entry.bare) bareOwnerErrors({ owners, repo }, entry, errors);
   const stale = listed ? [...listed.releases.keys()].filter((slug) => !bySlug.has(slug)) : [];
   for (const slug of stale) errors.push(`${listed.file}: release ${JSON.stringify(slug)} has no entry in the release files`);
 }

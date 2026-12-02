@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `6` with sixteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `7` with seventeen table definitions.
 
 ## Tables
 
@@ -18,6 +18,7 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
 | `billingEvents` | Internal normalized billing event stream |
 | `refunds` | Normalized refund and revoke operations |
+| `refundLedgers` | One record per provider and charge reference ordering every decision about the charge's refunds |
 | `subscriptionChangeRequests` | Subscription change intent and fallback tracking |
 | `reconciliationJobs` | Operational replay and sync jobs |
 | `reconciliationCursors` | Provider backfill cursors |
@@ -46,6 +47,7 @@ Phase 1 relies on a few critical indexes:
 - `entitlementGrants.billingAccountId + createdAt` for an account's grants
 - `entitlementGrants.expiresAt` for the `lifecycle-events` job's expiry sweep
 - `lifecycleEvents.status + nextAttemptAt` for due events
+- `refunds.provider + providerRefundId` for settlement by provider refund id. A refund idempotency key has no index: a keyed refund's `id` is derived from its billing account and key, so the unique `id` holds one refund per key (schema 7), compared exactly rather than under the database collation
 
 ## Example
 
@@ -57,9 +59,13 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `6`. Both helpers expose the same sixteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `7`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 6 to 7 (`@billfn/core` 0.9.0)
+
+Version `7` adds four optional fields to `refunds`: `idempotencyKey` (string), `dispatchReference` (string, the provider reference the refund was sent against: the charge, or the subscription's provider reference without one), `reservationId` (string, a token unique to the call that wrote the refund) and `clientAction` (json, the provider's client action, returned again when a retry answers the stored refund). It adds the optional `deferredHistoryRetry` field (string) to `reconciliationJobs`, with the index `reconciliation_jobs_deferred_history_retry_idx` on (`deferredHistoryRetry`, `provider`, `status`, `updatedAt`), which marks the job a notification history backfill records for an event whose refund settlement it deferred. It also adds the `refundLedgers` table (`id`, `provider`, `reference`, `chargeTotal`, `entries` json, `revision` number, `createdAt`, `updatedAt`): one record per provider and charge reference, with an id derived from them, whose `revision` fences every change to the charge's refunds. Create them before deploying `@billfn/core` 0.9.0: every `refundCharge` writes the refund (with `status: "pending"`) before calling the provider and is sent only after its charge's ledger admits it. A keyed refund's id is derived from its billing account and key, so its unique `id` holds one refund per key on every adapter; no index is placed on the raw key, whose comparison would follow the database collation. No backfill is needed: every read and write of a charge's ledger includes the refunds stored for that charge without `dispatchReference` (written before 0.9.0, or by a 0.8.x instance on the same database during a rolling deploy or after a rollback, also once the ledger exists), so a full refund of a charge refunded in full before the upgrade is refused (unless the provider, read before refusing, reports that earlier full refund `failed`: an earlier release did not follow refund settlement), one whose earlier partial refunds cover the payment total the provider reports before sending is refused too, and a provider event naming such a refund settles it. The migration is additive, so rolling back to 0.8.x leaves the fields and table unused; refunds written as `pending` by 0.9.0 whose dispatch never answered stay `pending`.
 
 ### Schema 5 to 6 (`@billfn/core` 0.6.0)
 

@@ -169,6 +169,125 @@ BotFn libraries use the controlled `@superfunctions/botfn-*` names;
 the foreign npm user scope `@botfn` is not a publish target.
 Publish the required internal npm dependency closure before its consumers.
 
+#### Bare packages
+
+A product's bare (unscoped) npm package is its front door (see AGENTS.md,
+"Bare npm package names"). Its `release-packages.json` entry has
+`"kind": "bare"` and names the release slugs of the product's scoped `core` and
+`cli`:
+
+```json
+{ "slug": "reviewfn", "path": "reviewfn/bare", "name": "reviewfn", "kind": "bare", "core": "reviewfn-core", "cli": "reviewfn-cli" }
+```
+
+Its slug is listed in `superfunctions.owners.json` like any other, and
+`scripts/verify-owners.mjs` requires the core and CLI slugs to have the same
+owner. A bare entry names a separate scoped core it re-exports, a scoped CLI, or
+both; a bare package that is the core itself is not supported. The release gate
+accepts only the bare template's exact shape (`TEMPLATE` in
+`scripts/assert-bare-release.mjs`):
+
+- every bin is `"./bin/cli.mjs"`, a byte-for-byte copy of
+  `scripts/bare-cli-shim.mjs`, and `"frontDoor": { "cli": "<scoped CLI>" }`
+  names the CLI (a bare package without a CLI has neither);
+- a bare package re-exporting its core has `"type": "module"`, no `main` or
+  `imports`, `"exports": { ".": { "types": "./index.d.ts", "import": "./index.js", "default": "./index.js" } }`,
+  `index.js` and `index.d.ts` each exactly `export * from '<core>';`, exactly
+  `{ "<core>": "<version>" }` as its dependencies and, with a CLI, exactly
+  `{ "<cli>": "<version>" }` as its devDependencies; it never depends on the CLI,
+  so importers install none of it;
+- a CLI-only bare package has `"type": "module"`, no `exports`, `main` or
+  `imports`, and exactly `{ "<cli>": "<version>" }` as its dependencies;
+- its `test` script is `node --test test/front-door.test.mjs`, a byte-for-byte
+  copy of `scripts/bare-front-door-test.mjs`. The release build runs it after
+  installing the pinned core and CLI from npm: `import "<bare>"` must give the
+  core's exports, and every bin's `--version` must print the bare package's
+  version with `BARE_CLI_NO_NPM=1` (which stops the shim from fetching the CLI
+  with npm), so a core that ESM cannot import, a missing or different installed
+  CLI, or a CLI without `--version` fails the release. The packer also runs it
+  directly with Node, whatever the package's scripts say, in a fresh temporary
+  folder that holds only the package's committed manifest, re-export files,
+  shim and test (which must be the committed template), with the pinned core
+  and CLI installed there from npm; it never writes to the working tree.
+
+The shim imports only Node.js built-ins and runs the CLI's bin named after the
+bare package at exactly the bare package's version, as a child process that keeps
+the terminal and passes its exit code back: a copy at that version that Node.js
+finds from the bare package runs with Node.js; otherwise
+`npm exec --yes --package=<cli>@<version> -- <bin>` fetches and runs it, as npx
+would.
+
+The shim sets `BARE_EXPECTED_CLI=<cli>@<version>` for the CLI it starts. Like
+`npx <cli>@<version>`, `npm exec` may reuse a copy of the CLI nested under another
+dependency without putting its bin on the PATH, and then run a different version
+the project links under the same bin name. So a CLI behind a bare package checks
+the variable at startup and refuses to run as another version, and its
+`package.json` declares that it does with
+`"frontDoorCli": { "checksExpectedVersion": true }`:
+
+```js
+const expected = process.env.BARE_EXPECTED_CLI;
+if (expected?.startsWith(`${pkg.name}@`)) {
+  if (expected !== `${pkg.name}@${pkg.version}`) {
+    console.error(`expected ${pkg.name} ${expected.slice(pkg.name.length + 1)}, found ${pkg.version}; run npx ${expected}`);
+    process.exit(1);
+  }
+  delete process.env.BARE_EXPECTED_CLI; // not passed on to commands the CLI starts
+}
+```
+
+The shim also refuses to start again under its own expectation, in case npm
+resolves the bin name back to the bare package. A copy of the CLI released before
+it had this check (for example `@superfunctions/cli` 0.2.2 or earlier) ignores
+the variable: in the setup above it runs, exactly as it would under
+`npx <cli>@<version>`. The gate requires the released CLI, at source and on npm,
+to declare the check, so every CLI version a bare package pins has it. Signals
+follow the same split: with an installed CLI, a Ctrl+C from the terminal reaches
+it once (the shim does not pass it on again); through `npm exec`, npm also
+relays it to the CLI, exactly as under `npx`.
+
+Before installing anything, the build job runs
+`scripts/assert-bare-release.mjs <tag>`, which refuses a bare release unless the
+bare package, its core and its CLI have the tagged version, the pins and shim
+are as above, and the core and CLI are already on npm at that version. Release a
+product in this order: `<core-slug>-v<version>` and `<cli-slug>-v<version>`, then
+`<bare-slug>-v<version>` once both are published. CI runs the same checks, without
+the registry, on every bare entry, so the three versions move together.
+
+A bare package's README is the product's full README, which npm shows as the
+package's page: what the product is; `npx <name>` when it has a command and
+`npm install <name>` when it exports a core; the CLI's main commands with examples;
+SDK usage importing from `"<name>"` when it exports a core; configuration; and
+links to the docs. The scoped packages appear only in a short `## Packages` section
+near the end, never as a redirect. It is kept in step with the product's own
+READMEs (CLI usage from the CLI's README, SDK usage from the core's), with links as
+absolute GitHub URLs, since npm cannot resolve relative ones.
+
+`scripts/bare-readme.mjs` builds it, and the `mailfn` facade's, from the package's
+`front-door.template.md`: a line `<!-- include <path>#<region> -->` brings in the lines
+between `<!-- region:<region> -->` and `<!-- endregion:<region> -->` of a product
+README, with relative links pointed at GitHub and the core's imports, installs and
+`npx <cli>` runs renamed to the bare package. A template must include the CLI
+README's `commands` region and the core README's `usage` region when it fronts
+them. The generator reads a small subset of Markdown and fails closed outside it:
+includes start at column 0, no code block sits inside a blockquote, and links are
+inline, `[text](path)` or `![alt](path)` (no title, or a double-quoted one), with a
+plain relative path (letters, digits, `.`, `_`, `-`, `/` and an optional `#fragment`)
+or an absolute URL. The check scans the whole generated README as text, code
+examples included, and fails on any relative target left there, on any `]:` (so no
+reference definitions), on an image after a `[` in its paragraph (it may sit
+inside a link), on in-page `#anchor` links
+(link the heading on GitHub instead), and on raw HTML tags with attributes or that change how Markdown
+renders (`<pre>` and the like), and on an HTML comment left open. Each region
+marker appears once in its README, at column 0 and outside code blocks, and a
+README that breaks a rule is reported, not written. The Packages section
+must name the scoped core and CLI. Edit the template or the source READMEs, then run
+`npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
+fails on an out-of-date README or one that breaks these rules. A README change
+reaches npm only with a release of the bare package together with whichever of its
+core and CLI it has: with the feature it documents, or as a patch for a README-only
+change.
+
 ### Python libraries
 
 `.github/workflows/publish-python.yml` releases these 12 projects independently:

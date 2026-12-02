@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { NoopLogger, ProviderRegistry, WebhookHandler, type Provider } from 'plugfn';
+import { NoopLogger, ProviderRegistry, WebhookHandler, type Provider } from '@plugfn/core';
 import { slackProvider } from '../src/slack/index.js';
 import { stripeProvider } from '../src/stripe/index.js';
 

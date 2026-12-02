@@ -1,6 +1,6 @@
 {
   "name": "@clifn/core",
-  "version": "0.2.0",
+  "version": "0.11.0",
   "description": "Reusable CLI primitives runtime for the Superfunctions ecosystem",
   "type": "module",
   "main": "./dist/index.js",
@@ -61,6 +61,22 @@
     "./prompt": {
       "types": "./dist/prompt.d.ts",
       "import": "./dist/prompt.js"
+    },
+    "./paths": {
+      "types": "./dist/paths.d.ts",
+      "import": "./dist/paths.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "import": "./dist/terminal.js"
+    },
+    "./update-check": {
+      "types": "./dist/update-check.d.ts",
+      "import": "./dist/update-check.js"
+    },
+    "./completion": {
+      "types": "./dist/completion.d.ts",
+      "import": "./dist/completion.js"
     }
   },
   "engines": {
@@ -88,7 +104,11 @@
     "scaffold",
     "credentials",
     "config",
-    "stdio"
+    "paths",
+    "terminal",
+    "stdio",
+    "update-check",
+    "completion"
   ],
   "author": "21n",
   "license": "MIT",

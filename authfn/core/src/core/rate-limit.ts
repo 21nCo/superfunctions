@@ -75,8 +75,8 @@ export function warnAboutRateLimitConfig(
   const messages: string[] = [];
   if (!config.rateLimit?.enabled) {
     messages.push(
-      '[authfn] WARNING: rate limiting is OFF. Sign-in, OTP, password reset and 2FA routes are not throttled '
-        + 'per client. Enable it with createServer({ rateLimit: { enabled: true, resolveClientIp } }). A limiter '
+      '[authfn] WARNING: rate limiting is OFF. The AuthFn HTTP limiter is inactive for sign-in, OTP, '
+        + 'password reset and 2FA. Enable it with createServer({ rateLimit: { enabled: true, resolveClientIp } }). A limiter '
         + 'in front of AuthFn also helps, but this warning stays until rateLimit is enabled. See the AuthFn docs, '
         + 'Core concepts > Rate limiting.'
     );
@@ -95,7 +95,10 @@ export function warnAboutRateLimitConfig(
   return issued;
 }
 
-export function createAuthFnRateLimitMiddleware(config: AuthFnRuntimeConfig): Middleware | undefined {
+export function createAuthFnRateLimitMiddleware(
+  config: AuthFnRuntimeConfig,
+  hasRouteBodyLimit?: (request: Request) => boolean
+): Middleware | undefined {
   warnAboutRateLimitConfig(config);
   const rateLimit = config.rateLimit;
   if (!rateLimit?.enabled) {
@@ -112,9 +115,12 @@ export function createAuthFnRateLimitMiddleware(config: AuthFnRuntimeConfig): Mi
     const path = new URL(request.url).pathname;
     const scope = scopeForPath(path);
     const policy = policyForScope(config, scope);
-    const identifier = scope === 'two-factor'
-      ? await readTwoFactorIdentifier(request.clone(), config, normalizePath(path))
-      : await readIdentifier(request.clone());
+    let identifier: string | null = null;
+    if (!hasRouteBodyLimit?.(request)) {
+      identifier = scope === 'two-factor'
+        ? await readTwoFactorIdentifier(request.clone(), config, normalizePath(path))
+        : await readIdentifier(request.clone());
+    }
     const ip = (await rateLimit.resolveClientIp?.(request))?.trim() || 'unknown';
     const identifierHash = identifier && policy.identifierLimit ? await hashIdentifier(identifier) : null;
     // One clock reading per request, taken after every asynchronous step, so

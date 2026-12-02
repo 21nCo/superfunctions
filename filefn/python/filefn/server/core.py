@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Literal, Optional, cast
 
 from pydantic import BaseModel, Field
 
+from .downloads import ProxyDownloadResponse
 from .events import create_event_emitter
 from .policies import Policy, create_policy_registry
 from .schema import FileFnSchemaOptions, get_schema
@@ -44,6 +45,14 @@ class AuthConfig(BaseModel):
     tenant_id_field: str = "tenantId"
 
 
+class GrantsConfig(BaseModel):
+    # Allow a grant to a tenant other than the file's own (off by default).
+    allow_cross_tenant: bool = Field(default=False, alias="allowCrossTenant")
+
+    class Config:
+        populate_by_name = True
+
+
 class DedupConfig(BaseModel):
     enabled: bool = False
 
@@ -72,6 +81,7 @@ class FileFnConfig(BaseModel):
     signed_url_ttl_seconds: Optional[int] = None
     dedup: Optional[DedupConfig] = None
     processing: Optional[ProcessingConfig] = None
+    grants: Optional[GrantsConfig] = None
 
     class Config:
         arbitrary_types_allowed = True
@@ -100,9 +110,19 @@ class FileFn:
         self.namespace = namespace
 
     async def create_upload_session(self, input: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
+        from pydantic import ValidationError
+
+        from . import errors
         from .upload_sessions.service import CreateSessionInput
 
-        result = await self.upload_service.create_session(CreateSessionInput(**input), ctx)
+        if not isinstance(input, dict):
+            raise errors.invalid_request("Upload init body must be a JSON object", {"field": "body"})
+        try:
+            session_input = CreateSessionInput.model_validate(input)
+        except ValidationError as error:
+            fields = sorted({str(item["loc"][0]) for item in error.errors() if item.get("loc")})
+            raise errors.invalid_request("Upload init body does not match the contract", {"fields": fields}) from None
+        result = await self.upload_service.create_session(session_input, ctx)
         return cast(Dict[str, Any], result)
 
     async def get_upload_session_status(self, input: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
@@ -143,6 +163,18 @@ class FileFn:
     async def delete_file(self, input: Dict[str, Any], ctx: Any) -> None:
         await self.file_service.delete_file(input["fileId"], ctx)
 
+    async def list_artifacts(self, input: Dict[str, Any], ctx: Any) -> List[Dict[str, Any]]:
+        result = await self.processing_service.list_artifacts(input["fileId"], ctx)
+        return cast(List[Dict[str, Any]], result)
+
+    async def get_artifact_download_url(self, input: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
+        result = await self.processing_service.get_artifact_download_url(
+            input["artifactId"],
+            ctx,
+            file_id=input.get("fileId"),
+        )
+        return cast(Dict[str, Any], result)
+
     async def create_grant(self, input: Dict[str, Any], ctx: Any) -> Any:
         from .authz.grants_service import CreateGrantInput
 
@@ -165,6 +197,28 @@ class FileFn:
             ctx,
             is_authenticated=input.get("isAuthenticated", False),
         )
+
+    async def get_file_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/files/{fileId}[/versions/{versionId}]/download``.
+
+        Reads under the same rules as get_file; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.file_service.get_proxy_download_response(input["fileId"], input.get("versionId"), ctx)
+        return cast(ProxyDownloadResponse, result)
+
+    async def get_share_link_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/share-links/{token}/download``.
+
+        Applies the share link's checks and counts one download; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.shares_service.get_proxy_download_response_via_share_link(
+            input["token"],
+            ctx,
+            is_authenticated=input.get("isAuthenticated", False),
+        )
+        return cast(ProxyDownloadResponse, result)
 
     async def revoke_share_link(self, input: Dict[str, Any], ctx: Any) -> None:
         await self.shares_service.revoke_share_link(input["fileId"], input["token"], ctx)
@@ -211,20 +265,6 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
     if config.rate_limit and not _has_configured_route_rate_limits(config.rate_limit.limits):
         raise ValueError("RATE_LIMIT_CONFIG_INVALID: Missing route-category limits")
 
-    processing_config = config.processing or ProcessingConfig()
-    processing_service = create_processing_service(
-        ProcessingServiceConfig(
-            db=config.db,
-            storage=config.storage,
-            policies=policy_registry,
-            events=events,
-            processors=processing_config.processors,
-            flow_fn=processing_config.flow_fn,
-            namespace=namespace,
-            enabled=processing_config.enabled,
-        )
-    )
-
     file_service = create_file_service(
         FileServiceConfig(
             db=config.db,
@@ -236,6 +276,22 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
             authorizer=config.authorizer,
             namespace=namespace,
             signed_url_ttl_seconds=signed_url_ttl,
+        )
+    )
+
+    processing_config = config.processing or ProcessingConfig()
+    processing_service = create_processing_service(
+        ProcessingServiceConfig(
+            db=config.db,
+            storage=config.storage,
+            policies=policy_registry,
+            events=events,
+            processors=processing_config.processors,
+            flow_fn=processing_config.flow_fn,
+            namespace=namespace,
+            enabled=processing_config.enabled,
+            # Artifact reads use the same host authorizer and grants as file reads.
+            can_read_file=file_service.can_read_file,
         )
     )
 
@@ -272,6 +328,7 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
         GrantsServiceConfig(
             db=config.db,
             namespace=namespace,
+            allow_cross_tenant=config.grants.allow_cross_tenant if config.grants is not None else False,
         )
     )
 

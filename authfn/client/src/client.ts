@@ -20,10 +20,11 @@ export function createAuthFnClient(
         cookieAccessor: input?.cookieAccessor ?? options.cookieAccessor,
         cookiePrefix: input?.cookiePrefix ?? options.cookiePrefix
       }),
-    getSession: () =>
+    getSession: (input) =>
       http.requestJson({
         method: 'GET',
-        path: '/session'
+        path: '/session',
+        ...(input?.signal ? { signal: input.signal } : {})
       }),
     getAccountDetails: () =>
       http.requestJson({
@@ -40,7 +41,9 @@ export function createAuthFnClient(
       http.requestJson({
         method: 'POST',
         path: '/sign-up/password',
-        body: input
+        body: input,
+        // Adding a password to the signed-in account needs the CSRF token.
+        csrf: true
       }),
     signInWithPassword: (input) =>
       http.requestJson({
@@ -82,7 +85,11 @@ export function createAuthFnClient(
       http.requestJson({
         method: 'POST',
         path: '/otp/verify',
-        body: input
+        body: input,
+        // A signed-in user verifying their own email proves they hold the
+        // account with the CSRF token; without it the code counts as a first
+        // proof of the mailbox by someone else.
+        csrf: true
       }),
     completePasswordReset: (input) =>
       http.requestJson({
@@ -106,7 +113,8 @@ export function createAuthFnClient(
       http.requestJson({
         method: 'POST',
         path: '/social/handoff/exchange',
-        body: input
+        body: input,
+        sensitiveBody: true
       }),
     startNativeHandoff: () =>
       http.requestJson({

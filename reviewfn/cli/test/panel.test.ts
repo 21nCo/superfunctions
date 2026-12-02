@@ -495,7 +495,14 @@ describe("harness resolution through installed packages", () => {
     const installed = await resolvePanelHarnesses(panel([slot("one", 1)]), config);
     expect(installed.harnesses.map(harness => harness.capabilities.id)).toEqual(["codex"]);
     expect(installed.contractVersions).toEqual({});
-    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config)).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "@superfunctions/reviewfn-harness-cli" } });
+    const missing = async (name: string) => { throw Object.assign(new Error(`Cannot find package '${name}' imported from ${import.meta.url}`), { code: "ERR_MODULE_NOT_FOUND" }); };
+    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config, async name => name === "@superfunctions/reviewfn-harness-cli" ? missing(name) : import(name))).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "@superfunctions/reviewfn-harness-cli" } });
+  });
+
+  it("loads the installed generic CLI adapter with its contract version", async () => {
+    const resolved = await resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config);
+    expect(resolved.harnesses.map(harness => [harness.capabilities.id, harness.constructor.name])).toEqual([["codex", "CodexHarnessAdapter"], ["cli", "CliHarnessAdapter"]]);
+    expect(resolved.contractVersions).toEqual({ cli: "1" });
   });
 
   it("loads the installed Claude Code adapter with its contract version", async () => {
@@ -537,5 +544,26 @@ describe("reviewfn init --panel and report --panel", () => {
     for (const argv of [["report", "--input"], ["report", "--panel", "--input"], ["report", "--input="], ["report", "--panel", "--input="]]) await expect(renderStoredReport(parseArguments(argv).flags, root)).rejects.toThrow("--input requires a value.");
     await expect(renderStoredReport(parseArguments(["report", "--root="]).flags, root)).rejects.toThrow("--root requires a value.");
     await expect(renderStoredReport(parseArguments(["report", "--panel", "other.json"]).flags, root)).rejects.toThrow("--panel takes no value; use --input other.json to choose the report.");
+  });
+});
+
+describe("reviewfn panel code references", () => {
+  it("gives every slot the code-reference map, with the pairs of the panel policy", async () => {
+    const policy = panel([slot("one", 1), slot("two", 1)], { contextPairs: [{ when: "src/**", include: ["README.md"] }] });
+    await repository(policy);
+    // A local run reads the working-tree configuration, which now asks for code references.
+    await writeFile(path.join(root, ".reviewfn", "config.json"), JSON.stringify({ ...config, context: [{ adapter: "code-references" }] }));
+    const harness = codex();
+    const result = await invoke(["--base", base, "--head", head], harness);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(PANEL_EXIT_CODES.complete);
+    expect(harness.calls.map(call => call.context.sources.map(source => [source.id, source.type]))).toEqual([[["code-references:map", "other"]], [["code-references:map", "other"]]]);
+    for (const call of harness.calls) {
+      const payload = JSON.parse(call.prompt.slice(call.prompt.indexOf("\n{\n") + 1)) as { codeReferences: Array<{ symbols: Array<{ name: string }>; references: Array<{ symbol: string; matches: Array<{ path: string }> }>; pairedFiles: Array<{ path: string }> }> };
+      expect(payload.codeReferences).toHaveLength(1);
+      expect(payload.codeReferences[0].symbols.map(symbol => symbol.name)).toEqual(["value"]);
+      expect(payload.codeReferences[0].references[0].matches.map(match => match.path)).toEqual(["src/value.ts"]);
+      expect(payload.codeReferences[0].pairedFiles.map(file => file.path)).toEqual(["README.md"]);
+    }
   });
 });

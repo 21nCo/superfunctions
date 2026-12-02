@@ -123,6 +123,74 @@ file_data = await filefn.get_file({"fileId": files["files"][0]["fileId"]}, ctx)
 print(f"Download URL: {file_data['downloadUrl']}")
 ```
 
+### 4. Serving proxy downloads
+
+When storage cannot sign download URLs, `file_service.get_download_url` and
+`download_via_share_link` return a proxy URL on your own origin
+(`/proxy/files/{fileId}/download`, `/proxy/files/{fileId}/versions/{versionId}/download`
+and `/proxy/share-links/{token}/download`). Your app serves those routes. The stored
+content type is whatever the uploader declared, so serve them through the opt-in
+response helpers rather than the raw streams:
+
+```python
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+from filefn.server import is_anonymous_principal
+
+@app.get("/proxy/files/{file_id}/download")
+async def proxy_file(file_id: str, request: Request):
+    ctx = await authenticate(request)  # your auth; this route requires a signed-in user
+    download = await filefn.get_file_download_response({"fileId": file_id}, ctx)
+    return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
+
+@app.get("/proxy/files/{file_id}/versions/{version_id}/download")
+async def proxy_file_version(file_id: str, version_id: str, request: Request):
+    ctx = await authenticate(request)
+    download = await filefn.get_file_download_response({"fileId": file_id, "versionId": version_id}, ctx)
+    return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
+
+@app.get("/proxy/share-links/{token}/download")
+async def proxy_share(token: str, request: Request):
+    ctx = await optional_auth(request)  # principalId is None for a signed-out caller
+    download = await filefn.get_share_link_download_response(
+        {"token": token, "isAuthenticated": not is_anonymous_principal(ctx.principalId)}, ctx
+    )
+    return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
+```
+
+Derive `isAuthenticated` with `is_anonymous_principal`, never by comparing
+`principalId` with one value: a missing (`None`), empty or `"anonymous"` principal is
+unauthenticated, and a link created with `requiresAuth` must then answer 401. Leaving
+`isAuthenticated` out treats the caller as unauthenticated.
+
+Map a `FileFnError` to its `status` as you do for other FileFn calls. Each helper
+returns a `ProxyDownloadResponse` (`status`, `headers`, `stream`); send its headers
+unchanged and do not add your own `Content-Type` or `Content-Disposition`:
+
+- Only `INLINE_SAFE_CONTENT_TYPES` (raster images, PDF, plain text, common audio and
+  video) are served inline, labelled with their normalised type. HTML, SVG, XML,
+  script, any unknown or malformed type, and a list of types are served as an
+  `attachment` labelled `application/octet-stream`.
+- Every response has `X-Content-Type-Options: nosniff` and a sandboxing
+  `Content-Security-Policy` (PDF gets the same policy without `sandbox`, which the
+  browsers' PDF viewers refuse).
+- Every `ProxyDownloadResponse` has `Cache-Control: private, no-store`
+  (`PROXY_DOWNLOAD_CACHE_CONTROL`), so no shared cache stores an authorized download and
+  no cache replays a share download after the link is revoked, expires or reaches its
+  download limit. `build_download_headers` alone does not add it.
+- `Content-Disposition` carries an ASCII `filename` and an RFC 5987 `filename*`,
+  capped at `MAX_CONTENT_DISPOSITION_LENGTH` (512) characters with the extension kept.
+- The file route reads under the same rules as `get_file` (authorizer and read
+  grants) and labels a version by its own stored type. The share route applies the
+  link's revocation, expiry, download limit and `requiresAuth` checks and counts one
+  download. Headers are built before storage is opened or the download is counted.
+
+These rules match the TypeScript server's proxy routes (`buildDownloadHeaders`).
+`build_download_headers`, `build_proxy_download_response`, `content_disposition` and
+`is_inline_safe_content_type` are exported from `filefn.server` for hosts with their
+own routes. The existing descriptors and `get_download_stream` results keep their
+shape and still carry the stored type; do not serve those raw.
+
 ## Configuration Options
 
 The `FileFnConfig` model accepts the following parameters:
@@ -134,10 +202,16 @@ The `FileFnConfig` model accepts the following parameters:
 | `namespace` | `str` | Table prefix for database (default: `'filefn'`). |
 | `policies` | `List[Policy]` | Custom storage/access policies. |
 | `processing` | `Dict` | Configuration for file processing (thumbnails, etc.). |
-| `authorizer` | `Authorizer` | Optional custom authorization logic. |
+| `authorizer` | `Authorizer` | Optional custom authorization logic. Its read decision (with read grants) also decides who may list and download a file's artifacts. Only a literal `True` from `can_read` allows; the defaults apply only when it is `None`. |
 | `quota` | `QuotaProvider` | Optional quota management provider. |
 | `signed_url_ttl_seconds` | `int` | TTL for generated signed URLs (default: `900`). |
 | `upload_session_ttl_seconds` | `int` | TTL for pending upload sessions (default: `86400`). |
+
+## Schema upgrades
+
+`get_schema()` reports the table layout FileFn expects; its `version` rises whenever that layout changes. Apply each upgrade to the database before any upgraded worker accepts uploads.
+
+- **Version 2** adds a nullable string column `generationId` to both `files` and `fileVersions` (named with your `namespace` prefix). Add both columns before deploying: upload completion writes the field to both tables, and an adapter whose table lacks the column fails the insert. Stop every pre-upgrade worker before upgraded workers accept uploads. Rows written earlier keep a null `generationId` and stay readable; the next upload into an unstamped `files` row assigns it a `gen_legacy_` stamp. See the artifact rules under ProcessingService below.
 
 ## Processors
 
@@ -165,7 +239,7 @@ FileFn is built on a modular architecture:
 - **Core Service (`FileFn`):** Orchestrates all operations.
 - **UploadSessionService:** Manages the lifecycle of multipart uploads.
 - **FileService:** Handles file metadata (indexing, searching) and deletion.
-- **ProcessingService:** Runs background jobs (processors) on new files.
+- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file, ctx) -> bool` that decides on the parent `FileRecord` whose artifacts are read), or every artifact read is refused. The parent is authorized before its artifact is read, and only artifacts of that parent's generation are listed or signed. Each files row gets a `generationId` when it is created, and upload completion stamps that id on the version it publishes; an artifact whose `versionId` is not a live version of the same file carrying the parent's `generationId` is treated as not found, even after newer uploads make that version historical. A version without a stamp (written before schema version 2) is accepted as the version the parent names as current; other unstamped versions are accepted only under a parent from before schema version 2 (no stamp, or a `gen_legacy_` one) and only when created no earlier than that parent. A download is checked again after signing, and a parent or artifact that changed meanwhile fails the request instead of returning a URL. A signed artifact URL stays valid for 900 seconds; access revoked after it is issued does not shorten that.
 - **Adapters:** Decouples the logic from specific infrastructure (DB/Storage).
 
 This design allows FileFn to run on your local machine, in a serverless function, or a dedicated container with equal ease.

@@ -1,0 +1,27 @@
+{
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.svelte-kit/**",
+    "**/coverage/**",
+    "**/__generated__/**",
+    "**/*.generated.*",
+    "**/*.gen.*",
+    "**/generated/**",
+    "**/*.min.js",
+    "plugfn/providers/src/google/discovery/calendar.ts",
+    "plugfn/providers/src/google/discovery/docs.ts",
+    "plugfn/providers/src/google/discovery/drive.ts",
+    "plugfn/providers/src/google/discovery/gmail.ts",
+    "plugfn/providers/src/google/discovery/sheets.ts",
+    "uifn/storybook/workbenches/*/stories/**",
+    "uifn/examples/size-fixtures/**",
+    "*/bare/bin/cli.mjs",
+    "*/bare/test/front-door.test.mjs",
+    "*/bare/index.js",
+    "*/bare/index.d.ts",
+    "packages/superfunctions/bin/cli.mjs",
+    "packages/superfunctions/test/front-door.test.mjs"
+  ]
+}

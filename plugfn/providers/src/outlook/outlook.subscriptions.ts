@@ -4,8 +4,8 @@ import {
   type ProviderFeatureMode,
   type ProviderPolicyRegistry,
 } from '@superfunctions/oauth-providers';
-import { RetryMiddleware } from 'plugfn';
-import { RateLimiter } from 'plugfn';
+import { RetryMiddleware } from '@plugfn/core';
+import { RateLimiter } from '@plugfn/core';
 
 export interface OutlookSubscriptionState {
   connectionId: string;

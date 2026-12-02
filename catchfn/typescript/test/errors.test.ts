@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCollector } from "../src/collectors/errors.js";
+import { redactStack } from "../src/utils/stack.js";
 import { expectValidEvents } from "./schema-helper.js";
 
 let collector: ErrorCollector;
@@ -60,6 +61,25 @@ describe("ErrorCollector", () => {
     expect(JSON.stringify(event)).not.toContain("script-secret");
   });
 
+  it.each(["data:", "DATA:", "\n d\ta\nt\ra:", "\u00a0\uFEFFdata:"])("omits inline script source from a %s filename", (scheme) => {
+    collector.start();
+    const script = "text/javascript,throw new Error('boom')%3B%20%2F%2F%20test-inline-source";
+    const error = new Error("boom");
+    error.stack = "Error: boom\n    at data:" + script + ":1:7";
+    window.dispatchEvent(new ErrorEvent("error", { error, filename: scheme + script, lineno: 1, colno: 7 }));
+    const [event] = collector.collect();
+    expect(event).toMatchObject({ source: "error", message: "boom", lineno: 1, colno: 7 });
+    expect(event).not.toHaveProperty("filename");
+    expect(JSON.stringify(event)).not.toContain("test-inline-source");
+  });
+
+  it("keeps a relative filename when URL parsing treats data: as part of the path", () => {
+    collector.start();
+    const filename = "\u0001\u00a0data:notes.js";
+    window.dispatchEvent(new ErrorEvent("error", { message: "boom", filename, lineno: 1, colno: 7 }));
+    expect(collector.collect()[0]).toMatchObject({ filename, lineno: 1, colno: 7 });
+  });
+
   it("records a thrown non-Error value and a cross-origin error without one", () => {
     collector.start();
     throwUncaught({ code: 42 });
@@ -78,7 +98,7 @@ describe("ErrorCollector", () => {
     expect(collector.collect()).toEqual([]);
   });
 
-  it("redacts script URLs in the stack as in filename, keeping line and column", () => {
+  it("masks script URLs and their ambiguous suffixes in the stack", () => {
     collector.start();
     const error = new Error("from script");
     // Userinfo is built at runtime, so no credential-shaped URL is committed.
@@ -87,24 +107,26 @@ describe("ErrorCollector", () => {
     withUserinfo.password = "stack-secret";
     error.stack = [
       "Error: from script",
-      "    at load (https://cdn.example.com/app.js?token=stack-secret&v=2:12:7)",
+      "    at load (https://cdn.example.com/app.js?token=stack-secret:12:7)",
       "    at https://cdn.example.com/app.js?token=stack-secret:3:1",
       "    at run (https://cdn.example.com/app(1).js?token=stack-secret:8:9)",
       // A sensitive value that itself ends in colon-separated digits.
       "    at deep (https://cdn.example.com/app.js?token=stack-secret:4321:8:9)",
+      "    at spaced (https://cdn.example.com/app.js:11:22)  ",
       `load@${withUserinfo.href}:4:5`,
     ].join("\n");
     window.dispatchEvent(new ErrorEvent("error", { error, message: "Uncaught Error: from script", filename: "https://cdn.example.com/app.js?token=stack-secret" }));
     reject(error);
     for (const event of collector.collect()) {
       expect(JSON.stringify(event)).not.toContain("stack-secret");
-      expect(event.stack).toMatch(/at load \(https:\/\/cdn\.example\.com\/app\.js\?token=[^&]+&v=2:12:7\)/);
-      expect(event.stack).toContain(":3:1\n");
-      expect(event.stack).toMatch(/at run \(https:\/\/cdn\.example\.com\/app\(1\)\.js\?token=[^:]+:8:9\)/);
+      expect(event.stack).toContain("at load ([REDACTED_URL])");
+      expect(event.stack).toContain("at [REDACTED_URL]\n");
+      expect(event.stack).toContain("at run ([REDACTED_URL])");
       expect(event.stack).not.toContain("test-user");
       expect(event.stack).not.toContain("4321");
-      expect(event.stack).toMatch(/at deep \(https:\/\/cdn\.example\.com\/app\.js\?token=[^:]+:8:9\)/);
-      expect(event.stack).toMatch(/load@https:\/\/cdn\.example\.com\/app\.js:4:5$/);
+      expect(event.stack).toContain("at deep ([REDACTED_URL])");
+      expect(event.stack).toContain("at spaced ([REDACTED_URL])  \n");
+      expect(event.stack).toMatch(/load@\[REDACTED_URL\]$/);
     }
     expect(collector.size()).toBe(2);
   });
@@ -116,6 +138,237 @@ describe("ErrorCollector", () => {
     expect(event).toMatchObject({ kind: "error", source: "unhandledrejection", name: "RangeError", message: "rejected" });
     expect(event!.stack).toContain("rejected");
     expect(event).not.toHaveProperty("value");
+  });
+
+  it("preserves the marker when an error diagnostic throws", () => {
+    collector.start();
+    const error = new Error();
+    Object.defineProperty(error, "message", { get() { throw new Error("test-getter-error"); } });
+    reject(error);
+    expect(collector.collect()[0]?.message).toBe("[Unserializable]");
+  });
+
+  it("unboxes genuine string diagnostics without calling custom conversions", () => {
+    collector.start();
+    const error = new Error();
+    const message = new String("test-boxed-message");
+    const conversion = vi.fn(() => "x".repeat(11_000));
+    message.toString = conversion;
+    Object.defineProperty(error, "message", { value: message });
+    const read = vi.fn(() => "    at /test-local-path.js:11:22");
+    Object.defineProperty(error, "stack", { get: read });
+    reject(error);
+    expect(collector.collect()[0]).toMatchObject({ message: "test-boxed-message" });
+    expect(collector.collect()[0]).not.toHaveProperty("stack");
+    expect(conversion).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+
+    const boxedStack = new Error("test-message");
+    Object.defineProperty(boxedStack, "stack", { value: new String("    at https://example.com/app.js:11:22") });
+    reject(boxedStack);
+    expect(collector.collect()[1]?.stack).toBe("    at [REDACTED_URL]");
+  });
+
+  it("redacts a URL even when its authority crosses the output limit", () => {
+    collector.start();
+    const error = new Error("test-truncated-frame");
+    const url = new URL("https://example.com/script.js");
+    url.username = "test-hidden-username";
+    url.password = "test-password-" + "a".repeat(11_000);
+    error.stack = "Error: test-truncated-frame\n    at run (" + url.href + ":12:34)";
+    reject(error);
+    const [event] = collector.collect();
+    expect(event?.stack).toContain("at run ([REDACTED_URL]…[Truncated]");
+    expect(JSON.stringify(event)).not.toContain("test-hidden-username");
+    expect(JSON.stringify(event)).not.toContain("test-password");
+  });
+
+  it("masks trailing query digits in the stack heading as part of the value", () => {
+    collector.start();
+    const error = new Error("test-heading");
+    error.stack = "Error: See https://example.com/?token=" + "a".repeat(11_000) + ":1111:2222";
+    reject(error);
+    expect(collector.collect()[0]?.stack).toBe("Error: See [REDACTED_URL]…[Truncated]");
+  });
+
+  it("masks query digits that could be mistaken for a frame's line or column", () => {
+    collector.start();
+    const error = new Error("test-frame");
+    error.stack = "Error: test-frame\n    at fn (https://example.com/?token=" + "a".repeat(11_000) + ":1111:8)";
+    reject(error);
+    expect(collector.collect()[0]?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL]…[Truncated]");
+  });
+
+  it("keeps nested URL credentials out of the retained prefix after removing a long query", () => {
+    collector.start();
+    const destination = new URL("https://redirect.example.com/");
+    destination.username = "test-redirect-user";
+    destination.password = "test-redirect-password";
+    const script = new URL("https://example.com/app.js");
+    script.searchParams.set("token", "a".repeat(11_000));
+    script.searchParams.set("next", destination.href);
+    script.hash = "test-fragment";
+    const error = new Error("test-frame");
+    error.stack = "Error: test-frame\n    at fn (" + script.href + ":11:22)";
+    reject(error);
+    const [event] = collector.collect();
+    expect(event?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL]…[Truncated]");
+    expect(JSON.stringify(event)).not.toContain("test-redirect");
+  });
+
+  it("drops candidate coordinates when the frame URL is malformed", () => {
+    const stack = "Error: test-frame\n    at fn (https://example.com:not-a-port:1111:8)";
+    expect(redactStack(stack)).toBe("Error: test-frame\n    at fn ([REDACTED_URL])");
+  });
+
+  it("masks nested URLs in frame paths after a long authority", () => {
+    const outer = new URL("https://example.com/");
+    outer.username = "test-outer-user";
+    outer.password = "a".repeat(11_000);
+    const nested = new URL("https://redirect.example.com/");
+    nested.username = "test-inner-user";
+    nested.password = "test-inner-password";
+    const stack = "Error: test-frame\n    at fn (" + outer.href + nested.href + ":11:22)";
+    expect(redactStack(stack)).toBe("Error: test-frame\n    at fn ([REDACTED_URL])");
+  });
+
+  it("masks digits belonging to a long path before a line-only position", () => {
+    const stack = "    at fn (https://example.com/" + "a".repeat(11_000) + "/report:123456789:42)";
+    expect(redactStack(stack)).toBe("    at fn ([REDACTED_URL])");
+  });
+
+  it("retains only one frame delimiter even after a long run of parentheses", () => {
+    const stack = "    at fn (https://example.com/app.js:1:2" + ")".repeat(1_000_000);
+    const output = redactStack(stack, 128);
+    expect(output).toBe("    at fn ([REDACTED_URL])");
+  });
+
+  it.each(["text/javascript", "text/javascript; charset=utf-8", 'text/javascript;note="two words"'])(
+    "masks inline data URL frames with media header %s",
+    (header) => {
+      const stack = "    at load (data:" + header + ",export const marker = 'test-inline-source':1:2)\n    at next (/next.js:3:4)";
+      expect(redactStack(stack)).toBe("    at load ([REDACTED_URL])\n    at next (/next.js:3:4)");
+    },
+  );
+
+  it.each([
+    ["    at data:text/javascript;note=\"two (words), one value\",test-inline-source:1:2", "    at [REDACTED_URL]"],
+    ["    at data:text/javascript;note=\"unclosed,test-inline-source:1:2", "    at [REDACTED_URL]"],
+    ["    at async data:text/javascript,await 0; test-inline-source:1:2", "    at async [REDACTED_URL]"],
+    ["    at data: decode, parse (/test-local.js:1:100)", "    at [REDACTED_URL]"],
+  ])("masks the remainder of a line from a data: token", (stack, expected) => {
+    expect(redactStack(stack)).toBe(expected);
+  });
+
+  it("does not bring later stack text into the retained prefix when a URL shrinks", () => {
+    collector.start();
+    const error = new Error("test-boundary");
+    error.stack = "    at load (https://example.com/" + "a".repeat(11_000)
+      + ")\n    at data:text/javascript,test-inline-source\n    at test-later-frame";
+    reject(error);
+    expect(collector.collect()[0]?.stack).toBe("    at load ([REDACTED_URL]…[Truncated]");
+  });
+
+  it("leaves the stack unread when an omitted diagnostic has an unknown cost", () => {
+    collector.start();
+    const error = new Error("test-message");
+    Object.defineProperty(error, "name", { value: { data: "x".repeat(11_000) } });
+    const read = vi.fn(() => "    at /test-private-path.js:1:2");
+    Object.defineProperty(error, "stack", { get: read });
+    reject(error);
+    expect(collector.collect()[0]).not.toHaveProperty("stack");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("stops parsing before frames beyond the retained stack prefix", () => {
+    collector.start();
+    const error = new Error("test-tail");
+    error.stack = "x".repeat(20_000) + "\n    at https://example.com/app.js:2:3".repeat(50_000);
+    let schemeChecks = 0;
+    const startsWith = String.prototype.startsWith;
+    const check = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (this: string, search, start) {
+      if (search === "://") schemeChecks += 1;
+      return startsWith.call(this, search, start);
+    });
+    try {
+      reject(error);
+    } finally {
+      check.mockRestore();
+    }
+    expect(collector.collect()[0]?.stack).toMatch(/\[Truncated\]$/);
+    expect(schemeChecks).toBe(0);
+  });
+
+  it.each([
+    ["payload", "https://example.com/" + "x".repeat(2_000_000), "\\S"],
+    ["scheme", "x".repeat(2_000_000) + "://example.com/", "[a-z0-9+.-]"],
+  ])("does bounded work on an oversized URL %s crossing the cutoff", (_part, url, pattern) => {
+    const stack = "    at load (" + url + ")";
+    let urlChecks = 0;
+    const test = RegExp.prototype.test;
+    const check = vi.spyOn(RegExp.prototype, "test").mockImplementation(function (this: RegExp, value) {
+      if (this.source === pattern) urlChecks += 1;
+      return test.call(this, value);
+    });
+    let output: string;
+    try {
+      output = redactStack(stack, 128, 128);
+    } finally {
+      check.mockRestore();
+    }
+    expect(output).toBe("    at load ([REDACTED_URL]");
+    expect(urlChecks).toBeLessThanOrEqual(128);
+  });
+
+  it.each(["https", "https:", "https:/", "https://"])(
+    "masks a scheme or delimiter cut at %s independently of the discarded suffix",
+    (fragment) => {
+      const prefix = "    at load (" + fragment;
+      const output = (suffix: string) => redactStack(prefix + suffix, 128, prefix.length);
+      expect(output("://example.com/path:1:2)")).toBe("    at load ([REDACTED_URL]");
+      expect(output(": plain discarded text)")).toBe("    at load ([REDACTED_URL]");
+    },
+  );
+
+  it("retains a complete local frame when the cutoff follows its line number", () => {
+    const prefix = "    at /app.js:1\n";
+    expect(redactStack(prefix + "    at /next.js:4:5", 128, prefix.length)).toBe(prefix);
+  });
+
+  it("does not read the stack after the earlier diagnostics use the entry budget", () => {
+    collector.start();
+    const error = new Error("test-message");
+    error.name = "x".repeat(11_000);
+    const read = vi.fn(() => "test-stack");
+    Object.defineProperty(error, "stack", { get: read });
+    reject(error);
+    expect(collector.collect()[0]).not.toHaveProperty("stack");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("scans large stacks with work proportional to input length", () => {
+    const makeStack = (size: number) => [
+      "a".repeat(size),
+      "    at fn (https://example.com/(asset)?" + "token=test-value&".repeat(size / 16) + "token=test-value:9:2" + ")".repeat(size),
+      "    at https://example.com/asset:" + "9".repeat(size) + "x",
+    ].join("\n");
+    const small = makeStack(4_096);
+    const large = makeStack(32_768);
+    const output = redactStack(large);
+    expect(output).not.toContain("test-value");
+    expect(output).toContain("[REDACTED_URL])");
+    const median = (stack: string) => {
+      const durations = Array.from({ length: 5 }, () => {
+        const start = performance.now();
+        for (let index = 0; index < 5; index += 1) redactStack(stack);
+        return performance.now() - start;
+      });
+      return durations.sort((a, b) => a - b)[2]!;
+    };
+    // Warm both paths before timing. Eight times the input leaves room for
+    // allocator noise but must stay well below quadratic growth (64 times).
+    redactStack(small);
+    expect(median(large) / median(small)).toBeLessThan(24);
   });
 
   it.each([

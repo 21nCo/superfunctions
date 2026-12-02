@@ -7,7 +7,7 @@ import type {
   BillFnSubscription,
   BillFnVerifyCheckoutInput
 } from '@billfn/core';
-import { createDodoProvider, type DodoProviderConfig } from '../index.js';
+import { DODO_PROVIDER_HTTP_DEADLINE_MS, createDodoProvider, type DodoProviderConfig } from '../index.js';
 import recorded from './fixtures/dodo-api-v1.124.0.json';
 
 /*
@@ -255,6 +255,28 @@ describe('createCheckout -> POST /checkouts', () => {
     await expect(
       provider(api.fetchMock).createCheckout?.({ checkoutSessionId: 'chk_123', billingAccount, plan, price: monthPrice })
     ).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it.each([
+    [201, 'Dodo created the checkout but its session details did not arrive before the deadline', false],
+    [401, 'Dodo request failed with status 401', true]
+  ])('reports checkout HTTP %i when the body stalls', async (status, message, retryable) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async () => new Response(new ReadableStream(), { status })) as typeof fetch;
+      const pending = provider(fetchMock).createCheckout?.({ checkoutSessionId: 'chk_123', billingAccount, plan, price: monthPrice });
+      await Promise.all([
+        expect(pending).rejects.toMatchObject({
+          code: 'BILLFN_PROVIDER_ERROR',
+          message,
+          retryable,
+          details: { status }
+        }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -674,6 +696,34 @@ describe('changeSubscription -> POST /subscriptions/{id}/change-plan', () => {
     expect(result?.billingState).toStrictEqual(storedState);
   });
 
+  it.each([
+    [
+      'headers',
+      () => new Promise<Response>(() => {}),
+      { subscriptionReadError: { status: 0, body: expect.stringContaining('read can be retried') } }
+    ],
+    [
+      'body',
+      async () => new Response(new ReadableStream()),
+      { subscription: { bodyError: 'Dodo response body did not arrive before the deadline' } }
+    ]
+  ])('keeps a plan change applied when the follow-up read stalls before its %s', async (_label, answerRead, raw) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) =>
+        init?.method === 'POST' ? Response.json(recorded.changePlan.response) : answerRead()
+      ) as typeof fetch;
+      const pending = provider(fetchMock).changeSubscription?.({ ...changeInput(), subscription: storedSubscription() });
+      await Promise.all([
+        expect(pending).resolves.toMatchObject({ operationStatus: 'applied', billingState: storedState, raw }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives no state for a next-renewal change whose follow-up read fails, since nothing changes now', async () => {
     const api = dodoApi({
       [`POST /subscriptions/${SUBSCRIPTION_ID}/change-plan`]: recorded.changePlan.response,
@@ -797,6 +847,16 @@ describe('refundCharge -> POST /refunds', () => {
     expect(result).toMatchObject({ operationStatus: 'applied', providerRefundId: recorded.createRefund.response.refund_id });
   });
 
+  it('returns no billing state for a succeeded full refund; its refund.succeeded webhook revokes the purchase', async () => {
+    const api = dodoApi({ 'POST /refunds': { ...recorded.createRefund.response, status: 'succeeded', is_partial: false } });
+
+    const result = await provider(api.fetchMock).refundCharge?.(
+      refundInput({ subscription: subscription({ providerSubscriptionId: undefined, autoRenew: false }) })
+    );
+
+    expect(result?.billingState).toBeUndefined();
+  });
+
   it('refunds part of a payment through its line items in the currency the customer paid', async () => {
     const api = dodoApi({
       [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
@@ -815,6 +875,93 @@ describe('refundCharge -> POST /refunds', () => {
       items: [{ item_id: 'pdt_nucleus_month', amount: 600 }],
       currency: 'USD'
     });
+  });
+
+  it('reports the payment total with a partial refund, so BillFn can tell when partial refunds cover it', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    const totals: Array<{ total: number; callsBefore: number }> = [];
+    const recordChargeTotal = async (total: number) => {
+      totals.push({ total, callsBefore: api.calls.length });
+    };
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ mode: 'custom', amount: 600 }), recordChargeTotal });
+    const fullStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'USD' }), recordChargeTotal });
+    const otherCurrencyStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'JPY' }), recordChargeTotal });
+
+    // Recorded once the payment was read and before the refund was posted, for a full refund too (so BillFn can
+    // refuse it when partial refunds already cover the payment); a total in another currency is not recorded.
+    const total = (recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount;
+    expect(totals).toEqual([
+      { total, callsBefore: 1 },
+      { total, callsBefore: fullStart + 1 }
+    ]);
+    expect(paths(api.calls.slice(fullStart, otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+    expect(paths(api.calls.slice(otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+  });
+
+  it.each([
+    ['partial', { mode: 'custom', amount: 600 }],
+    ['full', { currency: 'USD' }]
+  ])('sends no %s refund when BillFn cannot record the payment total', async (_kind, patch) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(
+      provider(api.fetchMock).refundCharge?.({
+        ...refundInput(patch),
+        recordChargeTotal: async () => {
+          throw new Error('ledger store unavailable');
+        }
+      })
+    ).rejects.toMatchObject({ details: { refundDispatch: 'not_sent' } });
+    expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`]);
+  });
+
+  it('refuses a partial amount in another currency than the payment before creating a refund', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(
+      provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600, currency: 'JPY' }))
+    ).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR', details: { refundCurrency: 'JPY', paymentCurrency: 'USD' } });
+    expect(paths(api.calls)).not.toContain('POST /refunds');
+  });
+
+  it('refuses a partial refund whose currency is not a string', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(
+      provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600, currency: null }))
+    ).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
+    expect(paths(api.calls)).not.toContain('POST /refunds');
+  });
+
+  it('refunds a partial amount whose currency is the payment\'s', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600, currency: 'usd' }));
+
+    expect(paths(api.calls)).toContain('POST /refunds');
   });
 
   it.each([
@@ -928,6 +1075,125 @@ describe('refundCharge -> POST /refunds', () => {
       code: 'BILLFN_PROVIDER_ERROR'
     });
   });
+
+  it.each([
+    ['a fractional balance', 10.5],
+    ['a negative balance', -1],
+    // 2^53 round-trips through JSON and is not a safe integer, so it must not be sent as minor units.
+    ['an unsafe balance', Number.MAX_SAFE_INTEGER + 1]
+  ])('refuses a partial refund when a line item has %s, before creating a refund', async (_label, refundableAmount) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: {
+        ...recorded.getPaymentLineItems.response,
+        items: [
+          { items_id: 'item_seat', refundable_amount: 400 },
+          { items_id: 'item_bad', refundable_amount: refundableAmount }
+        ]
+      },
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 100 }))).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR',
+      retryable: false,
+      message: expect.stringContaining('nonnegative integer')
+    });
+    // The first line item could cover the amount. The malformed balance still refuses the refund.
+    expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`, `GET /payments/${PAYMENT_ID}/line-items`]);
+  });
+
+  it('splits a partial refund across valid line items and skips a zero balance', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: {
+        ...recorded.getPaymentLineItems.response,
+        items: [
+          { items_id: 'item_seat', refundable_amount: 400 },
+          { items_id: 'item_tax', refundable_amount: 0 },
+          { items_id: 'item_addon', refundable_amount: 900 }
+        ]
+      },
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 700 }));
+
+    expect(api.calls.at(-1)?.body).toMatchObject({
+      payment_id: PAYMENT_ID,
+      currency: 'USD',
+      items: [
+        { item_id: 'item_seat', amount: 400 },
+        { item_id: 'item_addon', amount: 300 }
+      ]
+    });
+  });
+
+  it('treats a stalled line-item body as a retryable read and does not send the refund', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).includes('/line-items')) {
+          return { ok: true, status: 200, text: () => new Promise<string>(() => {}) } as unknown as Response;
+        }
+        return Response.json(recorded.getSubscriptionPayment.response);
+      }) as typeof fetch;
+      const pending = provider(fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600 }));
+      await Promise.all([
+        expect(pending).rejects.toMatchObject({
+          code: 'BILLFN_PROVIDER_ERROR',
+          retryable: true,
+          message: expect.stringContaining('read can be retried')
+        }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+      expect(vi.mocked(fetchMock).mock.calls.map((call) => String(call[0]))).not.toEqual(
+        expect.arrayContaining([expect.stringContaining('/refunds')])
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats a refund request that gets no response as an unknown outcome', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {})) as typeof fetch;
+      const pending = provider(fetchMock).refundCharge?.(refundInput());
+      await Promise.all([
+        expect(pending).rejects.toMatchObject({
+          code: 'BILLFN_PROVIDER_ERROR',
+          retryable: false,
+          message: expect.stringContaining('whether the change was applied is unknown')
+        }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+      expect(vi.mocked(fetchMock).mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a refund Dodo accepted applied when the success body does not arrive before the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: () => new Promise<string>(() => {})
+      }) as unknown as Response) as typeof fetch;
+      const pending = provider(fetchMock).refundCharge?.(refundInput());
+      await Promise.all([
+        expect(pending).resolves.toMatchObject({
+          operationStatus: 'applied',
+          raw: { bodyError: 'Dodo accepted the change but the response body did not arrive before the deadline' }
+        }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('restorePurchases and importSubscription', () => {
@@ -957,22 +1223,66 @@ describe('restorePurchases and importSubscription', () => {
       currentPeriodEnd: '2026-12-17T09:01:00Z'
     });
   });
+
+  it.each([404, 400, 422])('preserves import HTTP %i when the error body stalls', async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async () => new Response(new ReadableStream(), { status })) as typeof fetch;
+      const pending = provider(fetchMock).importSubscription?.({ providerReference: SUBSCRIPTION_ID, billingAccount, plan });
+      await Promise.all([
+        status === 404
+          ? expect(pending).resolves.toBeNull()
+          : expect(pending).rejects.toMatchObject({
+            code: 'BILLFN_VALIDATION_ERROR',
+            retryable: false,
+            details: { status }
+          }),
+        vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('parseWebhook with recorded Dodo payloads', () => {
   const secretBytes = Buffer.from('dodo-contract-webhook-secret');
   const webhookSecret = `whsec_${secretBytes.toString('base64')}`;
 
-  async function parse(payload: unknown) {
+  async function parse(payload: unknown, fetchImpl?: typeof fetch) {
     const rawBody = JSON.stringify(payload);
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = createHmac('sha256', secretBytes).update(`msg_contract.${timestamp}.${rawBody}`).digest('base64');
-    const events = await createDodoProvider({ apiKey: 'dodo_test_key', webhookSecret }).parseWebhook?.({
+    const events = await createDodoProvider({ apiKey: 'dodo_test_key', webhookSecret, fetch: fetchImpl }).parseWebhook?.({
       rawBody,
       headers: new Headers({ 'webhook-id': 'msg_contract', 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}` })
     });
     return events![0]!;
   }
+
+  it.each([
+    ['charges a subscription', { subscription_id: 'sub_mixed' }],
+    ['is flagged multi-subscription', { subscription_id: null, subscription_ids: [], is_multi_subscription: true }]
+  ])('names no product from the cart of a payment that %s', async (_name, patch) => {
+    const payment = recorded.webhooks.paymentSucceededOneTime;
+    const event = await parse({
+      ...payment,
+      data: { ...payment.data, ...patch, product_cart: [{ product_id: 'pdt_nucleus_lifetime', quantity: 1 }] }
+    });
+
+    expect(event.priceId).toBeUndefined();
+  });
+
+  it('marks a checkout reference read from metadata as metadata, and Dodo\'s own one as the provider\'s', async () => {
+    const fromMetadata = await parse(recorded.webhooks.subscriptionPastDue);
+    const fromDodo = await parse({
+      ...recorded.webhooks.subscriptionPastDue,
+      data: { ...recorded.webhooks.subscriptionPastDue.data, checkout_session_id: 'cks_native' }
+    });
+
+    expect(fromMetadata).toMatchObject({ checkoutReferenceId: 'chk_123', checkoutReferenceSource: 'metadata' });
+    expect(fromDodo).toMatchObject({ checkoutReferenceId: 'cks_native', checkoutReferenceSource: 'provider' });
+  });
 
   it('maps subscription.past_due to grace, names its product (not the checkout price) and the session', async () => {
     const event = await parse(recorded.webhooks.subscriptionPastDue);
@@ -1009,14 +1319,18 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     });
   });
 
-  it('names only the product of a subscription payment that carries its product, never the checkout price', async () => {
+  it('names a subscription payment\'s product only from its product_id, never from its cart or the checkout price', async () => {
+    // Dodo's cart lists a payment's one-time items, so it does not name the subscription's product; the
+    // subscription keeps its stored plan, and its own events carry product_id.
     const payment = recorded.webhooks.paymentSucceededForSubscription;
-    const event = await parse({
+    const fromCart = await parse({
       ...payment,
       data: { ...payment.data, product_cart: [{ product_id: 'pdt_nucleus_month', quantity: 1 }] }
     });
+    const fromProduct = await parse({ ...payment, data: { ...payment.data, product_id: 'pdt_nucleus_month' } });
 
-    expect(event.priceId).toBe('pdt_nucleus_month');
+    expect(fromCart.priceId).toBeUndefined();
+    expect(fromProduct.priceId).toBe('pdt_nucleus_month');
   });
 
   it('leaves a declined renewal payment to the subscription events instead of failing the subscription', async () => {
@@ -1036,12 +1350,303 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     });
   });
 
-  it('records a refund without a billing state for its charge', async () => {
-    const event = await parse(recorded.webhooks.refundSucceeded);
+  /** A Dodo read double: answers GET /payments/:id and /subscriptions/:id from the given records. */
+  function dodoReads(records: Record<string, unknown>) {
+    return vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      return path in records ? Response.json(records[path]) : Response.json({ message: 'not found' }, { status: 404 });
+    }) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  }
+  const oneTimePayment = recorded.getOneTimePayment.response;
+  const refund = recorded.webhooks.refundSucceeded;
+  const dispute = (type: string, status: string) => ({
+    business_id: refund.business_id,
+    type,
+    timestamp: '2026-11-19T10:00:00Z',
+    data: { payload_type: 'Dispute', dispute_id: 'dsp_contract', payment_id: oneTimePayment.payment_id, dispute_status: status, amount: '9900', currency: 'USD' }
+  });
 
-    expect(event).toMatchObject({ type: 'refund.succeeded', providerChargeId: PAYMENT_ID });
-    expect(event.billingState).toBeUndefined();
+  it('revokes a one-time purchase on a full refund, after reading its payment from Dodo', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse(refund, fetchMock);
+
+    expect(event).toMatchObject({
+      type: 'refund.succeeded',
+      providerChargeId: oneTimePayment.payment_id,
+      billingState: { subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id, autoRenew: false }
+    });
+    expect(event.billingState?.providerSubscriptionId).toBeUndefined();
     expect(event.priceId).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['one subscription', recorded.getSubscriptionPayment.response],
+    ['several subscriptions', { ...recorded.getOneTimePayment.response, subscription_ids: ['sub_a', 'sub_b'], is_multi_subscription: true }]
+  ])('leaves a refunded charge of %s to Dodo\'s subscription events', async (_name, payment) => {
+    const fetchMock = dodoReads({ [`/payments/${payment.payment_id}`]: payment });
+
+    const event = await parse({ ...refund, data: { ...refund.data, payment_id: payment.payment_id } }, fetchMock);
+
+    expect(event.billingState).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('links a revocation only through its charge, never through checkout metadata on the refund', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse(
+      { ...refund, data: { ...refund.data, metadata: { billfn_checkout_session_id: 'chk_someone_else' } } },
+      fetchMock
+    );
+
+    expect(event.checkoutReferenceId).toBeUndefined();
+    expect(event.providerSubscriptionId).toBeUndefined();
+    expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
+  });
+
+  // refund-settlement-unknown-failure-unreachable: a refund's webhooks carry back the metadata its POST /refunds sent,
+  // so a BillFn refund whose answer was lost is named by its own refund.succeeded or refund.failed.
+  it.each([
+    ['refund.succeeded', 'succeeded'],
+    ['refund.failed', 'failed']
+  ] as const)('names the BillFn refund in a documented %s payload carrying the metadata its refund request sent', async (type, outcome) => {
+    const api = dodoApi({ 'POST /refunds': recorded.createRefund.response });
+    await provider(api.fetchMock).refundCharge?.({
+      billingAccount,
+      subscription: subscription(),
+      mode: 'full',
+      reason: 'requested_by_customer',
+      refundId: 'rfd_contract'
+    });
+    const sent = api.calls[0]!.body!.metadata;
+    // The documented refund record keeps metadata, in the POST /refunds answer and in each refund webhook.
+    expect(recorded.createRefund.response).toHaveProperty('metadata');
+    expect(refund.data).toHaveProperty('metadata');
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse({ ...refund, type, data: { ...refund.data, status: outcome, metadata: sent } }, fetchMock);
+
+    expect(event.refund).toMatchObject({
+      outcome,
+      providerRefundId: refund.data.refund_id,
+      billfnRefundId: 'rfd_contract',
+      billfnBillingAccountId: billingAccount.id
+    });
+  });
+
+  it('fails the delivery for a partial refund the payment does not list yet, so Dodo retries it', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'partial' } });
+
+    await expect(parse({ ...refund, data: { ...refund.data, is_partial: true, amount: 600 } }, fetchMock)).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR'
+    });
+  });
+
+  it('keeps the purchase on a partial refund that leaves part of the payment paid', async () => {
+    const listed = { refund_id: refund.data.refund_id, status: 'succeeded', is_partial: true, amount: 600 };
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'partial', refunds: [listed] } });
+
+    const event = await parse({ ...refund, data: { ...refund.data, is_partial: true, amount: 600 } }, fetchMock);
+
+    expect(event.billingState).toBeUndefined();
+  });
+
+  it('keeps the purchase while Dodo reports the payment only partially refunded, whatever the amounts', async () => {
+    // Amounts in an adaptive currency are not comparable with the payment total; Dodo's refund_status decides.
+    const earlier = { refund_id: 'ref_first', status: 'succeeded', is_partial: true, amount: 9300, currency: 'USD' };
+    const rest = { refund_id: 'ref_rest', status: 'succeeded', is_partial: true, amount: 600, currency: 'USD' };
+    const fetchMock = dodoReads({
+      [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'partial', refunds: [earlier, rest] }
+    });
+
+    const event = await parse({ ...refund, data: { ...refund.data, refund_id: 'ref_rest', is_partial: true, amount: 600 } }, fetchMock);
+
+    expect(event.billingState).toBeUndefined();
+  });
+
+  it('revokes when Dodo reports the payment fully refunded', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'full' } });
+
+    const event = await parse({ ...refund, data: { ...refund.data, refund_id: 'ref_rest', is_partial: true, amount: 600 } }, fetchMock);
+
+    expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled' });
+  });
+
+  it.each([
+    ['an opened dispute', dispute('dispute.opened', 'dispute_opened')],
+    ['a won dispute', dispute('dispute.won', 'dispute_won')],
+    ['a challenged dispute', dispute('dispute.challenged', 'dispute_challenged')]
+  ])('leaves the purchase as it is for %s, without reading Dodo', async (_name, payload) => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse(payload, fetchMock);
+
+    expect(event.billingState).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dispute.lost', 'dispute_lost'],
+    ['dispute.accepted', 'dispute_accepted']
+  ])('revokes a one-time purchase on %s', async (type, status) => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse(dispute(type, status), fetchMock);
+
+    expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
+  });
+
+  it.each([
+    ['a payment answer that is not a record', { [`/payments/${recorded.getOneTimePayment.response.payment_id}`]: null }],
+    ['another payment', { [`/payments/${recorded.getOneTimePayment.response.payment_id}`]: { ...recorded.getOneTimePayment.response, payment_id: 'pay_other' } }]
+  ])('fails the delivery on %s instead of revoking', async (_name, records) => {
+    const fetchMock = dodoReads(records);
+
+    await expect(parse(refund, fetchMock)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it('fails the delivery when the payment does not say whether it belongs to a subscription', async () => {
+    const { subscription_id: _omitted, subscription_ids: _ids, ...unclassified } = oneTimePayment;
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: unclassified });
+
+    await expect(parse(refund, fetchMock)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it('revokes a one-time payment whose answer omits the optional subscription_id but lists no subscriptions', async () => {
+    const { subscription_id: _omitted, ...withoutSubscriptionId } = oneTimePayment;
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: withoutSubscriptionId });
+
+    const event = await parse(refund, fetchMock);
+
+    expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
+  });
+
+  it('dates a revocation when its Dodo read started, not when the refund happened', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const before = Date.now();
+
+    const event = await parse(refund, fetchMock);
+
+    expect(event.occurredAt).not.toBe(refund.timestamp);
+    expect(Date.parse(event.occurredAt!)).toBeGreaterThanOrEqual(before - 1000);
+    // The refund's settlement keeps Dodo's own time, which dates it against the refunds BillFn sent.
+    expect(event.refund?.occurredAt).toBe(refund.timestamp);
+  });
+
+  it("dates a refund settlement by the payload's created_at, not the revocation read, when it has no timestamp", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, created_at: '2026-11-19T09:00:00Z' }, fetchMock);
+
+    expect(event.refund?.occurredAt).toBe('2026-11-19T09:00:00Z');
+    expect(event.occurredAt).not.toBe('2026-11-19T09:00:00Z');
+  });
+
+  it("leaves a refund settlement undated when the event has no time of its own, even when the refund record has one", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, data: { ...untimed.data, created_at: '2026-11-17T09:00:00Z' } }, fetchMock);
+
+    expect(event.refund).toMatchObject({ outcome: 'succeeded', providerRefundId: refund.data.refund_id });
+    expect(event.refund).not.toHaveProperty('occurredAt');
+  });
+
+  it('dates a revocation with the configured clock', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const rawBody = JSON.stringify(refund);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac('sha256', secretBytes).update(`msg_contract.${timestamp}.${rawBody}`).digest('base64');
+
+    const [event] = await createDodoProvider({
+      apiKey: 'dodo_test_key',
+      webhookSecret,
+      fetch: fetchMock,
+      now: () => new Date('2030-01-01T00:00:00.000Z')
+    }).parseWebhook!({
+      rawBody,
+      headers: new Headers({ 'webhook-id': 'msg_contract', 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}` })
+    });
+
+    expect(event!.occurredAt).toBe('2030-01-01T00:00:00.000Z');
+  });
+
+  it('revokes a refunded one-time restore even when the payment is flagged is_multi_subscription', async () => {
+    const { subscription_ids: _ids, ...multi } = { ...oneTimePayment, is_multi_subscription: true, subscription_id: null };
+    const refunded = { ...multi, refunds: [{ refund_id: 'ref_1', status: 'succeeded', is_partial: false }] };
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: refunded });
+
+    const [restored] = await createDodoProvider({ apiKey: 'dodo_test_key', fetch: fetchMock }).restorePurchases!({
+      billingAccount: { id: 'ba_user_123' },
+      price: { kind: 'one_time', providerProductId: 'pdt_nucleus_lifetime' },
+      purchaseReference: oneTimePayment.payment_id
+    } as never);
+    const event = await parse({ ...refund }, fetchMock);
+
+    // The webhook has no price to go by and leaves a subscription-flagged payment alone; a restore has matched
+    // the payment to its one-time price, so the refund revokes it.
+    expect(event.billingState).toBeUndefined();
+    expect(restored).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
+  });
+
+  it('refuses to restore a refunded cart that also charges a subscription, instead of canceling that subscription', async () => {
+    const mixed = {
+      ...oneTimePayment,
+      subscription_id: SUBSCRIPTION_ID,
+      subscription_ids: [SUBSCRIPTION_ID],
+      refunds: [{ refund_id: 'ref_1', status: 'succeeded', is_partial: false }]
+    };
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: mixed });
+
+    await expect(
+      createDodoProvider({ apiKey: 'dodo_test_key', fetch: fetchMock }).restorePurchases!({
+        billingAccount: { id: 'ba_user_123' },
+        price: { kind: 'one_time', providerProductId: 'pdt_nucleus_lifetime' },
+        purchaseReference: oneTimePayment.payment_id
+      } as never)
+    ).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', message: expect.stringContaining('also charges a subscription') });
+  });
+
+  it('revokes a reversed one-time restore whose payment omits both subscription fields', async () => {
+    const { subscription_id: _id, subscription_ids: _ids, ...unclassified } = oneTimePayment;
+    const reversed = { ...unclassified, refunds: [{ refund_id: 'ref_1', status: 'succeeded', is_partial: false }] };
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: reversed });
+
+    const [restored] = await createDodoProvider({ apiKey: 'dodo_test_key', fetch: fetchMock }).restorePurchases!({
+      billingAccount: { id: 'ba_user_123' },
+      price: { kind: 'one_time', providerProductId: 'pdt_nucleus_lifetime' },
+      purchaseReference: oneTimePayment.payment_id
+    } as never);
+
+    expect(restored).toMatchObject({ subscriptionStatus: 'canceled' });
+  });
+
+  it('fails a payment webhook for a reversed payment that does not say whether it is a one-time purchase', async () => {
+    const { subscription_id: _id, subscription_ids: _ids, ...unclassified } = recorded.webhooks.paymentSucceededOneTime.data;
+    const reversed = {
+      ...recorded.webhooks.paymentSucceededOneTime,
+      data: { ...unclassified, refunds: [{ refund_id: 'ref_1', status: 'succeeded', is_partial: false }] }
+    };
+
+    await expect(parse(reversed)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it('keeps the signed refund time when Dodo\'s clock runs ahead of BillFn\'s', async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const ahead = new Date(Date.now() + 60_000).toISOString();
+
+    const event = await parse({ ...refund, timestamp: ahead }, fetchMock);
+
+    expect(event.occurredAt).toBe(ahead);
+  });
+
+  it('fails the delivery when Dodo cannot answer the payment read, so Dodo retries it', async () => {
+    const fetchMock = dodoReads({});
+
+    await expect(parse(refund, fetchMock)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
   });
 });
 

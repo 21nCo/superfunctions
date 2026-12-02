@@ -4,7 +4,7 @@ import type {
   ActionContext,
   ActionContract,
   RequestConfig,
-} from "plugfn";
+} from "@plugfn/core";
 
 export const jsonValue: z.ZodType<any> = z.lazy(() =>
   z.union([
