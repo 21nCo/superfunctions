@@ -291,10 +291,10 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. A type/subtype a stray or coalesced quote hides (read with quotes ignored) is listed too. */
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). A comma in a quoted parameter (escapes honoured, RFC 9110 5.6.4) splits nothing; a quote unterminated by its field's end (a line break, which headerValue puts between fields) is ambiguous. A type/subtype read with quotes ignored is listed too when a quote is stray (not a parameter's whole value) or the quoted reading is not all form, so a quote never hides a form type (a coalesced field), and a form's own well-formed quoted parameter never names a type. */
 export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
-  let open = false; const types = (list: string): string[] => list.split(",").map((type) => type.split(";")[0].trim().toLowerCase());
-  const forms = contentType === undefined ? undefined : [...types(contentType.replace(/"(?:[^"\\\n]|\\[^\n])*("?)/g, (_quoted, close: string) => ((open ||= !close), '""'))), ...types(contentType).filter((type) => /^[^\s"/]+\/[^\s/]+/.test(type))].map((type) => type === "application/x-www-form-urlencoded");
+  let [open, stray] = [false, false]; const types = (list: string): string[] => list.split(",").map((type) => type.split(";")[0].trim().toLowerCase()); const form = (type: string): boolean => type === "application/x-www-form-urlencoded"; const read = contentType === undefined ? undefined : types(contentType.replace(/(=[ \t]*)?"(?:[^"\\\n]|\\[^\n])*("?)(?=([ \t]*(?:[;,\n]|$))|)/g, (_quoted, eq?: string, close?: string, end?: string) => ((open ||= !close), (stray ||= eq === undefined || end === undefined), '""')));
+  const forms = read && [...read, ...(stray || !read.every(form) ? types(contentType!.replace(/"/g, "")).filter((type) => /^[^\s/]+\/[^\s/]+/.test(type)) : [])].map(form);
   if (forms !== undefined) return open ? undefined : forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
@@ -642,18 +642,17 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
 export type Shape = Slot[];
 
-/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width that shifts by the snapshot's end (sameWidth) leaves its provenance incomplete. */
-export function slotBudget(limit: number, lost: () => void): (value: object) => Shape | undefined {
+/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width that shifts by the snapshot's end (sameWidth) is not admitted either: the caller withholds it, with or without a capture. stable() reads every admitted width again (once the walk's getters and traps have run): false when one moved. */
+export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { stable(): boolean } {
   const rejected = new Set<object>();
-  let used = 0;
-  return (value) => {
+  let used = 0; const admitted: Array<[object, Shape]> = [];
+  return Object.assign((value: object): Shape | undefined => {
     const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
     const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
     if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
-    used += width;
-    const slots = ownSlots(value, keys as number | string[], lost);
-    return sameWidth(value, slots) || lost(), slots;
-  };
+    const slots = ((used += width), ownSlots(value, keys as number | string[], lost));
+    return sameWidth(value, slots) ? (admitted.push([value, slots]), slots) : undefined;
+  }, { stable: (): boolean => admitted.every(([value, slots]) => sameWidth(value, slots)) });
 }
 
 /** The admitted slots' values, each from its snapshot (a getter run once; a throwing getter still ends the walk): a hole keeps its position, undefined. */

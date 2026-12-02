@@ -2683,7 +2683,8 @@ describe("local review round 19: registry levels and pair snapshots", () => {
     const pair: unknown[] = [undefined, V];
     Object.defineProperty(pair, 0, { enumerable: true, get: () => (reads += 1) <= 1 ? "access_token" : "display" });
     const registry = createCredentialRegistry();
-    registry.collectResponse({ headers: { "content-type": "application/json" }, body: { list: [pair] } });
+    // PR round 4: an accessor slot is not a stable read, so the collection is incomplete (it throws after collecting).
+    expect(() => registry.collectResponse({ headers: { "content-type": "application/json" }, body: { list: [pair] } })).toThrow(/could not be read completely/);
     expect(registry.scrub(`echo ${V}`)).toBe(`echo ${REDACTED}`);
   });
 });
@@ -2753,7 +2754,8 @@ describe("local review round 20: one snapshot per JSON container", () => {
     }
     if (perturbation === "throwing getter") return void expect(threw).toBe(true);
     expect(threw || registry.scrub(`echo ${V}`) === `echo ${REDACTED}`).toBe(true);
-    const emitted = JSON.stringify(walkJson(body ?? build(shape, perturbation, V), contextOf({ registry })));
+    // PR round 4: a getter slot makes the collection incomplete (it throws); the emitter is then fed a fresh body.
+    const emitted = JSON.stringify(walkJson(body ?? { item: build(shape, perturbation, V), note: "safe sibling" }, contextOf({ registry })));
     expect(emitted).not.toContain(V);
     expect(emitted).toContain("safe sibling");
   });
@@ -3264,14 +3266,11 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       ["2, 2, then 1", [2, 2, 1]],
       ["2, then 1", [2, 1]],
       ["2, then 3", [2, 3]],
-    ] as const)("an array whose length reads %s: its admitted slots are read, the credential in them is captured", (_reads, reads) => {
+    ] as const)("an array whose length reads %s: the collection is incomplete and the credential is never emitted", (_reads, reads) => {
+      // PR round 4: a width that moves by the snapshot's end withholds the array; one that moves later (2, 2, then 1) is incomplete once the walk ends.
       const registry = createCredentialRegistry();
-      try {
-        registry.collectResponse({ body: [{ list: lengths([...reads], [1, { client_secret: hidden }]) }] } as never);
-      } catch {
-        // A changed shape makes the collection incomplete (it throws by contract after collecting).
-      }
-      expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      expect(() => registry.collectResponse({ body: [{ list: lengths([...reads], [1, { client_secret: hidden }]) }] } as never)).toThrow(/could not be read completely/);
+      expect(JSON.stringify(redactJsonValue([{ list: lengths([...reads], [1, { client_secret: hidden }]) }]))).not.toContain(hidden);
     });
 
     it.each([2, 3])("an object whose key %i-th read adds a getter: the getter is never run", (from) => {
@@ -3286,7 +3285,8 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       const { out, unparsed } = walked({ shifting });
       expect(ran).toBe(0);
       expect(JSON.stringify(out)).not.toContain(hidden);
-      expect([reads, unparsed > 0]).toEqual([2, from === 2]);
+      // PR round 4: a key list that moves by the snapshot's end withholds the object; one that moves later is incomplete at the walk's end recheck.
+      expect([reads, unparsed > 0]).toEqual([from, true]);
     });
 
     it.each([
@@ -3465,7 +3465,7 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       };
       const { out, unparsed } = walked(make());
       expect(out).toEqual({ first: 1, note: "safe-note" });
-      expect(unparsed).toBe(0);
+      expect(unparsed).toBeGreaterThan(0); // PR round 4: an accessor slot is incomplete
       expect(JSON.stringify(redactJsonValue({ list: [make()] }))).not.toContain(hidden);
     });
 
@@ -3477,7 +3477,7 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       };
       const { out, unparsed } = walked({ list: make() });
       expect(out).toEqual({ list: [1, "safe"] });
-      expect(unparsed).toBe(0);
+      expect(unparsed).toBeGreaterThan(0); // PR round 4: an accessor slot is incomplete
       expect(JSON.stringify(redactJsonValue({ list: make() }))).not.toContain(hidden);
     });
 
@@ -3492,7 +3492,8 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       }
     });
 
-    it("a slot whose descriptor read throws at admission is lost on its own: readable siblings are still masked and captured", () => {
+    // PR round 4: the descriptor trap also throws when the width is read again, so the container's width is unknown: it is withheld and a sibling container is still read.
+    it("a slot whose descriptor read always throws: its container is withheld, capture incomplete, a sibling container masked and captured", () => {
       const make = (): Loose => {
         const reads = new Map<PropertyKey, number>();
         return new Proxy({ broken: "safe", client_secret: other, ok: 1 }, {
@@ -3503,12 +3504,12 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
           },
         });
       };
-      const { out, unparsed } = walked({ data: make() });
-      expect(out).toEqual({ data: { client_secret: REDACTED, ok: 1 } });
+      const { out, unparsed } = walked({ data: make(), sibling: { client_secret: other } });
+      expect(out).toEqual({ data: TOO_LARGE, sibling: { client_secret: REDACTED } });
       expect(unparsed).toBeGreaterThan(0);
       for (const collect of ["collectRequest", "collectResponse"] as const) {
         const registry = createCredentialRegistry();
-        expect(() => registry[collect]({ url: "https://h.example.test/", body: [make()] } as never)).toThrow(/could not be read completely/);
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: [make(), { client_secret: other }] } as never)).toThrow(/could not be read completely/);
         expect(registry.scrub(`echo ${other}`)).toBe(`echo ${REDACTED}`);
       }
     });
@@ -3699,9 +3700,10 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       const { ctx, state } = recording();
       expect(walkJson(make(), ctx)).toEqual(["client_secret", REDACTED]);
       expect(state.found).toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0); // PR round 4: an accessor slot is incomplete
       for (const collect of ["collectRequest", "collectResponse"] as const) {
         const registry = createCredentialRegistry();
-        registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never);
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never)).toThrow(/could not be read completely/);
         expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
       }
     });
@@ -3730,7 +3732,8 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       const call = (): string => "test-decoy-value";
       for (const collect of ["collectRequest", "collectResponse"] as const) {
         const registry = createCredentialRegistry();
-        registry[collect]({ url: "https://h.example.test/", body: make(call) } as never);
+        // PR round 4: an accessor slot is incomplete, so the collection throws after collecting.
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: make(call) } as never)).toThrow(/could not be read completely/);
         expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
       }
       expect(JSON.stringify(redactJsonValue(make(call)))).not.toContain(hidden);
@@ -3798,7 +3801,8 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       const { ctx, state } = recording();
       expect(walkJson([proxy], ctx)).toEqual([["client_secret", REDACTED]]);
       expect(state.found).toContain(hidden);
-      expect([...counts].every(([key, n]) => n === (key === "get length" ? 2 : 1))).toBe(true);
+      // The length is read at admission, after the snapshot and once the walk ends (PR round 4).
+      expect([...counts].every(([key, n]) => n === (key === "get length" ? 3 : 1))).toBe(true);
     });
   });
 
@@ -3969,5 +3973,143 @@ describe("PR #553 review round 3: own-slot snapshot at admission, quoted Content
       expect(large).toBeLessThan(small * 1.5);
       expect(large).toBeLessThan(10);
     }, 60_000);
+  });
+});
+
+describe("PR #553 review round 4: stable-read provenance (no accessor, width rechecked after the reads), form parameters", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const replacement = word("test", "replacement", "value");
+  const recording = () => {
+    const state = { found: [] as unknown[], unparsed: 0 };
+    const ctx = { ...contextOf({}), capture: { found: (_key: string, values: readonly unknown[]) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) } };
+    return { ctx, state };
+  };
+  const collects = ["collectRequest", "collectResponse"] as const;
+
+  describe("header-map-incomplete-sibling-capture: an accessor, a pair's width drift or a non-text name is incomplete", () => {
+    it("H1: a pair whose name getter appends a third slot is incomplete; its readable sibling is read", () => {
+      const pair: unknown[] = [undefined, "1"];
+      Object.defineProperty(pair, 0, { enumerable: true, configurable: true, get: () => (pair.push("extra"), "x-a") });
+      expect(readHeaderMap([pair, ["x-ok", "1"]])).toMatchObject({ complete: false, headers: expect.arrayContaining([["x-ok", "1"]]) });
+    });
+
+    it("H1: a Proxy pair whose descriptor trap appends a third slot after its name was read is incomplete", () => {
+      const pair = new Proxy(["x-a", "1"], { getOwnPropertyDescriptor: (target, key) => ((key === "1" && target.push("extra")), Reflect.getOwnPropertyDescriptor(target, key)) });
+      expect(readHeaderMap([pair, ["x-ok", "1"]])).toEqual({ headers: [["x-a", "1"], ["x-ok", "1"]], complete: false });
+      expect(readHeaderMap([["x-a", "1", "extra"], ["x-ok", "1"]])).toEqual({ headers: [["x-a", "1"], ["x-ok", "1"]], complete: false });
+    });
+
+    it("H2: a non-text name with an undefined value is incomplete; a text name with an undefined value stays an absent header", () => {
+      expect(readHeaderMap([[42, undefined], ["x-ok", "1"]])).toEqual({ headers: [["x-ok", "1"]], complete: false });
+      expect(readHeaderMap([["x-ok", undefined], ["x-b", "1"]])).toEqual({ headers: [["x-b", "1"]], complete: true });
+      expect(readHeaderMap(new Map<unknown, unknown>([[42, undefined]]))).toEqual({ headers: [], complete: false });
+    });
+
+    it("H3: a record getter that overwrites a later admitted member makes collection throw; the replacement is never emitted raw", () => {
+      const make = (): Loose => {
+        const record: Loose = {};
+        Object.defineProperty(record, "x-a", { enumerable: true, configurable: true, get: () => ((record.authorization = `Bearer ${replacement}`), "1") });
+        record.authorization = `Bearer ${hidden}`;
+        return record;
+      };
+      expect(readHeaderMap(make())).toEqual({ headers: [["x-a", "1"], ["authorization", `Bearer ${hidden}`]], complete: false });
+      expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: make(), body: `echo ${replacement}` } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
+    it("controls: plain records, pair lists, a Map and a native Headers stay complete", () => {
+      const pairs: Array<[string, string]> = [["x-ok", "1"], ["authorization", `Bearer ${hidden}`]];
+      for (const map of [Object.fromEntries(pairs), pairs, new Map(pairs), new Headers(pairs)]) expect(readHeaderMap(map).complete).toBe(true);
+    });
+  });
+
+  describe("walkjson-unbounded-container-expansion: an accessor is incomplete, and a drifted container is withheld", () => {
+    it("W1 (CodeRabbit's construction): a Proxy [name, value] pair admitted at width 3 that reads 2 afterwards is withheld without a capture", () => {
+      const make = (): unknown[] => {
+        let reads = 0;
+        return new Proxy(["client_secret", hidden], { get: (target, key, receiver) => (key === "length" ? ((reads += 1) === 1 ? 3 : 2) : Reflect.get(target, key, receiver)) });
+      };
+      expect(JSON.stringify(redactJsonValue({ pair: make(), ok: 1 }))).not.toContain(hidden);
+      expect(redactJsonValue({ pair: make(), ok: 1 })).toMatchObject({ ok: 1 });
+      const { ctx, state } = recording();
+      expect(JSON.stringify(walkJson({ pair: make() }, ctx))).not.toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
+
+    it("W2: a getter that overwrites a later admitted member reports the walk incomplete; the admitted value is masked", () => {
+      const make = (): Loose => {
+        const value: Loose = {};
+        Object.defineProperty(value, "a", { enumerable: true, configurable: true, get: () => ((value.client_secret = replacement), "1") });
+        value.client_secret = hidden;
+        return value;
+      };
+      const { ctx, state } = recording();
+      expect(walkJson(make(), ctx)).toEqual({ a: "1", client_secret: REDACTED });
+      expect(state.unparsed).toBeGreaterThan(0);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: { data: make() } } as never)).toThrow(/could not be read completely/);
+      }
+    });
+
+    it.each([
+      ["queued after the getter's container", (x: Loose, z: Loose): Loose => ({ x, z })],
+      ["walked before the getter's container", (x: Loose, z: Loose): Loose => ({ z, x })],
+    ])("W3: an object %s, reshaped by a sibling's getter, reports the walk incomplete; its readable leaf is still captured", (_case, root) => {
+      const x: Loose = { client_secret: hidden };
+      const z: Loose = {};
+      Object.defineProperty(z, "g", { enumerable: true, get: () => ((x.access_token = replacement), "1") });
+      const { ctx, state } = recording();
+      walkJson(root(x, z), ctx);
+      expect(state.unparsed).toBeGreaterThan(0);
+      expect(state.found).toContain(hidden);
+    });
+
+    it("W3: an object a Proxy ownKeys trap of a later container reshapes is rechecked at the end of the walk", () => {
+      const x: Loose = { client_secret: hidden };
+      const trap = new Proxy({ ok: 1 }, { ownKeys: (target) => ((x.access_token = replacement), Reflect.ownKeys(target)) });
+      const { ctx, state } = recording();
+      walkJson({ x, trap }, ctx);
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
+
+    it("controls: data-only containers and a sparse-at-admission hole stay complete", () => {
+      const { ctx, state } = recording();
+      // eslint-disable-next-line no-sparse-arrays
+      expect(walkJson({ a: [1, , 3], b: { client_secret: hidden, c: [["access_token", hidden]] } }, ctx)).toEqual({ a: [1, undefined, 3], b: { client_secret: REDACTED, c: [["access_token", REDACTED]] } });
+      expect(state.unparsed).toBe(0);
+    });
+  });
+
+  describe("form-body-media-type-parameter-match: a form's well-formed quoted parameter never names a media type", () => {
+    const form = "application/x-www-form-urlencoded";
+    const body = `safe=1&client_secret=${hidden}&ok=2`;
+    it.each([
+      ["a quoted text/plain list", `${form}; note="text/plain, text/html"`],
+      ["a quoted text/plain with a parameter", `${form}; profile="a, text/plain;b"`],
+    ])("%s selects the form pass: safe fields kept, the secret masked and captured, collection complete", (_case, contentType) => {
+      const { ctx, state } = recording();
+      expect(redactBodyIn(body, ctx, contentType)).toBe(`safe=1&client_secret=${REDACTED}&ok=2`);
+      expect(state.unparsed).toBe(0);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it.each([
+      ["an even count of stray quotes hiding text/plain after a form type", `${form}; p=a"b, text/plain; q=c"`],
+      ["a quoted value followed by more text", `${form}; p="x"y, text/plain`],
+      ["a quoted form type inside a text/plain parameter", `text/plain; p="x, ${form}"`],
+    ])("%s is ambiguous: the body is withheld and capture is incomplete", (_case, contentType) => {
+      const { ctx, state } = recording();
+      expect(redactBodyIn(body, ctx, contentType)).not.toContain("safe=1");
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
   });
 });

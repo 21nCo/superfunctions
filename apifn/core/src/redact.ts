@@ -1025,6 +1025,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       else if (next !== undefined) setMember(target as Record<string, unknown>, memberName(key as string, (text) => ctx.registry.scrub(text), keys, used), next);
     }
   }
+  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); // every admitted width read again once the walk's getters and traps have run
   return output;
 }
 
