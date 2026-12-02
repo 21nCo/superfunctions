@@ -34,6 +34,7 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
+| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request (`GET /`) asks it about. A page that reaches the limit first returns what it found and a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Default authorizer reads `filefn_file_permissions` and respects ownership.
 

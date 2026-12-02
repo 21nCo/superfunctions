@@ -43,6 +43,7 @@ interface FileFn extends FileProvider {
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
 | `authorizer` | `Authorizer` | default | Permission resolution. |
+| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request asks it about; a page cut short returns a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -244,6 +245,8 @@ const authorizer = composeAuthorizers([
 
 const fileFn = createFileFn({ db, storage, authorizer });
 ```
+
+A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent.
 
 ## Authoring a custom QuotaProvider
 

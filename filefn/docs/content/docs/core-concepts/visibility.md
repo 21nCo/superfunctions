@@ -11,7 +11,7 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 - `private` — only the owner (or a principal with a matching grant) can download.
 - `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
 
-It does **not** control listing — `GET /` always lists files visible to the current principal, regardless of visibility.
+Visibility also decides what `GET /` lists; see [Listing](#listing) below.
 
 ## Public
 
@@ -36,6 +36,20 @@ Private files require:
 ## Shared
 
 `shared` enforces the same rules as `private`. The label exists for clients that want to surface "this file is shareable" in their UI without re-deriving it from grants. The kernel does not branch on `shared` differently from `private`.
+
+## Listing
+
+`GET /` lists files newest first (by `updatedAt`, then by file ID) and pages with `nextCursor`. With the built-in read rules (no custom `authorizer`), it lists:
+
+- public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
+- the caller's own files in their tenant (a guest owns nothing);
+- files named by the caller's unexpired read grants, including tenant grants.
+
+A caller without a tenant matches files without one, so a guest lists the public files that have no tenant. A public file of another tenant stays downloadable by its URL but is not listed. The database query applies these rules, so a request reads about one page of rows per rule plus the caller's grants, however large the store is.
+
+With a custom `authorizer`, FileFn asks `authorizer.canRead` (and the caller's grants) about each file in list order, at most `listScanLimit` files per request (default 500). When it reaches the limit before the page is full, the response holds the files found so far and a `nextCursor`: keep paging until `nextCursor` is absent, even after a short or empty page. Such a cursor records how far the scan got (a timestamp), never the ID of a file the caller cannot read. Files that share one `updatedAt` are scanned together, so a request can scan past the limit only when its first such group is larger than the limit.
+
+Cursors from earlier versions, including a bare file ID, still work.
 
 ## How visibility resolves at request time
 

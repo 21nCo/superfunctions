@@ -18,7 +18,7 @@ import {
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
-import { isFileOwner } from '../authz/ownership.js';
+import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 
 /** Kinds of the rows recording an artifact object no artifact row names (see the processing service). */
 const RECORD_KINDS = [DISPLACED_OBJECT_KIND, UPLOAD_INTENT_KIND];
@@ -99,6 +99,11 @@ export interface FileServiceConfig {
   authorizer?: Authorizer;
   namespace?: string;
   signedUrlTtlSeconds?: number;
+  /**
+   * With a custom `authorizer`, the most rows one `listFiles` call hands to it
+   * (default 500). See `FileFnConfig.listScanLimit`.
+   */
+  listScanLimit?: number;
   /** The database the host passed, before FileFn's wrappers (default `db`); see `createFileCommitLock`. */
   databaseIdentity?: object;
 }
@@ -107,6 +112,15 @@ interface CursorTuple {
   updatedAt: string;
   fileId: string;
 }
+
+/** A list cursor with the `updatedAt` bound the store query starts from. */
+interface ListCursor extends CursorTuple {
+  /** `updatedAt` as a UTC ISO string, the form FileFn stores, for the store's comparison. */
+  bound: string;
+}
+
+/** Rows `listFiles` hands a custom authorizer per call unless `listScanLimit` says otherwise. */
+export const DEFAULT_LIST_SCAN_LIMIT = 500;
 
 export type FileReadResult = FileRecord & {
   versionId?: string;
@@ -188,16 +202,50 @@ function isAfterCursor(file: FileRecord, cursor: CursorTuple): boolean {
 }
 
 
-function tryParseCursor(cursor: string): CursorTuple | null {
+/** The cursor at `tuple`, or null when its `updatedAt` is not a date. */
+function toListCursor(tuple: CursorTuple): ListCursor | null {
+  const ts = Date.parse(tuple.updatedAt);
+  if (!Number.isFinite(ts)) return null;
+  return { updatedAt: tuple.updatedAt, fileId: tuple.fileId, bound: new Date(ts).toISOString() };
+}
+
+function tryParseCursor(cursor: string): ListCursor | null {
   try {
     const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<CursorTuple>;
-    if (typeof decoded.updatedAt === 'string' && typeof decoded.fileId === 'string') {
-      return { updatedAt: decoded.updatedAt, fileId: decoded.fileId };
+    if (decoded && typeof decoded.updatedAt === 'string' && typeof decoded.fileId === 'string') {
+      // A tuple whose date does not parse falls through to the legacy lookup,
+      // which finds no file and lists from the start.
+      return toListCursor({ updatedAt: decoded.updatedAt, fileId: decoded.fileId });
     }
   } catch {
     // Fall through for legacy/plain cursor support.
   }
   return null;
+}
+
+/**
+ * The cursor just past every file updated at `updatedAt` (and after every
+ * newer one): one millisecond earlier with an empty file ID, which sorts before
+ * every file ID. A page cut short by the scan limit resumes here, so its cursor
+ * carries how far the scan got but never the ID of a file the caller can't read.
+ */
+function cursorPastTimestamp(updatedAt: string): string | undefined {
+  const ts = Date.parse(updatedAt);
+  if (!Number.isFinite(ts)) return undefined;
+  return encodeCursor({ updatedAt: new Date(ts - 1).toISOString(), fileId: '' });
+}
+
+/** Groups rows by their exact `updatedAt` string, newest group first. */
+function groupByUpdatedAt(rows: FileRecord[]): FileRecord[][] {
+  const groups = new Map<string, FileRecord[]>();
+  for (const row of rows) {
+    const group = groups.get(row.updatedAt);
+    if (group) group.push(row);
+    else groups.set(row.updatedAt, [row]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0))
+    .map(([, group]) => group);
 }
 
 function proxyPartKey(storageKey: string, partNumber: number): string {
@@ -240,7 +288,13 @@ export function createFileService(config: FileServiceConfig) {
     authorizer = createDefaultAuthorizer(),
     namespace = 'filefn',
     signedUrlTtlSeconds = 900,
+    listScanLimit = DEFAULT_LIST_SCAN_LIMIT,
   } = config;
+  const usesBuiltInReadRules = config.authorizer === undefined;
+
+  if (!Number.isSafeInteger(listScanLimit) || listScanLimit < 1) {
+    throw new TypeError('listScanLimit must be a positive integer');
+  }
 
   async function getReadableGrantFileIds(ctx: FileProviderContext): Promise<Set<string>> {
     if (!ctx.principalId) {
@@ -294,6 +348,146 @@ export function createFileService(config: FileServiceConfig) {
     }
 
     return false;
+  }
+
+  /**
+   * The store filters for the files the built-in read rules list for the
+   * caller, one AND-only filter per rule so every adapter can run it: public
+   * (and, with a tenant, shared) files of the caller's tenant, the caller's
+   * own files in that tenant, and the files named by their readable grants.
+   * A caller without a tenant matches files without one.
+   */
+  function builtInListFilters(ctx: FileProviderContext, readableGrantFileIds: Set<string>): WhereClause[][] {
+    const tenantId = ctx.tenantId || null;
+    const filters: WhereClause[][] = [
+      tenantId
+        ? [
+            { field: 'tenantId', operator: 'eq', value: tenantId },
+            { field: 'visibility', operator: 'in', value: ['public', 'shared'] },
+          ]
+        : [
+            { field: 'tenantId', operator: 'eq', value: null },
+            { field: 'visibility', operator: 'eq', value: 'public' },
+          ],
+    ];
+    if (!isAnonymousContext(ctx)) {
+      filters.push([
+        { field: 'ownerId', operator: 'eq', value: ctx.principalId },
+        { field: 'tenantId', operator: 'eq', value: tenantId },
+      ]);
+    }
+    if (readableGrantFileIds.size > 0) {
+      filters.push([{ field: 'fileId', operator: 'in', value: [...readableGrantFileIds] }]);
+    }
+    return filters;
+  }
+
+  /** The same rules as `builtInListFilters`, checked on a row the store returned. */
+  function isListedByBuiltInRules(
+    file: FileRecord,
+    ctx: FileProviderContext,
+    readableGrantFileIds: Set<string>,
+  ): boolean {
+    if (readableGrantFileIds.has(file.fileId)) return true;
+    const fileTenantId = file.tenantId || null;
+    if (fileTenantId !== (ctx.tenantId || null)) return false;
+    if (file.visibility === 'public') return true;
+    if (file.visibility === 'shared' && fileTenantId) return true;
+    return isFileOwner(file, ctx);
+  }
+
+  /**
+   * Reads the files matching `where` that come after `cursor` in list order,
+   * one whole `updatedAt` group at a time, newest first. Each store read is
+   * ordered and bounded by `updatedAt` and returns at most `batchSize` rows; a
+   * group a read cut off is completed by an equality read. The order inside a
+   * group (by file ID) is applied here, so it does not depend on the store's
+   * collation. Rows a read returns before the cursor are only those sharing
+   * the cursor's `updatedAt`.
+   */
+  async function* fileGroupsAfter(
+    where: WhereClause[],
+    cursor: ListCursor | null,
+    batchSize: number,
+  ): AsyncGenerator<FileRecord[]> {
+    let bound: WhereClause | undefined = cursor
+      ? { field: 'updatedAt', operator: 'lte', value: cursor.bound }
+      : undefined;
+    let previousLastUpdatedAt: string | undefined;
+    for (;;) {
+      const batch = await db.findMany<FileRecord>({
+        model: 'files',
+        where: bound ? [...where, bound] : where,
+        orderBy: [
+          { field: 'updatedAt', direction: 'desc' },
+          { field: 'fileId', direction: 'asc' },
+        ],
+        limit: batchSize,
+        namespace,
+      });
+      const groups = groupByUpdatedAt(batch);
+      if (groups.length === 0) return;
+      const more = batch.length >= batchSize;
+      const lastUpdatedAt = groups[groups.length - 1][0].updatedAt;
+      if (more) {
+        groups[groups.length - 1] = await db.findMany<FileRecord>({
+          model: 'files',
+          where: [...where, { field: 'updatedAt', operator: 'eq', value: lastUpdatedAt }],
+          namespace,
+        });
+      }
+      for (const group of groups) {
+        const rows = (cursor ? group.filter((file) => isAfterCursor(file, cursor)) : group).sort(fileSortComparator);
+        if (rows.length > 0) yield rows;
+      }
+      // Stop when the store has no more rows, or when a store that ignored the
+      // bound would make the next read start where this one did.
+      if (!more || (previousLastUpdatedAt !== undefined && !(lastUpdatedAt < previousLastUpdatedAt))) return;
+      previousLastUpdatedAt = lastUpdatedAt;
+      bound = { field: 'updatedAt', operator: 'lt', value: lastUpdatedAt };
+    }
+  }
+
+  /** The first `count` files after `cursor` matching `where`, plus the rest of the last group read. */
+  async function readFilesAfter(where: WhereClause[], cursor: ListCursor | null, count: number): Promise<FileRecord[]> {
+    const rows: FileRecord[] = [];
+    for await (const group of fileGroupsAfter(where, cursor, count)) {
+      rows.push(...group);
+      if (rows.length >= count) break;
+    }
+    return rows;
+  }
+
+  /**
+   * The position a list cursor names. A tuple cursor names itself; a legacy
+   * cursor (a bare file ID) names that file when the caller may list it. Any
+   * other cursor lists from the start, as before.
+   */
+  async function resolveListCursor(
+    raw: string | undefined,
+    canList: (file: FileRecord) => Promise<boolean>,
+  ): Promise<ListCursor | null> {
+    if (!raw) return null;
+    const tuple = tryParseCursor(raw);
+    if (tuple) return tuple;
+    const anchor = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: raw }],
+      namespace,
+    });
+    if (!anchor || !(await canList(anchor))) return null;
+    return toListCursor({ updatedAt: anchor.updatedAt, fileId: anchor.fileId });
+  }
+
+  function listPage(files: FileRecord[], limit: number): { files: FileRecord[]; nextCursor?: string } {
+    const page = files.slice(0, limit);
+    const last = page[page.length - 1];
+    return {
+      files: page,
+      nextCursor: files.length > limit && last
+        ? encodeCursor({ updatedAt: last.updatedAt, fileId: last.fileId })
+        : undefined,
+    };
   }
 
   /** Deletes one stored object; a storage error (the object may already be gone) reports false. */
@@ -425,50 +619,55 @@ export function createFileService(config: FileServiceConfig) {
         ? Math.floor(options.limit)
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
-
-      const allFiles = await db.findMany<FileRecord>({
-        model: 'files',
-        where: [],
-        namespace,
-      });
-
       const readableGrantFileIds = await getReadableGrantFileIds(ctx);
-      const readableFiles: FileRecord[] = [];
-      for (const file of allFiles) {
-        if (await canReadFile(file, ctx, readableGrantFileIds)) {
-          readableFiles.push(file);
-        }
-      }
 
-      readableFiles.sort(fileSortComparator);
-
-      let paged = readableFiles;
-      if (options.cursor) {
-        const tupleCursor = tryParseCursor(options.cursor);
-        if (tupleCursor) {
-          paged = readableFiles.filter((file) => isAfterCursor(file, tupleCursor));
-        } else {
-          // Legacy cursor support: plain fileId cursor from previous implementation.
-          const legacyAnchor = readableFiles.find((file) => file.fileId === options.cursor);
-          if (legacyAnchor) {
-            const legacyTuple: CursorTuple = {
-              updatedAt: legacyAnchor.updatedAt,
-              fileId: legacyAnchor.fileId,
-            };
-            paged = readableFiles.filter((file) => isAfterCursor(file, legacyTuple));
+      if (usesBuiltInReadRules) {
+        // The store selects what the built-in rules allow, one page per rule.
+        const cursor = await resolveListCursor(
+          options.cursor,
+          async (file) => isListedByBuiltInRules(file, ctx, readableGrantFileIds),
+        );
+        const byId = new Map<string, FileRecord>();
+        for (const where of builtInListFilters(ctx, readableGrantFileIds)) {
+          for (const file of await readFilesAfter(where, cursor, limit + 1)) {
+            if (isListedByBuiltInRules(file, ctx, readableGrantFileIds)) byId.set(file.fileId, file);
           }
         }
+        return listPage([...byId.values()].sort(fileSortComparator), limit);
       }
 
-      const files = paged.slice(0, limit);
-      const hasMore = paged.length > limit;
+      // A custom authorizer decides each row, so it sees every file in list
+      // order, but at most `listScanLimit` of them per call. A whole
+      // `updatedAt` group is scanned or none of it, so the next call can resume
+      // past it; only a first group larger than the limit is scanned whole.
+      const cursor = await resolveListCursor(options.cursor, (file) => canReadFile(file, ctx, readableGrantFileIds));
+      const readable: FileRecord[] = [];
+      let scanned = 0;
+      let lastScannedUpdatedAt: string | undefined;
+      let reachedEnd = true;
+      for await (const group of fileGroupsAfter([], cursor, Math.min(listScanLimit, limit) + 1)) {
+        if (scanned > 0 && scanned + group.length > listScanLimit) {
+          reachedEnd = false;
+          break;
+        }
+        for (const file of group) {
+          scanned += 1;
+          if (await canReadFile(file, ctx, readableGrantFileIds)) {
+            readable.push(file);
+            if (readable.length > limit) return listPage(readable, limit);
+          }
+        }
+        lastScannedUpdatedAt = group[0].updatedAt;
+        if (scanned >= listScanLimit) {
+          reachedEnd = false;
+          break;
+        }
+      }
 
-      return {
-        files,
-        nextCursor: hasMore && files.length > 0
-          ? encodeCursor({ updatedAt: files[files.length - 1].updatedAt, fileId: files[files.length - 1].fileId })
-          : undefined,
-      };
+      if (reachedEnd || lastScannedUpdatedAt === undefined) {
+        return { files: readable };
+      }
+      return { files: readable, nextCursor: cursorPastTimestamp(lastScannedUpdatedAt) };
     },
 
     async getDownloadUrl(fileId: string, versionId: string | undefined, ctx: FileProviderContext): Promise<{

@@ -3112,7 +3112,7 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 - `private` — only the owner (or a principal with a matching grant) can download.
 - `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
 
-It does **not** control listing — `GET /` always lists files visible to the current principal, regardless of visibility.
+Visibility also decides what `GET /` lists; see [Listing](#listing) below.
 
 ## Public
 
@@ -3137,6 +3137,20 @@ Private files require:
 ## Shared
 
 `shared` enforces the same rules as `private`. The label exists for clients that want to surface "this file is shareable" in their UI without re-deriving it from grants. The kernel does not branch on `shared` differently from `private`.
+
+## Listing
+
+`GET /` lists files newest first (by `updatedAt`, then by file ID) and pages with `nextCursor`. With the built-in read rules (no custom `authorizer`), it lists:
+
+- public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
+- the caller's own files in their tenant (a guest owns nothing);
+- files named by the caller's unexpired read grants, including tenant grants.
+
+A caller without a tenant matches files without one, so a guest lists the public files that have no tenant. A public file of another tenant stays downloadable by its URL but is not listed. The database query applies these rules, so a request reads about one page of rows per rule plus the caller's grants, however large the store is.
+
+With a custom `authorizer`, FileFn asks `authorizer.canRead` (and the caller's grants) about each file in list order, at most `listScanLimit` files per request (default 500). When it reaches the limit before the page is full, the response holds the files found so far and a `nextCursor`: keep paging until `nextCursor` is absent, even after a short or empty page. Such a cursor records how far the scan got (a timestamp), never the ID of a file the caller cannot read. Files that share one `updatedAt` are scanned together, so a request can scan past the limit only when its first such group is larger than the limit.
+
+Cursors from earlier versions, including a bare file ID, still work.
 
 ## How visibility resolves at request time
 
@@ -8287,6 +8301,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- `GET /` (list files) on the TypeScript server does bounded work per request. With the built-in read rules the database query selects the caller's listable files one page at a time instead of reading every file row. It lists public (and, with a tenant, shared) files of the caller's tenant, the caller's own files in their tenant, and files named by their read grants. **Behaviour change:** a public file of another tenant, or a caller's own file in another tenant, is no longer listed (it stays readable by ID); a guest lists only public files without a tenant. With a custom `authorizer`, a request asks it about at most `listScanLimit` files (new option, default 500) and may return a short page with a `nextCursor`; keep paging until `nextCursor` is absent. The cursor format is unchanged and older cursors still work. `@filefn/server` 0.7.5.
 - **Breaking (Python `filefn` 0.3.0):** the Python package needs Python 3.11 or later and Pillow 13.0.0 or later, the first Pillow release without known image decoder advisories. Python processing refuses a source over `max_file_bytes` (50 MiB by default) while reading it, an image over 100,000,000 pixels from its header, and a PDF over `PdfPreviewConfig.maxPages` (100 by default), or one whose page count needs more work than the bounded preflight allows, before rasterizing it. An encrypted PDF reaches that opener only when FileFn has checked that it uses the `/Standard` security handler with supported crypt filters for both its streams and its strings and opens with an empty user password (revisions 2 to 5 with the standard library; revision 6, AES-256, only with the optional `filefn[pdf]` extra, which installs `cryptography` and also checks a revision 5 or 6 file's `/Perms`). Every other encrypted PDF gets a placeholder preview and is never opened. The opener's own work to count such a PDF's pages is bounded by the opener, not by FileFn; the source size cap, the page ceiling before any page loads and the pixel ceiling still apply. A job's artifacts are held in memory until every processor has run; together their data may hold at most `max_artifact_bytes` (alias `maxArtifactBytes`, 200 MiB by default), and a job over it is refused the same way. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores no artifact from any processor of the job, and is terminal: `run_processing` lists it under `rejections` with `retryable` false and emits `processing.failed`. Artifact `metadata` a processor returns must now be plain JSON (a `dict` with string keys, `list` or `tuple`, `str`, `int`, finite `float`, `bool` or `None`), nested at most 32 levels, with at most 10,000 values, 1,048,576 characters and `int`s of at most 4,300 digits; before, it was stored as given. Other metadata, such as a `datetime`, `Decimal`, `set` or `bytes` value, fails that processor alone: it is listed under `errors` and none of its artifacts is stored. Like any other processor failure it leaves the job retryable only when nothing refused the input: a refusal by any processor or by the source read still makes the job terminal. Convert such values in the processor (for example a `datetime` to an ISO 8601 string).
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
@@ -8397,6 +8412,7 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
+| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request (`GET /`) asks it about. A page that reaches the limit first returns what it found and a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Default authorizer reads `filefn_file_permissions` and respects ownership.
 
@@ -9559,6 +9575,7 @@ interface FileFn extends FileProvider {
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
 | `authorizer` | `Authorizer` | default | Permission resolution. |
+| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request asks it about; a page cut short returns a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -9760,6 +9777,8 @@ const authorizer = composeAuthorizers([
 
 const fileFn = createFileFn({ db, storage, authorizer });
 ```
+
+A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent.
 
 ## Authoring a custom QuotaProvider
 

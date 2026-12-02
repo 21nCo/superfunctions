@@ -75,6 +75,14 @@ export interface FileFnConfig {
   observability?: ObservabilityInput<FileFnObservationEvent>;
   authorizer?: Authorizer;
   /**
+   * With a custom `authorizer`, the most files one list request (`GET /`)
+   * hands to `authorizer.canRead` (default 500). When the limit is reached
+   * before the page is full, the response holds the files found so far and a
+   * `nextCursor` to continue from. Without a custom authorizer the store
+   * selects the readable files itself and this limit does not apply.
+   */
+  listScanLimit?: number;
+  /**
    * Share links. `enabled: false` removes the share-link routes (creating,
    * listing, revoking and downloading); `requireAuth` makes every new link
    * require a signed-in downloader; `maxTtlSeconds` caps a link's lifetime and
@@ -192,6 +200,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
     rateLimit,
     observability,
     authorizer,
+    listScanLimit,
     namespace = 'filefn',
     basePath,
     runtime,
@@ -280,6 +289,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
     logger,
     quota,
     authorizer,
+    listScanLimit,
     namespace,
     signedUrlTtlSeconds,
     databaseIdentity: inputDatabase,
