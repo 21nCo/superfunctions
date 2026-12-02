@@ -396,15 +396,40 @@ def _validation_summary(exc: ValidationError) -> str:
     return f"artifact does not validate ({exc.error_count()} errors): " + "; ".join(problems)
 
 
-def _data_size(data: Any) -> Optional[int]:
+def _data_size(data: Any, room: int) -> Optional[int]:
     # The bytes artifact data holds, read from its buffer before validation or
-    # a copy allocates it (str data encodes to at least as many bytes).
+    # a copy allocates it; str data at its UTF-8 size, as validation encodes
+    # it, measured a slice at a time and only until it is over `room`.
     if isinstance(data, str):
-        return str.__len__(data)
+        size = 0
+        for start in range(0, str.__len__(data), 65536):
+            piece = str.__getitem__(data, slice(start, start + 65536))
+            size += len(str.encode(piece, "utf-8", "surrogatepass"))
+            if size > room:
+                break
+        return size
     try:
         return memoryview(data).nbytes
     except TypeError:
         return None  # validation refuses it
+
+
+def _detach(exc: BaseException) -> None:
+    """Drops the tracebacks of an exception and of the exceptions it chains
+    (and with them the frames, and any artifact data they hold), without
+    calling any method its class may override."""
+    pending: List[BaseException] = [exc]
+    seen: Set[int] = set()
+    while pending and len(seen) < 64:
+        link = pending.pop()
+        if id(link) in seen:
+            continue
+        seen.add(id(link))
+        BaseException.with_traceback(link, None)
+        for attribute in ("__cause__", "__context__"):
+            chained = BaseException.__dict__[attribute].__get__(link)
+            if chained is not None:
+                pending.append(chained)
 
 
 def _result_status(
@@ -433,7 +458,7 @@ def _result_status(
         for artifact in result.artifacts:
             fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
             if maximum is not None:
-                size = _data_size(fields.get("data"))
+                size = _data_size(fields.get("data"), maximum - held)
                 if size is not None and held + size > maximum:
                     raise ProcessingLimitError("artifact bytes", maximum, held + size)
             metadata = fields.get("metadata")
@@ -690,6 +715,15 @@ class ProcessingService:
         # task it did not await) may record a refusal after the call returned.
         recorders: List[Any] = []
 
+        # A refusal is known: the source refused, a processor refused in its
+        # call, or a refusal was recorded since.
+        def refusal_known() -> bool:
+            return (
+                source_rejection is not None
+                or bool(rejections)
+                or any(recorder.refusal is not None for recorder in recorders)
+            )
+
         def reader_for(position: int) -> Callable[[], Awaitable[bytes]]:
             async def get_data() -> bytes:
                 try:
@@ -716,6 +750,7 @@ class ProcessingService:
                 # Nothing from an earlier processor's result stays reachable
                 # while this one runs, other than what is held to publish.
                 artifacts: List[Any] = []
+                problem: Optional[Exception] = None
                 with recording_refusals(refusal_recorded) as recorder:
                     recorders.append(recorder)
                     try:
@@ -736,15 +771,15 @@ class ProcessingService:
                         try:
                             # Artifacts are charged to the job's ceiling only while
                             # it may still publish them.
-                            holding = not rejections and source_rejection is None
-                            maximum = self.max_artifact_bytes if holding else None
+                            maximum = None if refusal_known() else self.max_artifact_bytes
                             status = _result_status(result, held_bytes, maximum)
                         except Exception as exc:
                             # A malformed result fails this processor alone, unless a
                             # refusal was recorded, which decides whatever was returned.
-                            # Its traceback would keep the frame reading the result,
-                            # and the artifact data in it, alive for the whole job.
-                            malformed = exc.with_traceback(None)
+                            # Its tracebacks would keep the frames reading the result,
+                            # and the artifact data in them, alive for the whole job.
+                            malformed = exc
+                            _detach(exc)
                             if isinstance(exc, ProcessingLimitError):
                                 record_refusal(exc)
                 reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
@@ -767,8 +802,10 @@ class ProcessingService:
                 succeeded, error, artifacts = status
                 if error:
                     processing_errors.append(f"{processor.name}: {error}")
-                if succeeded and not rejections and source_rejection is None:
-                    # A refused job publishes nothing, so its artifacts are not held.
+                if refusal_known():
+                    # A refused job publishes nothing, so no artifact is held.
+                    outputs.clear()
+                elif succeeded:
                     held_bytes += sum(len(artifact.data) for artifact in artifacts)
                     outputs.append((processor, artifacts))
         finally:
@@ -778,13 +815,6 @@ class ProcessingService:
         # refused in its call, or a refusal recorded since): a refused job
         # publishes nothing whatever a read still running does. Reads are not
         # cancelled: each one stays capped at the byte limit.
-        def refusal_known() -> bool:
-            return (
-                source_rejection is not None
-                or bool(rejections)
-                or any(recorder.refusal is not None for recorder in recorders)
-            )
-
         while reads_in_flight and not refusal_known():
             reads_changed.clear()
             await reads_changed.wait()

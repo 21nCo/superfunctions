@@ -526,7 +526,7 @@ def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[by
     # strings (/StrF): b"Identity" for the reserved /Identity (also when the
     # entry is absent), else the /CFM of the /CF entry the name selects. None
     # when either is malformed, undefined or unsupported for `version` (its
-    # /Length included), or when /CF redefines /Identity.
+    # /Length and /AuthEvent included), or when /CF redefines /Identity.
     filters = handler.get(b"CF", {})
     if not isinstance(filters, dict) or b"Identity" in filters:
         return None
@@ -547,6 +547,9 @@ def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[by
             return None
         length = crypt.get(b"Length")
         if length is not None and (type(length) is not int or length not in _CRYPT_LENGTHS[bytes(method)]):
+            return None
+        # Streams and strings are decrypted when the document opens.
+        if not _is_name(crypt.get(b"AuthEvent", _Name(b"DocOpen")), b"DocOpen"):
             return None
         methods.append(bytes(method))
     return methods[0], methods[1]

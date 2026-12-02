@@ -4213,12 +4213,17 @@ _RC4_AND_AES = b"/StdCF << /CFM /V2 /Length 16 >> /StrCF << /CFM /AESV2 /Length 
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length (16) >>"), (None, False)),
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length 24 >>"), (None, False)),
         (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /Length 128 >>"), (None, True)),
+        # Decrypted when the document opens, named as a PDF name.
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /AuthEvent /DocOpen >>"), (None, True)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /AuthEvent (DocOpen) >>"), (None, False)),
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /AuthEvent /EFOpen >>"), (None, False)),
         # Only strings encrypted: the object stream holds no ciphertext.
         (_v4(b"Identity", b"StdCF"), (None, False)),
     ],
     ids=[
         "aes-both", "rc4-streams-aes-strings", "identity-strings", "no-strf", "undefined", "string-name",
         "none-method", "wrong-version", "malformed-entry", "length-type", "length-value", "length-bits",
+        "auth-doc-open", "auth-string", "auth-ef-open",
         "strings-only",
     ],
 )
@@ -4246,6 +4251,7 @@ async def test_a_readable_pdf_that_encrypts_only_strings_reaches_the_decoder(pdf
         _v4(b"Identity", b"OtherCF"),
         _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /None >>"),
         _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /AESV2 /Length (16) >>"),
+        _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /AESV2 /AuthEvent (DocOpen) >>"),
     ):
         pdf_opener["opened"] = []
         assert preflight_pdf_pages(_readable(_handler(fields)), stop_after=100) == (None, False)
@@ -4425,3 +4431,140 @@ async def test_refused_artifacts_are_released_before_the_next_processor_runs() -
             tracemalloc.stop()
         _assert_refused_job_published_nothing(storage, service, result)
         assert len(seen) == 1 and seen[0] < mib
+
+
+@pytest.mark.asyncio
+async def test_string_data_is_charged_at_its_encoded_size_before_it_is_encoded() -> None:
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [RawProcessor("raw", "\U0001F600" * 4)], max_artifact_bytes=12)
+    result = await service.run_processing(_input(6), _ctx())
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [f"raw: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit (16 > 12)"]
+
+    mib = 1024 * 1024
+    wide = "\U0001F600" * mib  # 4 MiB once encoded
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [RawProcessor("raw", wide)], max_artifact_bytes=mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert peak < 2 * mib
+
+
+class RefusingLaterProcessor(SizedProcessor):
+    """Returns its artifact, and leaves work running that records a refusal."""
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        # A callback runs in a copy of this processor's context, as a task does.
+        asyncio.get_running_loop().call_soon(ProcessingLimitError, "pixels", 1, 2)
+        return await super().process(input, get_data)
+
+
+class SlowSizedProcessor(SizedProcessor):
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        await asyncio.sleep(0)
+        return await super().process(input, get_data)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_recorded_after_its_processor_returned_stops_holding_artifacts() -> None:
+    mib = 1024 * 1024
+    seen: List[int] = []
+
+    class Measuring:
+        name = "measuring"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            seen.append(tracemalloc.get_traced_memory()[0])
+            return ProcessorResult(success=True, artifacts=[])
+
+    storage = ChunkedStorage([b"source"])
+    processors = [RefusingLaterProcessor("refusing", 2 * mib), SlowSizedProcessor("sibling", 2 * mib), Measuring()]
+    service = _service(storage, processors, max_artifact_bytes=3 * mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    # Only the refusal itself: the sibling's artifacts were neither held nor charged.
+    assert result["rejections"] == [f"refusing: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the pixels limit (2 > 1)"]
+    assert len(seen) == 1 and seen[0] < mib
+
+
+class UnrenderableTraceback(Exception):
+    def with_traceback(self, tb: Any) -> Any:
+        raise RuntimeError("with_traceback is not called")
+
+
+class FailingResult:
+    @property
+    def success(self) -> bool:
+        raise UnrenderableTraceback("test-unreadable-result")
+
+
+class FailingResultProcessor:
+    name = "failing"
+    supportedMimeTypes = ["*/*"]
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> Any:
+        return FailingResult()
+
+
+class MalformedLargeProcessor:
+    """Returns data validation refuses (a memoryview) over a buffer it allocates."""
+
+    name = "malformed"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        data = memoryview(bytearray(self.size))
+        artifact = ProcessorOutputArtifact.model_construct(kind="k", data=data, mimeType="a/b", storageKey="k")
+        return ProcessorResult.model_construct(success=True, artifacts=[artifact], error=None)
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_result_is_detached_without_calling_its_exception_methods() -> None:
+    mib = 1024 * 1024
+    seen: List[int] = []
+
+    class Measuring:
+        name = "measuring"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            seen.append(tracemalloc.get_traced_memory()[0])
+            return ProcessorResult(success=True, artifacts=[])
+
+    # An unreadable result fails its processor alone.
+    storage = ChunkedStorage([b"source"])
+    service = _service(storage, [FailingResultProcessor(), SizedProcessor("a", 4)])
+    result = await service.run_processing(_input(6), _ctx())
+    assert result["errors"] == ["failing: test-unreadable-result"] and result["retryable"] is True
+    assert result["artifactsCreated"] == 1
+
+    # After a refusal it leaves the job refused, and a malformed result's data
+    # (kept by its validation error) is released before the next processor runs.
+    storage = ChunkedStorage([b"source"])
+    processors = [
+        SizedProcessor("over", 2 * mib),
+        FailingResultProcessor(),
+        MalformedLargeProcessor(6 * mib),
+        Measuring(),
+    ]
+    service = _service(storage, processors, max_artifact_bytes=mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert len(result["errors"]) == 2 and len(seen) == 1 and seen[0] < mib
