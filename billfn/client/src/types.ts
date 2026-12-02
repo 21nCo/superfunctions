@@ -74,9 +74,10 @@ export interface BillFnClient {
     reason?: string;
     /**
      * 1 to 200 printable ASCII characters, scoped to the billing account. If the outcome is unknown, retry the
-     * same request with the same key to retrieve any refund already recorded for it without sending it again.
-     * If an error has `details.retryWithNewIdempotencyKey` set to `true`, BillFn recorded the attempt as not sent.
-     * Reusing its key returns the failed refund, so use a new key to try again.
+     * same request with the same key. BillFn returns any refund already recorded for the key without sending another.
+     * `details.retryWithNewIdempotencyKey: true` reports an unsent attempt. To try again, confirm the intended target,
+     * include its `providerChargeId` when available, and use a new key. A prior full refund that stays pending
+     * because the failure could not be saved can still block the new attempt.
      */
     idempotencyKey?: string;
   }): Promise<BillFnRefundChargeResponse | BillFnClientErrorEnvelope>;
