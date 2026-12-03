@@ -1290,6 +1290,22 @@ describe("one parameter segmentation for quoted values and embedded authorities"
       expect(redactOAuthValue(`see https://app.test/?state=${open}${close}token=${LINK}&view=ok statusCode=500`))
         .toBe("see https://app.test/?state=%5BREDACTED%5D&view=ok statusCode=500");
     }
+    // Only the quote the pass wrote after its marker leads a key: an input
+    // `%22` before a key keeps its parameter whole.
+    for (const value of [`https://app.test/cb?%22token=test-left;tag=test-tail&statusCode=500`, new URL(`https://app.test/cb?%22token=test-left;tag=test-tail&statusCode=500`)]) {
+      expect(redactOAuthValue(value)).toBe("https://app.test/cb?%22token=%5BREDACTED%5D&statusCode=500");
+    }
+    expect(redactOAuthValue(`see https://app.test/cb?%22token=${LINK}&statusCode=500 next=ok`))
+      .toBe("see https://app.test/cb?%22token=%5BREDACTED%5D&statusCode=500 next=ok");
+    const finalLayer = `/cb?redirect=${encodeURIComponent(encodeURIComponent("/x?note=%22oauthCode=test-example"))}`;
+    expect(redactOAuthValue(finalLayer)).toBe(finalLayer);
+    // A glued key in a removed fragment still continues past the URL.
+    for (const [open, close] of [["%22", '"'], ["%27", "'"]]) {
+      expect(redactOAuthValue(`see https://app.test/#%74oken=${open}${close}token=test-left test-tail statusCode=500`))
+        .toBe("see https://app.test/ [REDACTED] statusCode=500");
+    }
+    expect(redactOAuthValue(`note %74oken=%22"token=${LINK} https://example.test/`, { redactionMarker: "<x>" }))
+      .toBe("note %74oken=%22<x>%22token=<x> https://example.test/");
     // The closing quote keeps the opening spelling, so an embedded URL in
     // text runs on past an apostrophe.
     expect(redactOAuthValue("see https://app.test/?state=%27it's?test-tail %27&next=https://h.test"))

@@ -398,7 +398,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
     cursor = urlEnd;
     const trailing = laterEnd(
       findTrailingCredential(text, urlStart, urlEnd),
-      findContinuedCredential(text, urlStart, urlEnd),
+      findContinuedCredential(text, urlStart, urlEnd, redactionMarker),
     );
     if (trailing !== undefined) {
       redacted += `${text.slice(urlEnd, trailing.start)}${trailing.whitespace}${trailing.quote}${redactionMarker}${trailing.quote}`;
@@ -523,6 +523,7 @@ function findContinuedCredential(
   text: string,
   urlStart: number,
   urlEnd: number,
+  redactionMarker: string,
 ): TrailingCredential | undefined {
   // Keys are searched only in the URL's own text, so a URL without a
   // credential key costs its own length and never a scan of the rest of the
@@ -543,7 +544,7 @@ function findContinuedCredential(
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
     if (
       isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) ||
-      !isAssignmentSecretKey(match[2])
+      !isSecretAssignment(urlText, match, redactionMarker)
     ) {
       continue;
     }
@@ -651,12 +652,7 @@ function scanAssignments(
     ) {
       continue;
     }
-    // An encoded quote leads a key as a raw quote does (`%22token=` as
-    // `"token=`), so a key reads alike whichever spelling a pass wrote its
-    // quote in, and a URL's parser encoding a raw `"` moves no key boundary.
-    const encodedQuoteLed = match[1] === "%" && /^2[27]/i.test(match[2]) &&
-      isAssignmentSecretKey(match[2].slice(2));
-    if (!encodedQuoteLed && !isAssignmentSecretKey(match[2])) continue;
+    if (!isSecretAssignment(text, match, redactionMarker)) continue;
     const credential = matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
     const { whitespace, quote } = credential;
@@ -666,6 +662,20 @@ function scanAssignments(
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return { text: redacted + text.slice(cursor), firstKeyStart };
+}
+
+/**
+ * Whether an `ASSIGNMENT_KEY` match names a credential. The closing quote the
+ * quote pass writes after its marker (`[REDACTED]%22token=`, where the input
+ * had `"token=` or a URL's parser wrote it as `%22`) leads a key as a raw
+ * quote does, so that key keeps its boundary in either spelling.
+ */
+function isSecretAssignment(text: string, match: RegExpExecArray, redactionMarker: string): boolean {
+  if (isAssignmentSecretKey(match[2])) return true;
+  return match[1] === "%" && /^2[27]/i.test(match[2]) &&
+    match.index >= redactionMarker.length &&
+    text.startsWith(redactionMarker, match.index - redactionMarker.length) &&
+    isAssignmentSecretKey(match[2].slice(2));
 }
 
 /**
