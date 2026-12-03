@@ -9,9 +9,35 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 
 - `public` — anyone with the file URL can download.
 - `private` — only the owner (or a principal with a matching grant) can download.
-- `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
+- `shared` — the same access as `private`, with additional read access in the file's tenant under the built-in rules.
 
-Visibility also decides what `GET /` with the built-in read rules lists files in descending order of `updatedAt` and ascending order of file ID, using the database's collation. SQLite, D1, the memory adapter and a Postgres `C` collation put `file_B` before `file_a`. A Postgres locale collation such as `en_US` puts `file_a` first. The built-in rules list:
+## Public
+
+Anyone with a public file's download URL can use it. The storage adapter determines how it serves the bytes.
+
+- S3, GCS, Azure or R2 with public buckets use the bucket URL or a CDN URL in front of it.
+- Adapters with private buckets use a signed URL.
+- Local and proxy adapters use `/proxy/files/:fileId/download`, which streams the bytes from storage.
+
+Upload policy checks still apply to public files. A 5 GB file uploaded under `public-image` must still fit `maxSizeBytes`.
+
+## Private
+
+Under the built-in rules, any of these allows access to a private file.
+
+- A session cookie or bearer token that identifies the owner in the file's tenant.
+- A matching read grant when grants are enabled.
+- A valid share-link token presented to the share-link download endpoint.
+
+`/:fileId/download` returns `FILEFN_FORBIDDEN` when a caller fails the file read check.
+
+## Shared
+
+Shared files allow the same access as private files. The built-in read rules also allow a caller in the file's tenant to download a shared file. Clients can use the label to show that a file is shareable.
+
+## Listing
+
+When the host omits the `authorizer` option, `GET /` uses the built-in read rules. It sorts by descending `updatedAt` and then ascending file ID, using the database's collation. SQLite, D1, the memory adapter and a Postgres `C` collation put `file_B` before `file_a`. A Postgres locale collation such as `en_US` puts `file_a` first. The built-in rules include the following files.
 
 - public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
 - the caller's own files in their tenant (a guest owns nothing);
@@ -29,9 +55,9 @@ Set `listCursorKey` to a secret of at least 32 bytes on each instance serving th
 
 Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologically. The database collation determines the relative order of other stored timestamp forms, including Python's `2026-03-20T12:00:00.123456+00:00` and `2026-03-20T12:00:00+00:00`. A continuation uses the stored values, so it advances in the same order as the query.
 
-A custom `authorizer` uses the existing listing path. It evaluates the files and the caller's grants before sorting and paging.
-
 Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
+
+Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. That path evaluates the files and the caller's grants before sorting and paging.
 
 ## How visibility resolves at request time
 
@@ -39,20 +65,20 @@ Built-in listing accepts the existing tuple cursor and a bare file ID the caller
 flowchart TD
   A[Request: GET /:fileId/download] --> B{visibility}
   B -- public --> R[200 + storage URL]
-  B -- private/shared --> C{principalId matches ownerId?}
+  B -- private/shared --> C{caller owns the file in this tenant?}
   C -- yes --> R
-  C -- no --> D{grants enabled?}
-  D -- no --> Forbidden[403 FORBIDDEN]
-  D -- yes --> E{matching grant with canRead?}
+  C -- no --> D{shared file in the caller's tenant?}
+  D -- yes --> R
+  D -- no --> E{matching grant with canRead?}
   E -- yes --> R
-  E -- no --> Forbidden
+  E -- no --> Forbidden[403 FILEFN_FORBIDDEN]
 ```
 
 Share-link downloads bypass the principal/grant check by carrying their own token.
 
 ## Implementation note
 
-Visibility flows through the `Authorizer` interface. The default authorizer (`createDefaultAuthorizer`) implements the table above. Replace it (`composeAuthorizers`, custom `AuthorizerStrategy`) when you want richer rules — e.g. tenant-wide read for org admins.
+The diagram shows the built-in download rules. Supply an `Authorizer` to add rules such as tenant-wide reads for org admins. Use `createDefaultAuthorizer` for role-aware authorization, or compose your own strategies with `composeAuthorizers`.
 
 ## Picking the right visibility
 
