@@ -1,0 +1,25 @@
+cifn/typescript/control-plane/package.json
+  s_879f50a89cf132::t_f1d606a780d780 52
+flowfn/admin/package.json
+  s_879f50a89cf132::t_64ad024fcf4cf9 36
+flowfn/typescript/package.json
+  s_879f50a89cf132::t_ac21c7f6d086b3 3
+package-lock.json
+  s_879f50a89cf132::t_fc9b1cf8d531b6 21662,40635,40648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd26b9275421fa6613a19e541a60682a3723b4ac",
+  "prompts": {},
+  "sessions": {
+    "s_879f50a89cf132": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d2c-e242-7192-b6a6-8ea4a148a2e4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
