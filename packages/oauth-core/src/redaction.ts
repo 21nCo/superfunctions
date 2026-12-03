@@ -497,9 +497,10 @@ function findTrailingCredential(
   if (start < urlEnd) return undefined;
   const credential = matchCredentialValue(text, start);
   if (credential === undefined) return undefined;
-  // An unquoted authorization payload (`Digest username=… response=…`) runs
-  // to the end of its line, which can follow a folded break (`=\r\n\tBasic`).
-  if (AUTHORIZATION_KEY.test(key) && credential.quote === "") {
+  // An authorization payload (`Digest username=…`, `"Digest" username=…`) runs
+  // to the end of its line as on its own line, which can follow a folded break
+  // (`=\r\n\tBasic`).
+  if (AUTHORIZATION_KEY.test(key)) {
     const end = Math.max(credential.end, lineEnd(text, start + credential.whitespace.length));
     return { start, end, whitespace: credential.whitespace, quote: "" };
   }
@@ -1083,9 +1084,12 @@ function stripEmbeddedUserinfo(
       // parameters and is redacted as that reference's fragment would be.
       let routeEnd = end + 1;
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
-      // The route transformation can consume the final key. Read its
-      // continuation from the original text before splitting the route off.
-      const trailing = findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
+      // The route transformation can consume a final key whose separator is
+      // past the cut (`/s/token = v`). Read its continuation from the original
+      // text first. A route that ends in `key=` holds that key's own value.
+      const trailing = /[=:]/.test(value[routeEnd - 1])
+        ? undefined
+        : findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
       inKeptRoute = true;
       try {
         tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;

@@ -1282,6 +1282,12 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     const absolute = `https://app.test${route} = ${LINK} ${publicField}`;
     expect(redactOAuthValue(`see ${absolute}`)).toBe("see https://app.test/cb?next=https:// = [REDACTED] statusCode=500");
     expect(redactOAuthValue(new URL(absolute))).toBe("https://app.test/cb?next=https://");
+    // A route that ends in an empty value keeps the public text after it.
+    const kept = `see /cb?${authority}#/r?`;
+    expect(redactOAuthValue(`${kept}token= view=ok statusCode=500`))
+      .toBe("see /cb?next=https://#/r?token=[REDACTED] view=ok statusCode=500");
+    expect(redactOAuthValue(`${kept}oauthCode=\r\nstatusCode=500`))
+      .toBe("see /cb?next=https://#/r?oauthCode=[REDACTED]\r\nstatusCode=500");
   });
 
   it("keeps public parameters after the quote enclosing an embedded authority", () => {
@@ -1319,6 +1325,9 @@ describe("one parameter segmentation for quoted values and embedded authorities"
         expect(redactOAuthValue(folded))
           .toBe(`see https://app.test/${separator}${fold}[REDACTED]${lineBreak}statusCode=500`);
       }
+      // A quoted scheme with its parameters after it.
+      const quoted = `see https://app.test/#%74oken=%22"${key} = "${scheme}" username=${LINK}\nstatusCode=500`;
+      expect(redactOAuthValue(quoted)).toBe("see https://app.test/ = [REDACTED]\nstatusCode=500");
       // A prefixed header key is an authorization key, as on its own line.
       for (const prefixed of [`x-${key}`, `1-${key}`]) {
         for (const separator of ["=", " = "]) {
