@@ -252,6 +252,64 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 `@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
 
 
+### Atomic SQL key-value store
+
+Use `createSqlAtomicKVStore` for shared counters and conditional writes across
+multiple processes or Workers isolates. Apply the matching
+`SQL_ATOMIC_KV_DDL` in your database migration. The store uses the injected
+`query` callback for reads and writes. Bind the statement parameters with your
+driver and return its rows. For Postgres, route both reads and writes to the
+primary database.
+
+```typescript
+import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from '@superfunctions/db';
+
+await pool.query(SQL_ATOMIC_KV_DDL.postgres);
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'postgres',
+  query: async (sql, params) => (await pool.query(sql, params)).rows,
+});
+
+await atomicStore.incr({ key: 'requests', ttlSeconds: 60 });
+```
+
+Pass the same store to the rate limiter from `@superfunctions/middleware`.
+Use a middleware release whose DB peer dependency range includes
+`@superfunctions/db@0.4.x`.
+
+```typescript
+import { createRateLimiter } from '@superfunctions/middleware';
+
+const limiter = createRateLimiter({ atomicStore, maxRequests: 100, windowMs: 60_000 });
+```
+
+With a D1 binding, apply `SQL_ATOMIC_KV_DDL.sqlite` in the D1 migration and use
+the SQLite dialect.
+
+```typescript
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'sqlite',
+  query: async (sql, params) => (await env.DB.prepare(sql).bind(...params).all()).results,
+});
+```
+
+For better-sqlite3, bind SQLite's numbered placeholders with an object whose
+keys are the one-based parameter positions. Use `statement.all(bindings)` for
+statements with result rows and `statement.run(bindings)` with an empty
+returned array for other statements.
+
+A successful write replaces the TTL. A positive `ttlSeconds` sets an expiry
+relative to the database statement's start time. Omitting the TTL or using a nonpositive TTL
+makes the value persistent. Expired rows read as absent and the next creation
+or increment can reuse them. Expired rows remain stored until they are
+overwritten or deleted. Keep all writes to `sf_kv` behind the adapter.
+The `cas_applied` column is internal and lets a conditional write return its
+outcome and the current value from the same SQL statement.
+
+`incr` starts an absent counter at zero. The amount, stored base-10 integer,
+and result must be JavaScript safe integers. Invalid counters and overflow
+raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
+
 ## JSON stored in text columns
 
 Function authors can declare `{ type: "json", jsonStorageType: "json-text" }`
