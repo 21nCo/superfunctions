@@ -102,6 +102,7 @@ export {
   DuplicateKeyError,
   QueryFailedError,
   TransactionError,
+  SerializationFailureError,
   SchemaValidationError,
   OperationNotSupportedError,
 } from './adapter/errors.js';
