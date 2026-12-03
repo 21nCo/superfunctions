@@ -365,12 +365,32 @@ describe('generate command migration planning', () => {
       expect(addColumn, `${dialect}:\n${content}`).toBeDefined();
       expect(addColumn).toContain(tableName);
       expect(addColumn).not.toContain('NOT NULL');
+
+      if (dialect === 'sqlite') {
+        // A CREATE IF NOT EXISTS for the lower-case alias would not add the column.
+        expect(() => createPendingMigration({
+          adapterType: 'drizzle',
+          dialect,
+          library,
+          currentVersion: 3,
+          currentTables: [{ ...currentTables(dialect)[0]!, name: tableName.toUpperCase() }],
+        })).toThrow(/migration would not add it/);
+      }
     }
   });
 });
 
 describe('generate-migration AuthFn v4 command', () => {
-  it.each(['missing', 'added', 'no provider'] as const)('handles the OAuth marker when it is %s', async (state) => {
+  const tokenTable = 'tenant_auth_oauth_provider_tokens';
+  const markerColumn = 'placement_retired_index_id';
+
+  it.each([
+    { state: 'missing', table: tokenTable },
+    { state: 'missing on an upper-case table', table: tokenTable.toUpperCase() },
+    { state: 'added', table: tokenTable, marker: markerColumn },
+    { state: 'added with an upper-case name', table: tokenTable, marker: markerColumn.toUpperCase() },
+    { state: 'unneeded because the provider is absent' },
+  ])('handles the OAuth marker when it is $state', async ({ table, marker }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-v4-migration-'));
     const database = new DatabaseSync(':memory:');
     const namespace = 'tenant_auth';
@@ -384,11 +404,11 @@ describe('generate-migration AuthFn v4 command', () => {
         CREATE TABLE _superfunctions_schema_versions (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL);
         INSERT INTO _superfunctions_schema_versions VALUES ('tenant_auth', 3);
       `);
-      if (state !== 'no provider') {
-        database.exec('CREATE TABLE tenant_auth_oauth_provider_tokens (id TEXT PRIMARY KEY)');
+      if (table) {
+        database.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY)`);
       }
-      if (state === 'added') {
-        database.exec('ALTER TABLE tenant_auth_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT');
+      if (marker) {
+        database.exec(`ALTER TABLE ${table} ADD COLUMN ${marker} TEXT`);
       }
       const readVersion = (name: string) => database.prepare(
         'SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?',
@@ -396,7 +416,7 @@ describe('generate-migration AuthFn v4 command', () => {
       fs.writeFileSync(source, `
         import { authfn } from 'authfn';
         import { authFnOAuthProviderPlugin } from '@authfn/oauth-provider';
-        authfn({ namespace: '${namespace}', plugins: [${state === 'no provider' ? '' : 'authFnOAuthProviderPlugin()'}] });
+        authfn({ namespace: '${namespace}', plugins: [${table ? 'authFnOAuthProviderPlugin()' : ''}] });
       `);
       fs.writeFileSync(config, JSON.stringify({ adapter: { type: 'drizzle' }, libraries: [source], migrationsDir }));
       vi.mocked(createAdapterFromConfig).mockResolvedValueOnce({
@@ -409,7 +429,7 @@ describe('generate-migration AuthFn v4 command', () => {
         close,
       });
 
-      if (state === 'missing') {
+      if (table && !marker) {
         await expect(generateMigrations(config, 'authfn')).rejects.toThrow(
           /tenant_auth_oauth_provider_tokens\.placement_retired_index_id.*generate-schema --force/,
         );

@@ -129,25 +129,6 @@ export function createPendingMigration(input: {
   if (currentVersion >= library.version) return null;
 
   const isAuthFn = library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn');
-  if (isAuthFn && currentVersion < 4 && library.version >= 4) {
-    const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
-    const columnName = 'placement_retired_index_id';
-    const existingTable = currentTables.find((table) => table.name === tableName);
-    const declaredTable = library.tables.find((table) =>
-      resolvePhysicalTableName(library.namespace, table.modelName) === tableName,
-    );
-    // Static discovery can omit plugin tables. Refuse a version bump that would
-    // leave an existing OAuth provider table without the v4 column.
-    if (existingTable && !existingTable.columns.some((column) => column.columnName === columnName) &&
-        !Object.entries(declaredTable?.fields ?? {}).some(([name, field]) => (field.fieldName ?? name) === columnName)) {
-      throw new Error(
-        `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
-        `${tableName}.${columnName} is missing from the database and the loaded schema. ` +
-        'Run superfunctions generate-schema --force with the OAuth provider configured and apply the column migration before retrying.',
-      );
-    }
-  }
-
   const preserveAuthFnV1MySqlText =
     dialect === 'mysql' &&
     isAuthFn &&
@@ -158,6 +139,28 @@ export function createPendingMigration(input: {
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
+
+  if (isAuthFn && currentVersion < 4 && library.version >= 4) {
+    const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
+    const columnName = 'placement_retired_index_id';
+    // SQLite preserves identifier spelling in introspection and resolves ASCII case aliases.
+    const identifierMatches = (name: string, expected: string) =>
+      (dialect === 'sqlite' ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name) === expected;
+    const existingTable = currentTables.find((table) => identifierMatches(table.name, tableName));
+    const hasMarker = existingTable?.columns.some((column) => identifierMatches(column.columnName, columnName));
+    // Plugin discovery can omit the table. A create for a case alias also cannot update an existing table.
+    const addsMarker = tableDiffs.some((diff) =>
+      diff.tableName === tableName && diff.action === 'alter' && diff.missingColumns?.includes(columnName),
+    );
+    if (existingTable && !hasMarker && !addsMarker) {
+      throw new Error(
+        `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
+        `${tableName}.${columnName} is missing and the migration would not add it. ` +
+        'Run superfunctions generate-schema --force with the OAuth provider configured and apply the column migration before retrying.',
+      );
+    }
+  }
+
   const plan = createMigrationPlan(
     library.namespace,
     currentVersion,
