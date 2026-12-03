@@ -23,12 +23,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RUN_MARKER = "SFN_TEST_LEAK_GUARD_RUN";
-export const FILE_MARKER = "SFN_TEST_LEAK_GUARD_FILE";
+const { installProcessMarkers, withoutProcessMarkers, RUN_MARKER, FILE_MARKER } = createRequire(import.meta.url)("./process-markers.cjs");
+export { RUN_MARKER, FILE_MARKER };
 export const ROOT_VARIABLE = "SFN_TEST_LEAK_GUARD_ROOT";
 /** The temp folder the outermost guarded run started with, where machine-wide test locks live (shared-locks.mjs). */
 export const ORIGINAL_TEMP_VARIABLE = "SFN_TEST_LEAK_GUARD_ORIGINAL_TMPDIR";
@@ -85,7 +86,7 @@ function run(command, args, timeout = 15_000, env = toolEnv()) {
   // is running then. A listing cut short that way would read as nothing left, so the tool runs
   // again. A tool that times out reports an error instead and is not run again.
   for (let attempt = 1; ; attempt += 1) {
-    const result = spawnSync(command, args, { encoding: "utf8", env, timeout, maxBuffer: 64 * 1024 * 1024 });
+    const result = withoutProcessMarkers(() => spawnSync(command, args, { encoding: "utf8", env, timeout, maxBuffer: 64 * 1024 * 1024 }));
     if (result.error) return undefined;
     if (!result.signal || attempt === 3) return result;
   }
@@ -1049,6 +1050,8 @@ export async function setup(project) {
   const marker = `${RUN_MARKER}=${newToken()}`;
   const [name, value] = marker.split("=");
   process.env[name] = value;
+  delete process.env[FILE_MARKER]; // A nested run starts with its own scope.
+  installProcessMarkers();
   process.env[ROOT_VARIABLE] = root;
   process.env[MAIN_PID_VARIABLE] = String(process.pid);
   setTempDirectory(root);

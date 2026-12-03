@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/config";
@@ -18,6 +18,7 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);
 const guard = fileURLToPath(new URL("../../test-support/leak-guard.mjs", import.meta.url));
+const markers = fileURLToPath(new URL("../../test-support/process-markers.cjs", import.meta.url));
 const locks = fileURLToPath(new URL("../../test-support/shared-locks.mjs", import.meta.url));
 const vitest = path.join(path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
 
@@ -102,9 +103,9 @@ const gone = async (pid: number) => {
   return !alive(pid);
 };
 
-// A detached process with no inherited environment, as a DevFn wrapper is, kept alive.
+// Deliberately unmarked fixtures exercise the guard's other ownership evidence.
 const leakProcess = (cwd: string) => `(() => {
-  const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", cwd: ${cwd}, env: { PATH: process.env.PATH } });
+  const child = withoutProcessMarkers(() => require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", cwd: ${cwd}, env: { PATH: process.env.PATH } }));
   child.unref();
   return child.pid;
 })()`;
@@ -112,14 +113,14 @@ const leakProcess = (cwd: string) => `(() => {
 // A Node process with the given arguments (fixture expressions), started detached through a
 // short-lived parent so that it is orphaned (re-parented to init) at once, as a DevFn wrapper is
 // once the command that started it exits.
-function orphan(cwd: string, args: string[], env = "{ PATH: process.env.PATH }") {
+function orphan(cwd: string, args: string[]) {
   const start = `const { spawn } = require("node:child_process");
 const child = spawn(process.execPath, process.argv.slice(2).filter(Boolean), {
-  detached: true, stdio: "ignore", cwd: process.argv[1], env: ${env},
+  detached: true, stdio: "ignore", cwd: process.argv[1], env: { PATH: process.env.PATH },
 });
 child.unref();
 process.stdout.write(String(child.pid));`;
-  return `Number(require("node:child_process").spawnSync(process.execPath, ["-e", ${JSON.stringify(start)}, ${[cwd, ...args].join(", ")}], { encoding: "utf8", env: ${env} }).stdout)`;
+  return `Number(withoutProcessMarkers(() => require("node:child_process").spawnSync(process.execPath, ["-e", ${JSON.stringify(start)}, ${[cwd, ...args].join(", ")}], { encoding: "utf8", env: { PATH: process.env.PATH } })).stdout)`;
 }
 // Such an orphan kept alive. With `named`, its command line also names those values.
 const orphanProcess = (cwd: string, ...named: string[]) => orphan(cwd, ['"-e"', '"setInterval(() => {}, 1000)"', ...named]);
@@ -141,6 +142,7 @@ const { tmpdir } = require("node:os");
 const path = require("node:path");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const { fixture, live } = require(${JSON.stringify(liveness)});
+const { withoutProcessMarkers } = require(${JSON.stringify(markers)});
 // Each process ID it records, with its start while it runs, so that the self-test signals only that process.
 const record = (value) => writeFileSync(${JSON.stringify(record)}, JSON.stringify({ root: process.env.SFN_TEST_LEAK_GUARD_ROOT, ...value,
   fixtures: Object.values(value).flat().filter(Number.isInteger).map(fixture) }));
@@ -164,22 +166,27 @@ async function runProject(dir: string, record: string, interrupt?: "signal" | "c
   child.stdout.on("data", (chunk) => { output += chunk; });
   child.stderr.on("data", (chunk) => { output += chunk; });
   // The guard can write its report as the process exits. Wait for stderr to drain.
-  const finished = new Promise<number | null>((resolve) => child.once("close", (code, signal) => resolve(code ?? (signal ? -1 : null))));
+  let closed = false;
+  const finished = new Promise<number | null>((resolve) => child.once("close", (code, signal) => {
+    closed = true;
+    resolve(code ?? (signal ? -1 : null));
+  }));
   if (interrupt) {
-    while (!existsSync(record)) await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.poll(() => closed || existsSync(record), { timeout: 30_000 }).toBe(true);
     if (duringTeardown) {
-      while (!/Test Files\s/.test(output)) await new Promise((resolve) => setTimeout(resolve, 50));
+      await expect.poll(() => closed || /Test Files\s/.test(output), { timeout: 30_000 }).toBe(true);
       // The teardown waits RUN_GRACE_MS (5 s) for leftovers to exit; this lands well inside it.
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
-    if (interrupt === "signal") child.kill("SIGTERM");
-    else {
+    if (!closed && interrupt === "signal") child.kill("SIGTERM");
+    else if (!closed) {
       child.stdout.destroy();
       child.stderr.destroy();
       process.kill(-child.pid!, "SIGINT");
     }
   }
   const code = await finished;
+  if (!existsSync(record)) throw new Error(`Guarded project exited (${code}) before recording its fixture.\n${output}`);
   const recorded = JSON.parse(readFileSync(record, "utf8"));
   // What it names is stopped after the test however its record reads then.
   fixtures.push(...namedIn(recorded));
@@ -585,8 +592,7 @@ setInterval(() => {}, 1000);
     writeFileSync(path.join(dir, "fixture.test.mjs"), `${readFileSync(path.join(dir, "fixture.test.mjs"), "utf8")}
 test("leaves a process that starts more as it stops", async () => {
   const where = ${where};
-  const start = 'const child = require("node:child_process").spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: "ignore", env: { PATH: process.env.PATH } }); child.unref(); process.stdout.write(String(child.pid));';
-  const pid = Number(require("node:child_process").spawnSync(process.execPath, ["-e", start, ${JSON.stringify(leader)}, ${JSON.stringify(stopped)}], { cwd: where, encoding: "utf8", env: { PATH: process.env.PATH } }).stdout);
+  const pid = ${orphan("where", [JSON.stringify(leader), JSON.stringify(stopped)])};
   // A process the scope only reports keeps it waiting after each stop round, while the second one starts.
   record({ pid, named: ${orphanProcess('"/"', 'where + "/missing/../server.mjs"')} });
   // Long enough for the leader to install its SIGTERM handler.
@@ -1043,10 +1049,35 @@ test("names the locks", async () => {
     ["when it exits with success before its teardown", "exit"],
     ["when it is interrupted while its teardown waits for leftovers", "signal"],
   ] as const)("reports and stops an orphan carrying only its run marker %s", async (_, end) => {
-    const markerEnv = "{ PATH: process.env.PATH, SFN_TEST_LEAK_GUARD_RUN: process.env.SFN_TEST_LEAK_GUARD_RUN }";
-    const { dir, record } = project(`test("leaves a marked orphan outside the run root", () => {
-  record({ pid: ${orphan('"/"', ['"-e"', '"setInterval(() => {}, 1000)"'], markerEnv)} });
-});`, end === "exit" ? exitsFirst : {});
+    const processesEntry = createRequire(import.meta.url).resolve.paths("@devfn/processes")
+      ?.map((base) => path.join(base, "@devfn/processes/dist/index.js")).find(existsSync);
+    if (!processesEntry) throw new Error("Build @devfn/processes before running the leak-guard self-test.");
+    const processes = pathToFileURL(processesEntry).href;
+    const launchOrphan = `const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+  detached: true, stdio: "ignore", cwd: "/", env: { PATH: process.env.PATH },
+});
+child.unref();
+require("node:fs").writeFileSync("orphan.json", JSON.stringify(require(${JSON.stringify(liveness)}).fixture(child.pid)));`;
+    const parent = `require("node:child_process").execFileSync(process.execPath, ["-e", ${JSON.stringify(launchOrphan)}], {
+  env: { PATH: process.env.PATH }, timeout: 5000,
+});`;
+    const { dir, record } = project(`test("leaves a supervisor's detached grandchild outside the run root", async () => {
+  const { ProcessSupervisor, createProcessEnvironment } = await import(${JSON.stringify(processes)});
+  const supervisor = new ProcessSupervisor();
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), "supervisor-"));
+  // Exercise the run check after the file and the supervisor's group have exited.
+  delete process.env.SFN_TEST_LEAK_GUARD_FILE;
+  const environment = createProcessEnvironment({ adapter: "command" }, {}, { PATH: process.env.PATH });
+  const result = await supervisor.run({ name: "orphan-parent", root: process.cwd(), runtimeDir,
+    command: [process.execPath, "-e", ${JSON.stringify(parent)}], environment, timeoutMs: 5000 });
+  expect(result.outcome).toBe("succeeded");
+  const orphanFile = path.join(process.cwd(), "orphan.json");
+  record({ pid: JSON.parse(readFileSync(orphanFile, "utf8")).pid });
+  expect(await supervisor.status(result.process)).toBe("exited");
+  require("node:fs").rmSync(runtimeDir, { recursive: true, force: true });
+}, 15000);`, end === "exit" ? exitsFirst : {});
+    fixtureFiles.push(path.join(dir, "orphan.json"));
     try {
       const { code, output, recorded } = await runProject(dir, record, end === "signal" ? "signal" : undefined, { duringTeardown: end === "signal" });
       expect(code, output).not.toBe(0);

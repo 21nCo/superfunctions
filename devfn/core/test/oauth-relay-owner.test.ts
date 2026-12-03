@@ -51,13 +51,14 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
     const started = await orchestrator.up({ config, root, stateDir });
     expect(started.state).toBe("ready");
     const callbackUrl = `${new URL(started.urls.app).origin}/oauth/callback`;
-    const env = await vi.waitFor(async () => {
-      const captured = JSON.parse(await readFile(path.join(root, "env.json"), "utf8")) as NodeJS.ProcessEnv;
+    const env = JSON.parse(await readFile(path.join(root, "env.json"), "utf8")) as NodeJS.ProcessEnv;
+    expect(env).toMatchObject({ DEVFN_STATE_DIR: stateDir, DEVFN_INSTANCE_ID: started.instanceId });
+    const ownerRoutes = async () => {
       const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string; hostname: string }> };
-      expect(captured).toMatchObject({ DEVFN_STATE_DIR: stateDir, DEVFN_INSTANCE_ID: started.instanceId });
-      expect(routes.find((route) => route.instanceId === captured.DEVFN_INSTANCE_ID)?.hostname).toBe(new URL(callbackUrl).hostname);
-      return captured;
-    }, { timeout: 5_000 });
+      return routes.filter((route) => route.instanceId === env.DEVFN_INSTANCE_ID);
+    };
+    const hostname = new URL(callbackUrl).hostname;
+    await expect.poll(ownerRoutes, { timeout: 5_000 }).toEqual(expect.arrayContaining([expect.objectContaining({ hostname })]));
     // Nothing but the launched process's environment: owner, state directory and registry owner evidence are DevFn's defaults.
     const client = new OAuthRelayClient({ env });
     const callback = (state: string) => ({ origin: RELAY_ORIGIN, requestOrigin: RELAY_ORIGIN, requestPath: "/oauth/callback", rawQuery: `code=c0de&state=${state}` });
@@ -66,6 +67,7 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
       .resolves.toEqual({ location: `${callbackUrl}?code=c0de&state=st_live_xxxxxxxxxxxxxxxxxxxxxxxx` });
     await client.authorize({ state: "st_down_xxxxxxxxxxxxxxxxxxxxxxxx", callbackUrl });
     await orchestrator.down({ config, root, stateDir });
+    await expect.poll(ownerRoutes, { timeout: 5_000 }).toEqual([]);
     await expect(consumeOAuthRelayCallback(env.DEVFN_STATE_DIR!, callback("st_down_xxxxxxxxxxxxxxxxxxxxxxxx"))).rejects.toMatchObject({ reason: "route-stopped" });
     await expect(client.authorize({ state: "st_after_xxxxxxxxxxxxxxxxxxxxxxx", callbackUrl })).rejects.toMatchObject({ reason: "target-invalid" });
   } finally {

@@ -32,8 +32,10 @@ calls `guardTestFile` as a setup file.
 - When the run ends it does the same for the whole run (and, with
   `DEVFN_REAL_COMPOSE=1`, for Compose containers whose project directory is in the run's
   temp root), and fails the run.
-- A detached process that inherits the run marker is still attributable after its parent
-  exits. Processes in a shared checkout without evidence tying them to the run are ignored.
+- The test runner marks child processes at launch, including launches with a filtered
+  environment. A Node preload passes the markers on when a child starts another process.
+  A detached process remains attributable after its parent exits. Processes in a shared
+  checkout without evidence tying them to the run are ignored.
   One function, `classifyValue`, decides whether a
   value names a path under a root, for every check: a command, environment or working
   directory names a path under a root only through a complete path value equal to the root

@@ -538,13 +538,18 @@ describe("devfn CLI", () => {
       return { ...await up.call(this, input), sessionToken: "fixture-secret" } as never;
     });
     try {
+      let previousPid: number | undefined;
       for (const command of ["up", "restart"]) {
         const result = await invoke(command);
         expect(result.code, result.stdout).toBe(0);
-        await expect.poll(async () => {
-          const response = await fetch(result.value.urls.web, { signal: AbortSignal.timeout(1_000) });
-          return await response.text();
-        }, { timeout: 5_000 }).toBe("ready");
+        const [{ pid }] = result.value.processes;
+        expect(pid).not.toBe(previousPid);
+        // Verify the CLI is reading the live receipt for this launch. After a
+        // restart an HTTP response by itself cannot identify the serving process.
+        await expect.poll(async () => (await invoke("status")).value, { timeout: 5_000 }).toMatchObject({
+          state: "ready", processes: [{ name: "web", pid, state: "running" }], urls: result.value.urls,
+        });
+        previousPid = pid;
         expect(result.stdout).not.toContain(secret);
         expect(result.value.sessionToken).toBe("[REDACTED]");
         const plan = result.value.resources;

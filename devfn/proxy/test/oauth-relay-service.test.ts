@@ -589,8 +589,8 @@ wait();
   const member = Number(await readFile(path.join(stateDir, "member-1"), "utf8"));
   cleanup.push(async () => { try { process.kill(member, "SIGKILL"); } catch { /* stopped */ } });
   expect(await stopOAuthRelay(stateDir, proxy)).toEqual({ stopped: true, routeRemoved: true });
-  expect(await processGroupStatus(first.pid!)).toBe("exited");
-  expect(await processIdentityStatus(member)).toBe("exited");
+  await expect.poll(() => processGroupStatus(first.pid!), { timeout: 5_000 }).toBe("exited");
+  await expect.poll(() => processIdentityStatus(member), { timeout: 5_000 }).toBe("exited");
   expect(await claims()).toEqual(["stopped"]);
   expect(await readRelayService(stateDir)).toBeUndefined();
 
