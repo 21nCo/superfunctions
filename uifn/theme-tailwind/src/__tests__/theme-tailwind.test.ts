@@ -34,6 +34,23 @@ describe('theme-tailwind integration', () => {
     expect(preset.plugins[0]?.config).toEqual({});
   });
 
+  it.each([
+    ['sm', 'compact', '2rem', '1, .25rem', '2, .5rem'],
+    ['md', 'comfortable', '2.5rem', '2, .5rem', '3, .75rem'],
+    ['lg', 'spacious', '3rem', '3, .75rem', '5, 1.25rem'],
+  ])('exposes %s button geometry as values on its plain size class', (size, density, blockSize, block, inline) => {
+    const { safelist, plugins } = createTailwindPreset();
+    const className = `uifn-button--${size}`;
+
+    expect(safelist).toContain(className);
+    expect(plugins[0]?.utilities[`.${className}`]).toEqual({
+      '--uifn-button-density': `var(--uifn-density-${density})`,
+      '--uifn-tailwind-button-block-size': `var(--uifn-control-size-${size}, ${blockSize})`,
+      '--uifn-tailwind-button-padding-block': `var(--uifn-space-${block})`,
+      '--uifn-tailwind-button-padding-inline': `var(--uifn-space-${inline})`,
+    });
+  });
+
   it('TV-STYLE-005 negative rejects dynamic class fragments', () => {
     expect(() => assertSafeTailwindClassFragments(['hover:${computedClass}'])).toThrowError(
       UIFnTailwindError
