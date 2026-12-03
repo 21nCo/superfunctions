@@ -1,0 +1,16 @@
+authfn/docs/content/docs/plugins/social-oauth/index.md
+  h_bdc5b81c173ee9 80,118-121,131-132
+authfn/docs/static/llms-full.txt
+  h_bdc5b81c173ee9 7093,7131-7134,7144-7145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e17aef7f7b0b7a32068b060cd1ff21dc87b1ef57",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
