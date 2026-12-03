@@ -410,13 +410,6 @@ describe('confirmed reads through an injected storage root', () => {
     return (await opfsRoot.getDirectoryHandle(ROOT_DIR)).getDirectoryHandle(uploadSessionId);
   }
 
-  async function failGetFile(uploadSessionId: string, fileName: string, error: Error) {
-    const file = (await recordDir(uploadSessionId)).entries.get(fileName) as MemoryFile;
-    file.getFile = async () => {
-      throw error;
-    };
-  }
-
   it('return valid staged and legacy records with their bytes and replay file IDs', async () => {
     const store = injectedStore();
     await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
@@ -469,18 +462,31 @@ describe('confirmed reads through an injected storage root', () => {
     },
   );
 
-  it.each(['metadata.json', 'data.bin'])(
-    'rethrow a transient read error on %s while the lenient read still returns null',
-    async (fileName) => {
+  it.each([
+    ['metadata.json', 'getFile', 'NotReadableError'],
+    ['data.bin', 'getFile', 'NotFoundError'],
+    ['metadata.json', 'text', 'TypeMismatchError'],
+    ['data.bin', 'arrayBuffer', 'TypeMismatchError'],
+  ] as const)(
+    'rethrow %s %s failures (%s) while the lenient read still returns null',
+    async (fileName, step, errorName) => {
       const store = injectedStore();
       await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
-      const transient = new DOMException('file is busy', 'NotReadableError');
-      await failGetFile(sessionId, fileName, transient);
+      const handle = await (await recordDir(sessionId)).getFileHandle(fileName);
+      const failure = new DOMException('read interrupted', errorName);
+      if (step === 'getFile') {
+        vi.spyOn(handle, 'getFile').mockRejectedValue(failure);
+      } else {
+        const file = await handle.getFile();
+        vi.spyOn(file, step).mockRejectedValue(failure);
+        vi.spyOn(handle, 'getFile').mockResolvedValue(file);
+      }
 
-      await expect(store.readPendingUploadConfirmed(sessionId)).rejects.toBe(transient);
+      await expect(store.readPendingUploadConfirmed(sessionId)).rejects.toBe(failure);
       await expect(store.getPendingUpload(sessionId)).resolves.toBeNull();
       if (fileName === 'metadata.json') {
-        await expect(store.readPendingMetadataConfirmed(sessionId)).rejects.toBe(transient);
+        await expect(store.readPendingMetadataConfirmed(sessionId)).rejects.toBe(failure);
+        await expect(store.getPendingUploadMetadata(sessionId)).resolves.toBeNull();
       }
     },
   );

@@ -400,39 +400,40 @@ export class OPFSStore {
   }
 
   /**
-   * A pending upload with its data, or null only when it is confirmed absent
-   * (its directory, metadata or data file does not exist). Any other failure,
-   * a transient read error or metadata that does not parse included, throws:
-   * it proves nothing about the record. The legacy queue migration reads
-   * through this.
+   * A pending upload with its data, or null when a handle lookup confirms that
+   * the directory, metadata or data file is absent. Opening a resolved file,
+   * reading its contents and parsing metadata can all throw. The legacy queue
+   * migration reads through this.
    */
   async readPendingUploadConfirmed(uploadSessionId: string): Promise<PendingUpload | null> {
-    await this.ensureInitialized();
-    try {
-      const metadata = await this.readPendingMetadataStrict(uploadSessionId);
-      const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
-      const dataFile = await (await uploadDir.getFileHandle('data.bin')).getFile();
-      return { ...metadata, fileData: await dataFile.arrayBuffer() };
-    } catch (error) {
-      if (isConfirmedAbsence(error)) return null;
-      throw error;
-    }
+    const metadata = await this.readPendingMetadataConfirmed(uploadSessionId);
+    if (!metadata) return null;
+
+    const dataHandle = await this.findPendingFileHandle(uploadSessionId, 'data.bin');
+    if (!dataHandle) return null;
+    const dataFile = await dataHandle.getFile();
+    return { ...metadata, fileData: await dataFile.arrayBuffer() };
   }
 
   /** Like `readPendingUploadConfirmed`, without the data. */
   async readPendingMetadataConfirmed(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
     await this.ensureInitialized();
+    return this.readPendingMetadataStrict(uploadSessionId);
+  }
+
+  private async findPendingFileHandle(uploadSessionId: string, name: string): Promise<FileSystemFileHandle | null> {
     try {
-      return await this.readPendingMetadataStrict(uploadSessionId);
+      const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
+      return await uploadDir.getFileHandle(name);
     } catch (error) {
       if (isConfirmedAbsence(error)) return null;
       throw error;
     }
   }
 
-  private async readPendingMetadataStrict(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'>> {
-    const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
-    const metaFileHandle = await uploadDir.getFileHandle('metadata.json');
+  private async readPendingMetadataStrict(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
+    const metaFileHandle = await this.findPendingFileHandle(uploadSessionId, 'metadata.json');
+    if (!metaFileHandle) return null;
     const metaFile = await metaFileHandle.getFile();
     const parsed = JSON.parse(await metaFile.text());
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
