@@ -35,7 +35,7 @@ function validateMap(value: unknown): FeatureMapResult {
       fail("FEATURE_MAP_MALFORMED", path);
       return false;
     }
-    for (const key of Object.keys(value)) {
+    for (const key of Object.getOwnPropertyNames(value)) {
       if (!allowed.includes(key)) fail("FEATURE_MAP_MALFORMED", path ? `${path}.${key}` : key);
     }
     return true;
@@ -51,7 +51,9 @@ function validateMap(value: unknown): FeatureMapResult {
     field(record, key, path, (items) => Array.isArray(items) && items.length > 0, optional);
     const items = record[key];
     if (Object.hasOwn(record, key) && Array.isArray(items)) {
-      for (let index = 0; index < items.length; index++) visit(items[index], `${path}[${index}]`);
+      for (let index = 0; index < items.length; index++) {
+        visit(Object.hasOwn(items, index) ? items[index] : undefined, `${path}[${index}]`);
+      }
     }
   }
   function checkGlob(value: unknown, path: string) {
@@ -68,13 +70,14 @@ function validateMap(value: unknown): FeatureMapResult {
     for (const kind of pathKinds) {
       if (!Object.hasOwn(paths, kind)) fail("FEATURE_MAP_PATH_KIND_MISSING", path, { kind });
     }
-    for (const [kind, proof] of Object.entries(paths)) {
+    for (const kind of Object.getOwnPropertyNames(paths)) {
       const at = `${path}.${kind}`;
       if (!isPathKind(kind)) {
         fail("FEATURE_MAP_PATH_KIND_UNKNOWN", at, { kind });
         continue;
       }
-      if (!isRecord(proof) || Object.keys(proof).length !== 1 ||
+      const proof = paths[kind];
+      if (!isRecord(proof) || Object.getOwnPropertyNames(proof).length !== 1 ||
         !(Object.hasOwn(proof, "flow") && typeof proof.flow === "string" && isRelativePath(proof.flow) ||
           Object.hasOwn(proof, "manual") && nonempty(proof.manual) ||
           Object.hasOwn(proof, "notApplicable") && nonempty(proof.notApplicable))) {
@@ -147,15 +150,16 @@ export function parseFeatureMap(text: unknown, { path }: { path: string }): Feat
 export function validateFeatureMaps(maps: readonly unknown[]): { ok: boolean; failures: FeatureMapFailure[] } {
   const seen = new Set<string>();
   const failures: FeatureMapFailure[] = [];
-  maps.forEach((value, index) => {
+  for (let index = 0; index < maps.length; index++) {
+    const value = Object.hasOwn(maps, index) ? maps[index] : undefined;
     const result = validateFeatureMap(value);
     for (const failure of result.failures) {
       failures.push({ ...failure, path: failure.path ? `[${index}].${failure.path}` : `[${index}]` });
     }
     const id = validId(value);
-    if (id === undefined) return;
+    if (id === undefined) continue;
     if (seen.has(id)) failures.push({ code: "FEATURE_MAP_DUPLICATE_ID", path: `[${index}].id` });
     seen.add(id);
-  });
+  }
   return { ok: failures.length === 0, failures };
 }

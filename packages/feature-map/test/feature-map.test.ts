@@ -112,6 +112,13 @@ describe("validate feature maps", () => {
     expect(validateFeatureMap({ ...files, subFeatures: [sub, sub] }).failures)
       .toEqual([{ code: "FEATURE_MAP_DUPLICATE_ID", path: "subFeatures[1].id" }]);
   });
+
+  it("validates non-enumerable proofs and sparse map collections", () => {
+    const paths = Object.defineProperty({ ...proofs }, "success", { enumerable: false, value: undefined });
+    expect(validateFeatureMap({ ...files, subFeatures: [{ ...sub, paths }] }).failures)
+      .toEqual([{ code: "FEATURE_MAP_PROOF_INVALID", path: "subFeatures[0].paths.success" }]);
+    expect(validateFeatureMaps(Array(1)).failures).toEqual([{ code: "FEATURE_MAP_MALFORMED", path: "[0]" }]);
+  });
 });
 
 describe("feature impact", () => {
