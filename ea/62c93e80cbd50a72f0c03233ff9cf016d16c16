@@ -1,0 +1,28 @@
+uifn/theme-tailwind/README.md
+  s_c0f946004603a0::t_07070dbf2d8ffb 5-7,15-20
+  s_e34e033e45ad79::t_894e60bb310c49 21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea62c93e80cbd50a72f0c03233ff9cf016d16c16",
+  "prompts": {},
+  "sessions": {
+    "s_c0f946004603a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-763a-7b62-a211-f7d2ee64bfff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e34e033e45ad79": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2383b-9c51-7891-8104-80e544c21747",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

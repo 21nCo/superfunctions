@@ -1,0 +1,29 @@
+packages/oauth-core/src/redaction.ts
+  s_bc8e1b6c4a5d13::t_062b7594b26305 34-37,981-984,1024,1032-1037,1120,1206-1208,1214-1226,1501,1506
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_39a868e1585a27::t_27623e00ee2b7a 1260-1307,1515-1528
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ffc31d4191e1a137ca34e7c83acab504ea3a16e2",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

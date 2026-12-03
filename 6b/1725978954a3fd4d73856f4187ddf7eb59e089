@@ -1,0 +1,76 @@
+billfn/admin/package.json
+  h_bdc5b81c173ee9 3,43
+billfn/bare/package.json
+  h_bdc5b81c173ee9 3,23
+billfn/client/package.json
+  h_bdc5b81c173ee9 3,36
+billfn/client/src/types.ts
+  h_bdc5b81c173ee9 75-81
+billfn/core/package.json
+  h_bdc5b81c173ee9 3
+billfn/core/src/__tests__/billfn.test.ts
+  h_bdc5b81c173ee9 207
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  h_bdc5b81c173ee9 1-4708
+billfn/core/src/__tests__/router-subject-refund.test.ts
+  h_bdc5b81c173ee9 260-434
+billfn/core/src/__tests__/unlinked-webhooks.test.ts
+  h_bdc5b81c173ee9 2284-2295,2299,2301-2305
+billfn/core/src/router.ts
+  h_bdc5b81c173ee9 418,428-429
+billfn/core/src/schema.ts
+  h_bdc5b81c173ee9 266-268,275,287-302,340,347-350,381,392
+billfn/core/src/service.ts
+  h_bdc5b81c173ee9 1,71-72,120,129-130,282,324-332,637-689,808,822,835-839,844,861-1005,1018-1022,1040-1042,1074-1092,1122-1124,1135-1136,1140-1142,1427,1430-1444,1447-1465,1467-1505,1507-1511,1513,1515-1534,1539-1540,1545-1547,1549-1601,2079-2088,2118-2120,2216-2217,2265-2289,2303-2328,2369-2371,2406-2410,2414-2418,2423-2426,2518,2585-2589,2593,2608,2611,2623-2633,2659-2662,3444-3474,4622-4660,4662,4667-4673,4676-6130,7776,7791,7815,7820-7842
+billfn/core/src/types.ts
+  h_bdc5b81c173ee9 39-43,351-359,364-367,369-370,405-415,447-452,494-542,560-565,636-662,705-709,711-716,1100-1105,1132-1136,1271
+billfn/docs/content/docs/clients/typescript.mdx
+  h_bdc5b81c173ee9 96
+billfn/docs/content/docs/reference/schema.mdx
+  h_bdc5b81c173ee9 6,21,50,62,66-69
+billfn/docs/content/docs/server/routes.mdx
+  h_bdc5b81c173ee9 33
+billfn/docs/content/docs/server/setup.mdx
+  h_bdc5b81c173ee9 126-129,158-163,178-461
+billfn/docs/package.json
+  h_bdc5b81c173ee9 31-33
+billfn/provider-apple/package.json
+  h_bdc5b81c173ee9 3,36,39
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  h_bdc5b81c173ee9 1-417
+billfn/provider-apple/src/__tests__/sandbox-and-billing-retry.test.ts
+  h_bdc5b81c173ee9 238-257
+billfn/provider-apple/src/index.ts
+  h_bdc5b81c173ee9 15,605-608,611-623,637-639,641-651,656-668,1130,1135,1140-1144,1149-1250
+billfn/provider-dodo/package.json
+  h_bdc5b81c173ee9 3,36
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  h_bdc5b81c173ee9 880-928,1409-1438,1534-1555
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  h_bdc5b81c173ee9 1-500
+billfn/provider-dodo/src/index.ts
+  h_bdc5b81c173ee9 5,8-9,13,57,71-109,203-204,552-553,558-562,564-568,571-581,583,587-590,596-597,601-607,618-636,739-741,771,1159-1225
+billfn/python/billfn/__init__.py
+  h_bdc5b81c173ee9 3
+billfn/python/billfn/schema.py
+  h_bdc5b81c173ee9 7,180-182,189,205-218,259,269-272,442
+billfn/python/pyproject.toml
+  h_bdc5b81c173ee9 7
+billfn/python/tests/test_schema.py
+  h_bdc5b81c173ee9 7,19
+billfn/svelte/package.json
+  h_bdc5b81c173ee9 3,35-36,40-41
+package-lock.json
+  h_bdc5b81c173ee9 4216,4219,4233,4236,4241,4244,4265,4365-4367,5308,5311,5314,5332,5335,5357,5360-5361,5368-5369
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b1725978954a3fd4d73856f4187ddf7eb59e089",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

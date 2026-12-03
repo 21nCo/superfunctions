@@ -1,0 +1,39 @@
+plugfn/core/README.md
+  s_13217eb5429c06::t_2adcb423614eeb 259,264
+plugfn/providers/tests/aws-sts/grammar.test.ts
+  s_5558a07b432c1c::t_7fb57137094648 51,97-129
+plugfn/providers/tests/aws-sts/minter.test.ts
+  s_5558a07b432c1c::t_ed0c4e868aa144 144-146,342-448,477-493,497-500,506-507,510-511
+plugfn/providers/tests/aws-sts/xml.test.ts
+  s_5558a07b432c1c::t_2a9a69326902ee 40-58
+plugfn/providers/src/aws-sts/grammar.ts
+  s_5558a07b432c1c::t_da140fdd971090 24-27,162-166,170-174
+plugfn/providers/src/aws-sts/minter.ts
+  s_5558a07b432c1c::t_1083e8a24d337e 54,204-213,215,217-221,237-240,242,258-261,264-265,375,455-456,464,476-477,489,516-520
+plugfn/providers/src/aws-sts/xml.ts
+  s_5558a07b432c1c::t_4412b6ae6d3946 68-70,99-117,119-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0d8e1517f3cdffdd640ccef50f0807a9ef152c40",
+  "prompts": {},
+  "sessions": {
+    "s_13217eb5429c06": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a4eacb84-6c07-401d-9552-a9db78fda7aa",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_5558a07b432c1c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b48287aa-d032-482a-8f82-54d8cb6f1a34",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

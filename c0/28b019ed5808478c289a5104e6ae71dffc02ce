@@ -1,0 +1,43 @@
+reviewfn/cli/src/execution.ts
+  s_39a868e1585a27::t_dc652ef865250d 15,101,134-145,149,153-179,190,197,212
+reviewfn/cli/test/cli.test.ts
+  s_39a868e1585a27::t_fc98f205516b17 112-132
+reviewfn/cli/test/gates-isolated.test.ts
+  s_39a868e1585a27::t_ddafdcdc6dc308 11,127-156
+reviewfn/core/src/artifacts.ts
+  s_39a868e1585a27::t_de34aa3b55d82a 151-153,157-161,163-166,171,194,208,216,220-221,247,284,290,382,388,390
+reviewfn/core/src/panel/coordinator.ts
+  s_39a868e1585a27::t_a39bb3a753ac6b 13,816-817,834
+reviewfn/core/src/panel/gates.ts
+  s_39a868e1585a27::t_e5860bddf5c230 98-99,148-150,152-154,159-161,254-260,264,275-279,306-331,335-336,341-342,345-349,361,374-375,475,477,515-516,519-531,533-535,539,628,636,652-653,661-662,680-681,705
+reviewfn/core/src/panel/sarif.ts
+  s_39a868e1585a27::t_0c1d37ae579f29 297-299,301-303,305,372,399-400,410-412,421,433-435,437-439,471-476,479-484,495-496,498,843-844,847-848,850
+reviewfn/core/src/safe-files.ts
+  s_39a868e1585a27::t_9e53a202172c78 7-11,14,16,23,26,44-45,48,52
+reviewfn/core/test/gates.test.ts
+  s_39a868e1585a27::t_d89ebeea1ecb0c 81,577,595-607,1201-1238,1299-1301,1317-1321,1369-1403
+reviewfn/docs/content/docs/reference/gates.md
+  s_39a868e1585a27::t_b73703c6ada763 43,66,76,80,98,102,106
+reviewfn/docs/gates.md
+  s_39a868e1585a27::t_824345173bf3d0 40,63,73,77,95,99,103
+reviewfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_bdca4e9c4285dd 210,233,243,247,265,269,273
+reviewfn/testing/test/panel-gates.test.ts
+  s_39a868e1585a27::t_ae3c35ea632423 96-98,103,118-125,337-381
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c028b019ed5808478c289a5104e6ae71dffc02ce",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

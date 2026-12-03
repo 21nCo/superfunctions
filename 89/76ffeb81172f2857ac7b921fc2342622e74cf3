@@ -1,0 +1,21 @@
+apifn/core/__tests__/logfn-boundary.test.ts
+  s_d9eb13673e2604::t_bef2f82374bbb1 141-212
+apifn/core/__tests__/redact-families.test.ts
+  s_d9eb13673e2604::t_56f0873397c207 7-19,322,447,456,469,478,576,585,653,708,917-1106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8976ffeb81172f2857ac7b921fc2342622e74cf3",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

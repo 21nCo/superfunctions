@@ -1,0 +1,25 @@
+filefn/python/README.md
+  s_ae419878a53b4a::t_3880130d493b0d 244,251
+filefn/python/filefn/processing/limits.py
+  s_ae419878a53b4a::t_b6fcaafdf135f0 251
+filefn/python/filefn/server/processing/service.py
+  s_ae419878a53b4a::t_8a17da7759f2fd 242-244,247-249,252-258
+filefn/python/tests/test_processing_limits.py
+  s_ae419878a53b4a::t_53e0a6f3bdd07d 2523-2525,2555-2557,2584-2642
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "23a85eae835a988badbac820a72a99fc278c68ae",
+  "prompts": {},
+  "sessions": {
+    "s_ae419878a53b4a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23224-b7e7-7e00-ba88-74f4db68e048",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
