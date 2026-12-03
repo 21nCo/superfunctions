@@ -70,6 +70,8 @@ export interface ResolvedAppearance extends AppearanceValue {
   readonly resolvedMode: 'light' | 'dark';
   readonly themeId: string;
   readonly theme: ReadonlyTheme<DesignTokenTheme>;
+  /** The contrast of the selected palette. The requested preference is on AppearanceController.value. */
+  readonly contrast: AppearanceContrast;
   readonly vars: Readonly<Record<`--uifn-${string}`, string>>;
   readonly forcedColors: boolean;
   readonly reducedMotion: boolean;
@@ -201,8 +203,7 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   const reachableIds = new Set(scheme.mode === 'system' ? [scheme.light, scheme.dark] : [scheme[scheme.mode]]);
   const preparedThemes = new Map([...reachableIds].map((id) => {
     const { theme, highContrast } = themes.get(id)!;
-    const standard = prepareTheme(theme);
-    return [id, { standard, more: highContrast ? prepareTheme(highContrast) : standard }] as const;
+    return [id, { standard: prepareTheme(theme), more: highContrast ? prepareTheme(highContrast) : undefined }] as const;
   }));
   const media = createPreferenceMedia(options.environment);
   const listeners = new Set<(snapshot: ResolvedAppearance) => void>();
@@ -211,18 +212,23 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   function resolve({ resolvedMode, forcedColors, reducedMotion }: ReturnType<typeof media.getSnapshot>): ResolvedAppearance {
     const themeId = scheme[resolvedMode];
     const pair = preparedThemes.get(themeId)!;
-    const useHighContrast = forcedColors || value.contrast === 'more';
-    const { theme, vars } = useHighContrast ? pair.more : pair.standard;
+    const prefersMore = forcedColors || value.contrast === 'more';
+    const paired = prefersMore ? pair.more : undefined;
+    const { theme, vars } = paired ?? pair.standard;
+    const contrast = paired || theme.mode === 'high-contrast-light' || theme.mode === 'high-contrast-dark' ? 'more' : 'standard';
+    const contrastFallback: AppearanceFallback = { axis: 'contrast', requested: 'more', resolved: 'standard' };
     return Object.freeze({
-      ...value, scheme, shape, typeface, resolvedMode, themeId, theme, forcedColors, reducedMotion,
+      ...value, scheme, shape, typeface, contrast, resolvedMode, themeId, theme, forcedColors, reducedMotion,
       vars: Object.freeze({ ...vars, ...overrides }),
-      fallbacks: reportedFallbacks,
+      fallbacks: prefersMore && contrast === 'standard'
+        ? Object.freeze([...reportedFallbacks, Object.freeze(contrastFallback)])
+        : reportedFallbacks,
     });
   }
   let currentMedia = media.getSnapshot(scheme.mode);
   let snapshot = resolve(currentMedia);
   let lastQueuedSnapshot = snapshot;
-  const pending: ResolvedAppearance[] = [];
+  const pending: Array<{ snapshot: ResolvedAppearance; subscribers: Array<(snapshot: ResolvedAppearance) => void> }> = [];
   let publishing = false;
   function getSnapshot() {
     if (destroyed) return snapshot;
@@ -239,17 +245,17 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     const current = getSnapshot();
     if (current === lastQueuedSnapshot) return;
     lastQueuedSnapshot = current;
-    pending.push(current);
+    pending.push({ snapshot: current, subscribers: [...listeners] });
     if (publishing) return;
     const errors: unknown[] = [];
     publishing = true;
     try {
       while (pending.length > 0) {
         const next = pending.shift()!;
-        for (const listener of [...listeners]) {
+        for (const listener of next.subscribers) {
           if (!listeners.has(listener)) continue;
           try {
-            listener(next);
+            listener(next.snapshot);
           } catch (error) {
             errors.push(error);
           }

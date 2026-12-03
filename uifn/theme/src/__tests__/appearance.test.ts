@@ -178,8 +178,9 @@ describe('appearance', () => {
     forced.set(true);
     reduced.set(true);
     expect(appearance.getSnapshot()).toMatchObject({
-      forcedColors: true, reducedMotion: true, theme: { name: 'uifn-high-contrast-dark' },
+      forcedColors: true, reducedMotion: true, contrast: 'more', theme: { name: 'uifn-high-contrast-dark' },
     });
+    expect(appearance.value.contrast).toBe('standard');
     expect(createAppearance({ contrast: 'more' }).getSnapshot().theme.name).toBe('uifn-high-contrast-light');
   });
 
@@ -190,12 +191,14 @@ describe('appearance', () => {
     const appearance = createAppearance({
       environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : query.includes('forced-colors') ? forced : media() },
     });
+    const lateListener = vi.fn();
     let toggled = false;
     appearance.subscribe(() => {
       if (toggled) return;
       toggled = true;
       forced.set(true);
       forced.set(false);
+      appearance.subscribe(lateListener);
       if (throws) throw error;
     });
     const themes: string[] = [];
@@ -205,14 +208,26 @@ describe('appearance', () => {
     if (throws) expect(emit).toThrow(error);
     else emit();
     expect(themes).toEqual(['uifn-dark', 'uifn-high-contrast-dark', 'uifn-dark']);
+    expect(lateListener).not.toHaveBeenCalled();
+    forced.set(true);
+    expect(lateListener).toHaveBeenCalledWith(expect.objectContaining({ forcedColors: true }));
   });
 
-  it('uses the normal theme when its registry entry has no matching contrast variant', () => {
+  it('reports the effective contrast when a system mode lacks a paired variant', () => {
+    const dark = media();
     const theme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'custom' };
     const appearance = createAppearance({
-      scheme: { mode: 'light', light: 'custom' }, contrast: 'more', themes: { custom: { theme } },
+      scheme: { light: 'custom' }, contrast: 'more', themes: { custom: { theme } },
+      environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : media() },
     });
-    expect(appearance.getSnapshot().theme).toEqual(theme);
+    expect(appearance.value.contrast).toBe('more');
+    expect(appearance.getSnapshot()).toMatchObject({
+      theme, contrast: 'standard', fallbacks: [{ axis: 'contrast', requested: 'more', resolved: 'standard' }],
+    });
+    dark.set(true);
+    expect(appearance.getSnapshot()).toMatchObject({
+      theme: { name: 'uifn-high-contrast-dark' }, contrast: 'more', fallbacks: [],
+    });
   });
 
   it('owns the published theme and keeps its variables consistent with its tokens', () => {
