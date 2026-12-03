@@ -245,12 +245,19 @@ describe('semantic token validation', () => {
 
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {
     const theme = cloneTheme(completeTheme());
-    (theme.tokens.color as Record<string, Record<string, Record<string, unknown>>>).surface.raised = {
+    const surface = (theme.tokens.color as Record<string, Record<string, Record<string, unknown>>>).surface;
+    const reference = '{color.surface.canvas}';
+    surface.raised = {
       $type: 'color',
-      $value: '{color.surface.canvas}',
+      $value: reference,
       $extensions: { uifn: { fallbackValue: 'oklch(98% 0.01 250)' } },
     };
     expect(validateTokenTheme(theme).resolvedReferences).toBe(1);
+    const { theme: resolved } = resolveTokenReferences(theme);
+    const raised = flattenTokens(resolved.tokens).find(({ path }) => path.join('.') === 'color.surface.raised')?.token;
+    expect(raised?.$value).toBe(surface.canvas.$value);
+    expect(surface.raised.$value).toBe(reference);
+    expect(raised).not.toBe(surface.raised);
   });
 
   it('TV-STYLE-001-N rejects missing references, fallbacks, cycles, motion alternatives, and semantic color literals', () => {
