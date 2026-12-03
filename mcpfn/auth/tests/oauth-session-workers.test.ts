@@ -2509,6 +2509,15 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     return store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now);
   }
 
+  function redirectToTokenEndpoint(send: FetchLike, hops: string[]): FetchLike {
+    return async (url, init) => {
+      hops.push(String(url));
+      return String(url) === TOKEN_URL
+        ? new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } })
+        : send(url, init);
+    };
+  }
+
   it("sends the SDK's same-origin redirect on under the refresh's claim, once for every caller, so its rotation is stored and no other worker presents the grant", async () => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2556,14 +2565,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const store = session();
     const server = authorizationServer();
     const hops: string[] = [];
-    const moved: FetchLike = async (url, init) => {
-      hops.push(String(url));
-      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
-      return server.fetchFn(url, init);
-    };
     const provider = worker(store);
     await provider.tokens();
-    const response = await provider.coordinateFetch(moved)(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    const fetchFn = provider.coordinateFetch(redirectToTokenEndpoint(server.fetchFn, hops));
+    const response = await fetchFn(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
     expect(response.status).toBe(307);
     expect(hops).toEqual([TOKEN_URL]);
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
@@ -2910,7 +2915,6 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       hops.push(String(url));
       if (when === "before" && hops.length === 1) {
         await replace();
-        // Both initial requests used this form before it received a redirect.
         await expect(coordinated(TOKEN_URL, { ...form, redirect: "manual" })).resolves.toMatchObject({ status: 307 });
       }
       return String(url) === TOKEN_URL
@@ -2969,14 +2973,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const store = session();
     const server = authorizationServer();
     const hops: string[] = [];
-    const moved: FetchLike = async (url, init) => {
-      hops.push(String(url));
-      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
-      return server.fetchFn(url, init);
-    };
     const provider = worker(store);
     await provider.tokens();
-    const fetchFn = provider.coordinateFetch(moved);
+    const fetchFn = provider.coordinateFetch(redirectToTokenEndpoint(server.fetchFn, hops));
     const init: RequestInit = { ...refreshRequest("test-refresh-one"), redirect: "manual" };
     expect((await fetchFn(TOKEN_URL, init)).status).toBe(307);
     const claim = vi.fn().mockRejectedValue(new Error("test-unexpected-new-claim"));

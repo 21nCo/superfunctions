@@ -470,16 +470,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private rememberRedirect(body: URLSearchParams, form: string, send: FetchLike, from: URL | undefined, result: CoordinatedResult): void {
     const redirect = result.redirect;
     const prior = this.redirectedRequests.get(body);
-    // Two initial requests can reuse a form before either receives a
-    // redirect. If their versions differ, neither follow can be identified.
+    // A form reused across versions before the first redirect is ambiguous.
     if (prior === null || (prior && redirect && prior.version !== redirect.base.version)) {
       this.redirectedRequests.set(body, null);
       return;
     }
     const state = prior ?? { version: redirect?.base.version, bindings: [] };
     this.redirectedRequests.set(body, state);
-    // Resolve Location for this caller, and keep it within the origin
-    // whose request actually received the redirect.
+    // Resolve Location for this caller and keep it within the sending origin.
     if (!redirect || !from) return;
     const target = sdkRedirectTarget(result.snapshot, from);
     if (target && withinOrigin(redirect.from, target)) {
@@ -570,7 +568,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   ): Promise<CoordinatedResult> {
     if (init.redirect !== "manual" || this.redirectedInits.has(init)) throw redirectNotShared();
     const version = this.handedOut.get(refreshToken)?.version;
-    // The SDK follows the most recent redirect first.
     const index = bindings.findIndex(({ expected, send: receiver, form: received, redirect }) =>
       !redirect.settled && expected === url && receiver === send && received === form &&
       (version === undefined || redirect.base.version === version),
