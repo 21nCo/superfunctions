@@ -1062,10 +1062,7 @@ function stripEmbeddedUserinfo(
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
       inKeptRoute = true;
       try {
-        // Userinfo is removed before the route's query is split at `&`, as in
-        // a relative reference; read with its `#`, the route is a fragment.
-        const route = stripEmbeddedUserinfo(value.slice(end, routeEnd), depth, "reference").slice(1);
-        tail = `#${redactPathAndQuery(route, redactionMarker, depth)}`;
+        tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
       } finally {
         inKeptRoute = false;
       }
