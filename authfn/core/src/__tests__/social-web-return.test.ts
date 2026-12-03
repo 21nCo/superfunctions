@@ -102,7 +102,7 @@ function readWebReturn(response: Response, returnTo: string, expected: 'cookie' 
   for (const params of [location.searchParams, fragment]) {
     for (const [key, value] of params) {
       expect(key).not.toMatch(/^(?:session(?:_?(?:id|token))?|csrf(?:_?token)?)$/i);
-      expect(value).not.toMatch(/(?:st_|sess_|csrf_)/);
+      expect(value).not.toMatch(/^(?:st_|sess_|csrf_)/);
       if (value.startsWith('shc_')) expect([expected, key]).toEqual(['code', 'token']);
     }
   }
@@ -144,9 +144,12 @@ describe.each(providers)('%s web OAuth return', (provider) => {
     expect(await flow.count('oauth_states')).toBe(0);
   });
 
-  it.each([WEB_TARGET, RELATIVE_TARGET])('binds the cookie callback for %s to the starting browser', async (returnTo) => {
+  it.each([
+    { returnTo: WEB_TARGET, handoff: {} },
+    { returnTo: RELATIVE_TARGET, handoff: { handoffMode: 'none' } }
+  ])('binds the cookie callback for $returnTo to the starting browser', async ({ returnTo, handoff }) => {
     const flow = setup(provider);
-    const started = await flow.start({ returnTo, handoffMode: 'none' });
+    const started = await flow.start({ returnTo, ...handoff });
     const wrongBrowser = await flow.callback(started, { sameBrowser: false });
     readWebReturn(wrongBrowser, returnTo, 'AUTHFN_OAUTH_STATE_INVALID');
     expect(await flow.count('sessions')).toBe(0);

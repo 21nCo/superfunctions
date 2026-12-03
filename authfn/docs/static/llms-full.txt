@@ -7025,11 +7025,7 @@ import { authfn, authFnPlugins } from 'authfn';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 
 const authApp = authfn({
-  plugins: authFnPlugins(
-    authFnSocialOAuthPlugin({
-      defaultHandoffMode: 'session-token',
-    }),
-  ),
+  plugins: authFnPlugins(authFnSocialOAuthPlugin()),
 });
 
 authApp.createServer({
