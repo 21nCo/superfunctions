@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { isRelativePath } from "./paths.js";
+import { compareText, isRelativePath } from "./paths.js";
 import { parseFeatureMap } from "./validate.js";
 import type { FeatureMap, FeatureMapFailure } from "./types.js";
 
@@ -52,6 +52,33 @@ function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+async function readMapSource(repo: string, candidate: string): Promise<Buffer | undefined> {
+  const source = await checkoutFile(repo, candidate);
+  if (source === undefined) return undefined;
+  try {
+    return await readFile(source);
+  } catch (error) {
+    if (inaccessibleFile.has(errorCode(error) ?? "")) return undefined;
+    throw error;
+  }
+}
+
+async function checkFlows(repo: string, map: FeatureMap, file: string, failures: FeatureMapFailure[]) {
+  for (const [index, sub] of map.subFeatures.entries()) {
+    for (const [kind, proof] of Object.entries(sub.paths)) {
+      if (proof?.flow === undefined) continue;
+      const resolved = await checkoutFile(repo, path.join(repo, proof.flow));
+      if (resolved === undefined) {
+        failures.push({
+          code: "FEATURE_MAP_FLOW_NOT_FOUND",
+          path: `subFeatures[${index}].paths.${kind}.flow`,
+          detail: { kind, file, message: proof.flow },
+        });
+      }
+    }
+  }
+}
+
 export interface LoadedFeatureMaps {
   ok: boolean;
   maps: FeatureMap[];
@@ -70,19 +97,11 @@ export async function loadFeatureMaps(repoRoot: string, { root = "docs/features"
   const digest = createHash("sha256");
   const files = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && !entry.name.startsWith("_") && entry.name.endsWith(".md"))
-    .map((entry) => entry.name).sort();
+    .map((entry) => entry.name).sort(compareText);
 
   for (const file of files) {
     const relative = `${root}/${file}`;
-    const source = await checkoutFile(repo, path.join(directory, file));
-    let bytes: Buffer | undefined;
-    if (source !== undefined) {
-      try {
-        bytes = await readFile(source);
-      } catch (error) {
-        if (!inaccessibleFile.has(errorCode(error) ?? "")) throw error;
-      }
-    }
+    const bytes = await readMapSource(repo, path.join(directory, file));
     if (bytes === undefined) {
       failures.push({ code: "FEATURE_MAP_PARSE", detail: { file: relative, message: "Expected a map file inside the checkout" } });
       continue;
@@ -98,19 +117,7 @@ export async function loadFeatureMaps(repoRoot: string, { root = "docs/features"
     }
 
     maps.push(parsed.map);
-    for (const [index, sub] of parsed.map.subFeatures.entries()) {
-      for (const [kind, proof] of Object.entries(sub.paths)) {
-        if (proof?.flow === undefined) continue;
-        const flow = await checkoutFile(repo, path.join(repo, proof.flow));
-        if (flow === undefined) {
-          failures.push({
-            code: "FEATURE_MAP_FLOW_NOT_FOUND",
-            path: `subFeatures[${index}].paths.${kind}.flow`,
-            detail: { kind, file: relative, message: proof.flow },
-          });
-        }
-      }
-    }
+    await checkFlows(repo, parsed.map, relative, failures);
   }
   return { ok: failures.length === 0, maps, mapsDigest: digest.digest("hex"), failures };
 }

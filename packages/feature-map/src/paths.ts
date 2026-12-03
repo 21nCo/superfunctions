@@ -13,7 +13,14 @@ export function isRelativePath(value: string): boolean {
 }
 
 export function isGlob(value: string): boolean {
-  return isRelativePath(value) && !/[{}!\[\]]/.test(value);
+  return isRelativePath(value) && !/[{}![\]]/.test(value);
+}
+
+// Code unit order keeps path and digest ordering independent of the locale and ICU version.
+export function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 export function subjectId(featureId: string, subFeatureId: string, kind: PathKind): string {

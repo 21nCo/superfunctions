@@ -29,7 +29,7 @@ if (!parseSubjectId("files/upload#success") || validateFeatureMap(null).ok || fe
   throw new Error("Feature map root export failed");
 }
 `;
-  const node = `
+  const node = String.raw`
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
@@ -59,14 +59,14 @@ const map = {
 await mkdir("docs/features", { recursive: true });
 await mkdir("flows");
 const mapFile = "docs/features/files.md";
-const source = "---\\n" + JSON.stringify(map) + "\\n---\\n";
+const source = "---\n" + JSON.stringify(map) + "\n---\n";
 await writeFile(mapFile, source);
-await writeFile("flows/browse.yml", "version: 1\\n");
+await writeFile("flows/browse.yml", "version: 1\n");
 const hash = (input) => createHash("sha256").update(input).digest("hex");
 assert.deepEqual(await loadFeatureMaps(process.cwd()), {
   ok: true,
   maps: [map],
-  mapsDigest: hash(mapFile + "\\0" + hash(source) + "\\n"),
+  mapsDigest: hash(mapFile + "\0" + hash(source) + "\n"),
   failures: [],
 });
 await unlink("flows/browse.yml");

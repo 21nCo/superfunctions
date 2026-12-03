@@ -1,4 +1,4 @@
-import { isRelativePath, matchesGlob } from "./paths.js";
+import { compareText, isRelativePath, matchesGlob } from "./paths.js";
 import type { FeatureMap } from "./types.js";
 import schema from "../schema/feature-map.v1.json" with { type: "json" };
 
@@ -13,9 +13,9 @@ export function featuresForPaths(maps: readonly FeatureMap[], changedPaths: read
   features: { featureId: string; subFeatures: string[]; matchedPaths: string[] }[];
   unmapped: string[];
 } {
-  const paths = [...new Set(changedPaths)].sort();
+  const paths = [...new Set(changedPaths)].sort(compareText);
   const unmatched = new Set(paths);
-  const features = [...maps].sort((left, right) => left.id.localeCompare(right.id, "en"))
+  const features = [...maps].sort((left, right) => compareText(left.id, right.id))
     .flatMap((map) => {
       const matchedPaths: string[] = [];
       const subFeatures = new Set<string>();
@@ -28,7 +28,7 @@ export function featuresForPaths(maps: readonly FeatureMap[], changedPaths: read
         const matchingSubs = narrowerMatches.length ? narrowerMatches : map.subFeatures.filter((sub) => !sub.ownedPaths);
         for (const sub of matchingSubs) subFeatures.add(sub.id);
       }
-      return matchedPaths.length ? [{ featureId: map.id, subFeatures: [...subFeatures].sort(), matchedPaths }] : [];
+      return matchedPaths.length ? [{ featureId: map.id, subFeatures: [...subFeatures].sort(compareText), matchedPaths }] : [];
     });
   return { features, unmapped: [...unmatched] };
 }
