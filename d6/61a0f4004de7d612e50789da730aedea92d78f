@@ -1,0 +1,37 @@
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_d6c5e9b8978844::t_0d859a37ff87a5 959-965
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_d6c5e9b8978844::t_402943272f2feb 104-107,114-117,154-157
+authfn/core/src/plugin-types.ts
+  s_d6c5e9b8978844::t_458fd45cca2fdb 293-296
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_d6c5e9b8978844::t_baeccb259511bc 18,205,623,884,904,927-1000,1110,1162,1192,1231
+authfn/oauth-provider/src/__tests__/harness.ts
+  s_d6c5e9b8978844::t_f54ad3846fc830 192,195-197,199,228-231,237-238,252-253,405
+authfn/oauth-provider/src/store.ts
+  s_d6c5e9b8978844::t_0b359612d3b864 9,22,59-64,393-394,426-427,440-441,455,503-505
+authfn/docs/content/docs/reference/changelog.md
+  s_d6c5e9b8978844::t_5c9577b1496274 21-26
+authfn/docs/content/docs/reference/schema.md
+  s_d6c5e9b8978844::t_c27dee3f1fb1ff 210-219
+authfn/docs/static/llms-full.txt
+  s_d6c5e9b8978844::t_b0eec4f0600069 10057-10062,10881-10890
+authfn/oauth-provider/README.md
+  s_d6c5e9b8978844::t_32fd4d8ffad23c 137-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d661a0f4004de7d612e50789da730aedea92d78f",
+  "prompts": {},
+  "sessions": {
+    "s_d6c5e9b8978844": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cf-1e8a-70b0-889c-b23e26c60da8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
