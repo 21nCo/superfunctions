@@ -277,6 +277,7 @@
       "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
         "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
@@ -285,6 +286,7 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
         "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
@@ -294,6 +296,7 @@
       "outputs": ["coverage/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
         "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
@@ -302,6 +305,7 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
         "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
