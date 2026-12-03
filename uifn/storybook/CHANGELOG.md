@@ -2,7 +2,7 @@
 
 ## 0.0.6
 
-- Update runtime dependencies to `@uifn/theme` 0.0.2.
+- Update runtime dependencies to `@uifn/theme` 0.0.2 and `@uifn/registry` 0.0.5.
 
 ## 0.0.5 - 2026-12-01
 

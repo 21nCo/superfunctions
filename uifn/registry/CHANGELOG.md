@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5
+
+- Align preset and source-install dependencies with the packages carrying the token group metadata fix.
+- Projects pinned to the previous components or recipes version must update those pins before running `uifn update`.
+
 ## 0.0.4
 
 - `uifn --version` (also `-v` and `uifn version`) prints the package version.

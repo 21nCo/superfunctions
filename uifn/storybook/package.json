@@ -42,7 +42,7 @@
     "prepack": "npm run generate:check && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "@uifn/registry": "0.0.4",
+    "@uifn/registry": "0.0.5",
     "@uifn/theme": "0.0.2"
   },
   "peerDependencies": {
