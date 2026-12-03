@@ -238,7 +238,7 @@ function requireUnexpired(
   now: () => Date
 ): AuthFnCredentialPlacementEntry {
   if (isExpired(entry, now)) {
-    throw new AuthFnValidationError('Credential placement expiry must be in the future');
+    throw new AuthFnValidationError('Credential placement expiry must be in the future', { reason: 'expired' });
   }
   return entry;
 }

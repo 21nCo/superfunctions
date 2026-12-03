@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
+import { AUTHFN_SCHEMA_VERSION } from '../../../../authfn/core/src/schema.js';
+import { createOAuthProviderSchema } from '../../../../authfn/oauth-provider/src/store.js';
 import { createPendingMigration } from '../commands/generate.js';
 import type { DatabaseTable } from '../utils/introspection.js';
 
@@ -288,5 +290,72 @@ describe('generate command migration planning', () => {
     expect(pending?.migrationFile.content).toContain(
       'idx_authfn_api_keys_user_id_created_at',
     );
+  });
+
+  it('adds the nullable OAuth-provider placement marker to an AuthFn v3 database', () => {
+    const tokens = createOAuthProviderSchema().find(
+      (table) => table.modelName === 'oauth_provider_tokens',
+    )!;
+    const tableName = 'authfn_oauth_provider_tokens';
+    // The v3 table: every declared column but the marker, read back as the
+    // dialect reports it, so only the marker differs.
+    const currentTables = (dialect: 'postgres' | 'mysql' | 'sqlite'): DatabaseTable[] => [{
+      name: tableName,
+      columns: Object.values(tokens.fields)
+        .filter((field) => field.fieldName !== 'placement_retired_index_id')
+        .map((field) => ({
+          ...column(dialect, tableName, field.fieldName!, field.fieldName === 'id'),
+          ...(field.type === 'date'
+            ? { dataType: dialect === 'sqlite' ? 'integer' : 'timestamp', maxLength: null }
+            : field.type === 'json'
+              ? { dataType: dialect === 'sqlite' ? 'text' : 'json', maxLength: null }
+              : dialect === 'mysql' && field.maxLength
+                ? { dataType: 'varchar', maxLength: field.maxLength }
+                : {}),
+          isNullable: field.required !== true,
+        })),
+      indexes: [],
+      constraints: [],
+    }];
+
+    expect(AUTHFN_SCHEMA_VERSION).toBe(4);
+    for (const dialect of ['postgres', 'mysql', 'sqlite'] as const) {
+      const library = {
+        libraryName: 'authfn',
+        namespace: 'authfn',
+        version: AUTHFN_SCHEMA_VERSION,
+        tables: [tokens],
+      };
+      expect(createPendingMigration({
+        adapterType: 'drizzle',
+        dialect,
+        library,
+        currentVersion: AUTHFN_SCHEMA_VERSION,
+        currentTables: currentTables(dialect),
+      })).toBeNull();
+
+      const pending = createPendingMigration({
+        adapterType: 'drizzle',
+        dialect,
+        library,
+        currentVersion: 3,
+        currentTables: currentTables(dialect),
+      });
+
+      expect(pending?.tableDiffs).toEqual([expect.objectContaining({
+        tableName,
+        action: 'alter',
+        missingColumns: ['placement_retired_index_id'],
+        columnChanges: [],
+      })]);
+      const content = pending?.migrationFile.content ?? '';
+      expect(content).toContain('From version 3 to 4');
+      const addColumn = content
+        .split('\n')
+        .find((line) => line.includes('ADD COLUMN') && line.includes('placement_retired_index_id'));
+      expect(addColumn, `${dialect}:\n${content}`).toBeDefined();
+      expect(addColumn).toContain(tableName);
+      expect(addColumn).not.toContain('NOT NULL');
+    }
   });
 });

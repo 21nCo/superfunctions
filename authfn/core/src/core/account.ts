@@ -9,6 +9,13 @@ import type {
 } from '../types.js';
 import { getPasswordCredentialByUserId } from './passwords.js';
 import { hasConfirmedTwoFactorEnrollment } from './two-factor.js';
+import {
+  readAuthFnUserOAuthTokenCredentials,
+  retireAuthFnUserCredentials,
+  revokeAuthFnUserApiKeys,
+  startAuthFnUserIdentityKeyResolution,
+  type AuthFnUserApiKeyRemoval
+} from './credential-placement-lifecycle.js';
 import { listOAuthAccountsForUser, type AuthFnOAuthAccountRecord } from './oauth-accounts.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import {
@@ -114,6 +121,13 @@ export async function deleteAccountForUser(
       delegated: input.delegated === true
     });
 
+    // Read before anything is deleted, so retiring their entries afterwards
+    // reads nothing. Placement-only and never throwing: a failed read never
+    // stops the deletion; a backfill retires the tokens it missed.
+    const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, user.id);
+    // Started while the user still exists, for a host resolver that loads the user.
+    const identityKeyResolution = startAuthFnUserIdentityKeyResolution(config, user.id);
+
     if (hasPlugin(config, 'twoFactor')) {
       const enrollments = await config.database.findMany<AuthFnTwoFactorEnrollmentRecord>({
         model: 'two_factor_enrollments',
@@ -132,8 +146,12 @@ export async function deleteAccountForUser(
     if (hasPlugin(config, 'nativeHandoff')) {
       counts.nativeHandoffCodes = await deleteMany(config, 'native_handoff_codes', 'userId', user.id);
     }
+    // On an opted-in cell the keys are revoked here and deleted below once
+    // their routing entries are retired.
+    let apiKeys: AuthFnUserApiKeyRemoval | undefined;
     if (hasPlugin(config, 'apiKey')) {
-      counts.apiKeys = await deleteMany(config, 'api_keys', 'userId', user.id);
+      apiKeys = await revokeAuthFnUserApiKeys(config, user.id, new Date());
+      counts.apiKeys = apiKeys.deleted;
     }
     if (hasPlugin(config, 'socialOAuth')) {
       counts.oauthAccounts = await deleteMany(config, 'oauth_accounts', 'userId', user.id);
@@ -153,7 +171,23 @@ export async function deleteAccountForUser(
     }
 
     counts.sessions = await deleteMany(config, 'sessions', 'userId', user.id);
+    // Carried past the user's deletion for retiring the entries below; bounded and never failing.
+    const identityKey = await identityKeyResolution.settle();
     counts.users = await deleteMany(config, 'users', 'id', user.id);
+    // Only after every local deletion, bounded, and never failing it: the
+    // revoked key rows it cannot retire stay until a backfill retires their
+    // entries and deletes them (their owner is gone), as for the tokens.
+    const retirement = await retireAuthFnUserCredentials(config, user.id, { apiKeys, oauthTokens, identityKey }, new Date())
+      .catch(() => ({
+        apiKeysDeleted: apiKeys?.deleted ?? 0,
+        apiKeysKept: (apiKeys?.pending.length ?? 0) + (apiKeys?.unread?.revoked ?? 0),
+        oauthTokensUnretired: oauthTokens.credentials.length,
+        inventoriesUnread: (apiKeys?.unread ? 1 : 0) + (oauthTokens.incomplete ? 1 : 0)
+      }));
+    if (apiKeys) counts.apiKeys = retirement.apiKeysDeleted;
+    if (retirement.apiKeysKept > 0) counts.apiKeysAwaitingPlacementRetirement = retirement.apiKeysKept;
+    if (retirement.oauthTokensUnretired > 0) counts.oauthTokensAwaitingPlacementRetirement = retirement.oauthTokensUnretired;
+    if (retirement.inventoriesUnread > 0) counts.credentialInventoriesAwaitingBackfill = retirement.inventoriesUnread;
   } catch (error) {
     try {
       await hooks.afterAccountDeleteFailure?.(hookContext, {

@@ -32,9 +32,11 @@ import {
   finalizeAuthFnIdentityDeletion,
   restoreAuthFnIdentityDeletion
 } from 'authfn/core/gateway-routing';
+import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
 
 export type {
   AuthFnCanonicalRoutingConfig,
+  AuthFnCredentialPlacementConfig,
   AuthFnIdentityPlacement,
   AuthFnIdentityPlacementDirectoryAdapter,
   AuthFnIdentityPlacementState,
@@ -107,6 +109,19 @@ export type {
   AuthFnCredentialPlacementWrite,
   AuthFnCredentialPlacementWriteResult
 } from 'authfn/core/credential-placement';
+export {
+  AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY,
+  backfillAuthFnCredentialPlacements,
+  resolveAuthFnCredentialPlacement
+} from 'authfn/core/credential-placement-lifecycle';
+export type {
+  AuthFnCredentialPlacementBackfillResult,
+  AuthFnCredentialPlacementSource,
+  AuthFnResolvedCredentialPlacement,
+  AuthFnStoredCredential,
+  AuthFnStoredCredentialState,
+  AuthFnStoredCredentialStatus
+} from 'authfn/core/credential-placement-lifecycle';
 
 export function authFnMultiRegionPlugin(
   config: MultiRegionPluginConfig = {}
@@ -122,6 +137,8 @@ export function authFnMultiRegionPlugin(
     },
     validateConfig: (runtimeConfig) => {
       const pluginConfig = getMultiRegionPluginConfig(runtimeConfig);
+      // Rejects an incomplete credentialPlacement at startup.
+      resolveAuthFnCredentialPlacement(runtimeConfig);
       if (pluginConfig?.routing?.mode !== 'gateway') return;
       if (!pluginConfig.routing.publicAuthority || !pluginConfig.routing.placementDirectory) {
         throw new AuthFnConfigError('Gateway-mode multi-region AuthFn requires publicAuthority and placementDirectory');

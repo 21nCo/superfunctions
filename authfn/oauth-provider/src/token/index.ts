@@ -9,6 +9,26 @@ import { refreshAccessToken } from './refresh.js';
 
 export const OAUTH_TOKEN_PATH = '/oauth/token';
 
+function exchange(
+  runtime: OAuthProviderRuntime,
+  client: Awaited<ReturnType<typeof authenticateClient>>,
+  params: Map<string, string>
+): Promise<IssuedTokens> {
+  const grantType = params.get('grant_type');
+  if (grantType === 'authorization_code') {
+    return exchangeAuthorizationCode(runtime, client, params);
+  }
+  if (grantType === 'refresh_token') {
+    return refreshAccessToken(runtime, client, params);
+  }
+  if (grantType === OAUTH_DEVICE_CODE_GRANT_TYPE && runtime.config.deviceAuthorization) {
+    return exchangeDeviceCode(runtime, client, params);
+  }
+  throw grantType
+    ? new OAuthError('unsupported_grant_type', 'This grant type is not supported')
+    : new OAuthError('invalid_request', 'Parameter grant_type is required');
+}
+
 export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
   return {
     method: 'POST',
@@ -17,19 +37,9 @@ export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
     handler: (request) => handleOAuth(async () => {
       const params = await readFormBody(request);
       const client = await authenticateClient(runtime, request, params);
-      const grantType = params.get('grant_type');
-      let issued: IssuedTokens;
-      if (grantType === 'authorization_code') {
-        issued = await exchangeAuthorizationCode(runtime, client, params);
-      } else if (grantType === 'refresh_token') {
-        issued = await refreshAccessToken(runtime, client, params);
-      } else if (grantType === OAUTH_DEVICE_CODE_GRANT_TYPE && runtime.config.deviceAuthorization) {
-        issued = await exchangeDeviceCode(runtime, client, params);
-      } else if (!grantType) {
-        throw new OAuthError('invalid_request', 'Parameter grant_type is required');
-      } else {
-        throw new OAuthError('unsupported_grant_type', 'This grant type is not supported');
-      }
+      // A credential index failure before the commit point is answered by
+      // `handleOAuth` as a retryable temporarily_unavailable.
+      const issued: IssuedTokens = await exchange(runtime, client, params);
 
       // RFC 6749 5.1: the response carries Cache-Control: no-store.
       return oauthJson({

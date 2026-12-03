@@ -18,6 +18,12 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - Existing passwords above the byte limit need to be reset before the user can sign in again.
 - Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
 - An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
+- `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
+
+### Migration
+
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `@superfunctions/cli generate-schema`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). The AuthFn schema version is now 4, but `superfunctions generate-migration` does not load plugins from the config, so it can record version 4 without adding this column: add it with your migration tool or the SQL above either way. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+2. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index, and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
 

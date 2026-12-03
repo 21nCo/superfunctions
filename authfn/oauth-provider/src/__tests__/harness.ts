@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { authfn, type AuthFnRuntimeConfig } from 'authfn';
+import { authfn, type AuthFnPlugin, type AuthFnRuntimeConfig } from 'authfn';
+import type { AuthFnCredentialPlacementConfig } from 'authfn/plugin-types';
+import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import { createUser } from 'authfn/core/users';
 import { issueSession } from 'authfn/core/sessions';
 import Database from 'better-sqlite3';
@@ -64,8 +66,14 @@ export function challengeFor(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }
 
-export function createProviderApp(config?: OAuthProviderPluginConfig) {
-  return authfn({ scopes: REGISTRY, plugins: [authFnOAuthProviderPlugin(config)] });
+/** Stands in for `authFnMultiRegionPlugin()`, which this package does not depend on. */
+const MULTI_REGION_PLUGIN: AuthFnPlugin<'multiRegion'> = { name: 'multiRegion' };
+
+export function createProviderApp(config?: OAuthProviderPluginConfig, multiRegion = false) {
+  return authfn({
+    scopes: REGISTRY,
+    plugins: multiRegion ? [authFnOAuthProviderPlugin(config), MULTI_REGION_PLUGIN] : [authFnOAuthProviderPlugin(config)]
+  });
 }
 
 type Adapter = AuthFnRuntimeConfig['database'];
@@ -181,11 +189,14 @@ export function createInsertControl(database: Adapter) {
  * sessions) runs as `updateMany` and `findOne`. The OAuth store's claims,
  * generation reads and writes, other reads and deletes use the adapter itself.
  */
-function sqliteAdapter(app = createProviderApp()): Adapter {
+function sqliteAdapter(app = createProviderApp(), unmigrated = false): Adapter & { migrate: () => void } {
   const sqlite = new Database(':memory:');
   for (const table of app.getSchema().schemas) {
+    // An unmigrated token table predates `placementRetiredIndexId`, as in a database upgraded without its migration.
+    const fields = Object.keys(table.fields)
+      .filter((field) => !(unmigrated && table.modelName === 'oauth_provider_tokens' && field === 'placementRetiredIndexId'));
     // `id` is an enforced primary key, as in a migrated database.
-    const columns = Object.keys(table.fields).map((field) => `"${field}"${field === 'id' ? ' PRIMARY KEY' : ''}`);
+    const columns = fields.map((field) => `"${field}"${field === 'id' ? ' PRIMARY KEY' : ''}`);
     sqlite.exec(`CREATE TABLE "${table.modelName}" (${columns.join(', ')})`);
   }
   const db = new Kysely<Record<string, Record<string, unknown>>>({ dialect: new SqliteDialect({ database: sqlite }) });
@@ -214,23 +225,32 @@ function sqliteAdapter(app = createProviderApp()): Adapter {
       await kysely.updateMany({ ...params, data: encode(params.data) });
       return decode(await kysely.findOne(params));
     },
-    updateMany: (params) => kysely.updateMany({ ...params, data: encode(params.data) })
-  } as Adapter;
+    updateMany: (params) => kysely.updateMany({ ...params, data: encode(params.data) }),
+    // The additive migration of the unmigrated token table.
+    migrate: () => sqlite.exec('ALTER TABLE "oauth_provider_tokens" ADD COLUMN "placementRetiredIndexId"')
+  } as Adapter & { migrate: () => void };
 }
 
 export async function setupProvider(
   options: {
     sql?: boolean;
+    /** With `sql`, creates `oauth_provider_tokens` without the `placementRetiredIndexId` column; `migrate()` adds it. */
+    unmigrated?: boolean;
     clients?: OAuthProviderClient[];
     registration?: OAuthClientRegistrationConfig;
     /** Enables the device grant; its verification page is recorded in `verifications`. */
     device?: Omit<OAuthDeviceAuthorizationConfig, 'verification'>;
     /** Plugin config, such as a custom `schema`; the SQL tables follow the resulting app schema. */
     plugin?: OAuthProviderPluginConfig;
+    /** Opts the cell in to credential placement through the multi-region environment. */
+    credentialPlacement?: AuthFnCredentialPlacementConfig;
+    /** The signed-in user's email (default `user@example.com`). */
+    email?: string;
   } = {}
 ) {
-  const app = () => createProviderApp(options.plugin);
-  const raw = options.sql ? sqliteAdapter(app()) : memoryAdapter({ debug: false });
+  const app = () => createProviderApp(options.plugin, options.credentialPlacement !== undefined);
+  const sqlite = options.sql ? sqliteAdapter(app(), options.unmigrated) : undefined;
+  const raw = sqlite ?? memoryAdapter({ debug: false });
   // Tests read and write rows the way the server does: through the schema.
   const database = options.sql ? wrapWithSchema(raw, app().getSchema()) : raw;
   const control = createInsertControl(raw);
@@ -240,6 +260,9 @@ export async function setupProvider(
   const verifications: OAuthDeviceVerificationInput[] = [];
   const createInstance = (registration = options.registration) => app().createServer({
     database: control.database,
+    ...(options.credentialPlacement
+      ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: options.credentialPlacement }) }
+      : {}),
     pluginRuntime: {
       oauthProvider: {
         clients: [RFC6749_CLIENT, MCP_HOST, RHOMBUS, ...(options.clients ?? [])],
@@ -267,7 +290,7 @@ export async function setupProvider(
   const server = createInstance();
 
   const coreConfig: AuthFnRuntimeConfig = { database, namespace: 'authfn', plugins: [], scopes: REGISTRY };
-  const user = await createUser(coreConfig, { primaryEmail: 'user@example.com' });
+  const user = await createUser(coreConfig, { primaryEmail: options.email ?? 'user@example.com' });
   const session = await issueSession(coreConfig, {}, { userId: user.id, methods: ['password'] });
   const names = await server.cookieNamesForRequest(new Request(`${ORIGIN}/auth/session`));
   const cookie = `${names.sessionCookieName}=${session.sessionToken}; ${names.csrfCookieName}=${session.csrfToken}`;
@@ -379,6 +402,7 @@ export async function setupProvider(
   return {
     server,
     database,
+    migrate: () => sqlite?.migrate(),
     control,
     coreConfig,
     user,

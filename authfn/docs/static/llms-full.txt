@@ -5373,6 +5373,10 @@ await client.revokeApiKey({ keyId });
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
 
+## Multi-region credential placement
+
+On a regional cell that opts in with `credentialPlacement` in its multi-region settings, each user-owned key is indexed in the credential placement index before the key is returned, and its entry is retired when the key is revoked or removed by an account claim or deletion. The route and direct `createApiKey` and `revokeApiKeyById` calls given the cell's AuthFn runtime config do this; pass `credentialPlacement: null` to skip it, or pass a resolved placement when you call them with a storage-only config. If the index fails during issuance, no key is stored or returned. If it fails after a revocation, or does not confirm the retirement within three seconds, the key stays revoked and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` (the route still emits `authfn.api_key.revoked`); repeat it to retire the entry. An account claim or deletion never holds its local removal back on the index: it revokes the user's keys, and removes the user's other access (sessions, OAuth grants, the account itself on deletion), before it retires the keys' entries once, then deletes the keys whose entries were retired. A key stored meanwhile is revoked before it returns. When the index fails or does not answer within a second, the revoked keys stay (deletion reports them in `counts.apiKeysAwaitingPlacementRetirement`) and the cell refuses them. The same holds when the keys cannot be read back after they are revoked: the claim or deletion still finishes, and deletion also reports `counts.credentialInventoriesAwaitingBackfill`. In either case, a backfill retires their entries and deletes the rows of a deleted account, and a repeated claim deletes a claimed account's rows. Deletion resolves the user's `identityKeyForUserId` before it deletes the user (waiting at most a second), so a resolver that loads the user still works; when a backfill can no longer resolve a deleted owner, it retires the key's entry under the identity the entry names and then deletes the row. Unowned service keys have no identity to route to, so they are never indexed and the canonical gateway does not route them. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` to index keys issued before the cell opted in; it also leaves the hash of every unexpired revoked key, and of every key whose owner was deleted, retired, so a stale write cannot index it again.
+
 ## Errors
 
 | Code | When |
@@ -5382,6 +5386,7 @@ After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_NOT_FOUND` | `revokeApiKey` for a missing key id. |
+| `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
 
@@ -10049,6 +10054,12 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - Existing passwords above the byte limit need to be reset before the user can sign in again.
 - Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
 - An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
+- `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
+
+### Migration
+
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `@superfunctions/cli generate-schema`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). The AuthFn schema version is now 4, but `superfunctions generate-migration` does not load plugins from the config, so it can record version 4 without adding this column: add it with your migration tool or the SQL above either way. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+2. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index, and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
 
@@ -10866,6 +10877,16 @@ Single-use codes for native and web handoffs.
 | `expiresAt` | timestamp |
 | `consumedAt` | timestamp |
 | `createdAt` | timestamp |
+
+## OAuth-provider plugin
+
+`@authfn/oauth-provider` documents its `oauth_provider_*` tables in its package README. One column of `oauth_provider_tokens` needs a migration on upgrade:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `placement_retired_index_id` | text, nullable, at most 255 characters | Added with credential placement. The `indexId` of the cell's credential placement index that confirmed a rotated refresh token's retirement; null otherwise. |
+
+Every host with this plugin needs it before deploying a release that declares it, whether or not the cell opts in to credential placement: a generated ORM model selects every declared column, so token reads fail on a table without it. Regenerate the schema (below), generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). Existing rows stay null.
 
 ## Source of truth
 

@@ -5,6 +5,15 @@ import type {
   AuthFnRuntimeConfig,
   AuthFnUserRecord
 } from '../types.js';
+import {
+  indexAuthFnCredentialPlacement,
+  retireAuthFnCredentialPlacements,
+  selectAuthFnCredentialPlacement,
+  type AuthFnCredentialPlacementSource,
+  type AuthFnResolvedCredentialPlacement,
+  type AuthFnStoredCredential,
+  type AuthFnStoredCredentialStatus
+} from './credential-placement-lifecycle.js';
 import { AuthFnApiKeyRevokedError, AuthFnNotFoundError, AuthFnValidationError } from './errors.js';
 import {
   AUTHFN_DATABASE_KEY_MAX_LENGTH,
@@ -51,7 +60,18 @@ export interface SanitizedApiKey {
 export async function createApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
   input: CreateApiKeyInput,
-  options?: { now?: () => Date; secretPrefix?: string }
+  options?: {
+    now?: () => Date;
+    secretPrefix?: string;
+    /**
+     * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
+     * Defaults to the cell's configured one when `config` is the full AuthFn
+     * runtime config; null turns it off. An owned key is indexed before it is
+     * stored and returned; an index failure stores and returns nothing
+     * (`AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`).
+     */
+    credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
+  }
 ): Promise<CreatedApiKey> {
   assertValidApiKeyName(input.name);
   assertValidApiKeyExpiry(input.expiresAt);
@@ -93,11 +113,26 @@ export async function createApiKey(
     updatedAt: now
   };
 
-  await config.database.create<AuthFnApiKeyRecord>({
-    model: 'api_keys',
-    data: record,
-    namespace: namespace(config)
-  });
+  const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
+  if (placement) {
+    await indexAuthFnCredentialPlacement(placement, apiKeyCredential(record));
+  }
+  try {
+    await config.database.create<AuthFnApiKeyRecord>({
+      model: 'api_keys',
+      data: record,
+      namespace: namespace(config)
+    });
+  } catch (error) {
+    // The secret is never returned, so the key is unusable either way; the
+    // retired entry keeps it from routing. The storage error is what is
+    // reported, without waiting past the retirement deadline for the index.
+    if (placement) {
+      await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(record)], options?.now ?? now)
+        .catch(() => undefined);
+    }
+    throw error;
+  }
 
   return {
     keyId: record.id,
@@ -137,18 +172,39 @@ export async function findApiKeyById(
 export async function revokeApiKeyById(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
-  options?: { userId?: string; now?: () => Date }
+  options?: {
+    userId?: string;
+    now?: () => Date;
+    /**
+     * An opted-in cell's credential placement; defaults as for `createApiKey`.
+     * After the key is revoked, its entry is retired so it no longer routes.
+     * An index failure, or no confirmation within
+     * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, throws
+     * `AuthFnPlacementDirectoryUnavailableError` with the key already
+     * revoked; repeating the call retires the entry.
+     */
+    credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
+  }
 ): Promise<AuthFnApiKeyRecord> {
   const record = await findApiKeyById(config, keyId);
   if (!record || (options?.userId && record.userId !== options.userId)) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
   }
 
-  if (record.revokedAt) {
-    return record;
+  const now = options?.now?.() ?? new Date();
+  const revoked = record.revokedAt ? record : await markApiKeyRevoked(config, keyId, now);
+  const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
+  if (placement) {
+    await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(revoked)], options?.now ?? now);
   }
+  return revoked;
+}
 
-  const revokedAt = options?.now?.() ?? new Date();
+function markApiKeyRevoked(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  revokedAt: Date
+): Promise<AuthFnApiKeyRecord> {
   return config.database.update<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: keyId }],
@@ -242,6 +298,71 @@ export async function authenticateApiKey(
 }
 
 export { isAuthFnUserDisabled } from './users.js';
+
+/**
+ * The stored API keys of one cell for `backfillAuthFnCredentialPlacements`,
+ * paged by key ID. A key is live unless it is revoked or expired, or orphaned
+ * when its owner no longer exists (an account deletion keeps a key's revoked
+ * row until its entry is retired; the backfill then deletes it). A disabled
+ * owner's key stays live here: `authenticateApiKey` checks the owner on
+ * every use.
+ */
+export function createApiKeyCredentialPlacementSource(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>
+): AuthFnCredentialPlacementSource {
+  return {
+    async *scan({ now, pageSize }) {
+      let after: string | undefined;
+      for (;;) {
+        const page = await config.database.findMany<AuthFnApiKeyRecord>({
+          model: 'api_keys',
+          where: after === undefined ? [] : [{ field: 'id', operator: 'gt', value: after }],
+          orderBy: [{ field: 'id', direction: 'asc' }],
+          limit: pageSize,
+          namespace: namespace(config)
+        });
+        const owners = new Map<string, Promise<boolean>>();
+        const ownerExists = (userId: string) => {
+          if (!owners.has(userId)) owners.set(userId, findUserById(config, userId).then((user) => user !== null));
+          return owners.get(userId)!;
+        };
+        for (const record of page) {
+          const orphaned = record.userId != null && !(await ownerExists(record.userId)); // NOSONAR S9382: paged scan
+          const status = orphaned ? 'orphaned' : apiKeyStatus(record, now);
+          yield { kind: 'api_key', ...apiKeyCredential(record), status };
+        }
+        if (page.length < pageSize) return;
+        after = page[page.length - 1].id;
+      }
+    },
+    async removeOrphaned(credential) {
+      if (credential.userId === null || await findUserById(config, credential.userId)) return false;
+      const removed = await config.database.deleteMany({
+        model: 'api_keys',
+        where: [
+          { field: 'secretHash', operator: 'eq', value: credential.credentialHash },
+          { field: 'userId', operator: 'eq', value: credential.userId }
+        ],
+        namespace: namespace(config)
+      });
+      return Number.isFinite(removed) && removed > 0;
+    }
+  };
+}
+
+function apiKeyStatus(record: AuthFnApiKeyRecord, now: Date): AuthFnStoredCredentialStatus {
+  if (record.revokedAt) return 'revoked';
+  if (record.expiresAt && record.expiresAt.getTime() <= now.getTime()) return 'expired';
+  return record.userId == null ? 'unowned' : 'live';
+}
+
+function apiKeyCredential(record: AuthFnApiKeyRecord): AuthFnStoredCredential {
+  return {
+    credentialHash: record.secretHash,
+    userId: record.userId ?? null,
+    expiresAt: record.expiresAt ?? null
+  };
+}
 
 /**
  * Loads the owner an API key acts as. Returns `null` when the owner was
