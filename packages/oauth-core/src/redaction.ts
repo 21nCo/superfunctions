@@ -397,7 +397,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
     redacted += url;
     cursor = urlEnd;
     const trailing = laterEnd(
-      findTrailingCredential(text, urlStart, urlEnd),
+      findTrailingCredential(text, urlStart, urlEnd, redactionMarker),
       findContinuedCredential(text, urlStart, urlEnd, redactionMarker),
     );
     if (trailing !== undefined) {
@@ -477,6 +477,7 @@ function findTrailingCredential(
   text: string,
   urlStart: number,
   urlEnd: number,
+  redactionMarker: string,
 ): TrailingCredential | undefined {
   let keyEnd = urlEnd;
   if (text[keyEnd - 1] === "=" || text[keyEnd - 1] === ":") keyEnd -= 1;
@@ -488,7 +489,7 @@ function findTrailingCredential(
   if (text[separator] === '"' || text[separator] === "'") separator += 1;
   while (separator < text.length && /\s/.test(text[separator])) separator += 1;
   if (text[separator] !== "=" && text[separator] !== ":") return undefined;
-  if (!isAssignmentSecretKey(text.slice(keyStart, keyEnd))) return undefined;
+  if (credentialKeyRun(text, keyStart, text.slice(keyStart, keyEnd), [redactionMarker]) === undefined) return undefined;
   const start = separator + 1;
   if (start < urlEnd) return undefined;
   const credential = matchCredentialValue(text, start);
@@ -542,10 +543,8 @@ function findContinuedCredential(
     const keyStart = match.index + match[1].length;
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    if (
-      isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) ||
-      !isSecretAssignment(urlText, match, redactionMarker)
-    ) {
+    const key = credentialKeyRun(urlText, keyStart, match[2], [redactionMarker]);
+    if (isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) || key === undefined) {
       continue;
     }
     const credential = matchCredentialValue(text, urlStart + valueStart);
@@ -553,7 +552,7 @@ function findContinuedCredential(
     // An authorization value that is only its scheme in the URL
     // (`#authorization=Digest username="…"`) carries its parameters after the
     // URL, so it runs to the line end as an authorization line does.
-    const valueEnd = isAuthorizationSchemeOnly(text, match[2], urlStart + valueStart, credential)
+    const valueEnd = isAuthorizationSchemeOnly(text, key, urlStart + valueStart, credential)
       ? lineEnd(text, urlEnd)
       : credential.end;
     if (valueEnd > end) end = valueEnd;
@@ -620,8 +619,9 @@ function redactAssignments(
   text: string,
   redactionMarker: string,
   urlSpans: readonly UrlSpan[] = [],
+  leadMarkers: readonly string[] = [redactionMarker],
 ): string {
-  return scanAssignments(text, redactionMarker, urlSpans).text;
+  return scanAssignments(text, redactionMarker, urlSpans, leadMarkers).text;
 }
 
 /**
@@ -632,6 +632,7 @@ function scanAssignments(
   text: string,
   redactionMarker: string,
   urlSpans: readonly UrlSpan[] = [],
+  leadMarkers: readonly string[] = [redactionMarker],
 ): { text: string; firstKeyStart: number } {
   let redacted = "";
   let cursor = 0;
@@ -652,7 +653,7 @@ function scanAssignments(
     ) {
       continue;
     }
-    if (!isSecretAssignment(text, match, redactionMarker)) continue;
+    if (credentialKeyRun(text, keyStart, match[2], leadMarkers) === undefined) continue;
     const credential = matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
     const { whitespace, quote } = credential;
@@ -665,17 +666,23 @@ function scanAssignments(
 }
 
 /**
- * Whether an `ASSIGNMENT_KEY` match names a credential. The closing quote the
- * quote pass writes after its marker (`[REDACTED]%22token=`, where the input
- * had `"token=` or a URL's parser wrote it as `%22`) leads a key as a raw
- * quote does, so that key keeps its boundary in either spelling.
+ * The credential key a key run at `keyStart` names, or undefined. The closing
+ * quote the quote pass writes after its marker (`[REDACTED]%22token=`, where
+ * the input had `"token=` or a URL's parser wrote it as `%22`) leads a key as a
+ * raw quote does, so that key keeps its boundary in either spelling. Only a
+ * marker in `leadMarkers` (its spellings in the text being read) counts.
  */
-function isSecretAssignment(text: string, match: RegExpExecArray, redactionMarker: string): boolean {
-  if (isAssignmentSecretKey(match[2])) return true;
-  return match[1] === "%" && /^2[27]/i.test(match[2]) &&
-    match.index >= redactionMarker.length &&
-    text.startsWith(redactionMarker, match.index - redactionMarker.length) &&
-    isAssignmentSecretKey(match[2].slice(2));
+function credentialKeyRun(
+  text: string,
+  keyStart: number,
+  run: string,
+  leadMarkers: readonly string[],
+): string | undefined {
+  if (isAssignmentSecretKey(run)) return run;
+  const escape = keyStart - 1;
+  const led = text[escape] === "%" && /^2[27]/i.test(run) && leadMarkers.some((marker) =>
+    marker !== "" && escape >= marker.length && text.startsWith(marker, escape - marker.length));
+  return led && isAssignmentSecretKey(run.slice(2)) ? run.slice(2) : undefined;
 }
 
 /**
@@ -876,7 +883,10 @@ function redactUrlValue(url: URL, redactionMarker: string, depth: number): strin
   copy.username = "";
   copy.password = "";
   // Path parameters such as `/reset;token=…` are masked as they are in text.
-  const path = redactAssignments(copy.pathname, redactionMarker);
+  // The quote pass's marker as the path serializes it (`<x>` as `%3Cx%3E`).
+  const pathMarker = new URL("http://h.test/");
+  pathMarker.pathname = `/${redactionMarker}`;
+  const path = redactAssignments(copy.pathname, redactionMarker, [], [redactionMarker, pathMarker.pathname.slice(1)]);
   if (path !== copy.pathname) copy.pathname = path;
   // Embedded userinfo is removed before the `&` split, as in a relative URL.
   const unsplit = copy.search.slice(1);
@@ -917,7 +927,10 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
       if (parameter === "") return parameter;
       const separator = parameter.indexOf("=");
       const rawKey = separator === -1 ? parameter : parameter.slice(0, separator);
-      const scan = scanAssignments(parameter, redactionMarker);
+      // Its marker-led keys sit inside a credential value masked whole below,
+      // so the scan reads none: caller text (`?[REDACTED]%22token=a;b`) keeps
+      // its parameter whole.
+      const scan = scanAssignments(parameter, redactionMarker, [], []);
       const keyIsAssignment = scan.firstKeyStart === 0 && separator !== -1 &&
         isAssignmentSecretKey(rawKey);
       const keyInRawKey = scan.firstKeyStart !== -1 &&
@@ -1046,7 +1059,10 @@ function stripEmbeddedUserinfo(
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
       inKeptRoute = true;
       try {
-        tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
+        // Userinfo is removed before the route's query is split at `&`, as in
+        // a relative reference.
+        const route = stripEmbeddedUserinfo(value.slice(end + 1, routeEnd), depth, "reference");
+        tail = `#${redactPathAndQuery(maskQuotedCredentials(route, redactionMarker, depth, "reference"), redactionMarker, depth)}`;
       } finally {
         inKeptRoute = false;
       }
