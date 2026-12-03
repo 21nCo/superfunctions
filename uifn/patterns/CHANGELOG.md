@@ -3,10 +3,11 @@
 ## 0.2.0-experimental.1
 
 - Update the runtime pin to `@uifn/components` 0.0.3.
-- Make package-local release packing run typecheck, model/story tests, and build.
-- Declare Node test types and resolve story fixtures relative to the package.
+- Update the package repository URL to `21nCo/superfunctions`.
 
 ## 0.2.0-experimental.0
 
 - Moved the package to the independently versioned experimental release lane.
 - Declared that failures are reported separately and do not affect stable release status.
+- Make package-local release packing run typecheck, model/story tests, and build.
+- Declare Node test types and resolve story fixtures relative to the package.
