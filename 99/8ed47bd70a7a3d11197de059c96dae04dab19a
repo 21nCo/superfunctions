@@ -1,0 +1,21 @@
+billfn/core/package.json
+  s_24b200a953f1ee::t_bf51ca28fbcf13 40
+package-lock.json
+  s_24b200a953f1ee::t_8fa49ac962d12c 4682,4771
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "998ed47bd70a7a3d11197de059c96dae04dab19a",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
