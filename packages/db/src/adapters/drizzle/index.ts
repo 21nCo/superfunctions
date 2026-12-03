@@ -69,8 +69,9 @@ function unwrapQueryError(error: unknown): unknown {
   if (typeof error === 'object' && error !== null
     && 'query' in error && typeof error.query === 'string'
     && 'params' in error && Array.isArray(error.params)
-    && typeof error.message === 'string'
-    && error.message.startsWith(`Failed query: ${error.query}\nparams: `)) {
+    && 'message' in error && typeof error.message === 'string'
+    && error.message.startsWith(`Failed query: ${error.query}\nparams: `)
+    && 'cause' in error) {
     return error.cause;
   }
   return error;
