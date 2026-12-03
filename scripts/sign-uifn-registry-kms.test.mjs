@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -479,6 +479,63 @@ export async function resolve(specifier, context, next) { const result = await n
   const workflow = readFileSync(path.join(repositoryRoot, '.github/workflows/uifn-registry-sign.yml'), 'utf8');
   const compared = workflow.match(/for file in ([^;]+); do/)[1].trim().split(/\s+/).sort();
   assert.deepEqual(compared, loaded);
+});
+
+test('the signing preflight requires catalog pins generated from the target branch manifests', (t) => {
+  const root = fixture(t);
+  const repositoryRoot = path.resolve(path.dirname(scriptPath), '..');
+  const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
+  for (const relative of [
+    'scripts/generate-uifn-registry.mjs',
+    'scripts/generate-uifn-phase-16.mjs',
+    'scripts/uifn-delivery-generator.mjs',
+    'scripts/uifn-component-fixtures.mjs',
+    'uifn/catalog/generated/anatomy-types.json',
+    'uifn/catalog/generated/catalog.json',
+    'uifn/components/src/styles.css',
+    ...manifests,
+  ]) {
+    const destination = path.join(root, relative);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyFileSync(path.join(repositoryRoot, relative), destination);
+  }
+  const generate = (mode) => spawnSync(process.execPath, ['scripts/generate-uifn-registry.mjs', mode], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  const initial = generate('--write');
+  assert.equal(initial.status, 0, initial.stderr);
+  const catalogPath = path.join(root, REGISTRY_CATALOG_PATH);
+  const readCatalog = () => JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const oldCatalog = readCatalog();
+  for (const [index, relative] of manifests.slice(0, 2).entries()) {
+    const pathname = path.join(root, relative);
+    const manifest = JSON.parse(readFileSync(pathname, 'utf8'));
+    writeFileSync(pathname, JSON.stringify({ ...manifest, version: `99.0.${index}` }));
+  }
+
+  const stale = generate('--check');
+  assert.equal(stale.status, 1, stale.stderr);
+  assert.ok(JSON.parse(stale.stderr).failures.some(({ path }) => path === REGISTRY_CATALOG_PATH));
+  assert.deepEqual(readCatalog(), oldCatalog);
+
+  const updated = generate('--write');
+  assert.equal(updated.status, 0, updated.stderr);
+  const catalog = readCatalog();
+  const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs']
+    .map((file) => readFileSync(path.join(root, 'scripts', file), 'utf8')).join('\n');
+  assert.equal(catalog.generatorSha256, createHash('sha256').update(generatorSources).digest('hex'));
+  for (const artifact of catalog.artifacts) {
+    assert.equal(artifact.generatorSha256, catalog.generatorSha256);
+    assert.equal(artifact.provenance.generatorSha256, catalog.generatorSha256);
+    for (const entry of Object.values(artifact.frameworks)) {
+      assert.deepEqual(entry.dependencies.slice(0, 2).map(({ name, version }) => [name, version]), [
+        ['@uifn/components', '99.0.0'],
+        ['@uifn/recipes', '99.0.1'],
+      ]);
+    }
+  }
+  const check = generate('--check');
+  assert.equal(check.status, 0, check.stderr);
 });
 
 /** The body of a `run: |` step of the signing workflow. */
