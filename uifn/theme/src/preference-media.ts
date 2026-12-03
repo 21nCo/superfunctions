@@ -18,19 +18,28 @@ export function createPreferenceMedia(environment: ThemePreferenceEnvironment = 
       } as const;
     },
     subscribe(listener: () => void) {
+      let notify: (() => void) | undefined = listener;
+      const dispatch = () => notify?.();
       const remove: Array<() => void> = [];
       for (const query of queries) {
         if (query.addEventListener && query.removeEventListener) {
           const removeEventListener = query.removeEventListener;
-          query.addEventListener('change', listener);
-          remove.push(() => removeEventListener.call(query, 'change', listener));
+          query.addEventListener('change', dispatch);
+          remove.push(() => removeEventListener.call(query, 'change', dispatch));
         } else if (query.addListener && query.removeListener) {
           const removeListener = query.removeListener;
-          query.addListener(listener);
-          remove.push(() => removeListener.call(query, listener));
+          query.addListener(dispatch);
+          remove.push(() => removeListener.call(query, dispatch));
+        } else if (query.addEventListener) {
+          query.addEventListener('change', dispatch);
+        } else {
+          query.addListener?.(dispatch);
         }
       }
-      return () => remove.forEach((unsubscribe) => unsubscribe());
+      return () => {
+        notify = undefined;
+        remove.forEach((unsubscribe) => unsubscribe());
+      };
     },
   };
 }

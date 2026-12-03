@@ -75,6 +75,7 @@ export interface ResolvedAppearance extends AppearanceValue {
 }
 
 export interface AppearanceController {
+  /** Configured choices, including any missing IDs. Read the effective choices with getSnapshot(). */
   readonly value: AppearanceValue;
   getSnapshot(): ResolvedAppearance;
   subscribe(listener: (snapshot: ResolvedAppearance) => void): () => void;
@@ -114,6 +115,18 @@ function defaultId<T>(registry: Map<string, T>, fallback: string | undefined, bu
   return fallback !== undefined && registry.has(fallback) ? fallback : builtin;
 }
 
+function freezeThemeTree(value: unknown): void {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  Object.values(value).forEach(freezeThemeTree);
+}
+
+function prepareTheme(input: DesignTokenTheme) {
+  const { theme } = resolveTokenReferences(structuredClone(input));
+  freezeThemeTree(theme);
+  return { theme, vars: themeToVars(theme) };
+}
+
 export function createAppearance(options: CreateAppearanceOptions = {}): AppearanceController {
   const themes = new Map(Object.entries({ ...FIRST_PARTY_APPEARANCE_THEMES, ...options.themes }));
   const shapes = new Map(Object.entries({ ...SHAPES, ...options.shapes }));
@@ -146,7 +159,7 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   });
   function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], requested: string, fallback: string | undefined) {
     if (registry.has(requested)) return requested;
-    fallbacks.push(Object.freeze({ axis, requested, resolved: fallback ?? null }));
+    fallbacks.push(Object.freeze({ axis, requested: String(requested), resolved: fallback ?? null }));
     return fallback;
   }
   const scheme = Object.freeze({
@@ -157,48 +170,60 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   const shape = resolveId(shapes, 'shape', value.shape, defaults.shape)!;
   const typeface = value.typeface === undefined ? undefined : resolveId(typefaces, 'typeface', value.typeface, defaults.typeface);
   const face = typeface === undefined ? undefined : typefaces.get(typeface);
+  const shapeVars = shapes.get(shape)!;
+  const overrides = {
+    ...(face ? { '--uifn-typography-family-sans': face.family } : {}),
+    ...(face?.mono !== undefined ? { '--uifn-typography-family-mono': face.mono } : {}),
+    '--uifn-shape-control-radius': shapeVars['--uifn-shape-control-radius'],
+    '--uifn-shape-panel-radius': shapeVars['--uifn-shape-panel-radius'],
+    '--uifn-shape-tab-radius': shapeVars['--uifn-shape-tab-radius'],
+    '--uifn-shape-shell-gap': shapeVars['--uifn-shape-shell-gap'],
+    '--uifn-size-scale': String(value.size),
+  };
+  const reachableIds = new Set(scheme.mode === 'system' ? [scheme.light, scheme.dark] : [scheme[scheme.mode]]);
+  const preparedThemes = new Map([...reachableIds].map((id) => {
+    const { theme, highContrast } = themes.get(id)!;
+    const standard = prepareTheme(theme);
+    return [id, { standard, more: highContrast ? prepareTheme(highContrast) : standard }] as const;
+  }));
   const media = createPreferenceMedia(options.environment);
   const listeners = new Set<(snapshot: ResolvedAppearance) => void>();
   const reportedFallbacks = Object.freeze(fallbacks);
   let destroyed = false;
   function resolve({ resolvedMode, forcedColors, reducedMotion }: ReturnType<typeof media.getSnapshot>): ResolvedAppearance {
     const themeId = scheme[resolvedMode];
-    const pair = themes.get(themeId)!;
+    const pair = preparedThemes.get(themeId)!;
     const useHighContrast = forcedColors || value.contrast === 'more';
-    const candidate = useHighContrast ? (pair.highContrast ?? pair.theme) : pair.theme;
-    const { theme: resolvedTheme, resolvedReferences } = resolveTokenReferences(candidate);
-    const theme = resolvedReferences > 0 ? resolvedTheme : candidate;
-    const vars = themeToVars(theme);
-    if (face) {
-      vars['--uifn-typography-family-sans'] = face.family;
-      if (face.mono !== undefined) vars['--uifn-typography-family-mono'] = face.mono;
-    }
-    const shapeVars = shapes.get(shape)!;
-    vars['--uifn-shape-control-radius'] = shapeVars['--uifn-shape-control-radius'];
-    vars['--uifn-shape-panel-radius'] = shapeVars['--uifn-shape-panel-radius'];
-    vars['--uifn-shape-tab-radius'] = shapeVars['--uifn-shape-tab-radius'];
-    vars['--uifn-shape-shell-gap'] = shapeVars['--uifn-shape-shell-gap'];
-    vars['--uifn-size-scale'] = String(value.size);
+    const { theme, vars } = useHighContrast ? pair.more : pair.standard;
     return Object.freeze({
       ...value, scheme, shape, typeface, resolvedMode, themeId, theme, forcedColors, reducedMotion,
-      vars: Object.freeze(vars),
+      vars: Object.freeze({ ...vars, ...overrides }),
       fallbacks: reportedFallbacks,
     });
   }
   let currentMedia = media.getSnapshot(scheme.mode);
   let snapshot = resolve(currentMedia);
+  let lastNotifiedSnapshot = snapshot;
+  function getSnapshot() {
+    if (destroyed) return snapshot;
+    const next = media.getSnapshot(scheme.mode);
+    if (next.resolvedMode !== currentMedia.resolvedMode || next.forcedColors !== currentMedia.forcedColors ||
+        next.reducedMotion !== currentMedia.reducedMotion) {
+      snapshot = resolve(next);
+      currentMedia = next;
+    }
+    return snapshot;
+  }
   const stop = media.subscribe(() => {
     if (destroyed) return;
-    const next = media.getSnapshot(scheme.mode);
-    if (next.resolvedMode === currentMedia.resolvedMode && next.forcedColors === currentMedia.forcedColors &&
-        next.reducedMotion === currentMedia.reducedMotion) return;
-    snapshot = resolve(next);
-    currentMedia = next;
-    for (const listener of listeners) listener(snapshot);
+    const next = getSnapshot();
+    if (next === lastNotifiedSnapshot) return;
+    lastNotifiedSnapshot = next;
+    for (const listener of listeners) listener(next);
   });
   return {
     value,
-    getSnapshot: () => snapshot,
+    getSnapshot,
     subscribe(listener) {
       if (destroyed) throw new Error('UIFN_APPEARANCE_DESTROYED');
       listeners.add(listener);

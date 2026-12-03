@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { APPEARANCE_SIZES, createAppearance, type AppearanceShape, type CreateAppearanceOptions } from '../index';
+import { APPEARANCE_SIZES, createAppearance, createThemePreferenceController, type AppearanceShape, type CreateAppearanceOptions } from '../index';
 import { FIRST_PARTY_THEMES } from '../provider';
 
 function media() {
@@ -55,6 +55,20 @@ describe('appearance', () => {
     expect(createAppearance().getSnapshot().themeId).toBe('uifn-light');
   });
 
+  it('refreshes the snapshot when a read-only media query changes', () => {
+    let matches = false;
+    const query = { get matches() { return matches; } };
+    const appearance = createAppearance({
+      environment: { matchMedia: (input) => input.includes('color-scheme') ? query : { matches: false } },
+    });
+    const light = appearance.getSnapshot();
+    matches = true;
+    const dark = appearance.getSnapshot();
+    expect(dark.resolvedMode).toBe('dark');
+    expect(dark).not.toBe(light);
+    expect(appearance.getSnapshot()).toBe(dark);
+  });
+
   it('uses a complete legacy media-listener pair when the modern pair is incomplete', () => {
     const query = {
       matches: false,
@@ -67,6 +81,20 @@ describe('appearance', () => {
     expect(query.addEventListener).not.toHaveBeenCalled();
     expect(query.addListener).toHaveBeenCalledTimes(1);
     expect(query.removeListener).toHaveBeenCalledWith(query.addListener.mock.lastCall?.[0]);
+  });
+
+  it('preserves updates for preference queries that only provide registration', () => {
+    const query = { matches: false, addEventListener: vi.fn<['change', () => void], void>() };
+    const controller = createThemePreferenceController({ environment: { matchMedia: () => query } });
+    const listener = vi.fn();
+    controller.subscribe(listener);
+    const emit = query.addEventListener.mock.calls[0]![1];
+    query.matches = true;
+    emit();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ resolvedMode: 'dark' }));
+    controller.destroy();
+    emit();
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('selects a high-contrast variant when requested or forced colours are active', () => {
@@ -90,7 +118,30 @@ describe('appearance', () => {
     const appearance = createAppearance({
       scheme: { mode: 'light', light: 'custom' }, contrast: 'more', themes: { custom: { theme } },
     });
-    expect(appearance.getSnapshot().theme).toBe(theme);
+    expect(appearance.getSnapshot().theme).toEqual(theme);
+  });
+
+  it('owns the published theme and keeps its variables consistent with its tokens', () => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    const { theme: published, vars } = createAppearance({
+      scheme: { light: 'custom' }, themes: { custom: { theme } },
+    }).getSnapshot();
+    Object.assign(theme.tokens.radius, { sm: { $type: 'dimension', $value: '999px' } });
+    expect(published.tokens.radius).not.toBe(theme.tokens.radius);
+    expect(Object.isFrozen(published.tokens.radius)).toBe(true);
+    expect(published.tokens.radius).toMatchObject({ sm: { $value: vars['--uifn-radius-sm'] } });
+  });
+
+  it.each(['standard', 'high-contrast'])('rejects an invalid reachable %s theme before a media change', (variant) => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-dark']);
+    Object.assign(theme.tokens.radius, { md: { $type: 'dimension', $value: '{radius.sm}' } });
+    const dark = variant === 'standard'
+      ? { theme }
+      : { theme: FIRST_PARTY_THEMES['uifn-dark'], highContrast: theme };
+    expect(() => createAppearance({
+      scheme: { dark: 'custom' },
+      themes: { custom: dark },
+    })).toThrowError(expect.objectContaining({ code: 'UIFN_TOKEN_REFERENCE_FALLBACK_MISSING' }));
   });
 
   it('resolves referenced tokens for CSS and provides a shell gap for a theme without spacing', () => {
@@ -144,12 +195,13 @@ describe('appearance', () => {
   });
 
   it('reports invalid enum and size values supplied by an untyped caller', () => {
-    const options = { scheme: { mode: 'auto' }, size: 1.5 } as unknown as CreateAppearanceOptions;
+    const options = { scheme: { mode: 'auto' }, size: 1.5, shape: 42 } as unknown as CreateAppearanceOptions;
     const appearance = createAppearance(options).getSnapshot();
     expect(appearance).toMatchObject({ scheme: { mode: 'system' }, resolvedMode: 'light', size: 1 });
     expect(appearance.fallbacks).toEqual([
       { axis: 'scheme.mode', requested: 'auto', resolved: 'system' },
       { axis: 'size', requested: '1.5', resolved: '1' },
+      { axis: 'shape', requested: '42', resolved: 'soft' },
     ]);
   });
 
