@@ -64,8 +64,9 @@ export interface AuthFnCredentialPlacementSource {
    * Deletes the stored row of an `orphaned` credential once its hash no
    * longer routes in the cell's configured index (retired there, or
    * expired), for rows an account deletion had to keep until then. Not
-   * called for an unexpired credential by a backfill into another index:
-   * the cell's index may still route it. Resolves whether a row was deleted.
+   * called for an unexpired credential by a backfill into any index but the
+   * cell's configured one (also before the cell opts in): the cell's index
+   * may still route it. Resolves whether a row was deleted.
    */
   removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
   /**
@@ -73,9 +74,9 @@ export interface AuthFnCredentialPlacementSource {
    * index named `indexId` (this run retired it, or found it retired), so a
    * later revocation through the cell's configured placement need not wait
    * on it again while that placement's `indexId` is the same. Called only
-   * for the cell's configured index with its `indexId` (before the cell opts
-   * in, for the backfill's target with the target's `indexId`), never for a
-   * backfill into another index. Best effort: awaited at most
+   * when the backfill's target is the cell's configured index, with its
+   * configured `indexId`; never before the cell opts in, without an
+   * `indexId`, or for a backfill into another index. Best effort: awaited at most
    * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure is ignored.
    */
   recordRetired?(credential: AuthFnStoredCredentialState, indexId: string): Promise<void>;
@@ -649,7 +650,8 @@ export function selectAuthFnCredentialPlacement(
  * owner was deleted is retired the same way (under the identity its routable
  * entry names when the owner's identity key can no longer be resolved), and
  * its row is then deleted when its source keeps such rows (API keys an
- * account deletion could not retire).
+ * account deletion could not retire), and only when the target is the
+ * cell's configured index, as for the records `recordRetired` keeps.
  * Expired, unowned and uncommitted credentials are skipped. Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
@@ -671,12 +673,13 @@ export async function backfillAuthFnCredentialPlacements(
   if (!placement) {
     throw new AuthFnConfigError('AuthFn credential placement backfill requires credentialPlacement');
   }
-  // Retirement is recorded, and orphaned rows deleted, only for the cell's own index, the one its
-  // revocations retire from; before the cell opts in, the backfill's target is the index it will use.
-  // Records name that index's identity, so a cell that later configures another index ignores them.
+  // Retirement is recorded, and orphaned rows deleted, only when the target is the index the cell's
+  // configuration resolves to, the one its revocations retire from; records name its configured
+  // `indexId`, so a cell that later configures another index ignores them. A target that cannot be
+  // established as the cell's index (before the cell opts in, or another index) records nothing.
   const cell = options.placement ? cellPlacementOf(config) : placement;
-  const recordsRetirement = cell === null || cell?.index === placement.index;
-  const recordIndexId = recordsRetirement ? (cell ?? placement).indexId : undefined;
+  const recordsRetirement = cell !== null && cell.index === placement.index;
+  const recordIndexId = recordsRetirement ? cell.indexId : undefined;
   const pageSize = options.pageSize ?? DEFAULT_BACKFILL_PAGE_SIZE;
   if (!Number.isInteger(pageSize) || pageSize < 1) {
     throw new AuthFnConfigError('AuthFn credential placement backfill pageSize must be a positive integer');
@@ -725,15 +728,12 @@ export async function backfillAuthFnCredentialPlacements(
   return result;
 }
 
-/**
- * The cell's configured placement, null when it has not opted in, and
- * undefined when its settings cannot be resolved (so no target is its index).
- */
-function cellPlacementOf(config: AuthFnRuntimeConfig): AuthFnResolvedCredentialPlacement | null | undefined {
+/** The cell's configured placement, or null (also when its settings cannot be resolved). */
+function cellPlacementOf(config: AuthFnRuntimeConfig): AuthFnResolvedCredentialPlacement | null {
   try {
     return resolveAuthFnCredentialPlacement(config);
   } catch {
-    return undefined;
+    return null;
   }
 }
 

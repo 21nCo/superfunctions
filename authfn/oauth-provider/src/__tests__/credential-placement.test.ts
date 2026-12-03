@@ -36,6 +36,7 @@ import {
 import {
   claimCode,
   createGrantWithCode,
+  createOAuthProviderSchema,
   findGrant,
   findToken,
   revokeGrant,
@@ -764,9 +765,7 @@ describe('OAuth provider credential placements', () => {
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
   }, 30_000);
 
-  it.each(['opted-in', 'pre-opt-in'] as const)(
-    'revokes a grant without waiting on rotation history a backfill already retired (%s backfill)',
-    async (backfill) => {
+  it('revokes a grant without waiting on rotation history the cell\'s own backfill already retired', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };
     const { index, us, cellConfig, runtimeConfig } = await createCells({ retires, retireLatencyMs });
@@ -787,13 +786,18 @@ describe('OAuth provider credential placements', () => {
       expect(await index.resolve(hashAuthFnCredential(token))).toMatchObject({ identityKey: idOf(us.user.id) });
       expect((await findToken(runtimeConfig(us), token))?.placementRetiredIndexId ?? null).toBeNull();
     }
-    // The cell's own backfill retires the rest and records them, also one run before the cell opts in.
-    await (backfill === 'opted-in'
-      ? backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now })
-      : backfillAuthFnCredentialPlacements(
-        { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig,
-        { placement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' }, now: us.now }
-      ));
+    // A run before the cell opts in retires them in the index it names, but cannot establish that it is
+    // the cell's index, so it records nothing, whatever indexId it is given.
+    await backfillAuthFnCredentialPlacements(
+      { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig,
+      { placement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' }, now: us.now }
+    );
+    for (const token of spent) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+      expect((await findToken(runtimeConfig(us), token))?.placementRetiredIndexId ?? null).toBeNull();
+    }
+    // The cell's own backfill records them for its configured indexId.
+    await backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now });
     for (const token of spent) {
       expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
       expect((await findToken(runtimeConfig(us), token))?.placementRetiredIndexId).toBe('test-index-a');
@@ -805,8 +809,38 @@ describe('OAuth provider credential placements', () => {
     // Only the current access and refresh tokens are awaited (20 backfilled rotations would take over 2 s).
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
-    },
-    30_000
+  }, 30_000);
+
+  it.each(['migrated', 'custom'] as const)(
+    'keeps a rotation record in SQL storage, and keeps tokens usable without one, with a %s token table',
+    async (table) => {
+      const { index, clock } = createIndex();
+      const credentialPlacement = { index, identityKeyForUserId: idOf, indexId: 'test-index-a' };
+      // A custom schema that predates the column, as on a token table that was never migrated.
+      const schema = createOAuthProviderSchema().map((model) => {
+        if (table === 'migrated' || model.modelName !== 'oauth_provider_tokens') return model;
+        const { placementRetiredIndexId: _omitted, ...fields } = model.fields;
+        return { ...model, fields };
+      });
+      const provider = await setupProvider({ sql: true, plugin: { schema }, credentialPlacement });
+      clock.now = provider.now;
+      const store: OAuthStore = {
+        database: provider.database,
+        namespace: 'authfn',
+        plugins: [{ name: 'multiRegion' }] as AuthFnRuntimeConfig['plugins'],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement })
+      };
+      const spent = await provider.obtainTokens();
+      const current = await (await provider.refresh(spent.refresh_token)).json() as typeof spent;
+      expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+      expect((await findToken(store, spent.refresh_token))?.placementRetiredIndexId ?? null)
+        .toBe(table === 'migrated' ? 'test-index-a' : null);
+
+      // Rows with no record, or no column for one, stay usable: the current refresh token rotates in turn.
+      expect((await findToken(store, current.refresh_token))?.placementRetiredIndexId ?? null).toBeNull();
+      expect((await provider.refresh(current.refresh_token)).status).toBe(200);
+      expect(await index.resolve(hashAuthFnCredential(current.refresh_token))).toBeNull();
+    }
   );
 
   it.each(['reject', 'throw', 'stall'] as const)(
