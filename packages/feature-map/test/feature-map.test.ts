@@ -37,6 +37,12 @@ describe("validate feature maps", () => {
     expect(schema(files)).toBe(true);
   });
 
+  it("keeps Unicode line separators inside a quoted YAML value", () => {
+    const candidate = { ...files, title: "First\u2028---\u2028Second" };
+    const text = markdown(files).replace("title: Files", 'title: "First\u2028---\u2028Second"');
+    expect(parseFeatureMap(text, { path: "files.md" })).toEqual({ ok: true, map: candidate, failures: [] });
+  });
+
   it.each([
     ["FEATURE_MAP_MISSING_FIELD", "entryPoints", { ...files, entryPoints: undefined }],
     ["FEATURE_MAP_MALFORMED", "subFeatures[0].unexpected", { ...files, subFeatures: [{ ...sub, unexpected: true }] }],
@@ -99,6 +105,10 @@ describe("validate feature maps", () => {
     expect(validateFeatureMaps([files, files])).toEqual({
       ok: false, failures: [{ code: "FEATURE_MAP_DUPLICATE_ID", path: "[1].id" }],
     });
+    expect(validateFeatureMaps([files, { ...files, title: "" }]).failures).toEqual([
+      { code: "FEATURE_MAP_MALFORMED", path: "[1].title" },
+      { code: "FEATURE_MAP_DUPLICATE_ID", path: "[1].id" },
+    ]);
     expect(validateFeatureMap({ ...files, subFeatures: [sub, sub] }).failures)
       .toEqual([{ code: "FEATURE_MAP_DUPLICATE_ID", path: "subFeatures[1].id" }]);
   });

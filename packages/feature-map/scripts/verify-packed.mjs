@@ -29,10 +29,14 @@ if (!(await loadFeatureMaps(process.cwd())).ok || schema.$id !== "urn:superfunct
   writeFileSync(join(temporary, "consumer.mjs"), main + node);
   execFileSync(process.execPath, ["consumer.mjs"], { cwd: temporary });
   writeFileSync(join(temporary, "typed.ts"), `
-import { featureMapSchemaV1 } from "@superfunctions/feature-map";
+import { featureMapSchemaV1, type Proof, type SubFeature } from "@superfunctions/feature-map";
 const title: string = featureMapSchemaV1.title;
 // @ts-expect-error The packaged schema value must have an inferred type.
 const count: number = featureMapSchemaV1.title;
+declare const subFeature: SubFeature;
+const baseProof: Proof = subFeature.paths.success;
+// @ts-expect-error Custom proofs may be absent.
+const customProof: Proof = subFeature.paths["custom:retry"];
 `);
   const require = createRequire(import.meta.url);
   execFileSync(process.execPath, [

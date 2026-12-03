@@ -1,5 +1,7 @@
 export const pathKinds = ["success", "cancel", "error", "empty", "persistence"] as const;
-export type PathKind = typeof pathKinds[number] | `custom:${string}`;
+type BasePathKind = typeof pathKinds[number];
+type CustomPathKind = `custom:${string}`;
+export type PathKind = BasePathKind | CustomPathKind;
 export type Proof = { flow: string } | { manual: string } | { notApplicable: string };
 
 export interface SubFeature {
@@ -7,7 +9,7 @@ export interface SubFeature {
   title: string;
   reach: string;
   ownedPaths?: string[];
-  paths: Record<PathKind, Proof>;
+  paths: Record<BasePathKind, Proof> & Partial<Record<CustomPathKind, Proof>>;
 }
 
 export interface FeatureMap {

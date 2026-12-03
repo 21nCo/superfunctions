@@ -15,6 +15,16 @@ const nonempty: Check = (value) => typeof value === "string" && /\S/.test(value)
 const slug: Check = (value) => typeof value === "string" && slugPattern.test(value);
 const title: Check = (value) => typeof value === "string" && nonempty(value) && Array.from(value).length <= 120;
 
+function validId(value: unknown): string | undefined {
+  try {
+    if (!isRecord(value) || !Object.hasOwn(value, "id")) return undefined;
+    const id = value.id;
+    return typeof id === "string" && slugPattern.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function validateMap(value: unknown): FeatureMapResult {
   const failures: FeatureMapFailure[] = [];
   function fail(code: FeatureMapFailure["code"], path?: string, detail?: FeatureMapFailure["detail"]) {
@@ -111,9 +121,12 @@ export function parseFeatureMap(text: unknown, { path }: { path: string }): Feat
   let value: unknown;
   try {
     if (typeof text !== "string") throw new Error("Expected Markdown text");
-    const source = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text);
-    if (!source || source.index !== 0) throw new Error("Expected YAML front matter at the start of the file");
-    const document = parseDocument(source[1] ?? "", { schema: "core", version: "1.2", stringKeys: true });
+    const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(text);
+    if (!opening) throw new Error("Expected YAML front matter at the start of the file");
+    const body = text.slice(opening[0].length);
+    const closing = /(?:^|\n)(?=---[ \t]*(?:\r?\n|$))/.exec(body);
+    if (!closing) throw new Error("Expected a closing YAML front matter fence");
+    const document = parseDocument(body.slice(0, closing.index + closing[0].length), { schema: "core", version: "1.2", stringKeys: true });
     if (document.errors.length || document.warnings.length) {
       throw document.errors[0] ?? document.warnings[0];
     }
@@ -126,8 +139,8 @@ export function parseFeatureMap(text: unknown, { path }: { path: string }): Feat
   }
   const result = validateFeatureMap(value);
   const fileName = path.split("/").at(-1);
-  const mismatch = isRecord(value) && slug(value.id) && fileName !== `${value.id}.md`;
-  if (!mismatch) return result;
+  const id = validId(value);
+  if (id === undefined || fileName === `${id}.md`) return result;
   return { ok: false, failures: [...result.failures, { code: "FEATURE_MAP_ID_MISMATCH", path: "id", detail: { file: path } }] };
 }
 
@@ -139,9 +152,10 @@ export function validateFeatureMaps(maps: readonly unknown[]): { ok: boolean; fa
     for (const failure of result.failures) {
       failures.push({ ...failure, path: failure.path ? `[${index}].${failure.path}` : `[${index}]` });
     }
-    if (!result.ok) return;
-    if (seen.has(result.map.id)) failures.push({ code: "FEATURE_MAP_DUPLICATE_ID", path: `[${index}].id` });
-    seen.add(result.map.id);
+    const id = validId(value);
+    if (id === undefined) return;
+    if (seen.has(id)) failures.push({ code: "FEATURE_MAP_DUPLICATE_ID", path: `[${index}].id` });
+    seen.add(id);
   });
   return { ok: failures.length === 0, failures };
 }
