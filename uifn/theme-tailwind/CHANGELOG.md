@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4
+
+- Apply token-backed sizing to standalone and unstyled buttons with a size
+  class in markup. Authored Tailwind padding utilities override the defaults.
+
 ## 0.0.3
 
 - Update the tokens, recipes, and theme runtime dependencies to 0.0.2.

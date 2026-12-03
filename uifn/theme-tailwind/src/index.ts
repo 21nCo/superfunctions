@@ -1,5 +1,6 @@
 import { buttonTailwindClasses } from '@uifn/recipes';
 import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
+import selectorParser from 'postcss-selector-parser';
 
 export type TailwindErrorCode = 'UIFN_TAILWIND_DYNAMIC_CLASS_UNSAFE';
 
@@ -18,9 +19,11 @@ export class UIFnTailwindError extends Error {
 
 export interface TailwindPresetOptions {
   themeSelectors?: string[];
+  prefix?: string;
 }
 
 export interface TailwindPresetOutput {
+  prefix?: string;
   theme: {
     extend: {
       colors: Record<string, string>;
@@ -31,7 +34,13 @@ export interface TailwindPresetOutput {
 }
 
 export interface TailwindPluginApi {
-  addUtilities: (utilities: Record<string, Record<string, string>>) => void;
+  addUtilities(
+    utilities: Record<string, Record<string, string>>,
+    options?: { respectImportant?: boolean }
+  ): void;
+  addBase?: (base: Record<string, Record<string, string>>) => void;
+  config?: (path: string) => unknown;
+  corePlugins?: (path: string) => boolean;
 }
 
 /**
@@ -49,6 +58,16 @@ export interface UIFnTailwindPlugin {
 const UNSAFE_DYNAMIC_FRAGMENT_PATTERN = /\$\{|computed|`|\+|:\$\{|hover:\$\{|hover:\{|\[object Object\]/;
 const BUTTON_VARIANTS = ['primary', 'secondary', 'ghost', 'danger'] as const;
 const BUTTON_SIZES = ['sm', 'md', 'lg'] as const;
+const BUTTON_SIZE_SCOPE = ':not([data-uifn-component]:not([data-uifn-unstyled="true"]))';
+const BUTTON_PADDING = {
+  paddingBlock: 'var(--uifn-tailwind-button-padding-block)',
+  paddingInline: 'var(--uifn-tailwind-button-padding-inline)',
+};
+const BUTTON_LAYOUT = {
+  boxSizing: 'border-box',
+  minBlockSize: 'var(--uifn-tailwind-button-block-size)',
+  ...BUTTON_PADDING,
+};
 const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
 
 function createSemanticColorMap(): Record<string, string> {
@@ -59,15 +78,55 @@ function createSemanticColorMap(): Record<string, string> {
   );
 }
 
+function classAttributeScopes(selector: string): string[] {
+  const scopes = selectorParser((root) => {
+    root.walkClasses((node) => {
+      const attribute = selectorParser.attribute({ attribute: 'class', operator: '~=', value: undefined, raws: {} });
+      attribute.setValue(node.value, { quoteMark: '"' });
+      node.replaceWith(attribute);
+    });
+  }).astSync(selector);
+  return scopes.nodes.map((scope) => scope.toString().trim());
+}
+
 function createUtilitiesPlugin(
   name: string,
-  utilities: Record<string, Record<string, string>>
+  utilities: Record<string, Record<string, string>>,
+  buttonSizeClasses?: readonly string[]
 ): UIFnTailwindPlugin {
   return {
     name,
     utilities,
-    handler({ addUtilities }) {
+    handler({ addUtilities, addBase, config, corePlugins }) {
       addUtilities(utilities);
+      if (!buttonSizeClasses || !addBase) return;
+
+      const important = config?.('important');
+      // Keep class-based scopes independent of Tailwind's content candidates.
+      const scopes = typeof important === 'string' && important ? classAttributeScopes(important) : [];
+      const configuredPrefix = config?.('prefix');
+      const prefix = typeof configuredPrefix === 'string' && configuredPrefix
+        ? (corePlugins ? configuredPrefix : `${configuredPrefix.replace(/-$/, '')}:`)
+        : '';
+      // Attribute selectors match markup without becoming @apply candidates.
+      const selectors = buttonSizeClasses.map((name) => {
+        const host = `[class~=${JSON.stringify(prefix + name)}]${BUTTON_SIZE_SCOPE}`;
+        const scopedHosts = scopes.length ? scopes.map((scope) => `${scope} ${host}`).join(', ') : host;
+        return `:where(${scopedHosts})`;
+      });
+      const layout = Object.fromEntries(selectors.map((selector) => [selector, BUTTON_LAYOUT]));
+      if (!corePlugins) {
+        // Tailwind 4's native base layer yields to padding in components or utilities.
+        addBase(layout);
+        return;
+      }
+      if (corePlugins('preflight')) {
+        // Match Preflight's type specificity only on explicitly sized controls.
+        addBase(Object.fromEntries(selectors.map((selector) => [
+          `:is(button, input, optgroup, select, textarea)${selector}`, BUTTON_PADDING,
+        ])));
+      }
+      addUtilities(layout, { respectImportant: false });
     },
     config: {},
   };
@@ -95,10 +154,11 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
     '[data-uifn-theme="uifn-high-contrast-dark"]',
   ];
   const button = buttonTailwindClasses({ variant: 'primary', hoverEffect: 'tint' });
+  const buttonSizeClasses = BUTTON_SIZES.map((size) => `uifn-button--${size}`);
   const safelist = [
     'uifn-button',
     ...BUTTON_VARIANTS.map((variant) => `uifn-button--${variant}`),
-    ...BUTTON_SIZES.map((size) => `uifn-button--${size}`),
+    ...buttonSizeClasses,
     ...HOVER_CLASSES,
     'uifn-surface',
   ];
@@ -106,12 +166,13 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
   assertSafeTailwindClassFragments([...safelist, button.className]);
 
   return {
+    ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
     theme: {
       extend: {
         colors: createSemanticColorMap(),
       },
     },
-    safelist,
+    safelist: safelist.map((name) => `${options.prefix ?? ''}${name}`),
     plugins: [
       createUtilitiesPlugin('uifn-recipes', {
         '.uifn-surface': {
@@ -152,7 +213,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
         '.uifn-hover--border': { '--uifn-hover-effect': 'border' },
         '.uifn-hover--lift': { '--uifn-hover-effect': 'lift' },
         '.uifn-hover--none': { '--uifn-hover-effect': 'none' },
-      }),
+      }, buttonSizeClasses),
       createUtilitiesPlugin(
         'uifn-theme-selectors',
         Object.fromEntries(selectors.map((selector) => [selector, {}]))
