@@ -1,0 +1,25 @@
+uifn/core/src/__tests__/phase-09-selection-input.test.ts
+  s_c0f946004603a0::t_9b0b8a110fef99 157-201
+uifn/core/src/primitives/selection-control.ts
+  s_c0f946004603a0::t_7c35b4023d783c 89-92,331,349-361,648,667,731-734,736-737,1059,1061,1082
+  s_c0f946004603a0::t_f0aff3abd36b80 195,347-348,373-378,390,735,1060
+uifn/core/src/primitives/combobox.ts
+  s_c0f946004603a0::t_bb72b6f6f2621e 14
+  s_c0f946004603a0::t_56dec93b94a5d7 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0831fe32a568c6fb1ddf619b5f33af48290a844d",
+  "prompts": {},
+  "sessions": {
+    "s_c0f946004603a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-763a-7b62-a211-f7d2ee64bfff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
