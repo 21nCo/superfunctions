@@ -213,7 +213,6 @@ interface RedirectedRefresh {
   /** The URL whose request received it: a request is sent on only within its origin. */
   from: URL;
   refreshToken: string;
-  sentForm?: string;
   /** The redirects followed once this one is. */
   followed: number;
   base: HandedOutRefreshToken;
@@ -242,6 +241,7 @@ interface RedirectedRefresh {
  */
 interface RedirectBinding {
   expected: string;
+  form: string;
   send: FetchLike;
   redirect: RedirectedRefresh;
 }
@@ -419,8 +419,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       const grant = tokenGrantOf(init);
       const body = init?.body;
       const redirected = body instanceof URLSearchParams ? this.redirectedRequests.get(body) : undefined;
-      if ((init && body != null && this.redirectedInits.has(init)) || redirected === null ||
-          (redirected && grant?.type !== "refresh_token")) throw redirectNotShared();
+      if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
+          (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
@@ -482,7 +482,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!redirect || !from) return;
     const target = sdkRedirectTarget(result.snapshot, from);
     if (target && withinOrigin(redirect.from, target)) {
-      state.bindings.unshift({ expected: target.href, send, redirect });
+      // Each receiving caller carries its own form, which the adapter may have edited in place.
+      state.bindings.unshift({ expected: target.href, form: body.toString(), send, redirect });
     }
   }
 
@@ -508,7 +509,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     };
     const signal = control.controller.signal;
     const body = init.body as URLSearchParams;
-    let sentForm: string | undefined;
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
@@ -516,15 +516,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
-      const response = await untilAborted(cancelLate(send(url, { ...init, body, signal }), signal), signal);
-      // Bind the next hop to the form the SDK carries, including in-place adapter edits.
-      if (this.versioned) sentForm = body.toString();
-      return snapshotOf(response, signal);
+      return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, body, signal }), signal), signal), signal);
     };
-    const started = run(signal, sendOnce).then((result) => {
-      if (result.redirect && sentForm !== undefined) result.redirect.sentForm = sentForm;
-      return result;
-    });
+    const started = run(signal, sendOnce);
     this.flightControls.set(started, control);
     void started.catch(() => undefined).finally(() => clearTimeout(control.timer));
     return started;
@@ -580,9 +574,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (init.redirect !== "manual") throw redirectNotShared();
     const form = body.toString();
     const version = this.handedOut.get(refreshToken)?.version;
-    const index = bindings.findIndex(({ expected, send: receiver, redirect }) =>
+    const index = bindings.findIndex(({ expected, form: received, send: receiver, redirect }) =>
       !redirect.settled && expected === url && receiver === send &&
-      redirect.refreshToken === refreshToken && redirect.sentForm === form &&
+      redirect.refreshToken === refreshToken && received === form &&
       (version === undefined || redirect.base.version === version),
     );
     if (index === -1) throw redirectNotShared();

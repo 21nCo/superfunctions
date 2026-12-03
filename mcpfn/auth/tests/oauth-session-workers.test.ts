@@ -2542,7 +2542,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
   });
 
-  it.each(["initial", "intermediate", "replacement"] as const)("keeps the SDK redirect chain under one claim when the adapter changes the %s form", async (change) => {
+  it.each(["initial", "intermediate", "replacement", "joined"] as const)("keeps the SDK redirect chain under one claim for the %s form", async (change) => {
     const session = await authorized();
     const store = session();
     const hops: string[] = [];
@@ -2554,13 +2554,16 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
         if (change === "replacement") init!.body = new URLSearchParams(init!.body as URLSearchParams);
         (init!.body as URLSearchParams).set("scope", "test-scope");
       }
-      const hasScope = hops.length === changeAt || (change !== "replacement" && hops.length > changeAt);
+      const hasScope = hops.length === changeAt || (change !== "replacement" && change !== "joined" && hops.length > changeAt);
       expect((init!.body as URLSearchParams).get("scope")).toBe(hasScope ? "test-scope" : null);
       return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops.length}` } });
     };
     const provider = worker(store, { refreshClaimTtlMs: 200 });
     await provider.tokens();
-    const response = await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, refreshRequest("test-refresh-one"));
+    const coordinated = provider.coordinateFetch(chain);
+    const first = change === "joined" ? coordinated(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" }) : undefined;
+    const response = await fetchWithinOrigin(coordinated)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    if (first) expect((await first).status).toBe(307);
     expect(response.status).toBe(307);
     expect(hops).toHaveLength(6);
     expect(await sdkReaction(provider, response)).not.toBeInstanceOf(InvalidGrantError);
@@ -2735,8 +2738,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(fetchFn(TOKEN_URL, init)).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     expect(hops).toEqual([TOKEN_URL]);
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
-    delete init.body;
-    init.method = "GET";
+    init.body = "{}";
     await expect(fetchFn(`${ISSUER}metadata`, init)).resolves.toMatchObject({ status: 307 });
     expect(hops).toEqual([TOKEN_URL, `${ISSUER}metadata`]);
   });
