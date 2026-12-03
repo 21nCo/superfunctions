@@ -1,0 +1,41 @@
+devfn/cli/SECURITY.md
+  s_24b200a953f1ee::t_82d1e1ce393396 19
+devfn/docs/content/docs/reference/ports.md
+  s_24b200a953f1ee::t_9da3542de8ea9c 15
+devfn/docs/content/docs/reference/security.md
+  s_24b200a953f1ee::t_06c1c25891f95e 22
+devfn/docs/static/llms-full.txt
+  s_8ce7844903f5cf::t_78d6b38f1c2aa5 428,506
+devfn/ports/README.md
+  s_24b200a953f1ee::t_df877154c57428 12
+devfn/ports/src/lock.ts
+  s_24b200a953f1ee::t_61d5250627588b 44,78-82,87-90,93-94,98,100-104,154,156-157,163,211,221
+devfn/ports/test/lock-takeover.test.ts
+  s_24b200a953f1ee::t_96d7aa5c0907f8 16,28,75-81,83-84,86,92,105-130
+devfn/ports/test/lock.test.ts
+  s_8ce7844903f5cf::t_f0352f2bbaeace 477-518
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "062301d41ecb0f98b11935f86e07e8a03c0b4128",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_8ce7844903f5cf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23afe-6f3a-7411-b009-1f1b077e1633",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
