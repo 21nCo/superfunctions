@@ -81,7 +81,7 @@ function createSemanticColorMap(): Record<string, string> {
 function classAttributeScopes(selector: string): string[] {
   const scopes = selectorParser((root) => {
     root.walkClasses((node) => {
-      const attribute = selectorParser.attribute({ attribute: 'class', operator: '~=', raws: {} });
+      const attribute = selectorParser.attribute({ attribute: 'class', operator: '~=', value: undefined, raws: {} });
       attribute.setValue(node.value, { quoteMark: '"' });
       node.replaceWith(attribute);
     });
