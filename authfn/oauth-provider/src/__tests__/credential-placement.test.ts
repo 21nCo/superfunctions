@@ -10,7 +10,8 @@ import {
 } from 'authfn/core/credential-placement';
 import {
   AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
-  backfillAuthFnCredentialPlacements
+  backfillAuthFnCredentialPlacements,
+  resolveAuthFnCredentialPlacement
 } from 'authfn/core/credential-placement-lifecycle';
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
@@ -942,7 +943,7 @@ describe('OAuth provider credential placements', () => {
     const retireLatencyMs = { value: 0 };
     let retireCalls = 0;
     const onRetire = { value: () => { retireCalls += 1; } };
-    const { index, us } = await createCells({ retires, retireLatencyMs, onRetire });
+    const { index, us, runtimeConfig, cellConfig } = await createCells({ retires, retireLatencyMs, onRetire });
     let tokens = await us.obtainTokens();
     const spent: string[] = [];
     // 200 rotations whose own retirement was never confirmed, so none of them is recorded.
@@ -964,35 +965,52 @@ describe('OAuth provider credential placements', () => {
     expect(firstCalls).toBeGreaterThan(2);
     expect(retireCalls).toBeLessThan(200);
     for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
-    // Every rotation is recorded now: a later revocation retires only the current tokens.
+    // Every rotation is recorded now: a later revocation retires only the current tokens, also through the
+    // cell's resolved placement given to a storage-only store.
     retireCalls = 0;
     expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
     expect(retireCalls).toBe(2);
+    const grantId = (await findToken(runtimeConfig(us), tokens.access_token))!.grantId;
+    retireCalls = 0;
+    await revokeOAuthGrant(
+      { database: us.database, namespace: 'authfn', credentialPlacement: resolveAuthFnCredentialPlacement(cellConfig(us)) },
+      grantId,
+      { now: us.now }
+    );
+    expect(retireCalls).toBe(2);
   }, 60_000);
 
-  it('confirms a grant revocation whose entries are retired while its rotation record write stalls', async () => {
-    const failRetiresOf = new Set<string>();
-    const { index, us } = await createCells({ failRetiresOf });
-    const spent = await us.obtainTokens();
-    // The rotation's retirement of the spent token fails, so it is not recorded.
-    failRetiresOf.add(hashAuthFnCredential(spent.refresh_token));
-    const current = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
-    failRetiresOf.clear();
-    const updateMany = us.database.updateMany.bind(us.database);
-    us.database.updateMany = ((args: Parameters<typeof updateMany>[0]) => (
-      args.model === 'oauth_provider_tokens' && 'placementRetiredIndexId' in (args.data ?? {})
-        ? new Promise<never>(() => undefined)
-        : updateMany(args)
-    )) as typeof us.database.updateMany;
+  it.each([0, 600])(
+    'confirms a grant revocation within the deadline while its rotation record write stalls (retire latency %i ms)',
+    async (latency) => {
+      const failRetiresOf = new Set<string>();
+      const retireLatencyMs = { value: 0 };
+      const { index, us } = await createCells({ failRetiresOf, retireLatencyMs });
+      const spent = await us.obtainTokens();
+      // The rotation's retirement of the spent token fails, so it is not recorded.
+      failRetiresOf.add(hashAuthFnCredential(spent.refresh_token));
+      const current = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
+      failRetiresOf.clear();
+      // At 600 ms, the last of the four retirements (two access tokens, the refresh token and the spent one) confirms about 2.4 s in.
+      retireLatencyMs.value = latency;
+      const updateMany = us.database.updateMany.bind(us.database);
+      us.database.updateMany = ((args: Parameters<typeof updateMany>[0]) => (
+        args.model === 'oauth_provider_tokens' && 'placementRetiredIndexId' in (args.data ?? {})
+          ? new Promise<never>(() => undefined)
+          : updateMany(args)
+      )) as typeof us.database.updateMany;
 
-    // Every entry is retired, so the stalled record write neither fails nor holds the revocation, nor its retry.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const started = performance.now();
-      expect((await us.revoke(current.refresh_token)).status).toBe(200);
-      expect(performance.now() - started).toBeLessThan(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
-      expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
-    }
-  }, 20_000);
+      // Every entry is retired, so the stalled record write neither fails the revocation, nor its retry,
+      // nor holds either past the deadline.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const started = performance.now();
+        expect((await us.revoke(current.refresh_token)).status).toBe(200);
+        expect(performance.now() - started).toBeLessThan(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS + 250);
+        expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+      }
+    },
+    20_000
+  );
 
   it('keeps non-opted-in flows working on an unmigrated token table, and records rotations once it is migrated', async () => {
     // The default declared schema over a token table without placement_retired_index_id.

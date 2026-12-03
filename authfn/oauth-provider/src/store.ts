@@ -8,6 +8,7 @@ import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
   AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED,
   AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS,
+  AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
   authFnRetirementRecordIndexId,
   awaitAuthFnPlacementDeadline,
   indexAuthFnCredentialPlacement,
@@ -40,7 +41,9 @@ export interface OAuthStore {
   database: AuthFnRuntimeConfig['database'];
   namespace?: string;
   /**
-   * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
+   * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`;
+   * a placement built by hand is treated as another index, so grant revocations
+   * through it record nothing and wait for every unexpired rotated token).
    * With it, issued tokens are indexed before they are returned, and revoking
    * a token or grant retires their entries. When it is omitted and the store
    * is the AuthFn runtime config itself (it has `plugins`), the cell's
@@ -405,12 +408,14 @@ async function retireGrantTokenPlacements(
   const placement = placementOf(store);
   if (!placement || grantIds.length === 0) return;
   const records: Array<Promise<void>> = [];
+  const startedAt = Date.now();
   if (!(await awaitAuthFnPlacementDeadline(retireGrantTokensInTurn(store, placement, grantIds, now, records, presented)))) {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
-  // Every entry is retired: wait briefly for the rotation records, so a later revocation skips them,
-  // but a stalled record write never fails a confirmed revocation.
-  await settledOrAfter(Promise.all(records), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
+  // Every entry is retired: wait for the rotation records, so a later revocation skips them, only for
+  // what is left of the deadline; a stalled record write never fails or delays a confirmed revocation past it.
+  const remaining = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS - (Date.now() - startedAt);
+  if (remaining > 0) await settledOrAfter(Promise.all(records), remaining);
 }
 
 /** Grants per inventory query, within the bind-parameter limits of supported adapters. */
