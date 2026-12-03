@@ -5,6 +5,7 @@ import {
   REQUIRED_PUBLIC_TOKEN_PATHS,
   UIFnTokenError,
   flattenTokens,
+  isDesignToken,
   publicTokenName,
   type DesignToken,
   type DesignTokenTheme,
@@ -175,8 +176,20 @@ export function resolveTokenReferences(theme: DesignTokenThemeInput): { theme: D
     return value;
   };
 
-  const resolved = structuredClone(theme);
-  flattenTokens(resolved.tokens).forEach(({ path, token }) => { token.$value = resolve(path.join('.'), []); });
+  // The first walk has checked the groups. Copy token leaves and their
+  // containing groups without traversing or cloning opaque group metadata.
+  function cloneGroup(group: Record<string, unknown>, parentPath: string[]): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(group).map(([key, value]) => {
+      if (key.startsWith('$')) return [key, value];
+      const path = [...parentPath, key];
+      if (!isDesignToken(value)) return [key, cloneGroup(value as Record<string, unknown>, path)];
+      const token = structuredClone(value);
+      token.$value = resolve(path.join('.'), []);
+      return [key, token];
+    }));
+  }
+
+  const resolved = { ...theme, tokens: cloneGroup(theme.tokens, []) };
   return { theme: resolved, resolvedReferences };
 }
 
