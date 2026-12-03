@@ -122,6 +122,7 @@ describe('semantic token validation', () => {
     ['null', 'invalid', null, 'color.invalid'],
     ['token missing $type', 'invalid', { $value: '#fff' }, 'color.invalid'],
     ['optional token missing $value', 'custom', { solid: { $type: 'color' } }, 'color.custom.solid'],
+    ['optional token with only metadata', 'custom', { solid: { $description: 'Brand color' } }, 'color.custom.solid'],
   ] as const)('reports the path of a malformed leaf (%s)', (_, key, value, path) => {
     const theme = completeTheme();
     Object.assign(theme.tokens.color, { [key]: value });

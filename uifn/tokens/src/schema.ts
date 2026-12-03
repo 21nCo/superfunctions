@@ -179,7 +179,7 @@ export function flattenTokens(
       const nextPath = [...path, key];
       if (isDesignToken(value)) {
         flattened.push({ path: nextPath, token: value });
-      } else if (isTokenObject(value) && ('$value' in value || ('$type' in value && isPublicTokenLeafPath(nextPath)))) {
+      } else if (isTokenObject(value) && ('$value' in value || isPublicTokenLeafPath(nextPath))) {
         throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
           path: nextPath.join('.'),
         });
