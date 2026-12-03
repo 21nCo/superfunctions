@@ -208,7 +208,11 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   const keyLocks = new Map<string, Promise<void>>();
 
   function windowDuration(windowSeconds?: number): number {
-    return windowSeconds === undefined ? windowMs : windowSeconds * 1000;
+    if (windowSeconds === undefined) return windowMs;
+    if (!epochAligned || !Number.isFinite(windowSeconds)) return windowSeconds * 1000;
+    // Shift the decimal exponent before rounding milliseconds at half ties.
+    const [coefficient, exponent = '0'] = String(windowSeconds).split('e');
+    return Number(`${coefficient}e${Number(exponent) + 3}`);
   }
 
   function epochWindow(key: string, currentTime: number, durationMs: number) {

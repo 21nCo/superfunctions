@@ -518,17 +518,22 @@ describe('rate-limit', () => {
       expect((await limiter.check(normal)).allowed).toBe(true);
     });
 
-    it('shares a counter across equivalent millisecond and second durations', async () => {
+    it.each([
+      { windowMs: 1001, windowSeconds: 1.001, end: 1001 },
+      { windowMs: 500.5, windowSeconds: 0.5005, end: 501 },
+      { windowMs: 0.0005, windowSeconds: 5e-7, end: 1 },
+    ])('shares a counter across equivalent durations of $windowMs ms and $windowSeconds s', async ({ windowMs, windowSeconds, end }) => {
       const limiter = createRateLimiter({
-        ...config, windowMs: 1001, now: () => 999, atomicStore: createMemoryAtomicKVStore(),
+        ...config, windowMs, now: () => 0, atomicStore: createMemoryAtomicKVStore(),
       });
       const input = { key: 'equivalent-window' };
+      const resetAt = new Date(end).toISOString();
       await expect(limiter.check(input)).resolves.toMatchObject({
-        allowed: true, resetAt: new Date(1001).toISOString(),
+        allowed: true, resetAt,
       });
-      const override = { ...input, windowSeconds: 1.001 };
+      const override = { ...input, windowSeconds };
       await expect(limiter.check(override)).resolves.toMatchObject({
-        allowed: false, resetAt: new Date(1001).toISOString(),
+        allowed: false, resetAt,
       });
       await limiter.reset(input.key, override.windowSeconds);
       expect((await limiter.check(input)).allowed).toBe(true);
