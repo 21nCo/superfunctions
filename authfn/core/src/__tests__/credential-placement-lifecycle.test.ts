@@ -956,6 +956,13 @@ describe('AuthFn API key credential placements', () => {
       .toThrow('requires identityKeyForUserId');
     expect(() => resolveAuthFnCredentialPlacement(withEnvironment({ index: {}, identityKeyForUserId: idOf })))
       .toThrow('requires an index');
+    // With the OAuth provider installed, an indexId is required, so grant revocations record what they retired.
+    const withOAuth = (credentialPlacement: object) =>
+      ({ ...withEnvironment(credentialPlacement), plugins: [multiRegionPlugin, { name: 'oauthProvider' }] }) as never;
+    expect(() => resolveAuthFnCredentialPlacement(withOAuth({ index, identityKeyForUserId: idOf })))
+      .toThrow('requires indexId when the OAuth provider is installed');
+    expect(resolveAuthFnCredentialPlacement(withOAuth({ index, identityKeyForUserId: idOf, indexId: 'test-index-a' }))?.indexId)
+      .toBe('test-index-a');
     // Without the multi-region plugin installed, the environment's settings are ignored.
     expect(resolveAuthFnCredentialPlacement({ ...withEnvironment({ index, identityKeyForUserId: idOf }), plugins: [] })).toBeNull();
   });

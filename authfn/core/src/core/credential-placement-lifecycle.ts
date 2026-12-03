@@ -101,15 +101,20 @@ export interface AuthFnCredentialPlacementBackfillResult {
   skipped: Record<string, number>;
 }
 
+/** Why an OAuth provider cell's credential placement is refused without an `indexId`. */
+export const AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED =
+  'AuthFn credential placement requires indexId when the OAuth provider is installed';
+
 /** Placements `resolveAuthFnCredentialPlacement` read from a cell's own configuration. */
 const configuredPlacements = new WeakSet<AuthFnResolvedCredentialPlacement>();
 
 /**
  * The index identity that retirement records on stored rows are written with
  * and trusted for through `placement`: the configured `indexId` of a
- * placement a cell's configuration resolves to (`resolveAuthFnCredentialPlacement`),
- * or null for one built by hand or configured without an `indexId`, through
- * which records are neither written nor trusted.
+ * placement a cell's configuration resolves to (`resolveAuthFnCredentialPlacement`,
+ * which requires one when the OAuth provider is installed), or null for one
+ * built by hand or configured without an `indexId`, through which records are
+ * neither written nor trusted.
  */
 export function authFnRetirementRecordIndexId(placement: AuthFnResolvedCredentialPlacement): string | null {
   return configuredPlacements.has(placement) && placement.indexId ? placement.indexId : null;
@@ -145,6 +150,10 @@ export function resolveAuthFnCredentialPlacement(
   const indexId = placement.indexId;
   if (indexId !== undefined && (typeof indexId !== 'string' || indexId.length === 0 || indexId.length > 255)) {
     throw new AuthFnConfigError('AuthFn credential placement indexId must be a string of 1 to 255 characters');
+  }
+  // Grant revocations converge only by recording the rotations they retired, which needs the index's identity.
+  if (indexId === undefined && hasPlugin(config, 'oauthProvider')) {
+    throw new AuthFnConfigError(AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED);
   }
   const resolved: AuthFnResolvedCredentialPlacement = { index, identityKeyForUserId, indexId };
   configuredPlacements.add(resolved);

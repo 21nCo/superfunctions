@@ -15,7 +15,7 @@ import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
 import { authenticateApiKey, createApiKey, createApiKeyCredentialPlacementSource } from 'authfn/core/api-keys';
 import { authenticateSessionToken, hashSecret } from 'authfn/core/sessions';
-import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
+import { AuthFnConfigError, AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
   authFnVerifiedRoutingIdentityKey,
@@ -202,7 +202,7 @@ const CLI: OAuthProviderClient = { clientId: 'memotron-cli', name: 'Memotron CLI
 /** One opted-in cell with the device grant on, sharing the index's clock. */
 async function createDeviceCell(options: IndexFaults = {}) {
   const { index, clock } = createIndex(options);
-  const provider = await setupProvider({ clients: [CLI], device: {}, credentialPlacement: { index, identityKeyForUserId: idOf } });
+  const provider = await setupProvider({ clients: [CLI], device: {}, credentialPlacement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' } });
   clock.now = provider.now;
   const start = async () => {
     const response = await provider.handle('/auth/oauth/device_authorization', {
@@ -620,7 +620,7 @@ describe('OAuth provider credential placements', () => {
         database: us.database,
         namespace: 'authfn',
         plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
-        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' } })
       } as unknown as AuthFnRuntimeConfig;
       retires.value = fault;
 
@@ -881,8 +881,7 @@ describe('OAuth provider credential placements', () => {
     ['revokeGrant', 'a hand-built placement'],
     ['revokeOAuthGrant', 'a hand-built placement'],
     ['revokeGrant', 'the cell switched to it with its own indexId'],
-    ['revokeOAuthGrant', 'the cell switched to it with its own indexId'],
-    ['revokeOAuthGrant', 'the cell switched to it without an indexId']
+    ['revokeOAuthGrant', 'the cell switched to it with its own indexId']
   ] as const)(
     'awaits rotated tokens through another index whatever a rotation recorded for the cell\'s index (%s, %s)',
     async (operation, via) => {
@@ -902,7 +901,7 @@ describe('OAuth provider credential placements', () => {
         : {
           ...runtimeConfig(us),
           environment: authFnMultiRegionEnvironment({
-            credentialPlacement: { index: other, identityKeyForUserId: idOf, ...(via.includes('own') ? { indexId: 'test-index-b' } : {}) }
+            credentialPlacement: { index: other, identityKeyForUserId: idOf, indexId: 'test-index-b' }
           })
         };
       // The rotation recorded its retirement for the cell's index A only.
@@ -924,6 +923,80 @@ describe('OAuth provider credential placements', () => {
     },
     20_000
   );
+
+  it('refuses an OAuth cell\'s credential placement without an indexId, at startup and on a store call', async () => {
+    const { index } = createIndex();
+    const unidentified = { index, identityKeyForUserId: idOf };
+    await expect(setupProvider({ credentialPlacement: unidentified })).rejects.toThrow(AuthFnConfigError);
+    const { us, runtimeConfig } = await createCells();
+    const tokens = await us.obtainTokens();
+    const grantId = (await findToken(runtimeConfig(us), tokens.access_token))!.grantId;
+    const store = { ...runtimeConfig(us), environment: authFnMultiRegionEnvironment({ credentialPlacement: unidentified }) };
+    await expect(revokeOAuthGrant(store, grantId, { now: us.now })).rejects.toThrow('requires indexId');
+  });
+
+  it('converges a grant revocation over a long unconfirmed rotation history: each retry skips what was recorded', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const retireLatencyMs = { value: 0 };
+    let retireCalls = 0;
+    const onRetire = { value: () => { retireCalls += 1; } };
+    const { index, us } = await createCells({ retires, retireLatencyMs, onRetire });
+    let tokens = await us.obtainTokens();
+    const spent: string[] = [];
+    // 200 rotations whose own retirement was never confirmed, so none of them is recorded.
+    retires.value = 'fail';
+    for (let rotation = 0; rotation < 200; rotation += 1) {
+      us.advance(3601);
+      spent.push(tokens.refresh_token);
+      tokens = await (await us.refresh(tokens.refresh_token)).json() as typeof tokens;
+    }
+    retires.value = 'ok';
+    retireLatencyMs.value = 20;
+
+    // At 20 ms a retirement, the history outlasts the deadline: the revocation stands and answers retryable.
+    expect((await withinRetirementDeadline(() => us.revoke(tokens.refresh_token))).status).toBe(503);
+    const firstCalls = retireCalls;
+    retireCalls = 0;
+    // The retry retires only what the first attempt left, so it confirms within the deadline.
+    expect((await withinRetirementDeadline(() => us.revoke(tokens.refresh_token))).status).toBe(200);
+    expect(firstCalls).toBeGreaterThan(2);
+    expect(retireCalls).toBeLessThan(200);
+    for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    // Every rotation is recorded now: a later revocation retires only the current tokens.
+    retireCalls = 0;
+    expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
+    expect(retireCalls).toBe(2);
+  }, 60_000);
+
+  it('keeps non-opted-in flows working on an unmigrated token table, and records rotations once it is migrated', async () => {
+    // The default declared schema over a token table without placement_retired_index_id.
+    const plain = await setupProvider({ sql: true, unmigrated: true });
+    const issued = await plain.obtainTokens();
+    const rotated = await plain.refresh(issued.refresh_token);
+    expect(rotated.status).toBe(200);
+    const current = await rotated.json() as typeof issued;
+    expect((await plain.introspect(current.access_token)).body).toMatchObject({ active: true });
+    expect((await plain.refresh(issued.refresh_token)).status).toBe(400);
+    expect((await plain.revoke(current.refresh_token)).status).toBe(200);
+    expect((await plain.introspect(current.access_token)).body).toMatchObject({ active: false });
+
+    const { index, clock } = createIndex();
+    const credentialPlacement = { index, identityKeyForUserId: idOf, indexId: 'test-index-a' };
+    const cell = await setupProvider({ sql: true, unmigrated: true, credentialPlacement });
+    clock.now = cell.now;
+    const store: OAuthStore = { database: cell.database, namespace: 'authfn', credentialPlacement: null };
+    const before = await cell.obtainTokens();
+    const middle = await (await cell.refresh(before.refresh_token)).json() as typeof before;
+    // Without the column a rotation records nothing, and its tokens stay usable.
+    expect((await findToken(store, before.refresh_token))?.placementRetiredIndexId ?? null).toBeNull();
+    cell.migrate();
+    // Rows from before the migration hold no record; the first rotation after it records the cell's indexId.
+    expect((await findToken(store, before.refresh_token))?.placementRetiredIndexId ?? null).toBeNull();
+    const after = await (await cell.refresh(middle.refresh_token)).json() as typeof before;
+    expect((await findToken(store, middle.refresh_token))?.placementRetiredIndexId).toBe('test-index-a');
+    expect((await findToken(store, after.refresh_token))?.placementRetiredIndexId ?? null).toBeNull();
+    expect(await index.resolve(hashAuthFnCredential(after.access_token))).toMatchObject({ identityKey: idOf(cell.user.id) });
+  });
 
   it('retires the tokens of an inventory read that settles after its attempt time', async () => {
     const { index, us, runtimeConfig } = await createCells();
@@ -1034,7 +1107,7 @@ describe('OAuth provider credential placements', () => {
         database: us.database,
         namespace: 'authfn',
         plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
-        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: loadingResolver } })
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: loadingResolver, indexId: 'test-index-a' } })
       } as unknown as AuthFnRuntimeConfig;
       retires.value = state === 'failing' ? 'fail' : 'ok';
 
@@ -1086,7 +1159,7 @@ describe('OAuth provider credential placements', () => {
         namespace: 'authfn',
         scopes: { memotron: ['read'] },
         plugins: [authFnOAuthProviderPlugin(), { name: 'apiKey' }, { name: 'multiRegion' }],
-        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' } })
       } as unknown as AuthFnRuntimeConfig;
       const key = await createApiKey(config, { userId: us.user.id, name: 'pre-verification' }, { now: us.now });
       expect(await call(tokens.access_token)).toEqual({ status: 200, body: { executedIn: 'us-east-1' } });
@@ -1116,7 +1189,7 @@ describe('OAuth provider credential placements', () => {
         database: us.database,
         namespace: 'authfn',
         plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
-        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' } })
       } as unknown as AuthFnRuntimeConfig;
       const findMany = us.database.findMany.bind(us.database);
       const failing = { value: true };
@@ -1155,7 +1228,7 @@ describe('OAuth provider credential placements', () => {
         scopes: { memotron: ['read'] },
         // The core API key source, so a backfill scans the keys too.
         plugins: [authFnOAuthProviderPlugin(), { name: 'apiKey', credentialPlacementSource: createApiKeyCredentialPlacementSource }, { name: 'multiRegion' }],
-        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' } })
       } as unknown as AuthFnRuntimeConfig;
       const key = await createApiKey(config, { userId: us.user.id, name: 'pre-verification' }, { now: us.now });
       const findMany = us.database.findMany.bind(us.database);

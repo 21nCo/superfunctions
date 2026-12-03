@@ -189,11 +189,14 @@ export function createInsertControl(database: Adapter) {
  * sessions) runs as `updateMany` and `findOne`. The OAuth store's claims,
  * generation reads and writes, other reads and deletes use the adapter itself.
  */
-function sqliteAdapter(app = createProviderApp()): Adapter {
+function sqliteAdapter(app = createProviderApp(), unmigrated = false): Adapter & { migrate: () => void } {
   const sqlite = new Database(':memory:');
   for (const table of app.getSchema().schemas) {
+    // An unmigrated token table predates `placementRetiredIndexId`, as in a database upgraded without its migration.
+    const fields = Object.keys(table.fields)
+      .filter((field) => !(unmigrated && table.modelName === 'oauth_provider_tokens' && field === 'placementRetiredIndexId'));
     // `id` is an enforced primary key, as in a migrated database.
-    const columns = Object.keys(table.fields).map((field) => `"${field}"${field === 'id' ? ' PRIMARY KEY' : ''}`);
+    const columns = fields.map((field) => `"${field}"${field === 'id' ? ' PRIMARY KEY' : ''}`);
     sqlite.exec(`CREATE TABLE "${table.modelName}" (${columns.join(', ')})`);
   }
   const db = new Kysely<Record<string, Record<string, unknown>>>({ dialect: new SqliteDialect({ database: sqlite }) });
@@ -222,13 +225,17 @@ function sqliteAdapter(app = createProviderApp()): Adapter {
       await kysely.updateMany({ ...params, data: encode(params.data) });
       return decode(await kysely.findOne(params));
     },
-    updateMany: (params) => kysely.updateMany({ ...params, data: encode(params.data) })
-  } as Adapter;
+    updateMany: (params) => kysely.updateMany({ ...params, data: encode(params.data) }),
+    // The additive migration of the unmigrated token table.
+    migrate: () => sqlite.exec('ALTER TABLE "oauth_provider_tokens" ADD COLUMN "placementRetiredIndexId"')
+  } as Adapter & { migrate: () => void };
 }
 
 export async function setupProvider(
   options: {
     sql?: boolean;
+    /** With `sql`, creates `oauth_provider_tokens` without the `placementRetiredIndexId` column; `migrate()` adds it. */
+    unmigrated?: boolean;
     clients?: OAuthProviderClient[];
     registration?: OAuthClientRegistrationConfig;
     /** Enables the device grant; its verification page is recorded in `verifications`. */
@@ -242,7 +249,8 @@ export async function setupProvider(
   } = {}
 ) {
   const app = () => createProviderApp(options.plugin, options.credentialPlacement !== undefined);
-  const raw = options.sql ? sqliteAdapter(app()) : memoryAdapter({ debug: false });
+  const sqlite = options.sql ? sqliteAdapter(app(), options.unmigrated) : undefined;
+  const raw = sqlite ?? memoryAdapter({ debug: false });
   // Tests read and write rows the way the server does: through the schema.
   const database = options.sql ? wrapWithSchema(raw, app().getSchema()) : raw;
   const control = createInsertControl(raw);
@@ -394,6 +402,7 @@ export async function setupProvider(
   return {
     server,
     database,
+    migrate: () => sqlite?.migrate(),
     control,
     coreConfig,
     user,

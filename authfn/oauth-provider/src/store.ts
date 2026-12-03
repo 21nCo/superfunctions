@@ -6,6 +6,7 @@ import {
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
+  AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED,
   AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS,
   authFnRetirementRecordIndexId,
   awaitAuthFnPlacementDeadline,
@@ -18,7 +19,7 @@ import {
   type AuthFnStoredCredential,
   type AuthFnStoredCredentialStatus
 } from 'authfn/core/credential-placement-lifecycle';
-import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
+import { AuthFnConfigError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { hashSecret } from 'authfn/core/sessions';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
@@ -55,7 +56,12 @@ export interface OAuthStore {
 const POST_COMMIT_RETIREMENT_WAIT_MS = 1_000;
 
 function placementOf(store: OAuthStore): AuthFnResolvedCredentialPlacement | null {
-  return selectAuthFnCredentialPlacement(store, store.credentialPlacement);
+  const placement = selectAuthFnCredentialPlacement(store, store.credentialPlacement);
+  // The cell's own placement needs an `indexId` for grant revocations to record retired rotations and converge.
+  if (placement && store.credentialPlacement === undefined && !placement.indexId) {
+    throw new AuthFnConfigError(AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED);
+  }
+  return placement;
 }
 
 const MODELS = {
@@ -384,7 +390,8 @@ export async function revokeGrantWithBoundedRetirement(
  * rotated refresh token whose retirement is recorded for that placement's
  * `indexId` (`isRotationRetired`) is skipped unless it is `presented`, the
  * token a client revoked, so the wait does not grow with the grants' rotation
- * history. Through any other placement, or one without an `indexId`, every
+ * history. The cell's configured placement has an `indexId` (`placementOf`
+ * refuses one without). Through any other placement, or one without an `indexId`, every
  * unexpired token is awaited. Index or
  * inventory failures and timeouts throw the retryable
  * `AuthFnPlacementDirectoryUnavailableError`; the grants stay revoked.
@@ -416,7 +423,8 @@ const GRANT_INVENTORY_CHUNK = 50;
  * time, so current tokens of every chunk go first. A chunk whose read fails or stalls neither
  * drops the retirement of tokens already read nor keeps later chunks unread.
  * Each rotated token whose retirement confirms through the cell's configured
- * placement is recorded for its `indexId` (`recordRotationRetired`). Resolves whether every
+ * placement is recorded for its `indexId` (`recordRotationRetired`), and the
+ * records are awaited, so a retry after a timeout skips them. Resolves whether every
  * chunk was read and every retirement confirmed; never rejects.
  */
 async function retireGrantTokensInTurn(
@@ -429,6 +437,8 @@ async function retireGrantTokensInTurn(
   const indexId = authFnRetirementRecordIndexId(placement);
   const queue: RetirementQueue = { current: [], rotated: [], takenCurrent: 0, takenRotated: 0 };
   const attempts: Array<Promise<boolean>> = [];
+  // Records of confirmed rotations, awaited with the operation so a retry skips them.
+  const records: Array<Promise<void>> = [];
   const startedAt = Date.now();
   // The time each retirement runs at, so a fence written late still lasts its full TTL.
   const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
@@ -442,7 +452,7 @@ async function retireGrantTokensInTurn(
       for (let token = nextToRetire(queue, started); token; token = nextToRetire(queue, started)) {
         const record = token;
         const attempt = retireAuthFnCredentialPlacement(placement, tokenCredential(record), clock).then(() => {
-          if (indexId && record.rotatedAt) void recordRotationRetired(store, { field: 'id', value: record.id }, indexId);
+          if (indexId && record.rotatedAt) records.push(recordRotationRetired(store, { field: 'id', value: record.id }, indexId));
           return true;
         }, () => false);
         attempts.push(attempt);
@@ -490,7 +500,9 @@ async function retireGrantTokensInTurn(
   const read = (await Promise.all(reads)).every(Boolean);
   // Every read has settled, so nothing is queued after the latest drain.
   await drained;
-  return read && (await Promise.all(attempts)).every(Boolean);
+  const retired = read && (await Promise.all(attempts)).every(Boolean);
+  await Promise.all(records);
+  return retired;
 }
 
 interface RetirementQueue {

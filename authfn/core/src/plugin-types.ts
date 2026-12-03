@@ -290,8 +290,10 @@ export interface AuthFnCredentialPlacementConfig {
    * A stable identity of `index`, at most 255 characters; give each index
    * its own and change it whenever `index` changes. Stored rows record which
    * index confirmed a rotated refresh token's retirement, and revocations
-   * trust that record only when it names this identity. Without it nothing
-   * is recorded, and revoking a grant waits for every unexpired rotated token.
+   * trust that record only when it names this identity, so records from an
+   * old index are never trusted after a switch. Required when the OAuth
+   * provider is installed (an `AuthFnConfigError` otherwise), so revoking a
+   * grant records the rotations it retired and a retry skips them.
    */
   indexId?: string;
 }
