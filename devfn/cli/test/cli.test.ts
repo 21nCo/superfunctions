@@ -541,6 +541,10 @@ describe("devfn CLI", () => {
       for (const command of ["up", "restart"]) {
         const result = await invoke(command);
         expect(result.code, result.stdout).toBe(0);
+        await expect.poll(async () => {
+          const response = await fetch(result.value.urls.web, { signal: AbortSignal.timeout(1_000) });
+          return await response.text();
+        }, { timeout: 5_000 }).toBe("ready");
         expect(result.stdout).not.toContain(secret);
         expect(result.value.sessionToken).toBe("[REDACTED]");
         const plan = result.value.resources;

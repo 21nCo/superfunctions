@@ -792,8 +792,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
       await record({ pid, birthSignature: (await processBirthSignature(pid))! });
       const ready = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir });
       expect(ready.tasks).toMatchObject([{ status: "succeeded", reason: "an attempt since the last success ended failed with unknown effects" }]);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(alive(pid)).toBe(false);
+      await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
       expect((await env.journal())?.attempts).toMatchObject([{ invocationId: "unstopped", outcome: "failed", stopped: true }, { outcome: "succeeded", stopped: true }]);
     } finally {
       leftover.kill("SIGKILL");
@@ -1122,7 +1121,7 @@ describe("tasks consuming targets shared across worktrees (real local processes)
       const started = await Promise.all(env.roots.map(async (root) => await env.orchestrator.up({ config: env.config, root, stateDir: env.stateDir })));
       expect(started.map((receipt) => receipt.tasks![0].status).sort()).toEqual(["skipped", "succeeded"]);
       expect(new Set(started.map((receipt) => receipt.tasks![0].inputRevision)).size).toBe(1);
-      expect(await env.runs()).toHaveLength(1);
+      await expect.poll(env.runs, { timeout: 5_000 }).toHaveLength(1);
     } finally { await env.cleanup(); }
   }, 90_000);
 

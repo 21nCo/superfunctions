@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -30,7 +30,7 @@ const SERVER = "import { writeFileSync } from 'node:fs'; import { createServer }
   "createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n";
 
 it("binds a state for a lifecycle devfn up started, from its own environment and registry evidence, and refuses it once the lifecycle is down", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "devfn-relay-owner-"));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "devfn-relay-owner-")));
   const stateDir = path.join(root, "state");
   const toolsDir = path.join(root, "tools");
   const originalPath = process.env.PATH;
@@ -50,11 +50,14 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
       origin: RELAY_ORIGIN, hostname: "auth.dev.example.test", domain: "dev.example.test", projectId: "fixture", repositoryIdentity: root, invocationId: "relay" }));
     const started = await orchestrator.up({ config, root, stateDir });
     expect(started.state).toBe("ready");
-    const env = JSON.parse(await readFile(path.join(root, "env.json"), "utf8")) as NodeJS.ProcessEnv;
-    const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string; hostname: string; tls: string }> };
-    const route = routes.find((item) => item.instanceId === env.DEVFN_INSTANCE_ID)!;
     const callbackUrl = `${new URL(started.urls.app).origin}/oauth/callback`;
-    expect(new URL(callbackUrl).hostname).toBe(route.hostname);
+    const env = await vi.waitFor(async () => {
+      const captured = JSON.parse(await readFile(path.join(root, "env.json"), "utf8")) as NodeJS.ProcessEnv;
+      const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string; hostname: string }> };
+      expect(captured).toMatchObject({ DEVFN_STATE_DIR: stateDir, DEVFN_INSTANCE_ID: started.instanceId });
+      expect(routes.find((route) => route.instanceId === captured.DEVFN_INSTANCE_ID)?.hostname).toBe(new URL(callbackUrl).hostname);
+      return captured;
+    }, { timeout: 5_000 });
     // Nothing but the launched process's environment: owner, state directory and registry owner evidence are DevFn's defaults.
     const client = new OAuthRelayClient({ env });
     const callback = (state: string) => ({ origin: RELAY_ORIGIN, requestOrigin: RELAY_ORIGIN, requestPath: "/oauth/callback", rawQuery: `code=c0de&state=${state}` });

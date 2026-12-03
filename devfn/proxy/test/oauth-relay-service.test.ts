@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
 import { allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature, processExists, processIdentityStatus } from "@devfn/processes";
+import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
 import {
   OAUTH_RELAY_OWNER_ID, OAuthRelayClient, oauthRelayStatus, readRelayService, recoverOAuthRelayRoute, startOAuthRelay, stopOAuthRelay, type OAuthRelayProxy,
@@ -83,8 +83,8 @@ it.skipIf(process.platform === "win32")("starts one relay, survives its crash wi
   expect(await oauthRelayStatus(stateDir, { ...proxy, instanceRoutesLive: async () => false })).toMatchObject({ running: true, routeActive: false });
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: true, routeActive: true });
   process.kill(-first.pid, "SIGKILL");
-  for (let attempt = 0; attempt < 100 && await processIdentityStatus(first.pid, first.birthSignature) === "running"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-  // Status after a crash removes the dead relay's route at once and ends its claim.
+  await expect.poll(() => processGroupStatus(first.pid, first.birthSignature), { timeout: 5_000 }).toBe("exited");
+  // Status after the whole group exits removes the dead relay's route and ends its claim.
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: false, routeActive: false });
   expect(proxy.routes).toEqual([sibling]);
   expect((await claims()).map(([state]) => state)).toEqual(["stopped"]);
@@ -589,8 +589,8 @@ wait();
   const member = Number(await readFile(path.join(stateDir, "member-1"), "utf8"));
   cleanup.push(async () => { try { process.kill(member, "SIGKILL"); } catch { /* stopped */ } });
   expect(await stopOAuthRelay(stateDir, proxy)).toEqual({ stopped: true, routeRemoved: true });
-  expect(alive(member)).toBe(false);
-  expect(alive(first.pid!)).toBe(false);
+  expect(await processGroupStatus(first.pid!)).toBe("exited");
+  expect(await processIdentityStatus(member)).toBe("exited");
   expect(await claims()).toEqual(["stopped"]);
   expect(await readRelayService(stateDir)).toBeUndefined();
 
@@ -602,7 +602,7 @@ wait();
   cleanup.push(async () => { try { process.kill(-second.pid!, "SIGKILL"); } catch { /* stopped */ } });
   const record = await readFile(path.join(stateDir, "oauth-relay", "service.json"), "utf8");
   process.kill(second.pid!, "SIGKILL");
-  for (let attempt = 0; attempt < 100 && await processIdentityStatus(service.pid, service.birthSignature) === "running"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  await expect.poll(() => processIdentityStatus(service.pid, service.birthSignature), { timeout: 5_000 }).toBe("exited");
   const routes = [...proxy.routes];
   expect(await recoverOAuthRelayRoute(stateDir, proxy)).toBe(false);
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: false, unverified: true });

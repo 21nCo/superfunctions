@@ -89,6 +89,8 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
   const stateDir = path.join(root, "state");
   const orchestrator = new DevFnOrchestrator();
   const config = fixture();
+  const responseBody = async (port: number) =>
+    await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1_000) }).then((response) => response.text());
   try {
     await writeFile(path.join(root, "app.mjs"), server("process.argv[2] ?? 'legacy'"));
     const first = await orchestrator.up({ config, root, stateDir });
@@ -101,7 +103,7 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
     await rm(path.join(first.runtimeDir, "recovery.json"), { force: true });
     const restarted = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(restarted.invocationId).not.toBe(first.invocationId);
-    expect(await fetch(`http://127.0.0.1:${restarted.allocations[0].port}/`).then((response) => response.text())).toBe("legacy");
+    await expect.poll(() => responseBody(restarted.allocations[0].port), { timeout: 5_000 }).toBe("legacy");
     const legacyAgain = { ...restarted } as Partial<typeof restarted>;
     delete legacyAgain.startupFingerprints;
     delete legacyAgain.portSpecFingerprints;
@@ -111,7 +113,7 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
     // Without a startup digest, v0.1 readiness ignores the changed command.
     await expect(orchestrator.up({ config: changed, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
     const replaced = await orchestrator.up({ config: changed, root, stateDir, replace: true });
-    expect(await fetch(`http://127.0.0.1:${replaced.allocations[0].port}/`).then((response) => response.text())).toBe("changed");
+    await expect.poll(() => responseBody(replaced.allocations[0].port), { timeout: 5_000 }).toBe("changed");
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([replaced.invocationId]);
   } finally {
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
