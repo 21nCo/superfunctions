@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/registry 0.0.6, @uifn/theme 0.0.3.
+
 ## 0.0.6
 
 - Update runtime dependencies to `@uifn/theme` 0.0.2 and `@uifn/registry` 0.0.5.

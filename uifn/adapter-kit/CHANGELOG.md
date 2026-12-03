@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/core 0.0.6.
+
 ## 0.0.4
 
 - Use @uifn/core 0.0.5.

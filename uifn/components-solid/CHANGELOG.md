@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/components 0.0.3, @uifn/recipes 0.0.3, @uifn/solid 0.0.5.
+
 ## 0.0.4
 
 - Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2 and `@uifn/solid` 0.0.4.

@@ -13,7 +13,7 @@
     "@mdfn/components": "0.1.1",
     "@mdfn/components-svelte": "0.1.1",
     "@mdfn/svelte": "0.1.1",
-    "@uifn/components": "0.0.2",
+    "@uifn/components": "0.0.3",
     "@mdfn/facade": "0.1.1",
     "svelte": "^5.46.4"
   },
