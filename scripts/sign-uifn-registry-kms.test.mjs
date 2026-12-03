@@ -541,7 +541,10 @@ test('the signing preflight requires catalog pins generated from the target bran
 
   const recipesPath = path.join(root, manifests[1]);
   const recipes = JSON.parse(readFileSync(recipesPath, 'utf8'));
-  for (const version of ['not a version', '^0.0.1', '01.0.0']) {
+  const invalidVersions = [
+    'not a version', '^0.0.1', '01.0.0', `${Number.MAX_SAFE_INTEGER + 1}.0.0`, `1.0.0-${'a'.repeat(251)}`,
+  ];
+  for (const version of invalidVersions) {
     writeFileSync(recipesPath, JSON.stringify({ ...recipes, version }));
     const invalid = generate('--write');
     assert.equal(invalid.status, 1, invalid.stderr);

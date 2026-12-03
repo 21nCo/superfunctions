@@ -50,10 +50,18 @@ function frameworkFiles(delivery, primitive, framework) {
     });
 }
 
+function isExactNpmVersion(version) {
+  // npm treats a pin beyond node-semver's length or numeric limits as a tag.
+  return typeof version === 'string'
+    && version.length <= 256
+    && exactVersion.test(version)
+    && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
+}
+
 function runtimeDependency(packageDir) {
   const relative = `uifn/${packageDir}/package.json`;
   const { name, version } = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
-  if (name !== `@uifn/${packageDir}` || typeof version !== 'string' || !exactVersion.test(version)) {
+  if (name !== `@uifn/${packageDir}` || !isExactNpmVersion(version)) {
     throw new Error(`Expected @uifn/${packageDir} and an exact SemVer version in ${relative}`);
   }
   return { name, version, relationship: 'runtime' };
