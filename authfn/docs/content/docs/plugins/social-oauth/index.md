@@ -52,7 +52,7 @@ authApp.createServer({
 interface SocialOAuthPluginConfig {
   defaultHandoffMode?: 'none' | 'session-token';
   bindBrowserState?: boolean;
-  allowWebSessionTokenHandoff?: boolean;
+  allowWebSessionTokenHandoff?: false;
   requireHandoffChallenge?: boolean;
   handoffCodeTtlSeconds?: number;
 }
@@ -80,11 +80,11 @@ interface AuthFnSocialProviderConfig {
 
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
-| `defaultHandoffMode` | factory | `'none'` | `'session-token'` lets the callback embed a one-time handoff for native apps. |
-| `bindBrowserState` | factory | `false` | Every sign-in whose callback can set session cookies (redirect or JSON, either handoff mode) sets a short-lived HttpOnly binding cookie at start, one per pending state (`__Host-` on https); the callback refuses a state whose cookie is missing or different (`AUTHFN_OAUTH_STATE_INVALID`). Only code-and-verifier handoffs, whose callback sets no cookies, are unbound, so native flows must send `handoffChallenge` when this is on. |
-| `allowWebSessionTokenHandoff` | factory | `true` | Set `false` so only native (non-http) `returnTo` targets can use `handoffMode: 'session-token'`; a web target then fails with `AUTHFN_VALIDATION_ERROR`. |
+| `defaultHandoffMode` | factory | `'none'` | `'session-token'` requests a handoff on web redirects and requires `handoffChallenge`. Native return targets infer `'session-token'`. |
+| `bindBrowserState` | factory | `true` | Sign-ins that can set session cookies set a short-lived HttpOnly binding cookie for each pending state (`__Host-` on HTTPS). The callback refuses a missing or different cookie with `AUTHFN_OAUTH_STATE_INVALID`. Code handoffs use the verifier for binding. Native shells that cannot carry the binding cookie can set this to `false`. |
+| `allowWebSessionTokenHandoff` | factory | omitted | Deprecated. `false` is accepted for compatibility. `true` throws a configuration error. |
 | `requireHandoffChallenge` | factory | `false` | Native session-token handoffs must send `handoffChallenge`; see [Handoff code exchange](#handoff-code-exchange). |
-| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 3600. |
+| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 300. |
 | `providers` | `pluginRuntime.socialOAuth` | required | Map of provider id → config. |
 | `fetcher` | `pluginRuntime.socialOAuth` | global `fetch` | Inject a custom fetcher (proxy, instrumentation). |
 | `tokenHttpClient` | `pluginRuntime.socialOAuth` | default | Override the token endpoint client. |
@@ -104,7 +104,7 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo, callbackMode? }`. |
+| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo?, callbackMode?, handoffMode?, handoffChallenge? }`. |
 | `GET` | `/auth/social/callback/:provider` | `callbackSocialOAuth` | Provider's `redirect_uri` lands here. |
 | `POST` | `/auth/social/callback/:provider` | `callbackSocialOAuthForm` | For Apple's `form_post` response_mode. |
 | `POST` | `/auth/social/handoff/exchange` | `exchangeSocialHandoff` | Exchange a one-time handoff code and its verifier for a bearer session. Body: `{ code, verifier }`. |
@@ -114,21 +114,23 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 ## Handoff mode
 
-When the callback fires *and* the response is destined for a native app (because `defaultHandoffMode: 'session-token'` is set, or `handoffMode: 'session-token'` was supplied at start), the kernel:
-
-1. Issues a session as usual.
-2. Creates a one-time handoff code (via the [native handoff plugin](../native-handoff), which must be enabled).
-3. Redirects (or returns JSON) with the code instead of a session cookie.
-
-The native app then exchanges the code for a session through `POST /auth/handoff/native/exchange`. This avoids cookie storage in browsers that the native wrapper can't share.
-
-See [Plugins → Native handoff](../native-handoff) for the full flow.
+- A web redirect with `handoffMode: 'none'` sets session cookies at the callback. The browser completing the callback must carry the binding cookie from `/social/start` by default.
+- A web redirect with `handoffMode: 'session-token'` requires `handoffChallenge`. This applies to absolute `http(s)` URLs and relative paths, including when the server infers the handoff mode from `defaultHandoffMode`.
+- A native return target can still receive a session token without a challenge. Set `requireHandoffChallenge: true` to require a code handoff for native redirects too.
+- With `callbackMode: 'json'`, `handoffMode: 'session-token'` returns the session handoff in the response body.
 
 ## Handoff code exchange
 
-A session token in a redirect URL can be read by any app that registers the same URL scheme. To avoid that, the client keeps a random verifier (43-128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` together with `handoffMode: 'session-token'` and a native `returnTo`. The callback then issues no session. It redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...`, and the client exchanges the code with `POST /social/handoff/exchange` (`client.exchangeSocialHandoff({ code, verifier })`). The code is single use, expires after `handoffCodeTtlSeconds`, is stored hashed, and is refused without the matching verifier. The code travels in the `token` fragment parameter so native shells that already forward `token` keep working. Set `requireHandoffChallenge: true` once every client sends a challenge.
+The client keeps a random verifier (43–128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` with `handoffMode: 'session-token'` and a web or native `returnTo`. The callback redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...` without issuing a session or setting cookies. The client calls `POST /social/handoff/exchange` directly with `{ code, verifier }` and receives the session in the response body. `client.exchangeSocialHandoff({ code, verifier })` makes that request. The code is stored hashed, can be redeemed once with its matching verifier, and expires after `handoffCodeTtlSeconds`.
 
 Browser apps can let `createBrowserHandoff` from `@authfn/client` keep the verifier, bind the return to the flow that started it, and retire it after one use; see [SDK → Client → Browser social handoff](../../sdk/client#browser-social-handoff).
+
+## Migrating to 0.3
+
+- Remove `allowWebSessionTokenHandoff` from the plugin options. A web redirect cannot carry a session token.
+- For web handoff, send `handoffChallenge` and redeem the code. `createBrowserHandoff` in `@authfn/client` 0.5.0 or later handles both steps. Apps that use session cookies can set `handoffMode: 'none'` instead.
+- `bindBrowserState` is now on by default. Keep the start and callback in the same browser for flows that issue cookies. Use `bindBrowserState: false` if a native shell cannot carry the binding cookie.
+- If you override `handoffCodeTtlSeconds`, use a value of at most 300 seconds.
 
 ## Schema
 
@@ -177,7 +179,7 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 - `https://app.example.com` (or `http:`) matches any target with the same origin.
 - A custom scheme such as `myapp://oauthsignin` matches targets with the same scheme, host and port (`myapp://oauthsignin/done` matches; `otherapp://oauthsignin` and `myapp://other` don't). Custom-scheme URLs have no web origin, so they are never compared by origin.
 - An entry without a host, such as `myapp:callback`, matches only itself.
-- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It counts as a web target: session tokens are never put in its fragment when `allowWebSessionTokenHandoff` is `false`.
+- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It follows the same handoff rules as an absolute web URL.
 
 `javascript:`, `vbscript:`, `data:`, `file:`, `blob:`, `about:` and `filesystem:` targets are refused even if listed.
 

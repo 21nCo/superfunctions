@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies, createGoogleFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnMultiRegionEnvironment, authFnMultiRegionPlugin } from '@authfn/multi-region';
@@ -15,13 +16,6 @@ import { issueSession } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import { AuthFnValidationError, isAuthFnErrorWithCookies } from '../core/errors.js';
 import { satisfyTwoFactorChallenge } from '../core/two-factor.js';
-
-function cookieHeaderFromSetCookies(setCookies: string[]): string {
-  return setCookies
-    .map((cookie) => cookie.slice(0, cookie.indexOf(';')))
-    .filter((pair) => !pair.endsWith('='))
-    .join('; ');
-}
 
 describe('web handoff return target (F-09)', () => {
   it.each([
@@ -450,23 +444,6 @@ describe('API key creation policy (F-13)', () => {
 });
 
 describe('social sign-in binding and handoff (F-08, F-10)', () => {
-  function createIdToken(claims: Record<string, unknown>): string {
-    const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
-    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
-    return `${header}.${payload}.signature`;
-  }
-
-  function createResponse(body: string) {
-    return {
-      ok: true,
-      status: 200,
-      headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
-      async text() {
-        return body;
-      }
-    };
-  }
-
   function createConfig(pluginConfig: SocialOAuthPluginConfig): AuthFnRuntimeConfig {
     return {
       database: memoryAdapter({ debug: false }),
@@ -474,15 +451,7 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
       plugins: [authFnSocialOAuthPlugin(pluginConfig)],
       pluginRuntime: {
         socialOAuth: {
-          fetcher: async (url: string) => {
-            if (url !== 'https://oauth2.googleapis.com/token') throw new Error(`unexpected fetch: ${url}`);
-            return createResponse(JSON.stringify({
-              access_token: 'test-access-token',
-              token_type: 'Bearer',
-              scope: 'openid email profile',
-              id_token: createIdToken({ sub: 'google-user-01', email: 'ada@example.com', email_verified: true })
-            }));
-          },
+          fetcher: createGoogleFetcher(),
           providers: {
             google: {
               clientId: 'test-google-client-id',
@@ -531,11 +500,11 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
   }
 
   it('rejects an invalid handoff code lifetime when the plugin is created', () => {
-    for (const value of [Number.NaN, 0, -1, 1.5, 3601, Number.MAX_SAFE_INTEGER]) {
+    for (const value of [Number.NaN, 0, -1, 1.5, 301, Number.MAX_SAFE_INTEGER]) {
       expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: value })).toThrow(/positive whole number/);
     }
     expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 120 })).not.toThrow();
-    expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 3600 })).not.toThrow();
+    expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 300 })).not.toThrow();
   });
 
   it('only completes a browser-bound sign-in in the browser that started it', async () => {
@@ -638,7 +607,7 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     const strict = createTestServer({ ...createConfig({ requireHandoffChallenge: true }), database });
     const started = await start(lax, { returnTo: 'nucleum://oauthsignin' });
     const stateId = (await started.json()).data.stateId as string;
-    const completed = await callback(strict, stateId);
+    const completed = await callback(strict, stateId, cookieHeaderFromSetCookies(started.headers.getSetCookie()));
     const location = completed.headers.get('location') ?? '';
     expect(location).not.toContain('token=st_');
     expect(completed.headers.getSetCookie().some((cookie) => cookie.includes('.session='))).toBe(false);
@@ -660,10 +629,8 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     expect(exchanged.status).toBe(200);
   });
 
-  it('refuses session-token handoff to web URLs and requires a handoff challenge when configured', async () => {
-    const auth = createTestServer(createConfig({ allowWebSessionTokenHandoff: false, requireHandoffChallenge: true }));
-    const web = await start(auth, { returnTo: 'https://app.example.com/post-auth', handoffMode: 'session-token' });
-    expect(web.status).toBe(400);
+  it('requires a handoff challenge for native redirects when configured and rejects malformed challenges', async () => {
+    const auth = createTestServer(createConfig({ requireHandoffChallenge: true }));
     const nativeWithoutChallenge = await start(auth, { returnTo: 'nucleum://oauthsignin' });
     expect(nativeWithoutChallenge.status).toBe(400);
     const badChallenge = await start(auth, { returnTo: 'nucleum://oauthsignin', handoffChallenge: 'short' });
