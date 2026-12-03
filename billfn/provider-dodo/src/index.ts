@@ -1181,18 +1181,28 @@ function readDodoRefundSettlement(
     return undefined;
   }
   const providerRefundId = readString(data, ['refund_id']);
-  const metadata = asPlainRecord(data.metadata);
-  const billfnRefundId = metadata ? readString(metadata, [DODO_REFUND_METADATA_KEY]) : undefined;
-  const billfnBillingAccountId = metadata ? readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]) : undefined;
   const { amount, is_partial: partial } = data;
   return {
     outcome,
     ...(providerRefundId ? { providerRefundId } : {}),
-    ...(billfnRefundId ? { billfnRefundId, ...(billfnBillingAccountId ? { billfnBillingAccountId } : {}) } : {}),
+    ...readDodoRefundIdentity(data.metadata),
     ...(typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? { amount } : {}),
     ...(typeof partial === 'boolean' ? { partial } : {}),
     ...(signedAt ? { occurredAt: signedAt } : {})
   };
+}
+
+function readDodoRefundIdentity(value: unknown) {
+  const metadata = asPlainRecord(value);
+  if (!metadata) {
+    return {};
+  }
+  const billfnRefundId = readString(metadata, [DODO_REFUND_METADATA_KEY]);
+  if (!billfnRefundId) {
+    return {};
+  }
+  const billfnBillingAccountId = readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]);
+  return { billfnRefundId, ...(billfnBillingAccountId ? { billfnBillingAccountId } : {}) };
 }
 
 /**
