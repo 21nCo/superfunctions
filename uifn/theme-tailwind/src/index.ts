@@ -30,10 +30,11 @@ export interface TailwindPresetOutput {
   plugins: UIFnTailwindPlugin[];
 }
 
-type TailwindRules = { [selector: string]: string | TailwindRules };
-
 export interface TailwindPluginApi {
-  addUtilities(utilities: Record<string, TailwindRules>, options?: { respectImportant?: boolean }): void;
+  addUtilities(
+    utilities: Record<string, Record<string, string>>,
+    options?: { respectImportant?: boolean }
+  ): void;
   addBase?: (base: Record<string, Record<string, string>>) => void;
   config?: (path: string) => unknown;
   corePlugins?: (path: string) => boolean;
@@ -59,11 +60,11 @@ const BUTTON_PADDING = {
   paddingBlock: 'var(--uifn-tailwind-button-padding-block)',
   paddingInline: 'var(--uifn-tailwind-button-padding-inline)',
 };
-const PREFLIGHT_PADDING = {
-  '--uifn-tailwind-preflight-padding-block': BUTTON_PADDING.paddingBlock,
-  '--uifn-tailwind-preflight-padding-inline': BUTTON_PADDING.paddingInline,
+const BUTTON_LAYOUT = {
+  boxSizing: 'border-box',
+  minBlockSize: 'var(--uifn-tailwind-button-block-size)',
+  ...BUTTON_PADDING,
 };
-const PREFLIGHT_CONTROLS = ['button', 'input', 'optgroup', 'select', 'textarea'];
 const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
 
 function createSemanticColorMap(): Record<string, string> {
@@ -77,64 +78,44 @@ function createSemanticColorMap(): Record<string, string> {
 function createUtilitiesPlugin(
   name: string,
   utilities: Record<string, Record<string, string>>,
-  buttonSizing?: ReturnType<typeof createButtonSizing>
+  buttonSizeClasses?: readonly string[]
 ): UIFnTailwindPlugin {
-  const allUtilities = { ...utilities, ...buttonSizing?.geometry };
   return {
     name,
-    utilities: allUtilities,
+    utilities,
     handler({ addUtilities, addBase, config, corePlugins }) {
-      if (!buttonSizing || !corePlugins) {
-        addUtilities(allUtilities);
+      addUtilities(utilities);
+      if (!buttonSizeClasses || !addBase) return;
+
+      if (!corePlugins) {
+        // Tailwind 4 keeps classes inside :not() literal when it expands an
+        // applied utility, and still adds its configured prefix to them.
+        addUtilities(Object.fromEntries(buttonSizeClasses.map((name) => [
+          `:where(.${name}:not(:not(.${name}))${BUTTON_SIZE_SCOPE})`, BUTTON_LAYOUT,
+        ])));
         return;
       }
 
-      const preflightEnabled = corePlugins('preflight');
-      if (preflightEnabled) {
-        // Match Preflight's type specificity once. Size variants change only
-        // the element-local values, so a later media rule can't reset authored padding.
-        addBase?.({
-          [`:where(${PREFLIGHT_CONTROLS.join(', ')})`]: {
-            '--uifn-tailwind-preflight-padding-block': 'initial',
-            '--uifn-tailwind-preflight-padding-inline': 'initial',
-          },
-          [PREFLIGHT_CONTROLS.map((tag) => `${tag}:where(${BUTTON_SIZE_SCOPE})`).join(', ')]: {
-            paddingBlock: 'var(--uifn-tailwind-preflight-padding-block, 0px)',
-            paddingInline: 'var(--uifn-tailwind-preflight-padding-inline, 0px)',
-          },
-        });
+      const important = config?.('important');
+      const scope = typeof important === 'string' && important ? `:where(${important}) ` : '';
+      const configuredPrefix = config?.('prefix');
+      const prefix = typeof configuredPrefix === 'string' ? configuredPrefix : '';
+      // Attribute selectors match markup without becoming @apply candidates.
+      const selectors = buttonSizeClasses.map((name) =>
+        `:where([class~=${JSON.stringify(prefix + name)}]${BUTTON_SIZE_SCOPE})`
+      );
+      if (corePlugins('preflight')) {
+        // Match Preflight's type specificity only on explicitly sized controls.
+        addBase(Object.fromEntries(selectors.map((selector) => [
+          `${scope}:is(button, input, optgroup, select, textarea)${selector}`, BUTTON_PADDING,
+        ])));
       }
-
-      addUtilities(preflightEnabled ? { ...utilities, ...buttonSizing.preflightValues } : utilities);
-      // Tailwind 3 utilities are unlayered. A low-priority layer lets explicit
-      // padding win while keeping the size class outside functional selectors for 3.0's @apply.
-      addUtilities({ '@layer uifn-tailwind-sizing': buttonSizing.layeredGeometry }, {
-        respectImportant: typeof config?.('important') === 'string',
-      });
+      addUtilities(Object.fromEntries(selectors.map((selector) => [
+        scope + selector, BUTTON_LAYOUT,
+      ])), { respectImportant: false });
     },
     config: {},
   };
-}
-
-function createButtonSizing() {
-  const geometry: Record<string, Record<string, string>> = {};
-  const layeredGeometry: Record<string, Record<string, string>> = {};
-  const preflightValues: Record<string, Record<string, string>> = {};
-
-  for (const size of BUTTON_SIZES) {
-    const classSelector = `.uifn-button--${size}`;
-    const tailwind3Selector = `${classSelector}:where(${BUTTON_SIZE_SCOPE})`;
-    const layout = {
-      boxSizing: 'border-box',
-      minBlockSize: 'var(--uifn-tailwind-button-block-size)',
-      ...BUTTON_PADDING,
-    };
-    geometry[`:where(${classSelector}${BUTTON_SIZE_SCOPE})`] = layout;
-    layeredGeometry[tailwind3Selector] = layout;
-    preflightValues[tailwind3Selector] = PREFLIGHT_PADDING;
-  }
-
-  return { geometry, layeredGeometry, preflightValues };
 }
 
 export function assertSafeTailwindClassFragments(fragments: string[]): void {
@@ -159,10 +140,11 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
     '[data-uifn-theme="uifn-high-contrast-dark"]',
   ];
   const button = buttonTailwindClasses({ variant: 'primary', hoverEffect: 'tint' });
+  const buttonSizeClasses = BUTTON_SIZES.map((size) => `uifn-button--${size}`);
   const safelist = [
     'uifn-button',
     ...BUTTON_VARIANTS.map((variant) => `uifn-button--${variant}`),
-    ...BUTTON_SIZES.map((size) => `uifn-button--${size}`),
+    ...buttonSizeClasses,
     ...HOVER_CLASSES,
     'uifn-surface',
   ];
@@ -216,7 +198,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
         '.uifn-hover--border': { '--uifn-hover-effect': 'border' },
         '.uifn-hover--lift': { '--uifn-hover-effect': 'lift' },
         '.uifn-hover--none': { '--uifn-hover-effect': 'none' },
-      }, createButtonSizing()),
+      }, buttonSizeClasses),
       createUtilitiesPlugin(
         'uifn-theme-selectors',
         Object.fromEntries(selectors.map((selector) => [selector, {}]))

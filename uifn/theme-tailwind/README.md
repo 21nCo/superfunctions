@@ -26,8 +26,10 @@ stylesheet and `size` prop. Tailwind padding utilities such as `px-6` and
 <button type="button" class="uifn-button uifn-button--sm px-6">Save</button>
 ```
 
-The size utilities also expose `--uifn-tailwind-button-block-size`,
+Keep a size class in markup to enable automatic layout. You can add a
+responsive size variant alongside it to change the values at a breakpoint.
+`@apply` exposes `--uifn-tailwind-button-block-size`,
 `--uifn-tailwind-button-padding-block`, and `--uifn-tailwind-button-padding-inline`
-for apps that use these values in custom CSS.
+for use in custom layout rules.
 
 Status: `ga-candidate`.

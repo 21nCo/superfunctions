@@ -9,6 +9,7 @@ import {
   assertSafeTailwindClassFragments,
   buttonTailwindOutput,
   createTailwindPreset,
+  type TailwindPluginApi,
 } from '../index';
 
 const compilerFixture = process.env.UIFN_TAILWIND_FIXTURE;
@@ -18,8 +19,6 @@ const usesV4Compiler = typeof tailwind.compile === 'function';
 const sizeScope = ':not([data-uifn-component]:not([data-uifn-unstyled="true"]))';
 const blockPadding = 'var(--uifn-tailwind-button-padding-block)';
 const inlinePadding = 'var(--uifn-tailwind-button-padding-inline)';
-const preflightBlock = 'padding-block: var(--uifn-tailwind-preflight-padding-block, 0px)';
-const preflightInline = 'padding-inline: var(--uifn-tailwind-preflight-padding-inline, 0px)';
 
 async function compile(input: string, candidates: string[], overrides: Record<string, unknown> = {}) {
   const preset = createTailwindPreset(usesV4Compiler ? { themeSelectors: [] } : undefined);
@@ -64,7 +63,7 @@ describe('theme-tailwind integration', () => {
     expect(preset.plugins[0]?.utilities['.uifn-hover--stripe']).toEqual({
       '--uifn-hover-effect': 'stripe',
     });
-    const registered: unknown[] = [];
+    const registered: Record<string, Record<string, string>>[] = [];
     preset.plugins[0]?.handler({ addUtilities: (utilities) => registered.push(utilities) });
     expect(registered).toEqual([preset.plugins[0]?.utilities]);
     expect(preset.plugins[0]?.config).toEqual({});
@@ -87,24 +86,26 @@ describe('theme-tailwind integration', () => {
     });
   });
 
-  it('compiles each size class with its geometry values and scoped layout', async () => {
-    const selectors = ['.uifn-button--sm', '.uifn-button--md', '.uifn-button--lg'];
-    const candidates = selectors.map((selector) => selector.slice(1));
-    const output = await compile('@tailwind utilities;', [...candidates, 'uifn-button']);
-    const preset = createTailwindPreset();
-    for (const selector of selectors) {
+  it('compiles size variables and markup-scoped layout for each size', async () => {
+    const candidates = ['uifn-button--sm', 'uifn-button--md', 'uifn-button--lg'];
+    const output = await compile('@tailwind utilities;', candidates);
+    const { utilities } = createTailwindPreset().plugins[0]!;
+    for (const candidate of candidates) {
+      const selector = `.${candidate}`;
       const values: Record<string, string> = {};
       output.walkRules(selector, (rule) => {
         rule.each((node) => {
           if (node.type === 'decl') values[node.prop] = node.value.trim();
         });
       });
-      expect(values).toEqual(preset.plugins[0]?.utilities[selector]);
-      const sizeSelector = usesV4Compiler ? `:where(&${sizeScope})` : `${selector}:where(${sizeScope})`;
+      expect(values).toEqual(utilities[selector]);
+
+      const markup = usesV4Compiler
+        ? `:where(&:not(:not(${selector}))${sizeScope})`
+        : `:where([class~="${candidate}"]${sizeScope})`;
       const layout: Record<string, string> = {};
-      output.walkRules(sizeSelector, (rule) => {
+      output.walkRules(markup, (rule) => {
         if (usesV4Compiler && (rule.parent?.type !== 'rule' || rule.parent.selector !== selector)) return;
-        if (!usesV4Compiler && (rule.parent?.type !== 'atrule' || rule.parent.params !== 'uifn-tailwind-sizing')) return;
         rule.walkDecls((decl) => { layout[decl.prop] = decl.value; });
       });
       expect(layout).toEqual({
@@ -116,77 +117,84 @@ describe('theme-tailwind integration', () => {
     }
   });
 
-  it('assigns padding below authored horizontal and vertical utilities', async () => {
-    const candidates = ['uifn-button--md', 'px-6', 'py-7'];
+  it('keeps compound @apply selectors on the authored host and exposes the size values', async () => {
+    const host = '.toolbar :is(.group-a, .group-b) > button';
+    const output = await compile(`${host} { @apply uifn-button--lg; }`, []);
+    const rules: string[] = [];
+    output.walkRules((rule) => { rules.push(rule.selector); });
+    expect(rules).toEqual(usesV4Compiler
+      ? [host, `:where(&:not(:not(.uifn-button--lg))${sizeScope})`]
+      : [host]);
+    const values: Record<string, string> = {};
+    output.walkRules(host, (rule) => {
+      rule.each((node) => {
+        if (node.type === 'decl') values[node.prop] = node.value.trim();
+      });
+    });
+    expect(values).toEqual(createTailwindPreset().plugins[0]?.utilities['.uifn-button--lg']);
+  });
+
+  it('lets responsive padding utilities override the markup sizing defaults', async () => {
+    const candidates = ['uifn-button--md', 'md:uifn-button--lg', 'md:px-6', 'md:py-7'];
     const input = usesV4Compiler ? '@import "tailwindcss/index.css";' : '@tailwind base; @tailwind utilities;';
     const css = (await compile(input, candidates)).toString();
-    const sizeSelector = usesV4Compiler
-      ? `:where(&${sizeScope})`
-      : `.uifn-button--md:where(${sizeScope})`;
-    expect(css).toContain(sizeSelector);
     expect(css).toContain(`padding-block: ${blockPadding}`);
     expect(css).toContain(`padding-inline: ${inlinePadding}`);
+    expect(css).toContain('.md\\:px-6');
+    expect(css).toContain('.md\\:py-7');
+    expect(css).toContain('.md\\:uifn-button--lg');
     if (usesV4Compiler) {
       expect(css).toContain('padding-inline: calc(var(--spacing) * 6)');
       expect(css).toContain('padding-block: calc(var(--spacing) * 7)');
     } else {
+      const markup = `:where([class~="uifn-button--md"]${sizeScope})`;
       const reset = css.indexOf('padding: 0');
-      const preflightPadding = css.indexOf(preflightBlock);
+      const preflightPadding = css.indexOf(`:is(button, input, optgroup, select, textarea)${markup}`);
       expect(reset).toBeGreaterThanOrEqual(0);
       expect(preflightPadding).toBeGreaterThan(reset);
-      expect(css).toContain(preflightInline);
-      expect(preflightPadding).toBeLessThan(css.indexOf('.px-6'));
-      expect(preflightPadding).toBeLessThan(css.indexOf('.py-7'));
+      expect(preflightPadding).toBeLessThan(css.indexOf('.md\\:px-6'));
+      expect(preflightPadding).toBeLessThan(css.indexOf('.md\\:py-7'));
       expect(css).toContain('padding-left: 1.5rem');
       expect(css).toContain('padding-top: 1.75rem');
     }
   });
 
-  it.each(['.save', 'button'])('preserves padding authored alongside a size applied to %s', async (host) => {
-    const base = usesV4Compiler ? '@import "tailwindcss/index.css";' : '@tailwind base;';
-    const output = await compile(`${base} ${host} { @apply uifn-button--lg px-6 py-7; }`, []);
-    const css = output.toString();
-    expect(css).toContain('min-block-size: var(--uifn-tailwind-button-block-size)');
-    expect(css).toContain(usesV4Compiler ? `:where(&${sizeScope})` : `${host}:where(${sizeScope})`);
-    expect(css).toContain(usesV4Compiler ? 'padding-inline: calc(var(--spacing) * 6)' : 'padding-left: 1.5rem');
-    expect(css).toContain(usesV4Compiler ? 'padding-block: calc(var(--spacing) * 7)' : 'padding-top: 1.75rem');
-    if (!usesV4Compiler) {
-      const preflightPadding = css.indexOf(preflightBlock);
-      expect(preflightPadding).toBeGreaterThan(css.indexOf('padding: 0'));
-      expect(preflightPadding).toBeLessThan(css.indexOf('padding-left: 1.5rem'));
-      expect(preflightPadding).toBeLessThan(css.indexOf('padding-top: 1.75rem'));
-    }
+  it.skipIf(usesV4Compiler)('limits Preflight overrides to controls with a size class', async () => {
+    const preset = {
+      plugins: [({ addBase }: TailwindPluginApi) => {
+        addBase?.({ select: { paddingRight: '2.5rem' } });
+      }],
+    };
+    const output = await compile('@tailwind base; @tailwind utilities;', ['uifn-button--md'], {
+      presets: [preset, createTailwindPreset()],
+    });
+    const paddingRules: string[] = [];
+    output.walkDecls(/^padding-(block|inline)$/, (decl) => {
+      if (decl.parent?.type === 'rule') paddingRules.push(decl.parent.selector);
+    });
+    expect(paddingRules).toHaveLength(12);
+    expect(paddingRules.every((selector) => selector.includes('[class~="uifn-button--'))).toBe(true);
+    expect(output.toString()).toMatch(/select\s*\{\s*padding-right: 2\.5rem/);
   });
 
-  it.skipIf(usesV4Compiler)('scopes prefixed classes and lets authored @apply padding override them', async () => {
+  it.skipIf(usesV4Compiler)('scopes prefixed size classes without adding specificity to the defaults', async () => {
     const output = await compile(
-      '@tailwind base; @tailwind utilities; .save { @apply tw-px-6; } .composed { @apply tw-uifn-button--sm; }',
+      '@tailwind base; @tailwind utilities; .save { @apply tw-px-6; }',
       ['tw-uifn-button--sm', 'tw-px-6'],
       { important: '#app', prefix: 'tw-' },
     );
     const css = output.toString();
-    const scopedSize = /#app[^{}]+\.tw-uifn-button--sm/;
-    const layered = output.nodes.filter((node) => node.type === 'atrule' && node.params === 'uifn-tailwind-sizing');
-    expect(layered.some((node) => scopedSize.test(node.toString()))).toBe(true);
-    expect(css).toContain(`.composed:where(${sizeScope})`);
-    expect(css).toContain(preflightBlock);
-    expect(css).toMatch(/#app[^{}]+\.tw-px-6/);
+    expect(css).toContain(`:where(#app) :where([class~="tw-uifn-button--sm"]${sizeScope})`);
+    expect(css).toMatch(/#app[^{}]+\.tw-uifn-button--sm/);
     expect(css).toMatch(/\.save\s*\{\s*padding-left: 1\.5rem/);
   });
 
-  it.skipIf(usesV4Compiler)('keeps compound @apply selectors and responsive sizing scoped', async () => {
+  it.skipIf(!usesV4Compiler)('preserves the markup requirement with a Tailwind 4 prefix', async () => {
     const output = await compile(
-      '@tailwind base; .toolbar :is(a, button) { @apply uifn-button--lg; } ' +
-      'button { @apply uifn-button--sm md:uifn-button--lg px-6; }',
-      [],
+      '@theme prefix(tw) { --spacing: .25rem; } @tailwind utilities; .save { @apply tw:uifn-button--sm; }',
+      ['tw:uifn-button--sm'],
     );
-    const css = output.toString();
-    expect(css).toMatch(/\.toolbar :is\(a[^{}]*, button\):where\(/);
-    expect(css).toContain('padding-left: 1.5rem');
-    expect(css.lastIndexOf(preflightInline)).toBeLessThan(css.indexOf('padding-left: 1.5rem'));
-    const responsive = output.nodes.find((node) => node.type === 'atrule' && node.name === 'media');
-    expect(responsive?.toString()).toContain('--uifn-tailwind-preflight-padding-inline:');
-    expect(responsive?.toString()).toContain('@layer uifn-tailwind-sizing');
+    expect(output.toString()).toContain(`:where(&:not(:not(.tw\\:uifn-button--sm))${sizeScope})`);
   });
 
   it('TV-STYLE-005 negative rejects dynamic class fragments', () => {
