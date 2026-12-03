@@ -111,12 +111,14 @@ const refundWebhook = (
 async function purchased(answerRefund: RefundAnswer) {
   const db = memoryAdapter({ debug: false });
   const api = createDodoApi(answerRefund);
+  const provider = createDodoProvider({ apiKey: 'test-key', fetch: api.fetchMock, webhookSecret });
+  const refundCharge = vi.spyOn(provider, 'refundCharge');
   const billfn = createBillFn({
     db,
     catalog: {
       plans: [{ productKey: 'nucleus', planKey: 'nucleus', displayName: 'Nucleus', features: {}, limits: {}, prices: [lifetimePrice] }]
     },
-    providers: { dodo: createDodoProvider({ apiKey: 'test-key', fetch: api.fetchMock, webhookSecret }) }
+    providers: { dodo: provider }
   });
   const subject = { principalId: 'user_1' };
   const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', priceId: lifetimePrice.priceId });
@@ -128,7 +130,14 @@ async function purchased(answerRefund: RefundAnswer) {
     throw new Error('expected a verified checkout');
   }
   const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
-  return { billfn, subject, api, refunds, db };
+  return { billfn, subject, api, refunds, db, refundCharge };
+}
+
+// The standalone adapter check may use a published core that still expects the legacy result.
+function acceptedRefundState(env: Awaited<ReturnType<typeof purchased>>) {
+  return env.refundCharge.mock.calls.at(-1)?.[0].acceptsPendingResult
+    ? { status: 'pending', operationStatus: 'unknown' }
+    : { status: 'succeeded', operationStatus: 'applied' };
 }
 
 describe('Dodo refund settlement', () => {
@@ -349,7 +358,7 @@ describe('Dodo refund settlement', () => {
   it('settles a refund Dodo accepted with an unreadable answer from its refund.failed webhook, which frees the charge', async () => {
     const env = await purchased(async () => new Response('<html>accepted</html>', { status: 200 }));
     const refunded = await env.billfn.refundCharge({ subject: env.subject });
-    expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    expect(refunded.ok && refunded.data.refund).toMatchObject(acceptedRefundState(env));
     expect(refunded.ok && refunded.data.refund.providerRefundId).toBeUndefined();
 
     await env.billfn.handleWebhook(
@@ -491,8 +500,7 @@ describe('Dodo refund reads', () => {
     env.api.storedRefunds.ref_dodo_legacy.status = 'failed';
     const sent = await env.billfn.refundCharge({ subject: env.subject });
     expect(sent.ok && sent.data.refund).toMatchObject({
-      status: 'pending',
-      operationStatus: 'unknown',
+      ...acceptedRefundState(env),
       providerRefundId: 'ref_dodo_new'
     });
     expect(env.api.refundPosts).toHaveLength(1);

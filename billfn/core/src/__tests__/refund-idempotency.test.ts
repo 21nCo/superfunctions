@@ -324,6 +324,7 @@ describe('refund idempotency keys', () => {
     const input = { subject: SUBJECT, idempotencyKey: 'pending-refund' };
 
     const first = await env.billfn.refundCharge(input);
+    expect(env.refundCharge).toHaveBeenCalledWith(expect.objectContaining({ acceptsPendingResult: true }));
     expect(first.ok && first.data).toMatchObject({
       operationStatus: 'unknown',
       refund: { status: 'pending', providerRefundId: 'ref_pending' }
