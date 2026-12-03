@@ -555,16 +555,17 @@ function findRouteQuotedCredential(
   for (let span = quotes.next(); span !== undefined; span = quotes.next()) last = span;
   if (last === undefined || routeStart + last.end < routeEnd) return undefined;
   // The cut stops at a raw quote, so only an encoded quote opens in the
-  // route. An unclosed one is left to the text passes after the route.
+  // route. The value is measured to its first close past the cut, as the
+  // quote pass measures an unchained value. An unclosed value, a raw quote or
+  // a credential key past the cut (`token"=`, `authorization=`) is left to the
+  // text passes, which mask that key's value on its own. Each route reads
+  // only up to its first close, so the scan stays linear.
   const quoteIndex = routeStart + last.quoteIndex;
   if (text[quoteIndex] !== "%") return undefined;
   const quote = text.slice(quoteIndex, quoteIndex + 3);
-  if (findEncodedQuoteClose(text, quoteIndex + 3, quote, false) < routeEnd) return undefined;
-  const end = quotedCredentialEnd(text, { quoteIndex, quote }, depth, "text", false);
-  if (end === undefined || end <= routeEnd) return undefined;
-  // A raw quote or a credential key past the cut (`token"=`, `authorization=`)
-  // is left to the text passes, which mask that key's value on its own.
-  const rest = text.slice(routeEnd, end);
+  const end = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
+  if (end <= routeEnd || text[end - 1] === '"' || text[end - 1] === "'") return undefined;
+  const rest = text.slice(routeEnd, end - 3);
   if (/["']/.test(rest)) return undefined;
   const keys = new ParameterKeys(rest);
   for (let key = keys.next(); key !== undefined; key = keys.next()) {
@@ -786,7 +787,7 @@ function scanAssignments(
     // the word boundary used by the standalone authorization line scan.
     const { end, whitespace, quote } = key === match[2]
       ? credential
-      : extendAuthorizationValue(text, key, valueStart, credential);
+      : extendAuthorizationValue(text, key, valueStart, credential, true);
     redacted += `${text.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
     cursor = end;
     if (firstKeyStart === -1) firstKeyStart = keyStart;
@@ -1177,7 +1178,15 @@ function stripEmbeddedUserinfo(
     }
     // The quote pass already masks any scheme inside this value. An
     // authority scan here could consume its closing quote and the next field.
-    if (span !== undefined && span.quoteIndex < schemeStart && schemeStart < span.end) continue;
+    // In text that holds only for a closed value followed by an independent
+    // field (`%22+https://h%22&email=…`). Userinfo that runs on past the
+    // close (a `:` and a password after it) is still removed through its `@`.
+    if (
+      span !== undefined && span.quoteIndex < schemeStart && schemeStart < span.end &&
+      (mode !== "text" || span.end >= value.length || /[&;#\s<>"']/.test(value[span.end]))
+    ) {
+      continue;
+    }
     const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
     const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode, inFragment);

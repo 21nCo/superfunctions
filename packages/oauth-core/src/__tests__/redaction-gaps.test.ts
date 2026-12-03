@@ -1319,6 +1319,12 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(result).toMatch(/ statusCode=500$/);
   });
 
+  it("removes userinfo that runs on past an encoded quote around an embedded scheme in text", () => {
+    const userinfo = ["test-user%22", "test-password"].join(":");
+    const result = String(redactOAuthValue(`see /cb?%74oken=%22+https://${userinfo}${AT}example.test/ statusCode=500`));
+    expect(result).not.toMatch(/test-(user|password)|example\.test/);
+  });
+
   it("keeps public parameters after an encoded quote around an embedded scheme in a text URL", () => {
     const email = `user${AT}example.test`;
     const url = `https://app.test/cb?token=%22+https://private.test%22&email=${email}`;
@@ -1387,6 +1393,14 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     const result = String(redactOAuthValue(`note ${header} https://example.test/\r\nstatusCode=500`));
     expect(result).not.toMatch(/username=|response=|test-(link-token|oauth-code)/);
     expect(result).toMatch(/\r\nstatusCode=500$/);
+  });
+
+  it("ends a complete authorization payload after a rewritten quote at its closing quote", () => {
+    const header = (key: string) => `note %74oken=%22"${key}="Basic ${LINK}" statusCode=500 https://example.test/`;
+    expect(String(redactOAuthValue(header("authorization")))).toMatch(/^[^]*"\[REDACTED\]" statusCode=500 https:\/\/example\.test\/$/);
+    // As on its own (`proxy-authorization="Basic …" statusCode=500`), the
+    // proxy-authorization line is masked to its end.
+    expect(String(redactOAuthValue(header("proxy-authorization")))).not.toContain(LINK);
   });
 
   it.each(["authorization", "proxy-authorization"])("masks %s after a rewritten quote at a URL's end", (key) => {
@@ -1725,6 +1739,7 @@ describe("linear-time redaction", () => {
       `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a view=b%22 `.repeat(Math.floor(ONE_MB / 52))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a code=b%22 `.repeat(Math.floor(ONE_MB / 52))}`,
       `see /cb?next=https://h&code=a${AT}b#/r?token=%22${"a ".repeat(ONE_MB / 2)}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a x `.repeat(Math.floor(ONE_MB / 44))}%22`,
       `see ${`https://h.test/cb?token=%22+https://p.test%22&e=u${AT}h&`.repeat(Math.floor(ONE_MB / 50))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/authorization = Digest x\n`.repeat(Math.floor(ONE_MB / 59))}`,
       `see ${'https://h.test/#%74oken=%22"authorization = Basic x\n'.repeat(Math.floor(ONE_MB / 51))}`,
