@@ -1,10 +1,29 @@
 import * as React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { UIFnPartEvent } from '@uifn/core';
 import { toReactPartProps } from '../core-props';
+import { useCombobox, type ComboboxRootProps } from '../combobox';
 
 describe('React Phase 09 input event bridge', () => {
+  it('updates the mounted Combobox when a filter is added, changed, or removed', () => {
+    const { result, rerender } = renderHook(
+      ({ filter }: { filter?: ComboboxRootProps['filter'] }) => useCombobox({
+        items: ['Apple', 'Banana'],
+        inputValue: 'an',
+        filter,
+      }),
+      { initialProps: {} },
+    );
+    expect(result.current.state.visibleItems).toEqual(['Banana']);
+    rerender({ filter: () => true });
+    expect(result.current.state.visibleItems).toEqual(['Apple', 'Banana']);
+    rerender({ filter: (item) => item.value === 'Apple' });
+    expect(result.current.state.visibleItems).toEqual(['Apple']);
+    rerender({});
+    expect(result.current.state.visibleItems).toEqual(['Banana']);
+  });
+
   it('forwards native input, composition, clipboard, value, and caret data with React event names', () => {
     const received: UIFnPartEvent[] = [];
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);

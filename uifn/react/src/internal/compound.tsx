@@ -345,6 +345,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     const next = inputs as AnyRecord;
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     const changedKeys = [...keys].filter((key) => {
+      if (this.definition.name === 'Combobox' && key === 'filter') return !Object.is(previous[key], next[key]);
       if (typeof previous[key] === 'function' || typeof next[key] === 'function') return false;
       return !equalInput(previous[key], next[key]);
     });

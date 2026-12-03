@@ -199,6 +199,45 @@ describe('PHASE_09 selection and input vectors', () => {
     combobox.destroy();
   });
 
+  it('publishes the filtered state and prevents keyboard selection of hidden items', () => {
+    const combobox = createComboboxController({ items: ['Apple', 'Banana'], defaultInputValue: 'a', nullable: true });
+    combobox.actions.highlightItem('Apple');
+    const listener = vi.fn();
+    combobox.subscribe(listener, { emitInitial: false });
+    combobox.update({ filter: (item) => item.value === 'Banana' });
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({ visibleItems: ['Banana'], focusedItem: 'Banana', highlightedItem: 'Banana' }),
+      expect.anything(),
+    );
+    expect(combobox.actions.handleKeyDown('Enter', 'Apple')).toBeNull();
+    expect(combobox.state.selectedKeys).toEqual([]);
+    combobox.actions.handleKeyDown('Enter');
+    expect(combobox.state.selectedKeys).toEqual(['Banana']);
+    combobox.destroy();
+  });
+
+  it('preserves the original filter item through disable and re-enable', () => {
+    const apple = Object.create({ get value() { return 'Apple'; }, get label() { return 'Apple'; } }) as {
+      id: string; value: string; label: string;
+    };
+    apple.id = 'fruit';
+    const combobox = createComboboxController({
+      items: [apple], defaultInputValue: 'A', filter: (item, query) => item.value.startsWith(query),
+    });
+    for (const disabled of [true, false]) {
+      combobox.actions.setItemDisabled('fruit', disabled);
+      expect(combobox.state.visibleItems).toEqual(['fruit']);
+      expect(combobox.state.items[0]?.disabled).toBe(disabled);
+    }
+    combobox.destroy();
+  });
+
+  it('keeps an empty editable collection empty without creating a locale matcher', () => {
+    const autocomplete = createAutocompleteController({ inputValue: 'a', locale: 'en_US' });
+    expect(autocomplete.state.visibleItems).toEqual([]);
+    autocomplete.destroy();
+  });
+
   it('TV-PRIM-004-P replaces the selected item when a single ToggleGroup toggles a different item', () => {
     const controller = createToggleGroupController({
       items: ['left', 'center', 'right'],

@@ -371,6 +371,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
   const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
   const matchingItems = (query: string, locale: string) => {
+    if (items.length === 0) return items;
     const activeFilter = filter;
     if (activeFilter) return items.filter((item) => activeFilter(filterItems?.get(item) ?? item, query));
     const matcher = createLocaleMatcher(locale);
@@ -387,7 +388,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const formValues = Object.freeze(selected.map((item) => item.serializedValue));
     if (formValues.some((value) => value === '[object Object]')) failSerialization({ reason: 'implicit-object-string' });
     const query = base.inputValue;
-    const visible = (config.editable && query ? matchingItems(query, base.locale) : items).map((item) => item.id);
+    const visibleOptions = config.editable && query ? matchingItems(query, base.locale) : items;
+    const visible = visibleOptions.map((item) => item.id);
+    let { focusedItem, highlightedItem } = base;
+    if (config.filterable && query) {
+      const enabled = visibleOptions.filter((item) => !item.disabled).map((item) => item.id);
+      if (focusedItem !== null && !enabled.includes(focusedItem)) focusedItem = enabled[0] ?? null;
+      if (highlightedItem !== null && !enabled.includes(highlightedItem)) highlightedItem = focusedItem;
+    }
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
     return Object.freeze({
@@ -399,6 +407,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       items,
       options: items,
       visibleItems: Object.freeze(visible),
+      focusedItem,
+      highlightedItem,
       groups: Object.freeze([...new Set(items.map((item) => item.group).filter(Boolean) as string[])].map((label) => Object.freeze({ label }))),
       valid,
       invalid: !valid,
@@ -618,6 +628,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const state = store.getState();
       if (state.composing) return currentKey ?? null;
       if (key === 'Enter' || key === ' ') {
+        if (currentKey && config.filterable && !collection().enabledKeys.includes(currentKey)) return null;
         if (currentKey) {
           (config.activation ?? (mode === 'multiple' ? 'toggle' : 'select')) === 'toggle'
             ? this.toggle(currentKey, 'keyboard')
@@ -732,7 +743,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         if (item.id !== key) return item;
         const updated = { ...item, disabled };
         const original = filterItems?.get(item);
-        if (original) filterItems?.set(updated, { ...original, disabled });
+        if (original) filterItems?.set(updated, original);
         return updated;
       }) as unknown as readonly TItem[];
       const normalizedAdapter = adapter;

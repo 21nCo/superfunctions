@@ -399,12 +399,15 @@ export function createUIFnController<
       return snapshot;
     },
     update(inputs) {
+      const requestedValue = Object.fromEntries(
+        Object.entries(inputs).filter(([, value]) => typeof value !== 'function'),
+      );
       runOperation(
         Object.freeze({
           event: operationEvent<TEvent>('controller.update'),
           source: 'controlled-sync',
           reason: 'controlled-input-sync',
-          requestedValue: inputs,
+          requestedValue,
         }),
         () => options.update(Object.freeze({ ...inputs }) as Partial<TInputs>),
       );
