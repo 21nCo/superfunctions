@@ -429,11 +429,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
           (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
       // A serialized refresh form carries no continuation marker and no token version.
-      if (!grant) {
-        const inspected = this.versioned ? await inspectSerialized(init) : { refresh: false, init };
-        if (inspected.refresh) throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
-        return send(url, inspected.init);
+      if (!grant && this.versioned && await serializedRefresh(init)) {
+        throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
       }
+      if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
       if (grant.type === "authorization_code") {
@@ -2209,29 +2208,23 @@ function requestTarget(url: URL): string {
 }
 
 /**
- * Whether a POST carries a refresh grant in a form other than the SDK's
- * URLSearchParams, and the request to forward otherwise. A stream declared
- * as a URL-encoded form is read from one branch of a tee and forwarded with
- * the other.
+ * Whether a POST declared as a URL-encoded form carries a refresh grant in a
+ * form other than the SDK's URLSearchParams. Other payloads, such as MCP JSON
+ * messages, and streams, which cannot be read without consuming them, pass
+ * through uninspected.
  */
-async function inspectSerialized(init: RequestInit | undefined): Promise<{ refresh: boolean; init: RequestInit | undefined }> {
+async function serializedRefresh(init: RequestInit | undefined): Promise<boolean> {
   const body = init?.body;
-  const unchanged = { refresh: false, init };
-  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body == null || body instanceof URLSearchParams) return unchanged;
-  if (body instanceof FormData) return { refresh: body.get("grant_type") === "refresh_token", init };
-  const urlEncoded = (type: string | null) => /application\/x-www-form-urlencoded/i.test(type ?? "");
+  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body == null || body instanceof URLSearchParams) return false;
+  if (body instanceof FormData) return body.get("grant_type") === "refresh_token";
+  const urlEncoded = (type: string | null) => /^application\/x-www-form-urlencoded\b/i.test(type ?? "");
   const declared = urlEncoded(new Headers(init.headers).get("content-type"));
   let text: string;
-  let forwarded = init;
-  if (typeof body === "string") text = body;
-  else if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) text = new TextDecoder().decode(body);
+  if (declared && typeof body === "string") text = body;
+  else if (declared && (ArrayBuffer.isView(body) || body instanceof ArrayBuffer)) text = new TextDecoder().decode(body);
   else if (body instanceof Blob && (declared || urlEncoded(body.type))) text = await body.text();
-  else if (body instanceof ReadableStream && declared) {
-    const [read, rest] = body.tee();
-    text = await new Response(read).text();
-    forwarded = { ...init, body: rest };
-  } else return unchanged;
-  return { refresh: new URLSearchParams(text).get("grant_type") === "refresh_token", init: forwarded };
+  else return false;
+  return new URLSearchParams(text).get("grant_type") === "refresh_token";
 }
 
 function uncoordinatedRefresh(what: string): Error & { code: string } {

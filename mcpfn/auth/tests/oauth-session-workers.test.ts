@@ -3021,7 +3021,6 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["string", (form: string): BodyInit => form],
     ["byte", (form: string): BodyInit => new TextEncoder().encode(form)],
     ["blob", (form: string): BodyInit => new Blob([form], { type: "application/x-www-form-urlencoded" })],
-    ["stream", (form: string): BodyInit => new Blob([form]).stream()],
   ] as const)("refuses a refresh with a serialized %s form unsent, as it carries no continuation marker", async (_kind, encode) => {
     const session = await authorized();
     const send = vi.fn<FetchLike>();
@@ -3029,7 +3028,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await provider.tokens();
     const body = encode(new URLSearchParams({ grant_type: "refresh_token", refresh_token: "test-refresh-one" }).toString());
     const headers = { "content-type": "application/x-www-form-urlencoded" };
-    await expect(provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", headers, body, duplex: "half" } as RequestInit))
+    await expect(provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", headers, body }))
       .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" });
     expect(send).not.toHaveBeenCalled();
   });
@@ -3084,14 +3083,18 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(hops).toEqual([TOKEN_URL, "https://login.example.com/next"]);
   });
 
-  it("forwards a URL-encoded stream that carries no refresh grant", async () => {
+  it.each([
+    ["an MCP JSON message with form-like text", "application/json", '{"url":"https://example.test/?x=1&grant_type=refresh_token&y=2"}'],
+    ["a URL-encoded stream", "application/x-www-form-urlencoded", "grant_type=refresh_token&refresh_token=test-refresh-one"],
+  ] as const)("forwards %s unchanged", async (kind, type, text) => {
     const session = await authorized();
     const send = vi.fn<FetchLike>(async (_url, init) => new Response(await new Response(init!.body).text()));
     const provider = worker(session());
-    const headers = { "content-type": "application/x-www-form-urlencoded" };
-    const body = new Blob(["name=test-value"]).stream();
-    const response = await provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", headers, body, duplex: "half" } as RequestInit);
-    await expect(response.text()).resolves.toBe("name=test-value");
+    const body = kind === "a URL-encoded stream" ? new Blob([text]).stream() : text;
+    const init = { method: "POST", headers: { "content-type": type }, body, duplex: "half" } as RequestInit;
+    const response = await provider.coordinateFetch(send)("https://mcp.example.test/mcp", init);
+    await expect(response.text()).resolves.toBe(text);
+    expect(send.mock.calls[0]![1]).toBe(init);
   });
 
   it("refuses a follow whose form object was swapped while it waited, without sending either form", async () => {

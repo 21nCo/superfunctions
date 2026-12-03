@@ -169,9 +169,9 @@ refresh `RequestInit`, fails with `MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED`,
 and so does any refresh of that refresh token, without a continuation, sent
 to a target one of its redirects named (fragment aside): a rebuilt follow, a
 retry of one and a new refresh there look the same, so none is sent. On a
-compare-and-set store, a refresh whose form is serialized (a string, bytes, a
-URL-encoded `Blob`, or a stream declared as a URL-encoded form) is refused
-unsent with `MCPFN_OAUTH_REFRESH_SUPERSEDED`. A stale follow may receive the current tokens.
+compare-and-set store, a refresh whose form is serialized (a string, bytes or
+a `Blob` declared as a URL-encoded form) is refused
+unsent with `MCPFN_OAUTH_REFRESH_SUPERSEDED`; a stream body is not inspected. A stale follow may receive the current tokens.
 After any redirect, including one
 the fetch followed, only a stored rotation releases the claim. While a claim
 is kept, an `invalid_client` or `unauthorized_client` answer is reported to
