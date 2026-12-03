@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2 and `@uifn/react` 0.0.6.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/react` 0.0.5. No other changes.
