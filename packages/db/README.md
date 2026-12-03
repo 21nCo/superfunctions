@@ -88,9 +88,16 @@ interface Adapter {
 ```
 
 Per-call isolation is opt-in: consult `capabilities.transactions.configurableIsolation`
-and the advertised isolation levels before requiring it. PostgreSQL Drizzle honors
-explicit isolation; unsupported adapters reject requested isolation rather than
-silently downgrade it. Omitting options retains ordinary transaction behavior.
+and the advertised isolation levels before requiring it. PostgreSQL Drizzle and
+Kysely honor explicit isolation. Unsupported adapters reject requested isolation.
+Omitting options retains ordinary transaction behavior.
+
+Use `trx.updateMany` with an ID and expected revision to get an affected-row
+count. PostgreSQL transactions reject unique violations with
+`ConstraintViolationError`, which exposes the database constraint name. On
+`SerializationFailureError`, a caller can retry the entire transaction. For
+diagnostics, follow the standard `Error.cause` chain to the driver error. The
+chain includes any ORM query wrapper.
 
 Release gates are package-local: `npm run typecheck`, `npm run build`,
 `npm run lint`, and `npm test`. Tests require the declared native SQLite development
@@ -362,6 +369,14 @@ describe('My Library', () => {
   });
 });
 ```
+
+Use `runTransactionConformance(createAdapter)` from
+`@superfunctions/db/testing` to register the transaction tests. The factory
+receives the model and table names for each case and returns an adapter
+connected to a test database. The suite creates and drops its two tables for
+adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
+test. Pass `{ serializable: false }` as the second argument to run the three
+cases supported by the memory adapter.
 
 ## TypeScript
 

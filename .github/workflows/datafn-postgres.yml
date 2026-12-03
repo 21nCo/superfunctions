@@ -106,3 +106,15 @@ jobs:
           SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE=$(cd packages/middleware && node -p 'require.resolve("@superfunctions/middleware/rate-limit")')
           export SUPERFUNCTIONS_SQL_KV_PG_MODULE SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE
           npm --workspace @superfunctions/db test -- src/adapters/sql-kv/index.test.ts --maxWorkers=2 --minWorkers=1
+
+      - name: Run DB transaction conformance on Postgres 16 and memory
+        env:
+          PGUSER: datafn
+          PGPASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
+          SUPERFUNCTIONS_DB_TEST_POSTGRES_URL: postgres://localhost:5434/datafn_test
+          SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED: "1"
+        run: |
+          # Reuse DataFn's Postgres driver in the DB integration fixture.
+          SUPERFUNCTIONS_DB_TEST_PG_MODULE=$(cd datafn/server && node -p 'require.resolve("pg")')
+          export SUPERFUNCTIONS_DB_TEST_PG_MODULE
+          npm --workspace @superfunctions/db test -- src/testing/transaction-conformance.test.ts --maxWorkers=2 --minWorkers=1
