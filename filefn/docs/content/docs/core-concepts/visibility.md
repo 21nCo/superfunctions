@@ -25,8 +25,8 @@ Upload policy checks still apply to public files. A 5 GB file uploaded under `pu
 
 Under the built-in rules, any of these allows access to a private file.
 
-- A session cookie or bearer token that identifies the owner in the file's tenant.
-- A matching read grant when grants are enabled.
+- A session cookie or bearer token whose authenticated principal ID matches the file's owner ID. This ownership check applies across tenants.
+- A matching read grant.
 - A valid share-link token presented to the share-link download endpoint.
 
 `/:fileId/download` returns `FILEFN_FORBIDDEN` when a caller fails the file read check.
@@ -65,7 +65,7 @@ Passing an explicit `authorizer`, including one created by `createDefaultAuthori
 flowchart TD
   A[Request: GET /:fileId/download] --> B{visibility}
   B -- public --> R[200 + storage URL]
-  B -- private/shared --> C{caller owns the file in this tenant?}
+  B -- private/shared --> C{authenticated principal ID matches the file owner ID?}
   C -- yes --> R
   C -- no --> D{shared file in the caller's tenant?}
   D -- yes --> R

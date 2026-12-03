@@ -3127,8 +3127,8 @@ Upload policy checks still apply to public files. A 5 GB file uploaded under `pu
 
 Under the built-in rules, any of these allows access to a private file.
 
-- A session cookie or bearer token that identifies the owner in the file's tenant.
-- A matching read grant when grants are enabled.
+- A session cookie or bearer token whose authenticated principal ID matches the file's owner ID. This ownership check applies across tenants.
+- A matching read grant.
 - A valid share-link token presented to the share-link download endpoint.
 
 `/:fileId/download` returns `FILEFN_FORBIDDEN` when a caller fails the file read check.
@@ -3167,7 +3167,7 @@ Passing an explicit `authorizer`, including one created by `createDefaultAuthori
 flowchart TD
   A[Request: GET /:fileId/download] --> B{visibility}
   B -- public --> R[200 + storage URL]
-  B -- private/shared --> C{caller owns the file in this tenant?}
+  B -- private/shared --> C{authenticated principal ID matches the file owner ID?}
   C -- yes --> R
   C -- no --> D{shared file in the caller's tenant?}
   D -- yes --> R
@@ -3664,18 +3664,7 @@ See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overv
 
 ## Enabling
 
-Grants are wired through the `Authorizer`. The default authorizer (`createDefaultAuthorizer`) reads from `filePermissions` automatically when grants exist on a file. To explicitly opt in, configure:
-
-```ts
-import { createDefaultAuthorizer } from "@filefn/server";
-
-const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
-
-const fileFn = createFileFn({
-  db, storage,
-  authorizer,
-});
-```
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded file listing. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing).
 
 ## Routes
 
@@ -8420,11 +8409,11 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path. |
 | `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
 | `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
-Default authorizer reads `filefn_file_permissions` and respects ownership.
+Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
 
 ## Quota
 
@@ -9584,7 +9573,7 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | default | Permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
 | `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
 | `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
