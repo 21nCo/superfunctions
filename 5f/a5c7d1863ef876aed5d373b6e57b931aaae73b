@@ -1,0 +1,23 @@
+.jscpd.json
+  s_0f22af299dfc1c::t_326df4d5a971fd 11,19
+.sonarcloud.properties
+  s_0f22af299dfc1c::t_1529ae05cc48d1 11-15,27-31
+AGENTS.md
+  s_0f22af299dfc1c::t_a3960f6a75d27f 84-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5fa5c7d1863ef876aed5d373b6e57b931aaae73b",
+  "prompts": {},
+  "sessions": {
+    "s_0f22af299dfc1c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2351d-768a-7e31-aeae-7c533bd7c26c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

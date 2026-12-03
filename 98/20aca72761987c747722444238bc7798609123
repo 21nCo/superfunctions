@@ -1,0 +1,25 @@
+datafn/client/__tests__/sync.test.ts
+  s_29c5d87c76d85c::t_19375cdbe7b67e 1063-1092
+datafn/client/src/sync/engine.ts
+  s_29c5d87c76d85c::t_681dd0fc60c622 681-682
+datafn/server/__tests__/namespace-erase.test.ts
+  s_29c5d87c76d85c::t_083a3ce4e6ab1d 1451-1467
+datafn/server/src/namespace-erase.ts
+  s_29c5d87c76d85c::t_6869d8e83a0db3 1815-1816,1822-1824,1828-1830,1837-1838,1841
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9820aca72761987c747722444238bc7798609123",
+  "prompts": {},
+  "sessions": {
+    "s_29c5d87c76d85c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6700c0b9-0d88-41d2-9934-32f529bfd77f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
