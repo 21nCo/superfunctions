@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Update the exact workspace dependencies to @uifn/recipes 0.0.3, @uifn/theme 0.0.3.
+
 ## 0.0.3
 
 - Update the tokens, recipes, and theme runtime dependencies to 0.0.2.
