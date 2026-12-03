@@ -1,8 +1,13 @@
 # Changelog
 
+## 0.0.5
+
+- Update the exact workspace dependencies to `@uifn/recipes` 0.0.3 and `@uifn/theme` 0.0.3.
+
 ## 0.0.4
 
-- Update the exact workspace dependencies to @uifn/recipes 0.0.3, @uifn/theme 0.0.3.
+- Apply token-backed sizing to standalone and unstyled buttons with a size
+  class in markup. Authored Tailwind padding utilities override the defaults.
 
 ## 0.0.3
 

@@ -30,7 +30,7 @@
     "@uifn/components": "0.0.3",
     "@uifn/components-svelte": "0.0.5",
     "@uifn/theme": "0.0.3",
-    "@uifn/theme-tailwind": "0.0.4",
+    "@uifn/theme-tailwind": "0.0.5",
     "svelte": "5.46.4"
   },
   "devDependencies": {
