@@ -128,9 +128,29 @@ export function createPendingMigration(input: {
   const { adapterType, dialect, library, currentVersion, currentTables } = input;
   if (currentVersion >= library.version) return null;
 
+  const isAuthFn = library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn');
+  if (isAuthFn && currentVersion < 4 && library.version >= 4) {
+    const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
+    const columnName = 'placement_retired_index_id';
+    const existingTable = currentTables.find((table) => table.name === tableName);
+    const declaredTable = library.tables.find((table) =>
+      resolvePhysicalTableName(library.namespace, table.modelName) === tableName,
+    );
+    // Static discovery can omit plugin tables. Refuse a version bump that would
+    // leave an existing OAuth provider table without the v4 column.
+    if (existingTable && !existingTable.columns.some((column) => column.columnName === columnName) &&
+        !Object.entries(declaredTable?.fields ?? {}).some(([name, field]) => (field.fieldName ?? name) === columnName)) {
+      throw new Error(
+        `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
+        `${tableName}.${columnName} is missing from the database and the loaded schema. ` +
+        'Run superfunctions generate-schema --force with the OAuth provider configured and apply the column migration before retrying.',
+      );
+    }
+  }
+
   const preserveAuthFnV1MySqlText =
     dialect === 'mysql' &&
-    (library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn')) &&
+    isAuthFn &&
     currentVersion > 0 &&
     library.version >= 2;
   const tableDiffs = diffTables(library.tables, currentTables, library.namespace, {

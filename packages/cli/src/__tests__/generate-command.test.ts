@@ -1,9 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
 import { AUTHFN_SCHEMA_VERSION } from '../../../../authfn/core/src/schema.js';
 import { createOAuthProviderSchema } from '../../../../authfn/oauth-provider/src/store.js';
-import { createPendingMigration } from '../commands/generate.js';
+import { createPendingMigration, generateMigrations } from '../commands/generate.js';
+import { createAdapterFromConfig } from '../utils/adapter-helper.js';
 import type { DatabaseTable } from '../utils/introspection.js';
+
+vi.mock('../utils/adapter-helper.js', { spy: true });
+// Use this checkout's AuthFn schema instead of the CLI's published dev dependency.
+vi.mock('authfn', () => import('../../../../authfn/core/src/index.js'));
 
 const authFnTables = [
   {
@@ -356,6 +365,68 @@ describe('generate command migration planning', () => {
       expect(addColumn, `${dialect}:\n${content}`).toBeDefined();
       expect(addColumn).toContain(tableName);
       expect(addColumn).not.toContain('NOT NULL');
+    }
+  });
+});
+
+describe('generate-migration AuthFn v4 command', () => {
+  it.each(['missing', 'added', 'no provider'] as const)('handles the OAuth marker when it is %s', async (state) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-v4-migration-'));
+    const database = new DatabaseSync(':memory:');
+    const namespace = 'tenant_auth';
+    const migrationsDir = path.join(directory, 'migrations');
+    const source = path.join(directory, 'auth.ts');
+    const config = path.join(directory, 'superfunctions.config.json');
+    const close = vi.fn(async () => {});
+
+    try {
+      database.exec(`
+        CREATE TABLE _superfunctions_schema_versions (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL);
+        INSERT INTO _superfunctions_schema_versions VALUES ('tenant_auth', 3);
+      `);
+      if (state !== 'no provider') {
+        database.exec('CREATE TABLE tenant_auth_oauth_provider_tokens (id TEXT PRIMARY KEY)');
+      }
+      if (state === 'added') {
+        database.exec('ALTER TABLE tenant_auth_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT');
+      }
+      const readVersion = (name: string) => database.prepare(
+        'SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?',
+      ).get(name)?.version;
+      fs.writeFileSync(source, `
+        import { authfn } from 'authfn';
+        import { authFnOAuthProviderPlugin } from '@authfn/oauth-provider';
+        authfn({ namespace: '${namespace}', plugins: [${state === 'no provider' ? '' : 'authFnOAuthProviderPlugin()'}] });
+      `);
+      fs.writeFileSync(config, JSON.stringify({ adapter: { type: 'drizzle' }, libraries: [source], migrationsDir }));
+      vi.mocked(createAdapterFromConfig).mockResolvedValueOnce({
+        dialect: 'sqlite',
+        adapter: {
+          initialize: async () => {},
+          getSchemaVersion: async (name: string) => readVersion(name),
+        } as Awaited<ReturnType<typeof createAdapterFromConfig>>['adapter'],
+        rawConnection: { all: (sql: string, values: string[] = []) => database.prepare(sql).all(...values) },
+        close,
+      });
+
+      if (state === 'missing') {
+        await expect(generateMigrations(config, 'authfn')).rejects.toThrow(
+          /tenant_auth_oauth_provider_tokens\.placement_retired_index_id.*generate-schema --force/,
+        );
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+      } else {
+        await generateMigrations(config, 'authfn');
+        const migrations = fs.readdirSync(migrationsDir);
+        expect(migrations).toHaveLength(1);
+        const sql = fs.readFileSync(path.join(migrationsDir, migrations[0]!), 'utf8');
+        expect(sql).toContain('UPDATE _superfunctions_schema_versions SET version = 4');
+        expect(sql).not.toMatch(/^DROP TABLE.*oauth_provider_tokens/m);
+      }
+      expect(readVersion(namespace)).toBe(3);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      database.close();
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 });
