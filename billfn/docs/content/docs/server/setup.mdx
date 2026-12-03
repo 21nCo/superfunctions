@@ -451,9 +451,9 @@ event's outcome replaces the status the provider's first answer gave, and
 `metadata.billfnSettlement` names the event. Dodo's explicit `succeeded`
 answer records an applied refund. If Dodo accepts the request and its answer
 is pending, in review, or unreadable, the call returns the refund as `pending`
-with `operationStatus: "unknown"` until its event settles it. If the refund's own answer later names another provider refund id
-than the event did, the event was another refund's: the answer replaces its
-settlement. Settlements are ordered by the provider's time only (Dodo's
+with `operationStatus: "unknown"` until its event settles it. If the refund's
+own answer later names another provider refund id than the event did, the
+event was another refund's: the answer replaces its settlement. Settlements are ordered by the provider's time only (Dodo's
 `timestamp`, else the event's `created_at`; Apple's signed date), never by
 when BillFn read the event, and one the provider did not date never replaces a
 dated one. A `failed` settlement replaces a `succeeded` one only when both are
