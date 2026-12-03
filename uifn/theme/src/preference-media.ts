@@ -1,9 +1,9 @@
 import type { PreferenceMediaQueryList, ThemePreference, ThemePreferenceEnvironment } from './preferences';
 
-export function createPreferenceMedia(environment: ThemePreferenceEnvironment = {}) {
-  const dark = environment.matchMedia?.('(prefers-color-scheme: dark)');
-  const reduced = environment.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const forced = environment.matchMedia?.('(forced-colors: active)');
+export function createPreferenceMedia(environment?: ThemePreferenceEnvironment) {
+  const dark = environment?.matchMedia?.('(prefers-color-scheme: dark)');
+  const reduced = environment?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const forced = environment?.matchMedia?.('(forced-colors: active)');
   const queries = new Set([dark, reduced, forced].filter(
     (query): query is PreferenceMediaQueryList => Boolean(query)
   ));

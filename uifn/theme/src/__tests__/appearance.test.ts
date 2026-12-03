@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { APPEARANCE_SIZES, createAppearance, createThemePreferenceController, type AppearanceShape, type CreateAppearanceOptions } from '../index';
+import { APPEARANCE_SIZES, createAppearance, createThemePreferenceController, type AppearanceShape, type CreateAppearanceOptions, type CreateThemePreferenceOptions } from '../index';
 import { FIRST_PARTY_THEMES } from '../provider';
 
 function media() {
@@ -97,6 +97,11 @@ describe('appearance', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('handles a null preference environment from an untyped caller', () => {
+    const options = { environment: null } as unknown as CreateThemePreferenceOptions;
+    expect(createThemePreferenceController(options).getSnapshot().resolvedMode).toBe('light');
+  });
+
   it('selects a high-contrast variant when requested or forced colours are active', () => {
     const forced = media();
     const reduced = media();
@@ -111,6 +116,21 @@ describe('appearance', () => {
       forcedColors: true, reducedMotion: true, theme: { name: 'uifn-high-contrast-dark' },
     });
     expect(createAppearance({ contrast: 'more' }).getSnapshot().theme.name).toBe('uifn-high-contrast-light');
+  });
+
+  it('publishes nested media changes in order to all subscribers', () => {
+    const dark = media();
+    const forced = media();
+    const appearance = createAppearance({
+      environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : query.includes('forced-colors') ? forced : media() },
+    });
+    appearance.subscribe(({ forcedColors }) => {
+      if (!forcedColors) forced.set(true);
+    });
+    const themes: string[] = [];
+    appearance.subscribe(({ theme }) => themes.push(theme.name));
+    dark.set(true);
+    expect(themes).toEqual(['uifn-dark', 'uifn-high-contrast-dark']);
   });
 
   it('uses the normal theme when its registry entry has no matching contrast variant', () => {
@@ -196,9 +216,11 @@ describe('appearance', () => {
 
   it('reports invalid enum and size values supplied by an untyped caller', () => {
     const options = { scheme: { mode: 'auto' }, size: 1.5, shape: 42 } as unknown as CreateAppearanceOptions;
-    const appearance = createAppearance(options).getSnapshot();
-    expect(appearance).toMatchObject({ scheme: { mode: 'system' }, resolvedMode: 'light', size: 1 });
-    expect(appearance.fallbacks).toEqual([
+    const appearance = createAppearance(options);
+    const snapshot = appearance.getSnapshot();
+    expect(appearance.value.shape).toBe('42');
+    expect(snapshot).toMatchObject({ scheme: { mode: 'system' }, resolvedMode: 'light', size: 1 });
+    expect(snapshot.fallbacks).toEqual([
       { axis: 'scheme.mode', requested: 'auto', resolved: 'system' },
       { axis: 'size', requested: '1.5', resolved: '1' },
       { axis: 'shape', requested: '42', resolved: 'soft' },

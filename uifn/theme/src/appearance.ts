@@ -64,10 +64,12 @@ export interface AppearanceFallback {
   readonly resolved: string | null;
 }
 
+type ReadonlyTheme<T> = { readonly [Key in keyof T]: ReadonlyTheme<T[Key]> };
+
 export interface ResolvedAppearance extends AppearanceValue {
   readonly resolvedMode: 'light' | 'dark';
   readonly themeId: string;
-  readonly theme: DesignTokenTheme;
+  readonly theme: ReadonlyTheme<DesignTokenTheme>;
   readonly vars: Readonly<Record<`--uifn-${string}`, string>>;
   readonly forcedColors: boolean;
   readonly reducedMotion: boolean;
@@ -144,14 +146,15 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     shape: defaultId(shapes, options.defaults?.shape, 'soft')!,
     typeface: defaultId(typefaces, options.defaults?.typeface),
   };
+  const requestedTypeface = options.typeface ?? defaults.typeface;
   const value: AppearanceValue = Object.freeze({
     scheme: Object.freeze({
       mode: choice('scheme.mode', options.scheme?.mode, ['light', 'dark', 'system'], 'system'),
-      light: options.scheme?.light ?? defaults.light,
-      dark: options.scheme?.dark ?? defaults.dark,
+      light: String(options.scheme?.light ?? defaults.light),
+      dark: String(options.scheme?.dark ?? defaults.dark),
     }),
-    shape: options.shape ?? defaults.shape,
-    typeface: options.typeface ?? defaults.typeface,
+    shape: String(options.shape ?? defaults.shape),
+    typeface: requestedTypeface === undefined ? undefined : String(requestedTypeface),
     size: choice('size', options.size, APPEARANCE_SIZES, 1),
     density: choice('density', options.density, ['compact', 'comfortable', 'spacious'], 'comfortable'),
     direction: choice('direction', options.direction, ['ltr', 'rtl'], 'ltr'),
@@ -159,7 +162,7 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   });
   function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], requested: string, fallback: string | undefined) {
     if (registry.has(requested)) return requested;
-    fallbacks.push(Object.freeze({ axis, requested: String(requested), resolved: fallback ?? null }));
+    fallbacks.push(Object.freeze({ axis, requested, resolved: fallback ?? null }));
     return fallback;
   }
   const scheme = Object.freeze({
@@ -204,6 +207,7 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   let currentMedia = media.getSnapshot(scheme.mode);
   let snapshot = resolve(currentMedia);
   let lastNotifiedSnapshot = snapshot;
+  let publishing = false;
   function getSnapshot() {
     if (destroyed) return snapshot;
     const next = media.getSnapshot(scheme.mode);
@@ -216,10 +220,18 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   }
   const stop = media.subscribe(() => {
     if (destroyed) return;
-    const next = getSnapshot();
-    if (next === lastNotifiedSnapshot) return;
-    lastNotifiedSnapshot = next;
-    for (const listener of listeners) listener(next);
+    getSnapshot();
+    if (publishing) return;
+    publishing = true;
+    try {
+      while (snapshot !== lastNotifiedSnapshot) {
+        const next = snapshot;
+        lastNotifiedSnapshot = next;
+        for (const listener of listeners) listener(next);
+      }
+    } finally {
+      publishing = false;
+    }
   });
   return {
     value,
