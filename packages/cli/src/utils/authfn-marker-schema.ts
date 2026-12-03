@@ -96,7 +96,7 @@ export function sqlTokens(sql: unknown, dialect: 'sqlite' | 'mysql', mode = ''):
   while (pattern.lastIndex < sql.length) {
     const position = pattern.lastIndex;
     const token = pattern.exec(sql)?.[0];
-    if (!token || (mysql && /^\/\*(?:!|M!)/i.test(token)) ||
+    if (!token || (mysql && (token === '\\' || /^\/\*(?:!|M!)/i.test(token))) ||
         (token === '/' && sql[position + 1] === '*')) return null;
     if (/^\s|^--|^\/\*/.test(token) || (mysql && token.startsWith('#'))) continue;
     const first = token[0];
@@ -132,4 +132,12 @@ export function columnReferences(tokens: SqlToken[]): string[] {
 export function expressionColumns(sql: unknown, dialect: 'sqlite' | 'mysql', mode?: string): string[] | null {
   const tokens = sqlTokens(sql, dialect, mode);
   return tokens?.length ? columnReferences(tokens) : null;
+}
+
+export function mysqlCatalogExpressionColumns(sql: unknown, mode: string): string[] | null {
+  const columns = expressionColumns(sql, 'mysql', mode);
+  if (columns !== null || typeof sql !== 'string' || !sql.includes("\\'")) return columns;
+  // MySQL escapes catalog quote and backslash characters again when serializing
+  // expressions. Their inner SQL uses backslash escapes regardless of session mode.
+  return expressionColumns(sql.replaceAll(/\\(['\\])/g, '$1'), 'mysql');
 }

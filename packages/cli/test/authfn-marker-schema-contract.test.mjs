@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   expressionColumns,
   markerSchemaProblem,
+  mysqlCatalogExpressionColumns,
   OAUTH_MARKER_COLUMN as marker,
 } from '../src/utils/authfn-marker-schema.ts';
 
@@ -45,14 +46,17 @@ test('follows generated columns to downstream indexes, triggers and CHECKs', () 
 });
 
 test('distinguishes quoted identifiers from literals and comments in CHECK clauses', () => {
-  const problem = (clause, mode) => markerSchemaProblem('mysql', {
+  const problem = (clause, mode, read = (sql, sqlMode) => expressionColumns(sql, 'mysql', sqlMode)) => markerSchemaProblem('mysql', {
     column: { ...column, characterSet: 'utf8mb4' },
-    dependencies: [{ kind: 'CHECK', name: 'test-check', columns: expressionColumns(clause, 'mysql', mode) }],
+    dependencies: [{ kind: 'CHECK', name: 'test-check', columns: read(clause, mode) }],
   });
   assert.equal(problem("length(id) > 0 AND id <> '" + marker + "' /* " + marker + " */"), undefined);
   assert.equal(problem('id <> "' + marker + '"'), undefined);
   assert.equal(problem("id <> 'it\\'s " + marker + "'"), undefined);
   assert.match(problem('length(`' + marker + '`) < 12'), /CHECK test-check/);
   assert.match(problem('length("' + marker + '") < 12', 'ANSI_QUOTES'), /CHECK test-check/);
+  const catalogLiteral = String.raw`_utf8mb4\'it\\\'s ${marker}\'`;
+  assert.equal(problem('id <> ' + catalogLiteral, 'NO_BACKSLASH_ESCAPES', mysqlCatalogExpressionColumns), undefined);
+  assert.match(problem(marker + ' <> ' + catalogLiteral, '', mysqlCatalogExpressionColumns), /CHECK test-check/);
   assert.match(problem(null), /unresolved schema objects/);
 });

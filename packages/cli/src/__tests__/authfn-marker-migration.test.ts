@@ -30,7 +30,10 @@ vi.mock('authfn', () => ({
 
 const namespace = 'tenant_auth';
 const tokenTable = `${namespace}_${model}`;
-const unrelatedCheck = `CHECK (length(id) > 0 AND id <> '${marker}')`;
+const checkLiteral = `it's ${marker}`;
+const unrelatedCheck = `CHECK (length(id) > 0 AND id <> '${checkLiteral.replaceAll("'", "''")}')`;
+// MySQL's information_schema adds an escape layer to serialized expressions.
+const catalogLiteral = String.raw`_utf8mb4\'it\\\'s ${marker}\'`;
 const configuredIndexId = 'é'.repeat(253) + '🗂';
 
 describe('generate-migration AuthFn retirement marker', () => {
@@ -109,7 +112,7 @@ describe('generate-migration AuthFn retirement marker', () => {
 
   function verifyMarkerAndCheck() {
     expect(readVersion()).toBe(4);
-    expect(() => database.prepare(`INSERT INTO ${tokenTable} (id) VALUES (?)`).run(marker)).toThrow(/CHECK constraint/);
+    expect(() => database.prepare(`INSERT INTO ${tokenTable} (id) VALUES (?)`).run(checkLiteral)).toThrow(/CHECK constraint/);
     database.exec(`INSERT INTO ${tokenTable} (id) VALUES ('test-token')`);
     const markerValue = () => database.prepare(`SELECT ${marker} FROM ${tokenTable}`).get()?.[marker];
     expect(markerValue()).toBeNull();
@@ -122,6 +125,8 @@ describe('generate-migration AuthFn retirement marker', () => {
     { name: 'marker_predicate', sql: `CREATE INDEX marker_predicate ON ${tokenTable}(id) WHERE ${marker} IS NOT NULL`, reason: /index marker_predicate/ },
     { name: 'marker_trigger', sql: `CREATE TRIGGER marker_trigger AFTER UPDATE ON ${tokenTable}
       WHEN NEW.${marker} IS NOT NULL BEGIN SELECT RAISE(ABORT, 'test-trigger'); END`, reason: /trigger marker_trigger/ },
+    { name: 'positional_replace', sql: `CREATE TRIGGER positional_replace AFTER UPDATE ON ${tokenTable}
+      BEGIN INSERT OR REPLACE INTO ${tokenTable} VALUES (NEW.id, NULL); END`, reason: /trigger positional_replace/ },
     { name: 'derived_index', sql: `ALTER TABLE ${tokenTable} ADD derived TEXT AS (lower([${marker}]));
       ALTER TABLE ${tokenTable} ADD copied TEXT AS (derived);
       CREATE UNIQUE INDEX derived_index ON ${tokenTable}(copied)`, reason: /generated column derived.*generated column copied.*index derived_index/ },
@@ -152,14 +157,54 @@ describe('generate-migration AuthFn retirement marker', () => {
     expect(close).toHaveBeenCalledTimes(3);
   });
 
-  it('adds the marker to the resolved SQLite table and preserves an unrelated CHECK', async () => {
+  it.each([
+    {
+      description: 'a temporary shadow',
+      setup: `CREATE TEMP TABLE ${tokenTable.toUpperCase()} (id TEXT NOT NULL PRIMARY KEY ${unrelatedCheck})`,
+      reason: /temporary table/,
+      correction: `DROP TABLE temp.${tokenTable}`,
+    },
+    ...['VALUES (NEW.id)', 'SELECT NEW.id'].map((source) => ({
+      description: `a positional trigger with ${source}`,
+      setup: `CREATE TRIGGER positional_trigger AFTER UPDATE ON ${tokenTable}
+        BEGIN INSERT OR IGNORE INTO "${tokenTable}" ${source}; END`,
+      reason: /trigger positional_trigger/,
+      correction: 'DROP TRIGGER positional_trigger',
+    })),
+  ])('adds the marker to the persistent SQLite table after correcting $description', async ({
+    setup, reason, correction,
+  }) => {
     createTokens();
-    database.exec(`CREATE TEMP TABLE ${tokenTable.toUpperCase()} (id TEXT NOT NULL PRIMARY KEY ${unrelatedCheck})`);
+    database.exec(setup);
+    const tempObjects = () => database.prepare('SELECT name, sql FROM temp.sqlite_schema ORDER BY name').all();
+    const before = tempObjects();
+    await refuse(reason);
+    expect(tempObjects()).toEqual(before);
+    database.exec(correction);
     await run();
-    expect(apply().sql).toContain(`ADD COLUMN ${marker} TEXT`);
+    const { files, sql } = apply();
+    expect(sql).toContain(`ADD COLUMN ${marker} TEXT`);
     verifyMarkerAndCheck();
-    expect(database.prepare('SELECT name FROM pragma_table_info(?, ?) WHERE name = ?')
-      .get(tokenTable, 'main', marker)).toBeUndefined();
+    await run();
+    expect(fs.readdirSync(migrations)).toEqual(files);
+  });
+
+  it('accepts SQLite bigint pragma results and a trigger with an explicit column list', async () => {
+    createTokens('TEXT');
+    database.exec(`CREATE TRIGGER named_insert AFTER UPDATE ON ${tokenTable}
+      BEGIN INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id); END`);
+    const raw = {
+      $queryRawUnsafe: async (sql: string, ...params: string[]) => {
+        const statement = database.prepare(sql);
+        statement.setReadBigInts(true);
+        return statement.all(...params);
+      },
+    };
+    const before = objects();
+    await run('sqlite', raw);
+    apply();
+    expect(objects()).toEqual(before);
+    verifyMarkerAndCheck();
   });
 
   it.each([
@@ -183,14 +228,47 @@ describe('generate-migration AuthFn retirement marker', () => {
   });
 
   it.each([
-    { description: 'a marker CHECK', options: { checkClause: `length(\`${marker}\`) < 16` }, reason: /CHECK test-check/ },
+    { description: 'a marker CHECK', options: { checkClause: `\`${marker}\` <> ${catalogLiteral}` }, reason: /CHECK test-check/ },
     { description: 'unreadable trigger metadata', options: { triggerGrant: false }, reason: /TRIGGER privilege/ },
+    {
+      description: 'a marker functional index',
+      options: { functionalIndex: `lower(concat(${catalogLiteral},\`${marker}\`))` },
+      reason: /index test-index/,
+    },
+    {
+      description: 'a marker generated-column chain into an index',
+      options: { generatedColumns: { derived: `concat(${catalogLiteral},\`${marker}\`)`, copied: '`derived`' }, indexedColumn: 'copied' },
+      reason: /generated column derived.*generated column copied.*index test-index/,
+    },
+    {
+      description: 'a trigger that references the marker',
+      options: { trigger: `SET NEW.\`${marker}\` = NULL` },
+      reason: /trigger test-trigger/,
+    },
+    {
+      description: 'a trigger with positional replacement',
+      options: { trigger: `REPLACE LOW_PRIORITY \`test-database\`.\`${tokenTable}\` VALUES (NEW.id, NULL)` },
+      reason: /trigger test-trigger/,
+    },
   ])('refuses MySQL advancement with $description', async ({ options, reason }) => {
     createTokens('VARCHAR(255)');
     const raw = mysqlFixture({
       existing: true, columnCharset: 'utf8mb4', tableCharset: 'utf8mb4', ...options,
     });
     await refuse(reason, 'mysql', raw);
+  });
+
+  it('permits MySQL advancement with an unrelated trigger and a serialized CHECK literal', async () => {
+    createTokens('VARCHAR(255)');
+    const raw = mysqlFixture({
+      existing: true, columnCharset: 'utf8mb4', tableCharset: 'utf8mb4',
+      trigger: 'SET NEW.id = lower(NEW.id)',
+    });
+    const before = objects();
+    await run('mysql', raw);
+    apply();
+    expect(objects()).toEqual(before);
+    verifyMarkerAndCheck();
   });
 
   it('checks the database default charset when planning a new MySQL token table', async () => {
@@ -203,44 +281,74 @@ describe('generate-migration AuthFn retirement marker', () => {
 
   it.each([
     { kind: 'index', name: 'resolved_expression_index', columns: [marker] },
+    { kind: 'index', name: 'whole_row_predicate', columns: null },
     { kind: 'generated column', name: 'resolved_generation', columns: [marker] },
     { kind: 'trigger', name: 'resolved_trigger', columns: null },
+    { kind: 'policy', name: 'resolved_policy', columns: [marker] },
+    { kind: 'rule', name: 'resolved_rule', columns: [marker] },
   ])('refuses PostgreSQL $kind metadata from the table that shadows public', async (dependency) => {
     createTokens('TEXT');
-    const raw = {
-      query: async (sql: string, params: unknown[]) => {
-        if (sql.includes('to_regclass')) {
-          expect(params).toEqual([tokenTable, marker]);
-          return { rows: [{ oid: 15, schema: 'tenant', relkind: 'r', has_marker: true }] };
-        }
-        if (sql.includes('WITH objects')) {
-          expect(params).toEqual([15]);
-          return { rows: [dependency] };
-        }
-        if (sql.includes('information_schema.tables')) return { rows: [{ table_name: tokenTable }] };
-        if (sql.includes('information_schema.columns')) return {
-          rows: [{ column_name: params[0] === 'public' ? 'id' : marker, data_type: 'text', is_nullable: 'YES', column_default: null }],
-        };
-        if (sql.includes('FROM pg_indexes')) return { rows: [] };
-        throw new Error(`Unexpected PostgreSQL catalog query: ${sql}`);
-      },
-    };
+    const dependencies = [dependency, { kind: 'policy', name: 'unrelated_policy', columns: ['id'] }];
+    const raw = postgresFixture('p', dependencies);
     await refuse(new RegExp(dependency.name), 'postgres', raw);
+    dependencies.shift();
+    await run('postgres', raw);
+    apply();
+    verifyMarkerAndCheck();
+  });
+
+  it('refuses a PostgreSQL temporary table before inspecting its columns', async () => {
+    createTokens('TEXT');
+    const dependencies: Array<{ kind: string; name: string; columns: string[] | null }> = [];
+    await refuse(/temporary table.*pg_temp/, 'postgres', postgresFixture('t', dependencies));
+    await run('postgres', postgresFixture('p', dependencies));
+    apply();
+    verifyMarkerAndCheck();
   });
 });
 
+function postgresFixture(relpersistence: 'p' | 't', dependencies: unknown[]) {
+  return {
+    query: async (sql: string, params: unknown[]) => {
+      if (sql.includes('to_regclass')) {
+        expect(params).toEqual([tokenTable, marker]);
+        expect(sql).toContain('c.relpersistence');
+        const schema = relpersistence === 't' ? 'pg_temp_5' : 'tenant';
+        return { rows: [{ oid: 15, schema, relkind: 'r', relpersistence, has_marker: true }] };
+      }
+      if (sql.includes('objects(kind,')) {
+        expect(params).toEqual([15]);
+        return { rows: dependencies };
+      }
+      if (sql.includes('information_schema.tables')) return { rows: [{ table_name: tokenTable }] };
+      if (sql.includes('information_schema.columns')) return {
+        rows: ['id', ...(params[0] === 'public' ? [] : [marker])].map((name) => ({
+          column_name: name, data_type: 'text', is_nullable: name === 'id' ? 'NO' : 'YES', column_default: null,
+        })),
+      };
+      if (sql.includes('FROM pg_indexes')) return { rows: [] };
+      throw new Error(`Unexpected PostgreSQL catalog query: ${sql}`);
+    },
+  };
+}
+
 function mysqlFixture({
-  existing, columnCharset, tableCharset, triggerGrant = true, checkClause = unrelatedCheck.slice(7, -1),
-  tableAbsent = false, databaseCharset = 'utf8mb4',
+  existing, columnCharset, tableCharset, triggerGrant = true,
+  checkClause = `(length(\`id\`) > 0 AND \`id\` <> ${catalogLiteral})`,
+  tableAbsent = false, databaseCharset = 'utf8mb4', functionalIndex, generatedColumns = {},
+  indexedColumn, trigger,
 }: {
   existing: boolean; columnCharset: string | null; tableCharset: string;
   triggerGrant?: boolean; checkClause?: string; tableAbsent?: boolean; databaseCharset?: string;
+  generatedColumns?: Record<string, string>; functionalIndex?: string; indexedColumn?: string; trigger?: string;
 }) {
   return {
     query: async (sql: string, params: unknown[]) => {
       if (sql.includes('SELECT DATABASE() AS database_name')) return [[{ database_name: 'test-database' }]];
       if (sql.includes('@@innodb_page_size')) return [[{ page_size: 16_384, server_version: '8.0.39' }]];
-      if (sql.includes('AS case_mode')) return [[{ case_mode: 1, sql_mode: '', database_charset: databaseCharset }]];
+      if (sql.includes('AS case_mode')) return [[{
+        case_mode: 1, sql_mode: 'NO_BACKSLASH_ESCAPES', database_charset: databaseCharset,
+      }]];
       if (sql.includes('TABLE_TYPE AS type')) {
         expect(params).toEqual([tokenTable]);
         return [tableAbsent ? [] : [{ name: tokenTable, type: 'BASE TABLE' }]];
@@ -257,16 +365,25 @@ function mysqlFixture({
         tableAbsent ? [] : [{ table_name: tokenTable, character_set_name: tableCharset }],
       ];
       if (sql.includes('information_schema.COLUMNS')) return [
-        (existing ? ['id', marker] : ['id']).map((column) => ({
+        ['id', ...(existing ? [marker] : []), ...Object.keys(generatedColumns)].map((column) => ({
           column_name: column, data_type: 'varchar', column_type: 'varchar(255)', character_maximum_length: 255,
           character_set_name: column === marker ? columnCharset : tableCharset,
-          is_nullable: column === marker ? 'YES' : 'NO', column_default: null,
+          is_nullable: column === 'id' ? 'NO' : 'YES', column_default: null,
           column_key: column === 'id' ? 'PRI' : '',
+          generation_expression: generatedColumns[column],
+          extra: generatedColumns[column] ? 'VIRTUAL GENERATED' : '',
         })),
       ];
       if (sql.includes('JOIN information_schema.CHECK_CONSTRAINTS')) return [[{ name: 'test-check', clause: checkClause }]];
       if (sql.includes('information_schema.TABLE_CONSTRAINTS')) return [[{ name: 'test-check' }]];
-      if (['KEY_COLUMN_USAGE', 'STATISTICS', 'TRIGGERS'].some((catalog) => sql.includes(`information_schema.${catalog}`))) return [[]];
+      if (sql.includes('EXPRESSION AS expression')) return [[{ name: 'test-index', expression: functionalIndex }]];
+      if (sql.includes('information_schema.STATISTICS')) return [
+        functionalIndex || indexedColumn ? [{ name: 'test-index', column_name: indexedColumn ?? null }] : [],
+      ];
+      if (sql.includes('information_schema.TRIGGERS')) return [
+        trigger ? [{ name: 'test-trigger', statement: trigger, sql_mode: '' }] : [],
+      ];
+      if (sql.includes('information_schema.KEY_COLUMN_USAGE')) return [[]];
       throw new Error(`Unexpected MySQL catalog query: ${sql}`);
     },
   };

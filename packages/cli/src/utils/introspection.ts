@@ -6,8 +6,8 @@
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
 import {
   columnReferences,
-  expressionColumns,
   foldSqlIdentifier,
+  mysqlCatalogExpressionColumns,
   OAUTH_MARKER_COLUMN,
   sqlTokens,
   tokenIs,
@@ -206,7 +206,7 @@ export async function introspectPostgresMarker(
   db: any, name: string, tables: DatabaseTable[],
 ): Promise<ResolvedMarker> {
   const { rows: [relation] } = await db.query(`
-    SELECT c.oid, n.nspname AS schema, c.relkind, c.relispartition, EXISTS (
+    SELECT c.oid, n.nspname AS schema, c.relkind, c.relpersistence, c.relispartition, EXISTS (
       SELECT FROM pg_catalog.pg_attribute a
       WHERE a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
     ) AS has_marker
@@ -215,6 +215,12 @@ export async function introspectPostgresMarker(
   `, [name, OAUTH_MARKER_COLUMN]);
   const metadata: MarkerMetadata = { dependencies: [] };
   if (!relation) return { metadata };
+  if (relation.relpersistence === 't') {
+    throw new Error(`Cannot verify AuthFn marker on temporary table '${relation.schema}.${name}'.`);
+  }
+  if (relation.relpersistence !== 'p' && relation.relpersistence !== 'u') {
+    throw new Error(`Cannot verify AuthFn marker on relation '${relation.schema}.${name}' with unknown persistence.`);
+  }
   if (relation.relkind !== 'r' || relation.relispartition) {
     throw new Error(`Cannot verify AuthFn marker on non-ordinary relation '${relation.schema}.${name}'.`);
   }
@@ -228,31 +234,52 @@ export async function introspectPostgresMarker(
     throw new Error(`Cannot read the AuthFn marker definition on resolved table '${relation.schema}.${name}'.`);
   }
   const { rows } = await db.query(`
-    WITH objects(kind, name, attnums, generates) AS (
-      SELECT 'index', c.relname::text, ARRAY(
+    -- pg_depend can omit whole-row Vars. Keep them unresolved wherever a
+    -- stored expression or rule action can implicitly read the marker.
+    WITH write_objects(kind, name, classid, oid, unresolved) AS (
+      SELECT 'policy', polname, 'pg_catalog.pg_policy'::regclass, oid,
+        concat(polqual::text, ' ', polwithcheck::text) ~ ':varattno 0 '
+      FROM pg_catalog.pg_policy WHERE polrelid = $1
+      UNION ALL
+      SELECT 'rule', rulename, 'pg_catalog.pg_rewrite'::regclass, oid,
+        (is_instead AND ev_type IN ('2', '3')) OR -- UPDATE or INSERT replacement
+        concat(ev_qual::text, ' ', ev_action::text) ~ ':varattno 0 '
+      FROM pg_catalog.pg_rewrite WHERE ev_class = $1 AND ev_enabled <> 'D'
+    ), objects(kind, name, attnums, generates) AS (
+      SELECT 'index', c.relname::text, CASE
+        WHEN concat(i.indexprs::text, ' ', i.indpred::text) ~ ':varattno 0 ' THEN NULL
+        ELSE ARRAY(
         SELECT key FROM unnest(i.indkey::smallint[]) AS key WHERE key <> 0
         UNION
         SELECT d.refobjsubid::smallint FROM pg_catalog.pg_depend d
         WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid
           AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = i.indrelid
           AND (d.refobjsubid <> 0 OR d.deptype = 'n')
-      ), NULL::text
+      ) END, NULL::text
       FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
       WHERE i.indrelid = $1
       UNION ALL
-      SELECT 'generated column', a.attname, ARRAY(
+      SELECT 'generated column', a.attname, CASE WHEN f.adbin::text ~ ':varattno 0 ' THEN NULL ELSE ARRAY(
         SELECT d.refobjsubid::smallint FROM pg_catalog.pg_depend d
         WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = f.oid
           AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = f.adrelid
           AND d.refobjsubid <> f.adnum
-      ), a.attname
+      ) END, a.attname
       FROM pg_catalog.pg_attrdef f JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
       WHERE f.adrelid = $1 AND a.attgenerated <> ''
       UNION ALL
-      SELECT 'constraint', conname, COALESCE(conkey, '{}'::smallint[]), NULL
+      SELECT 'constraint', conname,
+        CASE WHEN conbin::text ~ ':varattno 0 ' THEN NULL ELSE COALESCE(conkey, '{}'::smallint[]) END, NULL
       FROM pg_catalog.pg_constraint WHERE conrelid = $1
       UNION ALL
       SELECT 'foreign key', conname, confkey, NULL FROM pg_catalog.pg_constraint WHERE confrelid = $1
+      UNION ALL
+      SELECT kind, name, CASE WHEN unresolved THEN NULL ELSE ARRAY(
+        SELECT d.refobjsubid::smallint FROM pg_catalog.pg_depend d
+        WHERE d.classid = w.classid AND d.objid = w.oid AND d.refobjsubid <> 0
+          AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = $1
+      ) END, NULL
+      FROM write_objects w
       UNION ALL
       SELECT 'trigger', tgname, NULL, NULL FROM pg_catalog.pg_trigger
       WHERE tgrelid = $1 AND NOT tgisinternal AND tgenabled <> 'D'
@@ -263,7 +290,7 @@ export async function introspectPostgresMarker(
       ) END AS columns
     FROM objects
   `, [relation.oid]);
-  // A trigger procedure can read or mutate NEW/OLD without catalog column dependencies.
+  // Catalog column dependencies omit whole-row Vars and opaque trigger bodies.
   metadata.dependencies = rows;
   return { table, metadata };
 }
@@ -350,7 +377,7 @@ export async function introspectMySQLMarker(
   metadata.inheritedCharset = table.characterSet;
   metadata.column = table.columns.find((column) => foldSqlIdentifier(column.columnName) === OAUTH_MARKER_COLUMN);
   const dependency = (kind: string, name: string, sql: unknown) => ({
-    kind, name, columns: expressionColumns(sql, 'mysql', settings.sql_mode),
+    kind, name, columns: mysqlCatalogExpressionColumns(sql, settings.sql_mode),
   });
   for (const column of table.columns) {
     if (!column.generationExpression && !/\b(?:VIRTUAL|STORED) GENERATED\b/i.test(column.extra ?? '')) continue;
@@ -370,7 +397,7 @@ export async function introspectMySQLMarker(
   for (const index of table.indexes) {
     const missingParts = index.columns.filter((column) => column == null).length;
     const parts = expressions.filter((row) => row.name === index.name)
-      .map((row) => expressionColumns(row.expression, 'mysql', settings.sql_mode));
+      .map((row) => mysqlCatalogExpressionColumns(row.expression, settings.sql_mode));
     metadata.dependencies.push({
       kind: 'index', name: index.name,
       columns: parts.length !== missingParts || parts.some((part) => part === null)
@@ -414,7 +441,8 @@ export async function introspectMySQLMarker(
   for (const trigger of triggers) {
     metadata.dependencies.push({
       kind: 'trigger', name: trigger.name,
-      columns: typeof trigger.sql_mode === 'string' ? triggerColumns(trigger.statement, 'mysql', trigger.sql_mode) : null,
+      columns: typeof trigger.sql_mode === 'string'
+        ? triggerColumns(trigger.statement, table.name, 'mysql', trigger.sql_mode) : null,
     });
   }
   return { table, metadata };
@@ -661,9 +689,9 @@ export async function introspectSQLite(
         tableName: table_name,
         columnName: c.name,
         dataType: c.type,
-        isNullable: c.notnull === 0,
+        isNullable: Number(c.notnull) === 0,
         defaultValue: c.dflt_value,
-        isPrimaryKey: c.pk === 1,
+        isPrimaryKey: Number(c.pk) === 1,
         isUnique: false,
       })),
       indexes,
@@ -678,7 +706,35 @@ function sqliteCatalog(schema: string): string {
   return '"' + schema.replaceAll('"', '""') + '".sqlite_schema';
 }
 
-function triggerColumns(sql: unknown, dialect: 'sqlite' | 'mysql', mode?: string): string[] | null {
+function triggerInsertColumns(tokens: SqlToken[], table: string, dialect: 'sqlite' | 'mysql'): string[] | null {
+  const mysql = dialect === 'mysql';
+  const references: string[] = [];
+  for (const [index, token] of tokens.entries()) {
+    const replace = tokenIs(token, 'replace');
+    if (!replace && !tokenIs(token, 'insert')) continue;
+    let target = index + 1;
+    const conflict = tokenIs(tokens[target], 'or');
+    if (conflict) target += 2;
+    while (mysql && ['low_priority', 'delayed', 'high_priority', 'ignore']
+      .some((word) => tokenIs(tokens[target], word))) target++;
+    if (tokenIs(tokens[target], 'into')) target++;
+    else if (!mysql) continue;
+    if (tokenIs(tokens[target + 1], '.')) target += 2;
+    if (tokens[target]?.kind === 'symbol' || foldSqlIdentifier(tokens[target]?.value ?? '') !== table) continue;
+    // A replacement can clear an omitted marker even with a named column list.
+    if (replace || (conflict && tokenIs(tokens[index + 2], 'replace'))) return null;
+    if (mysql && tokenIs(tokens[target + 1], 'set')) continue;
+    const columns = parenContents(tokens, target + 1);
+    // An INSERT ... SELECT can also open with a parenthesis.
+    if (!columns?.length || columns.length % 2 === 0 || !columns.every((column, i) =>
+      i % 2 ? tokenIs(column, ',') : ['word', 'identifier'].includes(column.kind) ||
+        (!mysql && column.kind === 'literal'))) return null;
+    references.push(...columns.filter((_, i) => i % 2 === 0).map(({ value }) => foldSqlIdentifier(value)));
+  }
+  return references;
+}
+
+function triggerColumns(sql: unknown, table: string, dialect: 'sqlite' | 'mysql', mode?: string): string[] | null {
   let tokens = sqlTokens(sql, dialect, mode);
   if (!tokens?.length) return null;
   if (dialect === 'sqlite') {
@@ -687,7 +743,9 @@ function triggerColumns(sql: unknown, dialect: 'sqlite' | 'mysql', mode?: string
     tokens = tokens.slice(event);
   }
   if (tokens.some((token) => ['call', '*'].some((word) => tokenIs(token, word)))) return null;
-  const columns = columnReferences(tokens);
+  const insertColumns = triggerInsertColumns(tokens, foldSqlIdentifier(table), dialect);
+  if (!insertColumns) return null;
+  const columns = [...columnReferences(tokens), ...insertColumns];
   if (dialect === 'sqlite') {
     // In an UPDATE OF list or assignment SQLite can interpret a quoted string as a name.
     columns.push(...tokens.filter((token, index) => token.kind === 'literal' &&
@@ -712,7 +770,7 @@ function sqliteTableDependencies(sql: unknown, columns: any[]): MarkerDependency
   const definitions = tokens && parenContents(tokens, tokens.findIndex((token) => tokenIs(token, '(')));
   if (!definitions) return [{ kind: 'table definition', name: 'sqlite_schema', columns: null }];
   const dependencies: MarkerDependency[] = [];
-  const generated = new Set(columns.filter((column) => column.hidden > 1)
+  const generated = new Set(columns.filter((column) => Number(column.hidden) > 1)
     .map((column) => foldSqlIdentifier(column.name)));
   let columnName: string | undefined;
   for (let i = 0; i < definitions.length; i++) {
@@ -752,8 +810,8 @@ export async function introspectSQLiteMarker(
   const db = sqliteQuery(connection);
   const databases = await db.all('PRAGMA database_list');
   // Unqualified SQLite names resolve in temp, then main, then attachment order.
-  const schemas = ['temp', 'main', ...databases.filter((row) => row.seq > 1)
-    .sort((a, b) => a.seq - b.seq).map((row) => row.name)];
+  const schemas = ['temp', 'main', ...databases.filter((row) => Number(row.seq) > 1)
+    .sort((a, b) => Number(a.seq) - Number(b.seq)).map((row) => row.name)];
   for (const schema of schemas) {
     const catalog = sqliteCatalog(schema);
     const [relation] = await db.all(
@@ -761,6 +819,9 @@ export async function introspectSQLiteMarker(
       [name],
     );
     if (!relation) continue;
+    if (schema === 'temp') {
+      throw new Error(`Cannot verify AuthFn marker on temporary table '${schema}.${name}'.`);
+    }
     const [description] = await db.all('SELECT type FROM pragma_table_list(?) WHERE schema = ?', [relation.name, schema]);
     const [table] = await introspectSQLite(db, undefined, schema, name);
     const columns = await db.all('SELECT * FROM pragma_table_xinfo(?, ?)', [relation.name, schema]);
@@ -785,7 +846,7 @@ export async function introspectSQLiteMarker(
       const triggers = await db.all("SELECT name, sql FROM " + triggerCatalog +
         " WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE", [relation.name]);
       for (const trigger of triggers) dependencies.push({
-        kind: 'trigger', name: trigger.name, columns: triggerColumns(trigger.sql, 'sqlite'),
+        kind: 'trigger', name: trigger.name, columns: triggerColumns(trigger.sql, relation.name, 'sqlite'),
       });
     }
     const foreignKeys = await db.all('SELECT "from" AS column_name FROM pragma_foreign_key_list(?, ?)', [relation.name, schema]);
@@ -795,8 +856,8 @@ export async function introspectSQLiteMarker(
     const actual = columns.find((column) => foldSqlIdentifier(column.name) === OAUTH_MARKER_COLUMN);
     const column = actual && {
       dialect: 'sqlite' as const, tableName: table.name, columnName: actual.name, dataType: actual.type,
-      isNullable: actual.notnull === 0, defaultValue: actual.dflt_value, isPrimaryKey: actual.pk > 0,
-      isUnique: false, isGenerated: actual.hidden !== 0,
+      isNullable: Number(actual.notnull) === 0, defaultValue: actual.dflt_value, isPrimaryKey: Number(actual.pk) > 0,
+      isUnique: false, isGenerated: Number(actual.hidden) !== 0,
     };
     return { table, metadata: { column, dependencies } };
   }
