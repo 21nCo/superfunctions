@@ -1065,7 +1065,7 @@ function stripEmbeddedUserinfo(
         // Userinfo is removed before the route's query is split at `&`, as in
         // a relative reference; read with its `#`, the route is a fragment.
         const route = stripEmbeddedUserinfo(value.slice(end, routeEnd), depth, "reference").slice(1);
-        tail = `#${redactPathAndQuery(maskQuotedCredentials(route, redactionMarker, depth, "reference"), redactionMarker, depth)}`;
+        tail = `#${redactPathAndQuery(route, redactionMarker, depth)}`;
       } finally {
         inKeptRoute = false;
       }

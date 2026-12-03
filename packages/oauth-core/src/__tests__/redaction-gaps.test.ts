@@ -1266,6 +1266,9 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue(`see /cb?${authority}#/r?next=${withUserinfo("https://", "test-user", "test-left&test-right", "host.test/")}&view=ok`))
       .toBe("see /cb?next=https://#/r?next=https://host.test/&view=ok");
     const nested = `see /cb?${authority}#/r?/x?next=https://h.test;code=test-left${AT}test-right#/s?view=ok&code=test-tail statusCode=500`;
+    // A quoted credential in the route runs past its end at whitespace.
+    expect(redactOAuthValue(`see /cb?${authority}#/r/%74oken=%22test-first test-tail%22 statusCode=500`))
+      .toBe("see /cb?next=https://#/r/%74oken=%22[REDACTED]%22 statusCode=500");
     // Read with its `#`, the route is a fragment, where a further `#` is data.
     for (const [hash, key] of [["#/", "code"], ["#!/", "code"], ["#/", "%63ode"]]) {
       const inner = `r?next=https://h.test&${key}=test-a${AT}test-b#test-tail&view=ok`;
