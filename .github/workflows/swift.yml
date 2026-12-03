@@ -47,6 +47,7 @@ concurrency:
 jobs:
   macos:
     name: swift build and test (macOS)
+    if: github.repository == '21nCo/superfunctions'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -139,6 +140,33 @@ jobs:
           run_tests --skip '^UIFnSwiftUITests\.' || status=$?
           run_tests --filter '^UIFnSwiftUITests\.' || status=$?
           exit "$status"
+      # The root Package.swift builds the BillFn sources above; their tests need swift-testing, so they
+      # run in billfn/swift's own package, which still builds on its own.
+      # The BillFn steps run even when an earlier step of this job failed, so BillFn results are always reported.
+      - name: BillFn products build for a package that depends on the repository root
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: swift build --package-path billfn/swift/Fixtures/RootConsumer --only-use-versions-from-resolved-file
+      - name: BillFn Swift package tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: swift test --package-path billfn/swift --only-use-versions-from-resolved-file
+      # StoreKit testing needs an app bundle, which swift test does not provide, so the
+      # BillFnStoreKit purchase, pending, cancel, restore and update tests run hosted in a
+      # macOS app against billfn/swift/StoreKitTesting/Tests/BillFn.storekit.
+      # StoreKit testing on macOS 26 writes the host app's receipt so that the runner user cannot delete it, so the
+      # derived data is named here (the runner is discarded) and the receipt's owner and permissions are logged.
+      - name: BillFnStoreKit tests (Xcode StoreKit testing)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          derived_data="$HOME/Library/Developer/Xcode/DerivedData/BillFnStoreKitTesting.ci"
+          status=0
+          BILLFN_STOREKIT_DERIVED_DATA="$derived_data" billfn/swift/StoreKitTesting/run-tests.sh || status=$?
+          echo "Runner user: $(id -un)"
+          ls -ldeO "$derived_data/Build/Products/Debug/BillFnStoreKitTestHost.app/Contents/_MASReceipt" \
+            "$derived_data/Build/Products/Debug/BillFnStoreKitTestHost.app/Contents/_MASReceipt/receipt" || true
+          exit "$status"
       - name: Upload UIFnSwiftUI snapshots that differ from their references
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -168,6 +196,7 @@ jobs:
   # workbench README, waives it.
   workbench:
     name: SwiftUI workbench accessibility audits (${{ matrix.platform }})
+    if: github.repository == '21nCo/superfunctions'
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -267,6 +296,7 @@ jobs:
 
   tokens:
     name: Swift tokens match their themes
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

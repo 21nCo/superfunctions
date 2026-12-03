@@ -10,17 +10,20 @@ import type { DatafnLogger } from "../../logger.js";
 import { executeQuery } from "../../execution/query/execute.js";
 import { DbDataStore } from "../../execution/db-store.js";
 import { classifyQuery, extractPushableFilters } from "../../execution/query/planner.js";
+import {
+  buildPrefilterWhere,
+  filterReadsPrimaryThroughRelation,
+  FilterPushdownUnavailableError,
+  queryPathsReadPrimaryThroughRelation,
+  selectReadsPrimaryThroughRelation,
+} from "../../execution/query/filter-plan.js";
 import { executePushdownQuery, executePartialPushdownQuery } from "../../execution/query/pushdown.js";
+import { planTemporalQuery } from "../../execution/query/temporal-pushdown.js";
 import { materializeSelect } from "../../execution/query/select.js";
 import { parseSortTerms, sortRecords } from "../../execution/query/sort.js";
 import { executeSearchQuery } from "../../execution/query/search.js";
 import { DatafnExecutionError } from "../../execution/errors.js";
-import {
-  findRelationMatch,
-  relationTargetEndpoint,
-  resolveEndpointResource,
-  resourceNameFromId,
-} from "@datafn/core";
+import { findRelationMatch } from "@datafn/core";
 import {
   executeDbNativeResourceSearch,
   hasDbNativeSearchSupport,
@@ -43,7 +46,7 @@ function mergeAnchorFilter(
   return { $and: [filters, idFilter] };
 }
 
-function relationQuerySelectTokens(relationName: string, select: unknown): string[] {
+export function relationQuerySelectTokens(relationName: string, select: unknown): string[] {
   const tokens = Array.isArray(select) && select.length > 0 ? select : ["*"];
   return tokens
     .filter((token): token is string => typeof token === "string")
@@ -67,35 +70,6 @@ function isMetadataOnlyRelationSelect(select: unknown): boolean {
   return Array.isArray(select) && select.length === 1 && select[0] === "#";
 }
 
-function relatedResourceForRow(
-  row: Record<string, unknown>,
-  match: NonNullable<ReturnType<typeof findRelationMatch>>,
-  schema: DatafnSchema,
-): string | undefined {
-  const targetEndpoint = relationTargetEndpoint(match.relation, match.direction);
-  const relatedId = match.direction === "forward" ? row.to : row.from;
-  return resolveEndpointResource(targetEndpoint, relatedId, schema) ?? resourceNameFromId(relatedId);
-}
-
-function filterVisibleRelationRows(
-  rows: Record<string, unknown>[],
-  match: NonNullable<ReturnType<typeof findRelationMatch>>,
-  schema: DatafnSchema,
-  store: DbDataStore,
-): Record<string, unknown>[] {
-  return rows.filter((row) => {
-    const relatedId = match.direction === "forward" ? row.to : row.from;
-    if (typeof relatedId !== "string") {
-      return false;
-    }
-    const relatedResource = relatedResourceForRow(row, match, schema);
-    if (!relatedResource) {
-      return false;
-    }
-    return Boolean(store.getRecord(relatedResource, relatedId));
-  });
-}
-
 async function executeRelationQuery(
   query: Record<string, unknown>,
   schema: DatafnSchema,
@@ -106,6 +80,7 @@ async function executeRelationQuery(
   logger?: DatafnLogger,
   timer?: ExecutionTimer | null,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  allowUnknownResources = true,
 ): Promise<unknown> {
   const resource = query.resource as string;
   const relationName = query.relation as string;
@@ -158,6 +133,8 @@ async function executeRelationQuery(
     logger,
     timer,
     multiRegionRuntime,
+    // Keep the anchor's stored keys through hydration of the related records.
+    { allowUnknownResources, projectRecords: false },
   );
   const anchorData =
     anchorResult &&
@@ -182,6 +159,7 @@ async function executeRelationQuery(
     namespace,
     logger,
     actorId,
+    allowUnknownResources,
   );
   const materialized = materializeSelect(
     anchorData[0],
@@ -191,12 +169,9 @@ async function executeRelationQuery(
     store,
     Array.isArray(query.omit) ? (query.omit as string[]) : undefined,
     query.metadata as Record<string, unknown> | undefined,
+    { visibleJoinRowsOnly: isMetadataOnlyRelationSelect(query.select) },
   );
-  const relationValue = materialized[relationName];
-  let data = normalizeRelationQueryValue(relationValue);
-  if (match.relation.type === "many-many" && isMetadataOnlyRelationSelect(query.select)) {
-    data = filterVisibleRelationRows(data, match, schema, store);
-  }
+  let data = normalizeRelationQueryValue(materialized[relationName]);
   if (Array.isArray(query.sort)) {
     data = sortRecords(data, parseSortTerms(query.sort as import("@datafn/core").SortInputTerm[]));
   }
@@ -227,7 +202,9 @@ export async function executeSingleQuery(
   logger?: DatafnLogger,
   timer?: ExecutionTimer | null,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  options: { timezoneNamespace?: string; allowUnknownResources?: boolean; projectRecords?: boolean } = {},
 ): Promise<unknown> {
+  const { timezoneNamespace = namespace, allowUnknownResources = true, projectRecords = true } = options;
   if (typeof query.relation === "string" && typeof query.id === "string") {
     return executeRelationQuery(
       query,
@@ -239,25 +216,36 @@ export async function executeSingleQuery(
       logger,
       timer,
       multiRegionRuntime,
+      allowUnknownResources,
     );
   }
 
-  const strategy = classifyQuery(query, schema);
+  // Temporal period/range clauses become field bounds so the database
+  // returns only the rows in range; see temporal-pushdown.ts.
+  // Temporal queries keep the in-memory execution path they always used
+  // (sorting, pagination and projection unchanged); only the rows it loads
+  // are narrowed, through the pre-filter below.
+  const temporalPlan = await planTemporalQuery(query, schema, db, timezoneNamespace, logger);
+  query = temporalPlan.query;
+
+  const strategy = temporalPlan.config ? "IN_MEMORY" : classifyQuery(query, schema);
 
   timer?.startPhase("fetch");
 
-  if (strategy === "FULL_PUSHDOWN") {
-    return executePushdownQuery(query as any, schema, db, namespace);
-  }
-
-  if (strategy === "PARTIAL_PUSHDOWN") {
-    return executePartialPushdownQuery(
-      query as any,
-      schema,
-      db,
-      namespace,
-      actorId,
-    );
+  if (strategy === "FULL_PUSHDOWN" || strategy === "PARTIAL_PUSHDOWN") {
+    try {
+      return strategy === "FULL_PUSHDOWN"
+        ? await executePushdownQuery(query as any, schema, db, namespace, actorId, allowUnknownResources, projectRecords)
+        : await executePartialPushdownQuery(query as any, schema, db, namespace, actorId, allowUnknownResources, projectRecords);
+    } catch (error) {
+      // A relation filter matched too many records to push down; evaluate
+      // the query in memory below.
+      if (!(error instanceof FilterPushdownUnavailableError)) throw error;
+      logger?.debug("Query push-down unavailable; evaluating in memory", {
+        resource: query.resource,
+        operation: "query-pushdown-fallback",
+      });
+    }
   }
 
   // IN_MEMORY: load records via DbDataStore.
@@ -265,19 +253,37 @@ export async function executeSingleQuery(
   // resource at the adapter level before in-memory evaluation (SCALE-004).
   // Skip pre-filtering for HTREE queries — HTREE expansion needs all
   // ancestor/descendant records, not just the one matching the filter.
+  // `parent.*` / `children.*` also cover self relations (e.g. a many-one
+  // `parent`), whose related records are only found in the full table.
   const selectHasHtree = Array.isArray(query.select) &&
     (query.select as string[]).some(
       (t: string) => typeof t === "string" && (t.startsWith("parent.") || t.startsWith("children."))
     );
+  // A relation filter that reads other records of the primary resource (a
+  // self relation) needs them in the store as well.
+  // A selected self relation (e.g. `childNodes.*`), or a groupBy, sort or
+  // aggregation path through one (e.g. `manager.name`), does too.
+  const filtersReadPrimary =
+    (query.filters && typeof query.filters === "object"
+      ? filterReadsPrimaryThroughRelation(query.filters, query.resource as string, schema)
+      : false) ||
+    selectReadsPrimaryThroughRelation(query.select, query.resource as string, schema) ||
+    queryPathsReadPrimaryThroughRelation(query, query.resource as string, schema);
   let preFilterWhere: WhereClause[] | undefined;
-  if (!selectHasHtree && query.filters && typeof query.filters === "object") {
-    const { pushable } = extractPushableFilters(
-      query.filters as Record<string, unknown>,
-      query.resource as string,
-      schema,
-    );
+  if (!selectHasHtree && !filtersReadPrimary && query.filters && typeof query.filters === "object") {
+    const pushable = schema.resources.some((r) => r.name === query.resource)
+      ? buildPrefilterWhere(
+          query.filters as Record<string, unknown>,
+          query.resource as string,
+          schema,
+        )
+      : (extractPushableFilters(
+          query.filters as Record<string, unknown>,
+          query.resource as string,
+          schema,
+        ).pushable as WhereClause[]);
     if (pushable.length > 0) {
-      preFilterWhere = pushable as WhereClause[];
+      preFilterWhere = pushable;
     }
   }
 
@@ -289,6 +295,7 @@ export async function executeSingleQuery(
     preFilterWhere,
     logger,
     actorId,
+    allowUnknownResources,
   );
 
   // Execute search query or regular query
@@ -307,7 +314,7 @@ export async function executeSingleQuery(
       },
     };
     if (searchProvider) {
-      return executeSearchQuery(scopedQuery as any, schema, store, searchProvider, undefined, logger);
+      return executeSearchQuery(scopedQuery as any, schema, store, searchProvider, undefined, logger, temporalPlan.config, projectRecords);
     }
     if (!hasDbNativeSearchSupport(db)) {
       throw new DatafnExecutionError(
@@ -342,10 +349,12 @@ export async function executeSingleQuery(
           signal,
         } as any),
       logger,
+      temporalPlan.config,
+      projectRecords,
     );
   }
 
-  return executeQuery(query as any, schema, store);
+  return executeQuery(query as any, schema, store, temporalPlan.config, projectRecords);
 }
 
 /**

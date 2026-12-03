@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/db",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "description": "Shared database adapter system for building useful backend libraries",
   "type": "module",
   "main": "./dist/index.js",
@@ -34,6 +34,10 @@
       "types": "./dist/adapters/redis/index.d.ts",
       "default": "./dist/adapters/redis/index.js"
     },
+    "./adapters/sql-kv": {
+      "types": "./dist/adapters/sql-kv/index.d.ts",
+      "default": "./dist/adapters/sql-kv/index.js"
+    },
     "./adapters/dynamodb": {
       "types": "./dist/adapters/dynamodb/index.d.ts",
       "default": "./dist/adapters/dynamodb/index.js"
@@ -48,6 +52,10 @@
     },
     "./types": {
       "types": "./dist/adapter/types.d.ts"
+    },
+    "./schema": {
+      "types": "./dist/adapter/schema-codecs.d.ts",
+      "default": "./dist/adapter/schema-codecs.js"
     }
   },
   "files": [
@@ -59,13 +67,14 @@
     "test:watch": "vitest --watch",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test:schema-entry": "node scripts/verify-schema-entry.cjs"
   },
   "peerDependencies": {
     "@prisma/client": ">=6.0.0",
     "drizzle-orm": ">=0.35.0",
     "kysely": ">=0.28.0",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4 || ^4.0.0"
   },
   "peerDependenciesMeta": {
     "kysely": {
@@ -81,9 +90,10 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.800.0",
     "@aws-sdk/lib-dynamodb": "^3.800.0",
-    "@superfunctions/observability": "0.0.3"
+    "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.0.0",
     "better-sqlite3": "^12.5.0",

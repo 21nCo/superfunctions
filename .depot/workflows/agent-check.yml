@@ -1,0 +1,232 @@
+name: Agent check (Depot CI trial)
+
+# Runs an agent's heavy checks (build, typecheck and tests of the selected packages) in a Depot CI sandbox
+# instead of on the agent's machine. Start it from a checkout, with no push:
+#
+#   depot ci run --workflow .depot/workflows/agent-check.yml
+#
+# `depot ci run` uploads the checkout's uncommitted changes as a patch, which Depot CI applies after actions/checkout.
+# As tried (depot CLI 2.103), the patch carries changes to tracked files and untracked files under .depot/, but not
+# other untracked files (a new test file, say) or ignored ones: run `git add -N <file>` (intent to add; nothing is
+# staged) on new files first so they travel. The job commits the patch, then selects packages the way a pull request
+# run of ci.yml does (scripts/ci-plan.mjs in affected mode, against the merge base with dev): the changed packages and
+# their dependents.
+#
+# To check given packages instead, write their Turbo filters, one per line, to .depot/agent-check.filters (for example
+# `--filter=@datafn/core`). The file must stay untracked and not ignored, so the patch carries it; the job leaves it
+# out of its commit. Delete it afterwards and never commit it.
+#
+# It runs only when started by hand, never on pushes or pull requests, and the job guard skips every pull_request run
+# whose head is another repository, so a fork's pull request can never start it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Agent check
+    if: >-
+      github.repository == '21nCo/superfunctions' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # 4 vCPU, 16 GB: a trial check of two packages took 190 s here against 155 s on 8 vCPU, for about 40% fewer billed
+    # minutes.
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 45
+    env:
+      TURBO_CACHE: local:rw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
+      - name: Cache npm downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: depot-npm-node22-
+
+      # The plan diffs commits only, so the uploaded changes become one local commit first.
+      - name: Commit the uploaded changes
+        run: |
+          git add -A -- . ':(exclude).depot/agent-check.filters'
+          if ! git diff --cached --quiet; then
+            git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
+          fi
+          git show --stat=200 --format='%H %s' HEAD | head -40 || true
+
+      - name: Read the filters file
+        id: filters
+        run: |
+          if [ ! -s .depot/agent-check.filters ]; then
+            echo "from_file=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Plain Turbo filters only (no spaces, quotes or shell characters): the steps below split them as words.
+          if grep -vE '^(--filter=[A-Za-z0-9@/._!^*{}-]+)?$' .depot/agent-check.filters; then
+            echo "::error::.depot/agent-check.filters: each line must be one --filter=<selector> (lines above)"
+            exit 1
+          fi
+          filters="$(grep -E '^--filter=' .depot/agent-check.filters | tr '\n' ' ' || true)"
+          if [ -z "${filters// /}" ]; then
+            echo "::error::.depot/agent-check.filters has no --filter= line; delete it to check the affected packages"
+            exit 1
+          fi
+          echo "filters from .depot/agent-check.filters: $filters"
+          { echo "from_file=true"; echo "filters=$filters"; } >> "$GITHUB_OUTPUT"
+
+      # Without a filters file: ci.yml's pull request selection, the JavaScript job's and the DevFn tests job's. Unlike
+      # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
+      - name: Plan the affected packages
+        id: plan
+        if: steps.filters.outputs.from_file != 'true'
+        env:
+          CI_PLAN_MODE: affected
+        # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
+        run: GITHUB_STEP_SUMMARY='' node scripts/ci-plan.mjs
+
+      - name: Select packages
+        id: select
+        env:
+          FROM_FILE: ${{ steps.filters.outputs.from_file }}
+          FILE_FILTERS: ${{ steps.filters.outputs.filters }}
+          RUN_JS: ${{ steps.plan.outputs.run_js }}
+          HAS_BUILD: ${{ steps.plan.outputs.has_js_build }}
+          HAS_TYPECHECK: ${{ steps.plan.outputs.has_js_typecheck }}
+          BUILD_FILTERS: ${{ steps.plan.outputs.js_build_filters }}
+          HAS_TEST: ${{ steps.plan.outputs.has_js_test }}
+          TYPECHECK_FILTERS: ${{ steps.plan.outputs.js_typecheck_filters }}
+          TEST_FILTERS: ${{ steps.plan.outputs.js_test_filters }}
+          RUN_DEVFN: ${{ steps.plan.outputs.run_devfn }}
+          DEVFN_FILTERS: ${{ steps.plan.outputs.devfn_test_filters }}
+        run: |
+          if [ "$FROM_FILE" = "true" ]; then
+            {
+              echo "build=true"; echo "build_filters=$FILE_FILTERS"
+              echo "typecheck=true"; echo "typecheck_filters=$FILE_FILTERS"
+              echo "test=true"; echo "test_filters=$FILE_FILTERS"
+              echo "devfn=false"
+            } >> "$GITHUB_OUTPUT"
+            printf "### Agent check\n\nBuild, typecheck and test of the filters in .depot/agent-check.filters: \`%s\`\n" \
+              "$FILE_FILTERS" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A plan output that is neither true nor false would skip checks silently: fail instead.
+          for flag in "$RUN_JS" "$HAS_BUILD" "$HAS_TYPECHECK" "$HAS_TEST" "$RUN_DEVFN"; do
+            case "$flag" in true|false) ;; *) echo "::error::unexpected plan output '$flag'"; exit 1 ;; esac
+          done
+          build=false; typecheck=false; test=false
+          if [ "$RUN_JS" = "true" ]; then build="$HAS_BUILD"; typecheck="$HAS_TYPECHECK"; test="$HAS_TEST"; fi
+          {
+            echo "build=$build"; echo "build_filters=$BUILD_FILTERS"
+            echo "typecheck=$typecheck"; echo "typecheck_filters=$TYPECHECK_FILTERS"
+            echo "test=$test"; echo "test_filters=$TEST_FILTERS"
+            echo "devfn=$RUN_DEVFN"; echo "devfn_filters=$DEVFN_FILTERS"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Agent check (affected packages)"
+            echo
+            echo "| Step | Runs | Filters (empty: every package) |"
+            echo "| --- | --- | --- |"
+            echo "| Build | $build | \`$BUILD_FILTERS\` |"
+            echo "| Typecheck | $typecheck | \`$TYPECHECK_FILTERS\` |"
+            echo "| Test | $test | \`$TEST_FILTERS\` |"
+            echo "| DevFn tests | $RUN_DEVFN | \`$DEVFN_FILTERS\` |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted native bindings
+        run: |
+          npm rebuild esbuild
+          npm rebuild better-sqlite3
+          node scripts/ci-install-rollup-native.mjs
+
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
+
+      # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a build, typecheck
+      # or test script: require at least one of those tasks, with a command, in a selected package itself.
+      - name: Check the filters select checks
+        if: steps.filters.outputs.from_file == 'true'
+        env:
+          FILTERS: ${{ steps.filters.outputs.filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo ls $FILTERS --output=json > "$RUNNER_TEMP/agent-check-ls.json"
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run build typecheck test $FILTERS --dry=json > "$RUNNER_TEMP/agent-check-dry.json"
+          count="$(node -e '
+            const fs = require("node:fs");
+            const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+            const selected = new Set(read(process.argv[1]).packages.items.map((item) => item.name));
+            const runnable = read(process.argv[2]).tasks.filter(
+              (t) => selected.has(t.package) && ["build", "typecheck", "test"].includes(t.task) && t.command !== "<NONEXISTENT>"
+            );
+            for (const t of runnable) console.error(t.taskId);
+            console.log(runnable.length);
+          ' "$RUNNER_TEMP/agent-check-ls.json" "$RUNNER_TEMP/agent-check-dry.json")"
+          echo "build, typecheck and test tasks selected: $count"
+          if [ "$count" = "0" ]; then
+            echo "::error::.depot/agent-check.filters selects no build, typecheck or test task: $FILTERS"
+            exit 1
+          fi
+
+      # The planner's build selection, as ci.yml's Build step: some tests read their own package's build.
+      - name: Build
+        if: steps.select.outputs.build == 'true'
+        env:
+          FILTERS: ${{ steps.select.outputs.build_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run build $FILTERS
+
+      - name: Typecheck
+        if: steps.select.outputs.typecheck == 'true'
+        env:
+          FILTERS: ${{ steps.select.outputs.typecheck_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run typecheck $FILTERS
+
+      - name: Test
+        if: steps.select.outputs.test == 'true'
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+          FILTERS: ${{ steps.select.outputs.test_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run test --concurrency=4 $FILTERS
+
+      # DevFn's real-process tests run one package at a time, as in ci.yml's DevFn tests job.
+      - name: DevFn tests
+        if: ${{ !cancelled() && steps.select.outputs.devfn == 'true' }}
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+          FILTERS: ${{ steps.select.outputs.devfn_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run test --concurrency=1 $FILTERS
+
+      - name: Report test results to Depot
+        if: ${{ !cancelled() && (steps.select.outputs.test == 'true' || steps.select.outputs.devfn == 'true') }}
+        continue-on-error: true
+        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
+        with:
+          path: test-results/vitest-junit/

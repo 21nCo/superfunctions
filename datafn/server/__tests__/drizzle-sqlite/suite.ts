@@ -11,7 +11,9 @@ import { toHono } from "@superfunctions/http-hono";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Adapter } from "@superfunctions/db";
 import { createDatafnServer } from "../../src/index.js";
-import { isDatafnE2eeEnvelope } from "@datafn/core";
+import { isDatafnE2eeEnvelope, resolveTemporalPeriodRange, time, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
+import { executeQuery } from "../../src/execution/query/execute.js";
+import { MemoryStore } from "../../src/execution/memory-store.js";
 import {
   allTables,
   conformanceSchema,
@@ -199,6 +201,172 @@ export function describeDrizzleSqliteConformance(
       });
     });
 
+    describe("temporal push-down", () => {
+      // `priority` is an integer column; these cases store epoch timestamps in
+      // it (milliseconds, or seconds for unix-s) to stand in for a time field.
+      // Kept small: the memory-adapter suite (temporal-pushdown.test.ts) covers the
+      // full matrix; this checks the SQL comparison on each driver.
+      const anchors = ["2026-03-08T07:30:00.000Z", "2026-12-31T23:30:00.000Z"];
+      const timezoneChange = {
+        id: "timezoneChange:1:America_New_York",
+        timezone: "America/New_York",
+        effectiveFrom: Date.parse("2025-01-01T00:00:00.000Z"),
+        recordedAt: Date.parse("2025-01-01T00:00:00.000Z"),
+      };
+
+      function instants(): number[] {
+        const out = new Set<number>();
+        for (let t = Date.parse("2025-12-20T00:00:00.000Z"); t < Date.parse("2027-01-10T00:00:00.000Z"); t += 31 * 3_600_000 + 13 * 60_000) {
+          out.add(t);
+        }
+        for (const at of anchors) {
+          for (const scale of ["hour", "day", "week", "month", "quarter", "year"] as const) {
+            for (const timezone of ["America/New_York", "Asia/Kolkata"]) {
+              for (const weekStartsOn of scale === "week" ? [0, 1] : [1]) {
+                const { start, end } = resolveTemporalPeriodRange({ scale, at }, timezone, weekStartsOn);
+                for (const t of [start - 1, start, end, end + 1]) out.add(t);
+              }
+            }
+          }
+        }
+        return [...out].sort((a, b) => a - b);
+      }
+
+      async function startTemporal(seconds = false) {
+        await harness.exec(createTableStatements(allTables));
+        const rowsRead = { task: 0 };
+        const app = await serve((adapter) => new Proxy(adapter, {
+          get(target, property, receiver) {
+            const original = Reflect.get(target, property, receiver);
+            if (property !== "findMany") return original;
+            return async (params: { model: string }) => {
+              const rows = (await (original as (p: unknown) => Promise<unknown[]>).call(target, params)) as unknown[];
+              if (params.model === "task") rowsRead.task += rows.length;
+              return rows;
+            };
+          },
+        }));
+        const mutations = instants().map((t, i) => ({
+          resource: "task",
+          version: 1,
+          operation: "insert",
+          id: `task:${String(i).padStart(5, "0")}`,
+          clientId: "seed",
+          mutationId: `seed-${i}`,
+          record: { title: i % 2 ? "odd" : "even", priority: seconds ? Math.floor(t / 1000) : t, done: i % 3 === 0 },
+        }));
+        mutations.push({
+          resource: TIMEZONE_CHANGE_RESOURCE_NAME,
+          version: 1,
+          operation: "insert",
+          id: timezoneChange.id,
+          clientId: "seed",
+          mutationId: "seed-tz",
+          record: { timezone: timezoneChange.timezone, effectiveFrom: timezoneChange.effectiveFrom, recordedAt: timezoneChange.recordedAt } as any,
+        });
+        for (let i = 0; i < mutations.length; i += 200) {
+          const pushed = await app.call("POST", "/datafn/push", { clientId: "seed", mutations: mutations.slice(i, i + 200) });
+          expect(pushed.status).toBe(200);
+          expect(pushed.body.result.ok).toBe(true);
+        }
+        const all = await app.call("POST", "/datafn/query", { resource: "task", version: 1, select: ["*", "projectId"] });
+        const records: Record<string, Json> = {};
+        for (const row of all.body.result.data) records[row.id] = row;
+        const store = new MemoryStore({
+          records: { task: records, [TIMEZONE_CHANGE_RESOURCE_NAME]: { [timezoneChange.id]: timezoneChange } },
+          joins: {},
+        });
+        rowsRead.task = 0;
+        return { app, store, rowsRead, total: mutations.length - 1 };
+      }
+
+      /** Serves the query and checks it against in-memory evaluation over every row. */
+      async function expectParity(ctx: Awaited<ReturnType<typeof startTemporal>>, query: Json) {
+        const expected = JSON.parse(JSON.stringify(executeQuery(structuredClone(query) as any, ctx.app.server.schema, ctx.store)));
+        ctx.rowsRead.task = 0;
+        const res = await ctx.app.call("POST", "/datafn/query", query);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.result).toEqual(expected);
+        return { result: res.body.result, rowsRead: ctx.rowsRead.task };
+      }
+
+      const select = ["id", "priority", "title"];
+
+      it("reads only the rows in range and matches in-memory results for each period scale", async () => {
+        const ctx = await startTemporal();
+        for (const at of anchors) {
+          for (const scale of ["hour", "day", "week", "month", "quarter", "year"] as const) {
+            for (const timezone of ["Asia/Kolkata", "user"]) {
+              for (const weekStartsOn of scale === "week" ? [0, 1] : [undefined]) {
+                const temporal = time.period("priority", { scale, at }, { timezone, ...(weekStartsOn === undefined ? {} : { weekStartsOn }) });
+                const { result, rowsRead } = await expectParity(ctx, { resource: "task", version: 1, select, sort: ["id:asc"], temporal });
+                expect(result.data.length).toBeGreaterThan(0);
+                expect(rowsRead).toBe(result.data.length);
+              }
+            }
+          }
+          const range = time.range("priority", { start: Date.parse(at) - 86_400_000, end: Date.parse(at) + 3_600_000 });
+          const { result, rowsRead } = await expectParity(ctx, { resource: "task", version: 1, select, sort: ["id:asc"], temporal: range });
+          expect(rowsRead).toBe(result.data.length);
+        }
+      });
+
+      it("matches in-memory results with filters, limits, cursors and day grouping", async () => {
+        const ctx = await startTemporal();
+        const temporal = time.month("priority", "2026-05-18T12:00:00.000Z", { timezone: "user" });
+        const page = await expectParity(ctx, {
+          resource: "task", version: 1, select, temporal, filters: { done: false }, sort: ["title:asc", "id:desc"], limit: 9, count: true,
+        });
+        expect(page.result.data).toHaveLength(9);
+        await expectParity(ctx, {
+          resource: "task", version: 1, select, temporal, filters: { done: false }, sort: ["title:asc", "id:desc"], limit: 9,
+          cursor: { after: page.result.nextCursor },
+        });
+        const monthRows = (await expectParity(ctx, { resource: "task", version: 1, select, sort: ["id:asc"], temporal })).result.data.length;
+        const grouped = await expectParity(ctx, {
+          resource: "task",
+          version: 1,
+          temporal: [temporal, time.groupByDay("priority", { alias: "day", timezone: "user" })],
+          aggregations: { tasks: { op: "count", field: "id" }, top: { op: "max", field: "priority" } },
+        });
+        expect(grouped.result.groups.length).toBeGreaterThan(10);
+        expect(grouped.rowsRead).toBe(monthRows);
+      });
+
+      it("keeps in-memory ordering of NULL sort values and foreign-key projection", async () => {
+        const ctx = await startTemporal();
+        // Give a few in-range tasks a project so the sort column mixes NULL and values.
+        const project = await ctx.app.call("POST", "/datafn/mutation", {
+          resource: "project", version: 1, operation: "insert", id: "project:p", clientId: "seed", mutationId: "seed-project", record: { name: "P" },
+        });
+        expect(project.body.result.ok).toBe(true);
+        const temporal = time.day("priority", "2026-12-31T23:30:00.000Z");
+        const day = await expectParity(ctx, { resource: "task", version: 1, select: ["id"], sort: ["id:asc"], temporal });
+        for (const [i, row] of day.result.data.slice(0, 2).entries()) {
+          const res = await ctx.app.call("POST", "/datafn/mutation", {
+            resource: "task", version: 1, operation: "merge", id: row.id, clientId: "seed", mutationId: `seed-project-${i}`, record: { projectId: "project:p" },
+          });
+          expect(res.body.result.ok, JSON.stringify(res.body)).toBe(true);
+          const record = (ctx.store as any).data.records.task[row.id];
+          record.projectId = "project:p";
+        }
+        await expectParity(ctx, { resource: "task", version: 1, select: ["id", "projectId"], sort: ["projectId:asc", "id:asc"], limit: 1, temporal });
+        await expectParity(ctx, { resource: "task", version: 1, select: ["*"], sort: ["id:asc"], limit: 3, temporal });
+      });
+
+      it("matches in-memory results for unix-s storage", async () => {
+        const ctx = await startTemporal(true);
+        for (const at of anchors) {
+          for (const scale of ["day", "month"] as const) {
+            const temporal = time.period("priority", { scale, at }, { storage: "unix-s", timezone: "America/New_York" });
+            const { result, rowsRead } = await expectParity(ctx, { resource: "task", version: 1, select, sort: ["id:asc"], temporal });
+            expect(result.data.length).toBeGreaterThan(0);
+            expect(rowsRead).toBe(result.data.length);
+          }
+        }
+      });
+    });
+
     describe("mutations", () => {
       it("replays a clientId + mutationId without applying it twice", async () => {
         const app = await start();
@@ -336,6 +504,220 @@ export function describeDrizzleSqliteConformance(
       });
     });
 
+    describe("filter push-down", () => {
+      /** An always-true filter the adapter cannot express: forces in-memory evaluation. */
+      const forceInMemory = (body: Json): Json => ({
+        ...body,
+        filters: { $and: [body.filters, { id: { not_like: "__never__" } }] },
+      });
+
+      async function seedFilterFixture(app: Started) {
+        const seeded = await app.call("POST", "/datafn/push", {
+          clientId: "seed",
+          mutations: [
+            { resource: "project", version: 1, operation: "insert", id: "project:p1", clientId: "seed", mutationId: "f-p1", record: { name: "Launch" } },
+            { resource: "project", version: 1, operation: "insert", id: "project:p2", clientId: "seed", mutationId: "f-p2", record: { name: "Later" } },
+            { resource: "tag", version: 1, operation: "insert", id: "tag:x", clientId: "seed", mutationId: "f-x", record: { label: "urgent" } },
+            { resource: "tag", version: 1, operation: "insert", id: "tag:y", clientId: "seed", mutationId: "f-y", record: { label: "later" } },
+            insertTask("task:a", "Alpha", 3, { projectId: "project:p1" }),
+            insertTask("task:b", "", 1, { projectId: "" }),
+            insertTask("task:c", "Charlie", 3),
+            insertTask("task:d", "Delta", 2, { projectId: "project:p2" }),
+            insertTask("task:e", "", 5, { projectId: null }),
+          ],
+        });
+        expect(seeded.status).toBe(200);
+        expect(seeded.body.result.ok).toBe(true);
+        for (const [id, tags] of [["task:a", ["tag:x", "tag:y"]], ["task:c", ["tag:y"]], ["task:d", ["tag:x"]]] as const) {
+          const related = await app.call("POST", "/datafn/mutation", {
+            resource: "task",
+            version: 1,
+            operation: "relate",
+            id,
+            clientId: "c1",
+            mutationId: `f-relate-${id}`,
+            relations: { tags: tags.map(($ref) => ({ $ref })) },
+          });
+          expect(related.body.result.ok).toBe(true);
+        }
+      }
+
+      /** Runs a query through push-down (asserted) and in memory, and returns the shared result. */
+      async function expectParity(body: Json): Promise<Json> {
+        const reads: Json[] = [];
+        const app = await serve((adapter) => new Proxy(adapter, {
+          get(target, property, receiver) {
+            const original = Reflect.get(target, property, receiver);
+            if (property !== "findMany") return original;
+            return (params: Json) => {
+              reads.push(params);
+              return (original as (p: Json) => Promise<unknown>).call(target, params);
+            };
+          },
+        }));
+        const request = { version: 1, select: ["id", "title", "priority", "projectId"], ...body };
+        const pushed = await app.call("POST", "/datafn/query", request);
+        expect(pushed.status, JSON.stringify(pushed.body)).toBe(200);
+        // Push-down reads the primary resource with its sort; in-memory loads do not sort.
+        expect(reads.some((read) => read.model === body.resource && Array.isArray(read.orderBy))).toBe(true);
+        const inMemory = await app.call("POST", "/datafn/query", forceInMemory(request));
+        expect(inMemory.status, JSON.stringify(inMemory.body)).toBe(200);
+        expect(pushed.body.result).toEqual(inMemory.body.result);
+        return pushed.body.result;
+      }
+
+      const ids = (result: Json) => result.data.map((row: Json) => row.id);
+
+      it("pushes $is_empty and $is_not_empty down with in-memory semantics", async () => {
+        const app = await start();
+        await seedFilterFixture(app);
+
+        expect(ids(await expectParity({ resource: "task", filters: { projectId: { $is_empty: true } }, sort: ["id:asc"] })))
+          .toEqual(["task:b", "task:c", "task:e"]);
+        expect(ids(await expectParity({ resource: "task", filters: { projectId: { $is_not_empty: true } }, sort: ["id:asc"] })))
+          .toEqual(["task:a", "task:d"]);
+        // Two OR groups: disjoint branches merged with limit, offset and count.
+        for (const [limit, offset] of [[1, 0], [2, 1], [5, 0]]) {
+          const result = await expectParity({
+            resource: "task",
+            filters: { projectId: { $is_empty: true }, title: { $is_empty: true } },
+            sort: ["-priority", "id:asc"],
+            limit,
+            offset,
+            count: true,
+          });
+          expect(result.count).toBe(2);
+        }
+        expect(ids(await expectParity({ resource: "task", filters: { priority: { $is_empty: false } }, sort: ["id:asc"] })))
+          .toHaveLength(5);
+        // Boolean fields: empty means null or missing.
+        expect(ids(await expectParity({ resource: "task", filters: { done: { $is_empty: true } }, sort: ["id:asc"] }))).toEqual([]);
+        expect(ids(await expectParity({ resource: "task", filters: { done: { $is_not_empty: true } }, sort: ["id:asc"] })))
+          .toHaveLength(5);
+      });
+
+      it("pushes $any and $none relation filters down with in-memory semantics", async () => {
+        const app = await start();
+        await seedFilterFixture(app);
+
+        expect(ids(await expectParity({ resource: "task", filters: { tags: { $any: { label: "urgent" } } }, sort: ["id:asc"], count: true })))
+          .toEqual(["task:a", "task:d"]);
+        expect(ids(await expectParity({ resource: "task", filters: { tags: { $none: { label: "urgent" } } }, sort: ["id:asc"] })))
+          .toEqual(["task:b", "task:c", "task:e"]);
+        expect(ids(await expectParity({ resource: "task", filters: { project: { $any: { name: "Launch" } } }, sort: ["id:asc"] })))
+          .toEqual(["task:a"]);
+        expect(ids(await expectParity({
+          resource: "project",
+          select: ["id", "name"],
+          filters: { tasks: { $any: { title: "Delta" } } },
+          sort: ["id:asc"],
+        }))).toEqual(["project:p2"]);
+        expect(ids(await expectParity({
+          resource: "tag",
+          select: ["id", "label"],
+          filters: { tasks: { $any: { priority: 3 } } },
+          sort: ["id:asc"],
+        }))).toEqual(["tag:x", "tag:y"]);
+        // A number `$ne` sub-filter is pushed down with the evaluator's semantics.
+        await expectParity({
+          resource: "tag",
+          select: ["id", "label"],
+          filters: { tasks: { $any: { priority: { $ne: 3 } } } },
+          sort: ["id:asc"],
+        });
+        expect(ids(await expectParity({
+          resource: "task",
+          filters: { projectId: { $is_empty: false }, title: { $ne: "Alpha" } },
+          sort: ["id:asc"],
+        }))).toEqual(["task:d"]);
+        // `$in` with null in a relation sub-filter is evaluated in memory,
+        // where it matches NULL.
+        // A string `$ne` sub-filter is evaluated in memory too (a database
+        // collation could compare strings case-insensitively); it matches
+        // NULL (task:c has no project).
+        for (const [filters, expected] of [
+          [{ tasks: { $any: { projectId: { $ne: "project:p1" } } } }, ["tag:x", "tag:y"]],
+          [{ tasks: { $any: { projectId: { $in: [null, "project:p2"] } } } }, ["tag:x", "tag:y"]],
+          [{ tasks: { $none: { projectId: [null] } } }, ["tag:x"]],
+        ] as const) {
+          const res = await app.call("POST", "/datafn/query", { resource: "tag", version: 1, select: ["id"], filters, sort: ["id:asc"] });
+          expect(res.status, JSON.stringify(res.body)).toBe(200);
+          expect(ids(res.body.result)).toEqual(expected);
+        }
+        // A string operand against the number field `priority` is evaluated
+        // with strict equality in memory (SQL would coerce "3" to 3).
+        const coerced = await app.call("POST", "/datafn/query", {
+          resource: "tag", version: 1, select: ["id"], filters: { tasks: { $any: { priority: { $eq: "3" } } } }, sort: ["id:asc"],
+        });
+        expect(coerced.status, JSON.stringify(coerced.body)).toBe(200);
+        expect(ids(coerced.body.result)).toEqual([]);
+        // A top-level `$ne` never matches NULL (SQL `<>`), with or without an
+        // emptiness filter beside it.
+        expect(ids(await expectParity({
+          resource: "task",
+          filters: { projectId: { $ne: "project:p1" } },
+          sort: ["id:asc"],
+        }))).toEqual(["task:d"]);
+        expect(ids(await expectParity({
+          resource: "task",
+          filters: { projectId: { $ne: "project:p1" }, title: { $is_empty: true } },
+          sort: ["id:asc"],
+        }))).toEqual([]);
+        // LIKE has no adapter operator: it is evaluated in memory.
+        const liked = await app.call("POST", "/datafn/query", {
+          resource: "task",
+          version: 1,
+          select: ["id"],
+          filters: { tags: { $any: { label: { $like: "urg%" } } } },
+          sort: ["id:asc"],
+        });
+        expect(liked.status, JSON.stringify(liked.body)).toBe(200);
+        expect(ids(liked.body.result)).toEqual(["task:a", "task:d"]);
+      });
+
+      it("evaluates a relation filter in memory when its id list exceeds the database's parameter limit", async () => {
+        const app = await start();
+        // D1 binds at most 100 parameters per statement.
+        const mutations = Array.from({ length: 120 }, (_, i) => ({
+          resource: "project", version: 1, operation: "insert", id: `project:many${i}`, clientId: "seed", mutationId: `many-${i}`, record: { name: "Launch" },
+        }));
+        mutations.push(insertTask("task:many", "Many", 1, { projectId: "project:many7" }) as any);
+        const seeded = await app.call("POST", "/datafn/push", { clientId: "seed", mutations });
+        expect(seeded.body.result.ok).toBe(true);
+        const res = await app.call("POST", "/datafn/query", {
+          resource: "task", version: 1, select: ["id"], filters: { project: { $any: { name: "Launch" } } }, sort: ["id:asc"], count: true,
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(ids(res.body.result)).toEqual(["task:many"]);
+        expect(res.body.result.count).toBe(1);
+      });
+
+      it("pages merged OR branches in the in-memory sort order, not the database's", async () => {
+        const app = await start();
+        // SQLite compares strings by binary collation ("B" < "a"); the
+        // in-memory comparator uses localeCompare ("a" < "B").
+        const seeded = await app.call("POST", "/datafn/push", {
+          clientId: "seed",
+          mutations: [
+            insertTask("task:upper", "", 1, { projectId: "", status: "B" }),
+            insertTask("task:upper2", "", 1, { projectId: "", status: "C" }),
+            insertTask("task:lower", "", 1, { projectId: "", status: "a" }),
+            insertTask("task:null", "", 1, { projectId: null, status: "Z" }),
+          ],
+        });
+        expect(seeded.body.result.ok).toBe(true);
+        // Two OR groups: projectId splits into a NULL branch and an "" branch.
+        const filters = { title: { $is_empty: true }, projectId: { $is_empty: true } };
+        const pages: string[] = [];
+        for (const offset of [0, 1, 2, 3]) {
+          const result = await expectParity({ resource: "task", filters, sort: ["status:asc", "id:asc"], limit: 1, offset, count: true });
+          expect(result.count).toBe(4);
+          pages.push(...ids(result));
+        }
+        expect(pages).toEqual(["task:lower", "task:upper", "task:upper2", "task:null"]);
+      });
+    });
+
     describe("sync", () => {
       it("clones, pulls from a cursor and deduplicates a replayed push", async () => {
         const app = await start();
@@ -429,7 +811,8 @@ export function describeDrizzleSqliteConformance(
         const wrap = (adapter: Adapter) => new Proxy(adapter, {
           get(target, property, receiver) {
             const original = Reflect.get(target, property, receiver);
-            if (property !== kind) return original;
+            // A delete by id runs as a counted deleteMany (its revision evidence).
+            if (property !== kind && !(kind === "delete" && property === "deleteMany")) return original;
             return async (params: { model: string; where?: Array<{ field: string }> }) => {
               const result = await (original as (p: unknown) => Promise<unknown>).call(target, params);
               const plain = params.model === "kv" && !params.where?.some((clause) => clause.field === "value");

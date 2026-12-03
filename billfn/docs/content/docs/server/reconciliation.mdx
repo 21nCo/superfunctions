@@ -22,8 +22,16 @@ These routes require `operations.authorize(request)` to succeed.
 - `subscription-sync`
 - `account-scan`
 - `notification-history-backfill`
+- `lifecycle-events`: records `grant.expiring` and grant-expiry `entitlement.changed` events, then delivers due lifecycle events (see [Lifecycle events](/docs/server/lifecycle-events))
 
 ## Events for subscriptions BillFn has not seen
+
+A provider event can name its BillFn checkout session in two ways. The provider's own checkout id, taken from the provider's record (for Dodo, `checkout_session_id`), is trusted. A reference copied from metadata (for Dodo, `billfn_checkout_session_id`, which an adapter marks with `checkoutReferenceSource: "metadata"`; a reference without a source is treated the same way), or one naming a BillFn checkout session id, is something the payer can set. It links the event to that session's plan and billing account only when:
+
+- the event pays for the session's product, as the provider itself reported it (a price id from metadata proves nothing); and
+- any `billfn_billing_account_id` in its metadata is the session's account.
+
+It does so too when the session already holds the event's provider subscription or charge. Otherwise the session reference is dropped, and the event is linked, bootstrapped or stored unlinked by its own references (recorded as the `webhook.checkout_reference.dropped` metric). A payment for a product outside the catalog therefore never takes on the plan of a session it names. Known limitation: the session's product is its catalog price's current product. If a catalog price moves to another provider product while a checkout is open, an event that reports the original product and names the session only in metadata no longer links through the session; unless its own references link it or bootstrap it, it is stored unlinked. It is replayed once the payment webhook, which carries the provider's own checkout id (trusted without a product check), links the subscription; checkout verification answers `409 BILLFN_CONFLICT` there, since it compares the provider's product with the replacement. If that newer payment event links the subscription first, the older activation can be skipped as out of order, and the period dates then come from the next sync.
 
 A verified webhook whose subscription or payment reference matches no local subscription or checkout session no longer fails with `BILLFN_NOT_FOUND`. It is acknowledged with a 2xx response once it is stored or applied; a metadata bootstrap that then fails to replay retained events fails the delivery as described below, so the provider redelivers it:
 
@@ -100,7 +108,8 @@ const worker = createBillFnReconciliationWorker(config);
 try {
   await worker.runNext();
 } catch (error) {
-  // The failed message is already released or dead-lettered; log and keep polling.
+  // The job failed (its message is retried, dead-lettered or continued), or claiming or settling
+  // the message failed; log it, and stop polling after a few failures in a row.
 }
 ```
 
@@ -108,4 +117,6 @@ If you provide `queue`, webhook ingestion and manual ops jobs both enqueue `bill
 
 `config.queue` must be a lease-based `QueueAdapter` from `@superfunctions/queue` 0.2, such as `MemoryQueueAdapter` or the durable `DatabaseQueueAdapter`. `FlowFnQueueAdapter` no longer implements that interface and cannot be used here.
 
-Each `runNext()` call claims one message with a 15-minute lease and returns `null` when none is available. The queue lease is extended whenever the job's own processing lease is renewed. On success the message is acked. When another runner holds the job's lease, the message is released for retry, up to 5 deliveries. Any other failure dead-letters the message and `runNext()` rethrows the run's error. BillFn does not run a loop: callers drive `runNext()` and should catch its errors.
+Each `runNext()` call claims one message with a 15-minute lease and returns `null` when none is available. The queue lease is extended whenever the job's own processing lease is renewed. On success the message is acked. When another runner holds the job's lease, or a bounded replay finished no events before its bound, the message is released for retry, up to 5 deliveries, and then dead-lettered. A bounded replay that finished some events before its bound continues in a new message and the original is acked. Only other failures dead-letter the message on their first delivery. In each case `runNext()` rethrows the run's error. `runNext()` also throws when claiming fails, or when acking, retrying or dead-lettering the claimed message fails; such a message stays leased until its lease expires and is then delivered again. BillFn does not run a loop: callers drive `runNext()` and should catch its errors.
+
+On Cloudflare Workers, a cron trigger can schedule the `lifecycle-events` job and drain the queue with `runNext()`; see the [multi-region Workers recipe](/docs/recipes/multi-region-workers#worker-and-cron-reconciliation).

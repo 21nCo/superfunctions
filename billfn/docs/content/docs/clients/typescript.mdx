@@ -28,7 +28,6 @@ The default `credentials` mode is `"include"`.
 
 ```ts
 const response = await client.createCheckout({
-  subject: { principalId: "user_123" },
   planKey: "pro",
   provider: "dodo",
   interval: "month",
@@ -41,6 +40,28 @@ if (response.ok) {
   }
 }
 ```
+
+The server decides who the checkout is for through its `auth.resolveSubject`
+(the client sends the browser's cookies by default). A `subject` field is used
+only by a server that sets `auth.allowClientSubject` for trusted callers.
+
+A server that checks a CSRF header on writes (as in
+[Server setup](/docs/server/setup#recommended-production-wiring)) needs the
+client to send it. Pass a `fetch` that adds the header:
+
+```ts
+const client = createBillFnClient({
+  fetch: (input, init) =>
+    fetch(input, {
+      ...init,
+      headers: { ...(init?.headers as Record<string, string> | undefined), "x-csrf-token": readCsrfToken() },
+    }),
+});
+```
+
+`readCsrfToken` stands for however your app exposes its CSRF token to the
+page (a meta tag or a readable cookie), and the header name must match the
+server's check.
 
 Without `priceId`, checkout uses the plan's first price for the provider and
 interval that has no `eligibility` tag. To sell another catalog price of the
@@ -72,7 +93,18 @@ interval, when given) fails with `400 BILLFN_VALIDATION_ERROR`. A price with an
 - `cancelSubscription(input)`
 - `changeSubscription(input)`
 - `resumeSubscription(input)`
-- `refundCharge(input)`
+- `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request)
+  - Set an `idempotencyKey` on the original request. Include the intended `providerChargeId` when available. If
+    a retry finds no stored refund and the request omits the charge ID, BillFn may resolve a newer charge after a
+    renewal.
+  - If the outcome is unknown and the original request had a key, retry the same request with that key. BillFn
+    returns any refund already recorded for the key without sending another. On an `ok: true` response, check
+    `data.refund.status`. The refund can still be pending or have failed. If the original request had no key,
+    verify its outcome before trying again.
+  - If the error has `details.retryWithNewIdempotencyKey: true`, the attempt was unsent. To try again, confirm the
+    intended target, include its `providerChargeId` when available, and use a new key. If BillFn couldn't save the
+    failed status, a prior full refund may still be pending and block the new attempt.
+    See [Retries, repeated refunds and settlement](/docs/server/setup#retries-repeated-refunds-and-settlement).
 - `syncSubscription(input)`
 - `restorePurchases(input)`
 - `enqueueReconciliationJob(input)`

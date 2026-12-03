@@ -5,6 +5,31 @@ description: What authfn does and doesn't enforce, and how to add the limits you
 
 # Rate limiting
 
+**The AuthFn HTTP rate limiter is off by default.** AuthFn logs this startup warning once per JavaScript realm. The built-in OTP and other route protections described below still apply.
+
+```text
+[authfn] WARNING: rate limiting is OFF. ...
+```
+
+Enable it with a `resolveClientIp` that reads the client's IP from your platform or a proxy you trust. Without `resolveClientIp`, every request is counted as the one IP `unknown`: the per-IP limits then apply to all your traffic together, so a handful of clients can lock everyone out. AuthFn warns about that too. A limiter at the edge (below) also helps, but the startup warning stays until `rateLimit` is enabled.
+
+Pick the source that matches where AuthFn runs:
+
+```ts
+// Direct internet traffic to Cloudflare Workers with the visitor IP header preserved.
+resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
+
+// Behind one reverse proxy you control that appends the client IP to x-forwarded-for:
+resolveClientIp: (request) => request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim(),
+```
+
+Each example holds only under its condition:
+
+- **Cloudflare:** use this example for direct internet ingress where Cloudflare's `CF-Connecting-IP` header reaches the Worker. If a request transform removes the header, those clients share the `unknown` bucket. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
+- **Reverse proxy:** AuthFn's origin must accept traffic only from that proxy (a private network, firewall rules or mutual TLS). If the origin is also reachable directly, a client can send its own `x-forwarded-for`.
+
+Never read a header a client can set directly (such as the first `x-forwarded-for` entry, or `x-real-ip` without a proxy that overwrites it): a client could then choose its own key and escape the limits.
+
 authfn can enforce per-route limits through `createServer({ rateLimit })`. You should still put a limiter at the edge of your platform — a CDN, a WAF, a gateway — where it can deny traffic before any application code runs.
 
 ```ts
@@ -13,7 +38,7 @@ authApp.createServer({
   rateLimit: {
     enabled: true,
     mode: 'local', // 'strict' | 'best-effort' | 'local'
-    // Safe only when Cloudflare removes client-supplied copies of this header.
+    // Direct Cloudflare ingress with the visitor IP header preserved.
     resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
     policies: {
       password: { ipLimit: 10, windowSeconds: 60 },
@@ -32,8 +57,10 @@ This page also documents the logical replay protections the kernel already enfor
 A handful of routes have built-in protections that aren't traditional rate limits but serve a similar purpose:
 
 - **OTP attempt counter.** Each OTP challenge tracks `attemptCount`. After a small number of failed verifications (per the plugin's config), the challenge is invalidated.
+- **Per-email OTP budget** (TypeScript kernel). Wrong codes and new challenges are also counted per email across all challenges and purposes (by default 10 wrong codes and 20 challenges per hour). Requesting a new code does not reset the count. This is stored with the challenges, so it applies whether or not the HTTP rate limiter is enabled. Because the budget belongs to the email, anyone who knows an address can use it up and block that address's OTP sign-in and password reset until the window passes; enable the HTTP rate limiter as well, so a single client cannot do this cheaply. The Python port does not enforce this budget yet, only the per-challenge counter, and it has no `rateLimit` setting: a Python deployment must throttle OTP sends and verifications itself (at the edge, or in middleware in front of the AuthFn routes). On a database shared with the TypeScript kernel, compatibility is one-way: Python accepts codes the TypeScript kernel sent (it falls back to SHA-256 for hashes not in its own PBKDF2 format) and skips challenges the TypeScript kernel refused, but TypeScript does not accept Python's codes. So the Python OTP routes can check TypeScript-issued codes without the per-email budget: throttle them, or do not serve OTP verification from Python on a shared database.
 - **OAuth state replay.** OAuth states are one-shot. Replaying the same state returns `AUTHFN_OAUTH_STATE_REPLAYED` and the request is rejected without further processing.
 - **Native handoff codes.** One-time, short TTL.
+- **Two-factor attempts.** When `rateLimit` is enabled, `/2fa/challenge`, `/2fa/confirm` and `/2fa/disable` use the `two-factor` policy: 30 requests per IP and 5 per challenge ID (for `/2fa/challenge`) or per session cookie (for `/2fa/confirm` and `/2fa/disable`, which only accept cookie sessions); challenge ids are trimmed and lower-cased before counting in a 5-minute window by default. Other body fields do not change the counter.
 
 These protect against logical replay attacks but do not protect against high-volume probing or credential stuffing.
 
@@ -70,7 +97,10 @@ import { rateLimiter } from 'hono-rate-limiter';
 app.use('/auth/sign-in/*', rateLimiter({
   windowMs: 60 * 1000,
   limit: 10,
-  keyGenerator: (c) => `${c.req.header('x-forwarded-for')}:${c.req.path}`,
+  // Use the same trusted source as your resolveClientIp (see above). This
+  // example assumes direct Cloudflare ingress with the visitor IP header preserved.
+  // Behind your own proxy, read the last x-forwarded-for entry it appended.
+  keyGenerator: (c) => `${c.req.header('cf-connecting-ip') ?? 'unknown'}:${c.req.path}`,
 }));
 
 app.route('/auth', toHono(auth.router));

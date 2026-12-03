@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/oauth-router",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Reusable OAuth route factories for Superfunctions",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,8 +38,8 @@
     "access": "public"
   },
   "dependencies": {
-    "@superfunctions/http": "0.2.0",
-    "@superfunctions/oauth-flow": "0.1.1"
+    "@superfunctions/http": "0.3.1",
+    "@superfunctions/oauth-flow": "0.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

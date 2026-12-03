@@ -26,7 +26,7 @@ import {
   normalizeGmailMessage,
   normalizeOutlookMessage,
   validateNormalizedMailMessage,
-} from 'plugfn';
+} from '@plugfn/core';
 
 describe('provider contracts', () => {
   it('lists all required mail adapter ids', () => {

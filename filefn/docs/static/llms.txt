@@ -40,7 +40,7 @@
 - [Observability](https://filefn.com/docs/core-concepts/observability): How filefn handles request IDs, structured logging, metrics, and secret redaction.
 - [Offline](https://filefn.com/docs/core-concepts/offline): How @filefn/client stages uploads in OPFS, replays on reconnect, and serves pending-local previews.
 - [Policies](https://filefn.com/docs/core-concepts/policies): Named upload policies that gate content type, size, visibility, storage target, and storage path layout.
-- [Rate limiting](https://filefn.com/docs/core-concepts/rate-limiting): Per-route rate limits using @superfunctions/middleware on top of filefn's upload, download, share-download, and artifact-download endpoints.
+- [Rate limiting](https://filefn.com/docs/core-concepts/rate-limiting): Opt-in per-route rate limits. Categories you omit are not limited. Public uploads need a proxy-derived client key.
 - [Render intents](https://filefn.com/docs/core-concepts/render-intents): How filefn returns the right artifact for a given UI surface — thumbnail, preview, full, or download — with placeholder fallback.
 - [Security](https://filefn.com/docs/core-concepts/security): filefn's threat model — what it protects, what it doesn't, and how to harden a deployment.
 - [Share links](https://filefn.com/docs/core-concepts/share-links): Tokenised, optionally auth-required, optionally download-capped public links to files.
@@ -59,7 +59,7 @@
 - [Policies](https://filefn.com/docs/features/policies): Named upload contracts that gate content type, size, visibility, storage target, and storage path layout.
 - [Processing](https://filefn.com/docs/features/processing): The filefn processing pipeline — thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters — with composable processors and stable artifacts.
 - [Quota](https://filefn.com/docs/features/quota): Pluggable storage quotas — per-user, per-tenant, or any custom dimension.
-- [Rate limiting](https://filefn.com/docs/features/rate-limiting): Per-route rate limiting on upload-init, sign, complete, download, share-download, and artifact-download.
+- [Rate limiting](https://filefn.com/docs/features/rate-limiting): Opt-in per-route rate limits, including a trusted client key for public uploads.
 - [Share links](https://filefn.com/docs/features/share-links): Opt-in tokenised, optionally auth-required, optionally download-capped public links to files.
 - [Uploads](https://filefn.com/docs/features/uploads): Multipart upload sessions with signed-URL or proxy modes, idempotency, anonymous tokens, and automatic recovery.
 - [Versions](https://filefn.com/docs/features/versions): Every successful filefn upload becomes a new fileVersions row — list, target, download, and roll back.
@@ -89,10 +89,12 @@
 - [HEIC conversion](https://filefn.com/docs/recipes/heic-conversion): Handle iPhone HEIC photos correctly in browsers, native iOS, and on the server — without any of them seeing HEIC.
 - [Image uploads](https://filefn.com/docs/recipes/image-uploads): Production-grade image upload pipeline with HEIC handling, EXIF stripping, thumbnails, and previews.
 - [OPFS offline](https://filefn.com/docs/recipes/opfs-offline): Reliable uploads when the network is bad — OPFS-staged content with automatic resume on reconnect.
+- [Processing container](https://filefn.com/docs/recipes/processing-container): Run FileFn processing jobs in a container image with sharp, ffmpeg and tesseract, for example on Cloudflare Containers behind a queue consumer Worker.
 - [Signed share links](https://filefn.com/docs/recipes/signed-share-links): Common share-link patterns — one-time, time-bound, password-protected, IP-restricted.
 - [Tenant isolation](https://filefn.com/docs/recipes/tenant-isolation): Per-tenant storage paths, quotas, grants, and authorization — the production isolation pattern.
 - [Video uploads](https://filefn.com/docs/recipes/video-uploads): Large-file video uploads with 720p transcoding, poster frames, and queued processing.
 - [Virus scanning](https://filefn.com/docs/recipes/virus-scanning): Plug ClamAV (or any AV provider) into the filefn processing pipeline as a custom processor.
+- [Workers with AuthFn, R2 and Queues](https://filefn.com/docs/recipes/workers-authfn-r2-queues): A complete Cloudflare Worker that serves AuthFn and FileFn on one origin, stores files in a regional R2 bucket, keeps metadata in the region's Postgres, and processes uploads on the device or through Cloudflare Queues and a processing container.
 - [Reference](https://filefn.com/docs/reference): The canonical reference for filefn — every route, every error, every event, every schema, every config knob, the changelog.
 - [Changelog](https://filefn.com/docs/reference/changelog): Notable filefn releases and migration notes.
 - [Configuration](https://filefn.com/docs/reference/configuration): Every option in FileFnConfig — types, defaults, and effects.

@@ -28,6 +28,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # actions and checks: read let the release CI gate read the CI result of the tag commit.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     outputs:
@@ -44,7 +49,7 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -64,6 +69,34 @@ jobs:
       - name: Require immutable release tag
         id: ref
         run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}"
+
+      # SFNS-124: only the repository that owns the slug publishes it, and only a commit that passed CI; both run
+      # before anything is installed, built or packed. A channel-only dispatch republishes nothing, so it skips the CI gate.
+      # Both gates run from this run's own commit, because a dispatch may name a tag made before the gates existed, and
+      # read the tag checkout's manifests; only a channel-only dispatch of a tag that has neither manifest, which republishes
+      # nothing, reads the run commit's. Every run but a channel-only dispatch has checked above that it is the tag commit.
+      - name: Require this repository to own the release
+        shell: bash
+        env:
+          CHANNEL_ONLY: ${{ inputs.channel_only }}
+        run: |
+          set -euo pipefail
+          gates="${RUNNER_TEMP}/release-gates"
+          # The dispatching branch may have moved or been deleted since dispatch; fetch its commit by SHA if needed.
+          git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git worktree add --detach "${gates}" "${GITHUB_SHA}"
+          manifests="${GITHUB_WORKSPACE}"
+          # Absent means nothing at the path at all: a directory or a dangling symlink there still makes the tag decide.
+          absent() { [[ ! -e "$1" && ! -L "$1" ]]; }
+          if [[ "${CHANNEL_ONLY}" == "true" ]] && absent "${manifests}/superfunctions.owners.json" && absent "${manifests}/superfunctions.owners.next.json"; then manifests="${gates}"; fi
+          node "${gates}/scripts/assert-release-owner.mjs" npm "${RELEASE_TAG}" --root "${manifests}"
+
+      - name: Require successful CI on the release commit
+        if: '!inputs.channel_only'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "${RUNNER_TEMP}/release-gates/scripts/assert-release-ci.mjs" "${{ steps.ref.outputs.release_commit }}" --root "${GITHUB_WORKSPACE}"
+
       - name: Resolve publish target
         id: resolve
         run: node ./scripts/resolve-release-tag.mjs "${RELEASE_TAG}"
@@ -73,6 +106,20 @@ jobs:
         run: |
           echo "Channel-only dispatch requires a prerelease tag." >&2
           exit 1
+
+      # A bare (unscoped) package is its product's front door: it releases at the version of the product's scoped core
+      # and CLI, pins both exactly, runs the CLI through the shared shim, and only once both are on npm. Every other
+      # release passes through. This workflow file and the script come from the same tag commit.
+      - name: Require a bare package to match its published core and CLI
+        if: '!inputs.channel_only'
+        run: node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"
+
+      # npm 10's arborist crashes resolving some packages' peer sets in this isolated install
+      # ("Cannot read properties of null (reading 'edgesOut')", seen on @uifn/svelte with vitest 4).
+      # Use the same npm the publish job uses.
+      - name: Setup npm
+        if: '!inputs.channel_only'
+        run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
 
       - name: Install package dependencies
         if: '!inputs.channel_only'
@@ -161,7 +208,7 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -198,11 +245,13 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # Bound to the commit the build job's owner gate approved: a tag moved since then is refused before the
+      # reconciliation client is installed.
+      - name: Require immutable release tag
+        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}" "${{ needs.build.outputs.release_commit }}"
+
       - name: Setup OIDC dist-tag client
         run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
-
-      - name: Require immutable release tag
-        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}"
 
       - name: Resolve publish target
         id: resolve

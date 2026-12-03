@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionContext } from 'plugfn';
+import type { ActionContext } from '@plugfn/core';
 import { linearProvider } from '../../src/linear/index.js';
 
 function createContext(responseData: any): ActionContext {

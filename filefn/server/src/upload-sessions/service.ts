@@ -1,9 +1,12 @@
-import type { Adapter } from '@superfunctions/db';
-import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
+import type { Adapter, WhereClause } from '@superfunctions/db';
+import { getStorageCapabilities, type StorageAdapter, type StorageTargetName } from '@superfunctions/storage';
+import { isNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { FileProviderContext } from '@superfunctions/files';
 import {
+  computeStoragePath,
   matchesContentType,
   resolveStorageTarget,
+  unsafeStorageKeyReason,
   type Policy,
   type PolicyRegistry,
 } from '../policies.js';
@@ -14,11 +17,17 @@ import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
 import { generateFileFnId } from '../ids.js';
+import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
+import { assertValidUploadInit, type UploadInitInput } from './input.js';
+import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
+import { isAnonymousContext } from '../authz/ownership.js';
+import { findReferencedStorageRefs, storageRef } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
   createFileUploadedEvent,
 } from '../events.js';
+import { recordQuotaDenial, recordUploadFailure, type FileFnMetrics } from '../metrics.js';
 
 export interface QuotaProvider {
   checkQuota(input: { principalId?: string; tenantId?: string; requestedBytes: number }): Promise<{
@@ -41,6 +50,8 @@ export interface UploadSessionServiceConfig {
   policies: PolicyRegistry;
   events: FileFnEventEmitter;
   logger?: Logger;
+  /** Counts upload failures and quota denials. Omitted, those observations are skipped. */
+  metrics?: FileFnMetrics;
   quota?: QuotaProvider;
   dedup?: DeduplicationService;
   fileWriteChecker?: FileWriteAuthChecker;
@@ -49,7 +60,19 @@ export interface UploadSessionServiceConfig {
   defaultChunkSizeBytes?: number;
   uploadSessionTtlSeconds?: number;
   signedUrlTtlSeconds?: number;
+  /**
+   * How long a completion may hold its upload session in `completing` before
+   * another completion call may take the session over (for example after the
+   * completing process crashed). Defaults to 900 (15 minutes).
+   */
+  completionTimeoutSeconds?: number;
   generateId?: () => string;
+  /**
+   * The database adapter the host passed (before FileFn wraps it). On adapters
+   * with unique constraints, in-process completion serialization of a fileId is
+   * scoped to it. Defaults to `db`.
+   */
+  databaseIdentity?: object;
 }
 
 export interface CreateSessionInput {
@@ -57,14 +80,24 @@ export interface CreateSessionInput {
   fileName: string;
   size: number;
   mimeType: string;
-  fileId?: string;
+  /**
+   * File ID the client chose, matching `file_[A-Za-z0-9_-]{8,64}`. `null` or
+   * omitted lets the server generate one. Validated at runtime: the route
+   * passes the JSON body through unchanged.
+   */
+  fileId?: string | null;
   metadata?: Record<string, unknown>;
   idempotencyKey?: string;
 }
 
 export interface UploadSession {
   uploadSessionId: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  // 'refused' is a completion refused at commit or admission whose own objects
+  // may still need deleting; clients see it as 'aborted'. 'completing' is held
+  // by one completion call (see claimCompletion); 'publishing' records the
+  // version that call decided to publish (completionPublication), which any
+  // completion call then finishes. Clients see both as 'in_progress'.
+  status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
   policy: string;
   fileId: string | null;
   fileName: string;
@@ -83,31 +116,138 @@ export interface UploadSession {
   idempotencyKey?: string | null;
   idempotencyPayloadHash?: string | null;
   completionVersionId?: string | null;
+  /**
+   * The claim of the completion call holding the session ('completing'):
+   * `<ISO time> <random>`, the time the call claimed the session. A
+   * 'publishing' session's claim also carries the revision of its publication
+   * (see revisedClaim). Conditional writes match on it.
+   */
+  completionClaim?: string | null;
+  /** What a 'publishing' (and then 'completed') session publishes. */
+  completionPublication?: CompletionPublication | null;
   uploadSessionToken?: string | null;
   uploadSessionTokenHash?: string | null;
+}
+
+/**
+ * The commit record of an upload completion, written with the move to
+ * 'publishing' before the version or the file is written. `baseVersionId` is
+ * the file's version the publication replaces (null: it creates the file).
+ * `unusedKeys` are the session's objects the version does not use, deleted
+ * once the session is completed.
+ */
+export interface CompletionPublication {
+  versionId: string;
+  storageKey: string;
+  checksumSha256Base64: string | null;
+  baseVersionId: string | null;
+  unusedKeys: string[];
+  /** The call that completed the session. */
+  finishedBy?: string;
+  /**
+   * Set by deleteFile on a completed session once the file is being deleted
+   * (with fileDeletedAt and the session's completionClaim FILE_DELETED_CLAIM,
+   * the expiry sweep's record of it).
+   */
+  fileDeleted?: boolean;
+  fileDeletedAt?: string;
+}
+
+// The completionClaim deleteFile writes on a completed session of a file it
+// deletes: the expiry sweep's record of the publication whose late rows it
+// removes (see cleanupExpiredSessions). Mirrored in files/service.ts.
+export const FILE_DELETED_CLAIM = 'file-deleted';
+
+// Thrown inside rollForward when the session no longer holds the publication a
+// call read (another call rewrote, completed or refused it).
+class PublicationMoved extends Error {
+  constructor(readonly current: UploadSession | null) {
+    super('Upload session publication moved on');
+  }
+}
+
+/**
+ * The account a file's storage is charged to: its owner (the session's owner
+ * for a new file). Usage is recorded and refunded (when the file is deleted)
+ * against the same account, so a writer with a grant adds to the owner's
+ * usage, not their own.
+ */
+type QuotaAccount = { principalId?: string; tenantId?: string };
+
+type PublishOutcome =
+  | { kind: 'completed'; storageKey: string; quotaAccount: QuotaAccount }
+  | { kind: 'refused' }
+  | { kind: 'other'; current: UploadSession | null };
+
+// Upload completion serializes, through the process-wide serializer it shares
+// with import (see files/file-commit-lock.ts), the calls completing one upload
+// session and, per namespace and fileId, the commit decisions (database steps
+// only, never storage I/O). On adapters without unique constraints, which are
+// single-process, the fileId key is the only guard and is scoped to one store
+// (see createFileCommitLock). With unique constraints it is scoped to the
+// adapter object. Keys: `session\0...` then `file\0...`, always acquired in that
+// order. A call that waits longer than SERIALIZED_WAIT_TIMEOUT_MS for its
+// session key fails with the retryable 409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS
+// before changing anything; so does one that waits that long, before its
+// storage step, for a commit of its fileId already running. A call waiting for
+// its fileId key to commit has already completed its storage upload, which a
+// retry could not redo, so it keeps waiting (unless it may take the key, see
+// fileKeyEvictableAt); that key is only held for database steps.
+const runSerialized = runFileFnSerialized;
+
+function isAbortedStatus(status: string): boolean {
+  return status === 'aborted' || status === 'refused';
+}
+
+// How often a completion call polls a session another process is completing.
+const COMPLETION_POLL_INTERVAL_MS = 200;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function generateDefaultId(): string {
   return generateFileFnId('upl');
 }
 
-function hashPayload(input: CreateSessionInput, ctx: { principalId?: string; tenantId?: string }): string {
+// Stands in for the metadata in the fingerprint payload, to be replaced by
+// the metadata's JSON text (no field before `md` can hold control characters).
+const METADATA_PLACEHOLDER = '\u0000filefn-metadata\u0000';
+
+function hashPayload(
+  input: CreateSessionInput,
+  ctx: { principalId?: string; tenantId?: string },
+  metadataJson?: string,
+): string {
   const payload = {
     p: input.policy,
     fn: input.fileName,
     s: input.size,
     mt: input.mimeType,
     fid: input.fileId,
-    md: input.metadata,
+    md: metadataJson === undefined ? input.metadata : METADATA_PLACEHOLDER,
     pr: ctx.principalId,
     tn: ctx.tenantId
   };
-  const str = JSON.stringify(payload);
+  let str = JSON.stringify(payload);
+  if (metadataJson !== undefined) {
+    // The metadata as JSON.stringify wrote it from the caller's value (its
+    // property order included), so fingerprints match those made before
+    // metadata was normalized.
+    str = str.replace(`"md":${JSON.stringify(METADATA_PLACEHOLDER)}`, () => `"md":${metadataJson}`);
+  }
   return createHash('sha256').update(str).digest('hex');
 }
 
-function isAnonymousContext(ctx: FileProviderContext): boolean {
-  return !ctx.principalId || ctx.principalId === 'anonymous';
+/**
+ * The value stored in `uploadSessions.idempotencyKey`: the client's key hashed
+ * with the caller's owner and tenant, so the (unique) column is per caller.
+ */
+const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
+
+function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
+  const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
+  return `idem_${createHash('sha256').update(scope).digest('hex')}`;
 }
 
 function isAnonymousSession(session: UploadSession): boolean {
@@ -136,12 +276,21 @@ async function forEachBodyChunk(
 ): Promise<void> {
   if (body instanceof ReadableStream) {
     const reader = body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-      await onChunk(chunk);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        await onChunk(chunk);
+      }
+    } catch (err) {
+      // Stop the producer (an oversized or failed upload), keeping the error.
+      // Not awaited: cancelling one branch of a tee can wait on the other.
+      void reader.cancel(err).catch(() => {});
+      throw err;
+    } finally {
+      reader.releaseLock();
     }
     return;
   }
@@ -159,21 +308,6 @@ async function forEachBodyChunk(
   throw new Error('Unsupported body type for proxy upload');
 }
 
-function computeStorageKey(
-  policy: Policy,
-  ctx: { fileName: string; principalId?: string; tenantId?: string; fileId: string; versionId: string }
-): string {
-  if (policy.storagePath) {
-    return policy.storagePath(ctx);
-  }
-  const parts: string[] = [];
-  if (ctx.tenantId) parts.push(ctx.tenantId);
-  if (ctx.principalId) parts.push(ctx.principalId);
-  parts.push(ctx.fileId);
-  parts.push(`${ctx.versionId}-${ctx.fileName}`);
-  return parts.join('/');
-}
-
 export function createUploadSessionService(config: UploadSessionServiceConfig) {
   const {
     db,
@@ -181,6 +315,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     policies,
     events,
     logger,
+    metrics,
     quota,
     dedup,
     fileWriteChecker,
@@ -189,8 +324,33 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     defaultChunkSizeBytes = 8 * 1024 * 1024, // 8 MiB
     uploadSessionTtlSeconds = 86400, // 24h
     signedUrlTtlSeconds = 900, // 15m
+    completionTimeoutSeconds = 900, // 15m
     generateId = generateDefaultId,
+    databaseIdentity = db,
   } = config;
+
+  // The per-fileId commit key. A holder stuck forever (for example a Workers
+  // request cancelled when its client disconnected) stops blocking it where an
+  // overlap is harmless: on adapters with unique constraints a call that has
+  // waited out SERIALIZED_WAIT_TIMEOUT_MS takes the key, and the unique
+  // `files.fileId` constraint arbitrates the two as it does calls in two
+  // processes. Without unique constraints the key is taken only after the
+  // holder's session has expired; a completion still running then is a session
+  // expiring during its completion, which FileFn does not guard (FILE-14).
+  const fileCommitLock = createFileCommitLock({ db, namespace, databaseIdentity });
+  const { uniqueConstraints } = fileCommitLock;
+  function fileKeyEvictableAt(expiresAt: string): number | undefined {
+    if (uniqueConstraints) return 0;
+    const expiresAtMs = Date.parse(expiresAt);
+    return Number.isNaN(expiresAtMs) ? undefined : expiresAtMs;
+  }
+  function fileKeyOptions(session: UploadSession) {
+    return {
+      evictableAt: fileKeyEvictableAt(session.expiresAt),
+      member: session.uploadSessionId,
+      sharesKeyWith: fileCommitLock.sharesKeyWith,
+    };
+  }
 
   function selectUploadMode(storageTarget: string): string {
     const capabilities = getStorageCapabilities(storage, storageTarget);
@@ -207,39 +367,1018 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return Math.ceil(size / chunkSize);
   }
 
+  // The most bytes one part may hold: the chunk size, or what is left of the
+  // declared size for the last part. Bounds every part, so a session can never
+  // store more than it declared (and was checked against policy and quota for).
+  function maxPartBytes(session: Pick<UploadSession, 'size' | 'chunkSizeBytes' | 'totalParts'>, partNumber: number): number {
+    if (partNumber < session.totalParts) return session.chunkSizeBytes;
+    return Math.max(0, session.size - (session.totalParts - 1) * session.chunkSizeBytes);
+  }
+
   function proxyPartKey(storageKey: string, partNumber: number): string {
     return `${storageKey}.part${partNumber}`;
   }
 
-  async function deleteProxyTempPartObjects(session: UploadSession): Promise<void> {
+  // Deletes the session's proxy part objects. Returns false if any delete
+  // failed; callers that must not lose track of the parts keep the session.
+  // The S3-compatible multipart part limit, applied to every upload mode.
+  const MAX_UPLOAD_PARTS = 10_000;
+  const PART_DELETE_BATCH = 32;
+
+  async function deleteProxyTempPartObjects(session: UploadSession): Promise<boolean> {
     if (session.uploadMode !== 'proxy' || !storage.deleteObject) {
-      return;
+      return true;
     }
     const policy = policies.get(session.policy);
     const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
 
-    const parts = await db.findMany<{ partNumber: number }>({
+    // The recorded parts, and every part number of the session (below).
+    const recorded = await db.findMany<{ partNumber: number }>({
       model: 'uploadParts',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
       select: ['partNumber'],
       namespace,
     });
+    const partNumbers = new Set<number>(recorded.map((part) => part.partNumber));
+    // Storage adapters that write in place and keep bytes on abort (for
+    // example an older storage-local) can leave an unrecorded part: every part
+    // number the session can have is covered (at most MAX_UPLOAD_PARTS). Only
+    // for sessions with their own per-version key: a session created before
+    // per-version keys can share its key with another session of the same
+    // file, so only its recorded parts are its own.
+    if (session.completionVersionId) {
+      for (let n = 1; n <= Math.min(session.totalParts ?? 0, MAX_UPLOAD_PARTS); n++) partNumbers.add(n);
+    }
 
+    const deleteObject = storage.deleteObject.bind(storage);
+    let allDeleted = true;
+    const pending = [...partNumbers];
+    // Bounded batches, so a large session's cleanup neither runs one delete at
+    // a time nor fires thousands at once.
+    for (let i = 0; i < pending.length; i += PART_DELETE_BATCH) {
+      await Promise.all(
+        pending.slice(i, i + PART_DELETE_BATCH).map(async (partNumber) => {
+          try {
+            await deleteObject({ key: proxyPartKey(session.storageKey, partNumber), target: storageTarget });
+          } catch (error) {
+            // A part that was never written is already gone.
+            if ((error as { code?: string } | null)?.code !== 'STORAGE_NOT_FOUND') allDeleted = false;
+          }
+        }),
+      );
+    }
+    return allDeleted;
+  }
+
+  // Without a configured checker the service trusts its caller, as at init.
+  async function canWriteFileNow(fileId: string, ctx: FileProviderContext): Promise<boolean> {
+    return fileWriteChecker ? fileWriteChecker.canWriteFile(fileId, ctx) : true;
+  }
+
+  const completionTimeoutMs = completionTimeoutSeconds * 1000;
+
+  async function readSession(uploadSessionId: string): Promise<UploadSession | null> {
+    return db.findOne<UploadSession>({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      namespace,
+    });
+  }
+
+  // A claim older than the completion timeout belongs to a completion that
+  // crashed or stalled; another completion call may take the session over. A
+  // stalled holder that resumes cannot undo what the call that took over did:
+  // it stitches into an object of its own (attemptStorageKey), and it publishes
+  // or refuses only through a write conditional on its claim (the move to
+  // 'publishing', fenceRefusedSession), so one taken over writes no file or
+  // version row.
+  function isStaleClaim(session: UploadSession): boolean {
+    const claimedAtMs = Date.parse((session.completionClaim ?? '').split(' ')[0].split('/')[0]);
+    return Number.isNaN(claimedAtMs) || Date.now() - claimedAtMs >= completionTimeoutMs;
+  }
+
+  // Writes `data` to the session only while it still has `expected`'s status
+  // (and claim, when given: null matches a session never claimed), through `db.update`: `updateMany`'s count is not
+  // reliable on every adapter. `db.update` returns the row it wrote; a write
+  // that matches no row throws (or returns nothing) and is lost. On a throw the
+  // row read back decides: `applied` (the write landed after all), still
+  // matching `expected` (the write itself failed: rethrown), or changed by
+  // another writer first (lost).
+  async function updateSessionIf(
+    uploadSessionId: string,
+    expected: Pick<UploadSession, 'status'> & { completionClaim?: string | null },
+    data: Partial<UploadSession>,
+    applied: (row: UploadSession) => boolean,
+  ): Promise<{ applied: true } | { applied: false; current: UploadSession | null }> {
+    const where: WhereClause[] = [
+      { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+      { field: 'status', operator: 'eq', value: expected.status },
+    ];
+    const claimMatters = expected.completionClaim !== undefined;
+    if (claimMatters) {
+      where.push({ field: 'completionClaim', operator: 'eq', value: expected.completionClaim ?? null });
+    }
+    let failure: unknown;
+    try {
+      const updated = await db.update<UploadSession | null | undefined>({ model: 'uploadSessions', where, data, namespace });
+      if (updated) return { applied: true };
+    } catch (err) {
+      failure = err;
+    }
+    const current = await readSession(uploadSessionId);
+    if (current && applied(current)) return { applied: true };
+    if (
+      current &&
+      current.status === expected.status &&
+      (!claimMatters || (current.completionClaim ?? null) === (expected.completionClaim ?? null))
+    ) {
+      throw failure ?? new Error(`Conditional update of upload session ${uploadSessionId} did not apply`);
+    }
+    return { applied: false, current };
+  }
+
+  // Moves the session into 'completing' for the calling completion: from
+  // 'pending' or 'in_progress', or from a stale claim. One call wins each state
+  // of the row (its status and the claim it last had); an abort, which leaves
+  // those states the same way, excludes it. A claim is "<claimedAt> <nonce>";
+  // one of a session claimed before (taken over, or after a released claim)
+  // ends in " retake", so its proxy stitch uses a key of its own, followed by
+  // the nonces of the earlier retakes whose stitched objects may remain
+  // (comma-separated), so every one of them stays known until deleted.
+  async function claimCompletion(session: UploadSession): Promise<{ claim: string } | { current: UploadSession | null }> {
+    const nonce = randomBytes(6).toString('hex');
+    let claim = `${new Date().toISOString()} ${nonce}`;
+    if (session.completionClaim) {
+      const [, previousNonce, previousRetake, history] = session.completionClaim.split(' ');
+      const nonces = [...(history ? history.split(',') : []), ...(previousRetake === 'retake' && previousNonce ? [previousNonce] : [])];
+      claim += nonces.length > 0 ? ` retake ${nonces.join(',')}` : ' retake';
+    }
+    const outcome = await updateSessionIf(
+      session.uploadSessionId,
+      { status: session.status, completionClaim: session.completionClaim ?? null },
+      { status: 'completing', completionClaim: claim },
+      (row) => row.status === 'completing' && row.completionClaim === claim,
+    );
+    return outcome.applied ? { claim } : { current: outcome.current };
+  }
+
+  // The claim of a 'publishing' session: the claim it moved there from (its
+  // nonce and retake history, see attemptStorageKey) with a fresh random
+  // revision after its time ("<time>/<revision> <nonce> ..."), written with
+  // every move to 'publishing' and every rewrite of the publication. Writes
+  // conditional on it apply only for a call holding the publication as it is
+  // now, never for one that read an earlier decision, even one made within the
+  // same millisecond.
+  function claimNonce(claim: string | null | undefined): string {
+    return (claim ?? '').split(' ').slice(1).join(' ');
+  }
+  function revisedClaim(claim: string | null): string {
+    const [, ...rest] = (claim ?? `- ${randomBytes(6).toString('hex')}`).split(' ');
+    return [`${new Date().toISOString()}/${randomBytes(6).toString('hex')}`, ...rest].join(' ');
+  }
+
+  // Returns a claimed session to the status it was claimed from, after its
+  // completion failed before publishing anything (it never moved to
+  // 'publishing'), so the client can retry or abort at once. A failed release
+  // leaves the claim to lapse. The row keeps `keptClaim`: the claim whose
+  // stitched object may still exist (this one's, or the one it took over when
+  // it left no object of its own), so the next completion, an abort or the
+  // expiry sweep can find and delete that object, and the next claim is a
+  // retake that stitches elsewhere.
+  async function releaseClaim(
+    uploadSessionId: string,
+    claim: string,
+    status: UploadSession['status'],
+    keptClaim: string | null = claim,
+  ): Promise<void> {
+    try {
+      // Conditional and count-free: a no-op once the session left this claim.
+      await db.updateMany({
+        model: 'uploadSessions',
+        where: [
+          { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+          { field: 'status', operator: 'eq', value: 'completing' },
+          { field: 'completionClaim', operator: 'eq', value: claim },
+        ],
+        data: { status, completionClaim: keptClaim },
+        namespace,
+      });
+    } catch {
+      // The claim lapses after the completion timeout.
+    }
+  }
+
+  // The checks a completion passes before it claims the session: every part
+  // recorded, and the quota still allowing the session's size.
+  async function admitCompletion(
+    session: UploadSession,
+    ctx: FileProviderContext,
+  ): Promise<
+    { parts: Array<{ partNumber: number; etag: string }> }
+    | { error: Error; failure?: 'parts_missing' | 'quota' }
+  > {
+    const parts = await db.findMany<{ partNumber: number; etag: string }>({
+      model: 'uploadParts',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      namespace,
+    });
+    if (parts.length !== session.totalParts) {
+      return { error: errors.uploadIncomplete(), failure: 'parts_missing' };
+    }
+    if (!quota) return { parts };
+    // One read of the file decides both the account and whether the caller
+    // may write it: an existing file (not written by this session) is charged
+    // to its owner, a new one to the session's owner.
+    const file = session.fileId ? await rivalFile(session) : null;
+    const account: QuotaAccount = file
+      ? quotaAccountOf(file.ownerId, file.tenantId)
+      : sessionQuotaAccount(session);
+    const quotaResult = await quota.checkQuota({ ...account, requestedBytes: session.size });
+    if (!quotaResult.allowed) {
+      // A caller who can't write the file learns nothing about its owner's
+      // usage: plain 403 (the session is left for the expiry sweep). One who
+      // can't write it but passes is refused (403), fenced and cleaned by the
+      // completion's own write check.
+      if (file && !(await canWriteFileNow(session.fileId!, ctx))) {
+        return { error: errors.forbidden({ fileId: session.fileId!, operation: 'replace' }) };
+      }
+      return {
+        error: isCallersAccount(account, ctx)
+          ? errors.quotaExceeded(quotaResult.current, quotaResult.limit, session.size)
+          : errors.ownerQuotaExceeded(session.size),
+        failure: 'quota',
+      };
+    }
+    return { parts };
+  }
+
+  // Whether the session is still held by `claim`.
+  async function holdsClaim(uploadSessionId: string, claim: string): Promise<boolean> {
+    const holder = await readSession(uploadSessionId);
+    return holder?.status === 'completing' && holder.completionClaim === claim;
+  }
+
+  // The object a completion of the session publishes. Multipart completion
+  // writes no bytes of its own (storage assembles the recorded parts), so every
+  // claim uses the session's key. A proxy completion stitches the bytes itself:
+  // the first claim into the session's key, a retake (which may overlap an
+  // earlier holder that stalled while writing) into a key of its own, so no two
+  // completions ever write one object.
+  function attemptStorageKey(session: UploadSession, claim: string): string {
+    const [, nonce, retake] = claim.split(' ');
+    return session.uploadMode === 'proxy' && retake === 'retake' && nonce
+      ? `${session.storageKey}.c${nonce}`
+      : session.storageKey;
+  }
+
+  // Every object a claim and the earlier retakes it records may have stitched.
+  function claimStitchKeys(session: UploadSession, claim: string): string[] {
+    const history = session.uploadMode === 'proxy' ? (claim.split(' ')[3] ?? '') : '';
+    return [
+      attemptStorageKey(session, claim),
+      ...history.split(',').filter(Boolean).map((nonce) => `${session.storageKey}.c${nonce}`),
+    ];
+  }
+
+  // Deletes a proxy object a completion stitched that the session's version
+  // does not use (the completion lost its claim, failed or was refused). Only
+  // the session's own publication could use such a key, so it is kept only when
+  // that publication or version (or a read failure, or a session from before
+  // per-session keys) leaves it in doubt. Returns whether it was deleted.
+  async function deleteAttemptObject(session: UploadSession, key: string, target: StorageTargetName | undefined): Promise<boolean> {
+    return (await removeAttemptObject(session, key, target)) === 'deleted';
+  }
+
+  // deleteAttemptObject's outcome: 'kept' when the object is not this
+  // cleanup's to delete, 'failed' when a read or the delete failed (the
+  // object may be left behind unreferenced).
+  async function removeAttemptObject(
+    session: UploadSession,
+    key: string,
+    target: StorageTargetName | undefined,
+  ): Promise<'deleted' | 'kept' | 'failed'> {
+    if (session.uploadMode !== 'proxy' || !storage.deleteObject || !session.completionVersionId) return 'kept';
+    try {
+      const now = await readSession(session.uploadSessionId);
+      if (now?.completionPublication?.storageKey === key) return 'kept';
+      const version = await db.findOne<{ storageKey: string }>({
+        model: 'fileVersions',
+        where: [{ field: 'versionId', operator: 'eq', value: session.completionVersionId }],
+        namespace,
+      });
+      if (version?.storageKey === key) return 'kept';
+      await storage.deleteObject({ key, target });
+      return 'deleted';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  // Whether the session's own final object is already in storage at its full
+  // size: a multipart completion that finalized storage and then failed or
+  // crashed before publishing left it (its multipart upload is consumed). The
+  // key is the session's own (FILE-16), so no other upload wrote it.
+  async function isStorageFinalized(session: UploadSession, target: StorageTargetName | undefined): Promise<boolean> {
+    if (!storage.statObject) return false;
+    try {
+      const stat = await storage.statObject({ key: session.storageKey, target });
+      return stat.size === session.size;
+    } catch {
+      return false;
+    }
+  }
+
+  function isMissingStorageObject(error: unknown): boolean {
+    return isNotFoundError(error, {
+      names: ['NotFound', 'NoSuchKey'],
+      statusCode: 404,
+      stringCodes: ['STORAGE_NOT_FOUND', 'ENOENT'],
+    });
+  }
+
+  function warnUploadFailure(message: string, requestId?: string, uploadSessionId?: string): void {
+    try {
+      void Promise.resolve(logger?.warn(message, { requestId, uploadSessionId })).catch(() => {});
+    } catch {
+      // Reporting an upload failure must preserve the original result.
+    }
+  }
+
+  function sizeUnverified(message: string, requestId?: string, uploadSessionId?: string): errors.FileFnError {
+    warnUploadFailure(message, requestId, uploadSessionId);
+    return errors.storageStatUnavailable();
+  }
+
+  function missingProxyPart(requestId: string | undefined, uploadSessionId: string): errors.FileFnError {
+    warnUploadFailure('Recorded upload parts are missing in storage', requestId, uploadSessionId);
+    return errors.uploadIncomplete();
+  }
+
+  // Whether every recorded proxy part is still in storage. A failed stat
+  // without a not-found signal is retryable and says nothing about the part.
+  async function proxyPartsPresent(
+    session: UploadSession,
+    parts: Array<{ partNumber: number }>,
+    target: StorageTargetName | undefined,
+    requestId?: string,
+  ): Promise<boolean> {
+    if (!storage.statObject) return true;
     for (const part of parts) {
       try {
-        await storage.deleteObject({ key: proxyPartKey(session.storageKey, part.partNumber), target: storageTarget });
+        await storage.statObject({ key: proxyPartKey(session.storageKey, part.partNumber), target });
+      } catch (error) {
+        if (isMissingStorageObject(error)) return false;
+        throw sizeUnverified('Upload part storage stat failed', requestId, session.uploadSessionId);
+      }
+    }
+    return true;
+  }
+
+  // The result a completed session recorded.
+  async function recordedResult(session: UploadSession): Promise<{ fileId: string; versionId: string }> {
+    if (session.fileId && session.completionVersionId) {
+      return { fileId: session.fileId, versionId: session.completionVersionId };
+    }
+    // Sessions completed before completionVersionId was recorded.
+    const file = session.fileId
+      ? await db.findOne<{ fileId: string; currentVersionId: string }>({
+          model: 'files',
+          where: [{ field: 'fileId', operator: 'eq', value: session.fileId }],
+          namespace,
+        })
+      : null;
+    if (file) return { fileId: file.fileId, versionId: file.currentVersionId };
+    throw errors.uploadAlreadyCompleted();
+  }
+
+  // The answer of a completion that lost its claim (taken over after the
+  // completion timeout): the session's state as it is now. It deletes nothing.
+  async function lostClaimResult(uploadSessionId: string, current?: UploadSession | null): Promise<{ fileId: string; versionId: string }> {
+    const session = current === undefined ? await readSession(uploadSessionId) : current;
+    if (!session) throw errors.sessionNotFound();
+    if (session.status === 'completed') return recordedResult(session);
+    if (isAbortedStatus(session.status)) throw errors.uploadAborted();
+    throw errors.uploadCompletionInProgress();
+  }
+
+  async function endSessionAborted(uploadSessionId: string): Promise<void> {
+    await db.deleteMany({
+      model: 'uploadParts',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      namespace,
+    });
+
+    // Conditional: a zero-match write (the session was refused meanwhile) is a
+    // no-op, so this uses the count-returning updateMany, never update.
+    await db.updateMany({
+      model: 'uploadSessions',
+      where: [
+        { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+        { field: 'status', operator: 'ne', value: 'refused' },
+      ],
+      data: { status: 'aborted' },
+      namespace,
+    });
+  }
+
+  function ownObjectRef(session: UploadSession): string | undefined {
+    if (!storage.deleteObject || !session.completionVersionId) {
+      return undefined;
+    }
+    return storageRef(resolveStorageTarget(policies.get(session.policy) ?? {}), session.storageKey);
+  }
+
+  // Deletes the session's own final object unless something may still use it:
+  // any file version or artifact referencing the same storage target and key
+  // keeps it (the session's own published version, or another file's version
+  // that dedup pointed at it), and sessions from before per-session keys (no
+  // pre-allocated versionId) may share a key. Callers only pass refused
+  // sessions, which no completion can publish any more, so nothing can newly
+  // reference the object while this runs.
+  // Returns false when the delete failed. `referenced` is a reference lookup the
+  // caller already ran over this session's own ref (the expiry sweep runs one
+  // for all its sessions); without it, this runs its own.
+  async function deleteOwnUnpublishedObject(
+    session: UploadSession,
+    referenced?: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const ownRef = ownObjectRef(session);
+    if (!storage.deleteObject || ownRef === undefined) {
+      return true;
+    }
+    const policy = policies.get(session.policy);
+    const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
+    const references =
+      referenced ?? (await findReferencedStorageRefs({ db, namespace, policies }, new Set([ownRef])));
+    if (references.has(ownRef)) {
+      return true;
+    }
+    try {
+      await storage.deleteObject({ key: session.storageKey, target: storageTarget });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Ends a refused completion: the session is marked 'refused' while this
+  // completion still holds it (a write conditional on its claim), so no
+  // completion call can publish it (or let dedup share its object) any more,
+  // and a completion whose claim was taken over refuses (and deletes) nothing.
+  // Returns whether the refusal applied. The caller then deletes what the
+  // session uploaded (deleteRefusedUploads). The refused session row stays until
+  // the expiry sweep deletes it, which first deletes whatever is left; neither
+  // an owner abort nor deleteFile touches it.
+  async function fenceRefusedSession(uploadSessionId: string, claim: string): Promise<boolean> {
+    const fenced = await updateSessionIf(
+      uploadSessionId,
+      { status: 'completing', completionClaim: claim },
+      { status: 'refused' },
+      (row) => row.status === 'refused',
+    );
+    return fenced.applied;
+  }
+
+  // Deletes the retake objects (`<storageKey>.c<nonce>`, this session's alone)
+  // a refused session's claim or publication recorded. Returns false when a
+  // delete failed: the session row is then kept for the expiry sweep.
+  async function deleteRefusedAttemptObjects(session: UploadSession): Promise<boolean> {
+    if (session.uploadMode !== 'proxy' || !storage.deleteObject) return true;
+    const publication = session.completionPublication;
+    const keys = new Set([
+      ...(session.completionClaim ? claimStitchKeys(session, session.completionClaim) : []),
+      ...(publication ? [publication.storageKey, ...publication.unusedKeys] : []),
+    ]);
+    const target = resolveStorageTarget(policies.get(session.policy) ?? {});
+    let allDeleted = true;
+    for (const key of keys) {
+      if (!key.startsWith(`${session.storageKey}.c`)) continue;
+      try {
+        await storage.deleteObject({ key, target });
       } catch {
-        // Best-effort cleanup.
+        allDeleted = false;
+      }
+    }
+    return allDeleted;
+  }
+
+  // Deletes what a refused session uploaded: its proxy part objects and its own
+  // final object (never a key dedup pointed it at). Its part rows are dropped
+  // once every delete succeeded.
+  async function deleteRefusedUploads(session: UploadSession): Promise<void> {
+    const partsDeleted = await deleteProxyTempPartObjects(session);
+    const objectDeleted = await deleteOwnUnpublishedObject(session);
+    if (partsDeleted && objectDeleted) {
+      await db.deleteMany({
+        model: 'uploadParts',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+        namespace,
+      });
+    }
+  }
+
+  async function abortStorageUpload(session: UploadSession): Promise<void> {
+    const policy = policies.get(session.policy);
+    const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
+    if (
+      getStorageCapabilities(storage, storageTarget).multipart &&
+      storage.abortMultipartUpload &&
+      session.storageUploadId
+    ) {
+      try {
+        await storage.abortMultipartUpload({ key: session.storageKey, target: storageTarget, uploadId: session.storageUploadId });
+      } catch {
+        // Ignore abort errors (may already be aborted)
       }
     }
   }
 
-  return {
+  // Aborts the session's storage upload, deletes its proxy part objects and the
+  // object its last claim stitched (released unpublished, see releaseClaim), and
+  // ends it as aborted; a refused session is ended by fenceRefusedSession instead.
+  async function discardSessionUpload(session: UploadSession): Promise<void> {
+    await abortStorageUpload(session);
+    await deleteProxyTempPartObjects(session);
+    await deleteClaimStitch(session);
+    await endSessionAborted(session.uploadSessionId);
+  }
+
+  // Deletes the objects the session's claims stitched, for a session no
+  // completion can publish any more (aborted). Returns false when a delete
+  // failed: the session row, which records them, is then kept for the sweep.
+  async function deleteClaimStitch(session: UploadSession): Promise<boolean> {
+    if (!session.completionClaim) return true;
+    const target = resolveStorageTarget(policies.get(session.policy) ?? {});
+    let allDeleted = true;
+    for (const key of claimStitchKeys(session, session.completionClaim)) {
+      if ((await removeAttemptObject(session, key, target)) === 'failed') allDeleted = false;
+    }
+    return allDeleted;
+  }
+
+  // A session an earlier FileFn (before the publication record) left partly
+  // published: its file points at its version, but the session never reached
+  // 'completed' (its version row may be missing). It is moved to 'publishing' with
+  // the publication rebuilt from what was written, its base being its own
+  // version (so its file is never moved off a later version), and finished
+  // like any publication: never admitted (quota, parts), released, aborted or
+  // expired again. Returns undefined for any other session, else the session
+  // as it is now (adopted, or moved on first by another call).
+  async function adoptLegacyPublication(session: UploadSession): Promise<UploadSession | null | undefined> {
+    const versionId = session.completionVersionId;
+    if (
+      !versionId ||
+      session.completionPublication ||
+      session.status === 'publishing' ||
+      session.status === 'completed' ||
+      isAbortedStatus(session.status)
+    ) {
+      return undefined;
+    }
+    const version = await db.findOne<{ fileId: string; storageKey: string; checksumSha256Base64?: string | null }>({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+      namespace,
+    });
+    const fileId = session.fileId ?? version?.fileId;
+    if (!fileId) return undefined;
+    const file = await db.findOne<{ currentVersionId: string }>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      namespace,
+    });
+    if (file?.currentVersionId !== versionId) return undefined;
+    // Without its version row, the version's bytes are the session's own
+    // object, which an earlier FileFn's dedup may have deleted before it
+    // created the file. Unless that object is confirmed in storage at its full
+    // size, the session stays as it is (no completion, effects, abort or
+    // expiry): a 409 to its callers, and the sweep checks it again.
+    if (!version && !(await isStorageFinalized(session, resolveStorageTarget(policies.get(session.policy) ?? {})))) {
+      throw errors.uploadCompletionInProgress();
+    }
+    const claim = revisedClaim(session.completionClaim ?? null);
+    const adopted: Partial<UploadSession> = {
+      status: 'publishing',
+      fileId,
+      completionClaim: claim,
+      completionPublication: {
+        versionId,
+        storageKey: version?.storageKey ?? session.storageKey,
+        checksumSha256Base64: version?.checksumSha256Base64 ?? null,
+        baseVersionId: versionId,
+        unusedKeys: [],
+      },
+    };
+    const moved = await updateSessionIf(
+      session.uploadSessionId,
+      { status: session.status, completionClaim: session.completionClaim ?? null },
+      adopted,
+      (row) => row.status === 'publishing' && row.completionClaim === claim,
+    );
+    return moved.applied ? { ...session, ...adopted } : moved.current;
+  }
+
+  // Removes the files row still pointing at a publication's version and its
+  // version row: what a completion call that resumed late wrote for a
+  // publication nothing may keep (refused, or completed and its file deleted
+  // since, see rollForward).
+  async function deletePublicationRows(fileId: string, versionId: string): Promise<void> {
+    await db.deleteMany({
+      model: 'files',
+      where: [
+        { field: 'fileId', operator: 'eq', value: fileId },
+        { field: 'currentVersionId', operator: 'eq', value: versionId },
+      ],
+      namespace,
+    });
+    await db.deleteMany({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+      namespace,
+    });
+  }
+
+  // Finishes a 'publishing' session, whichever completion call runs it (the
+  // one that moved it there, or any later call of the session, also after
+  // that one stalled or crashed). Every step is idempotent, so calls may
+  // overlap: the version row (unique versionId) and the file pointing at it,
+  // then 'completed', which one call wins (it alone runs the effects, see
+  // finishCompletedSession). A call writes a row only while it still holds the
+  // publication as it read it (its claim's revision, see revisedClaim), so a
+  // call another one moved on writes nothing; a write already in flight then is
+  // checked afterwards and removed again (see undoAfterDelete). A replacement
+  // inserts its version first and then moves the file from the recorded base
+  // version (compare-and-set), so the file never points at a missing version
+  // and a call that resumes late never moves it back; a file another writer
+  // moved on meanwhile keeps that writer's version, and this one stays in its
+  // history. A new file is created first, recording this version as its origin
+  // (files.originVersionId, never changed afterwards), the unique
+  // `files.fileId` deciding between rivals. A file this publication created
+  // and a later upload replaced meanwhile keeps that upload's version: this
+  // one joins its history. No version joins a file another principal created:
+  // a rival's file is written only with the caller's write permission (the base
+  // is recorded again, under a new revision), otherwise the session is refused.
+  // Database steps only; the caller holds the fileId key.
+  async function rollForward(session: UploadSession, ctx: FileProviderContext): Promise<PublishOutcome> {
+    const { uploadSessionId } = session;
+    const fileId = session.fileId!;
+    const findFile = () => db.findOne<{ currentVersionId: string; originVersionId?: string | null; ownerId?: string; tenantId?: string | null }>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      namespace,
+    });
+    // A failed read of the session is retried before it fails the call.
+    const readNow = async (): Promise<UploadSession | null> => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await readSession(uploadSessionId);
+        } catch (err) {
+          if (attempt >= 3) throw err;
+        }
+      }
+    };
+    for (;;) {
+      const publication = session.completionPublication!;
+      const claim = session.completionClaim ?? null;
+      const { versionId, baseVersionId } = publication;
+      const findOwnVersion = () => db.findOne<{ storageKey: string }>({
+        model: 'fileVersions',
+        where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+        namespace,
+      });
+      // Before each row write: the session still holds the publication as
+      // this call read it. Otherwise the call goes on from the session as it
+      // is now (see publishSession).
+      const assertHeld = async (): Promise<void> => {
+        const now = await readNow();
+        if (now?.status !== 'publishing' || now.completionClaim !== claim) throw new PublicationMoved(now);
+      };
+      // Both return whether this call's insert created the row.
+      const ensureVersion = async (): Promise<boolean> => {
+        if (await findOwnVersion()) return false;
+        await assertHeld();
+        try {
+          await db.create({
+            model: 'fileVersions',
+            data: {
+              versionId,
+              fileId,
+              storageKey: publication.storageKey,
+              mimeType: session.mimeType,
+              size: session.size,
+              checksumSha256Base64: publication.checksumSha256Base64,
+              tenantId: session.tenantId,
+              createdAt: new Date().toISOString(),
+            },
+            namespace,
+          });
+          return true;
+        } catch (err) {
+          // Another call of this session inserted it first.
+          if (!(await findOwnVersion())) throw err;
+          return false;
+        }
+      };
+      // Creates the file at this version; a failed insert rethrows unless a
+      // row exists after all (another writer's, or this session's).
+      const createFile = async (): Promise<boolean> => {
+        await assertHeld();
+        const now = new Date().toISOString();
+        try {
+          await db.create({
+            model: 'files',
+            data: {
+              fileId,
+              currentVersionId: versionId,
+              originVersionId: versionId,
+              ownerId: session.ownerId,
+              tenantId: session.tenantId,
+              visibility: policies.get(session.policy)?.visibility || 'private',
+              policy: session.policy,
+              mimeType: session.mimeType,
+              size: session.size,
+              name: session.fileName,
+              metadata: session.metadata ?? {},
+              createdAt: now,
+              updatedAt: now,
+            },
+            namespace,
+          });
+          return true;
+        } catch (err) {
+          if (!(await findFile())) throw err;
+          return false;
+        }
+      };
+      // A write in flight while another call completed the session and the
+      // file was deleted since (deleteFile marks the completed session first),
+      // or refused the publication (a rival's file, deleted since, was in the
+      // way), creates a row nothing may keep. A row this call created is
+      // checked against the session and removed again; one left by a call that
+      // stopped in between (or whose check failed) is removed by the expiry
+      // sweep, which keeps the record of both cases.
+      const undoAfterDelete = async (created: boolean): Promise<UploadSession | null | undefined> => {
+        if (!created) return undefined;
+        const now = await readNow();
+        // A session gone meanwhile was refused (or aborted) and swept: no
+        // publishing or completed session is ever deleted.
+        if (now && now.status !== 'refused' && !now.completionPublication?.fileDeleted) return undefined;
+        await deletePublicationRows(fileId, versionId);
+        return now;
+      };
+
+      const file = await findFile();
+      let rewrite: Partial<UploadSession> | undefined;
+      let undone: UploadSession | null | undefined;
+      if (file?.currentVersionId === versionId) {
+        undone = await undoAfterDelete(await ensureVersion());
+      } else if (baseVersionId === null) {
+        if (!file) {
+          undone = await undoAfterDelete(await createFile());
+          if (undone !== undefined) return { kind: 'other', current: undone };
+          continue;
+        }
+        if (file.originVersionId === versionId) {
+          // This publication created the file, and a later upload replaced
+          // it meanwhile: its version joins the history.
+          undone = await undoAfterDelete(await ensureVersion());
+        } else {
+          // Another writer created the file first.
+          rewrite = (await canWriteFileNow(fileId, ctx))
+            ? {
+                completionClaim: revisedClaim(claim),
+                completionPublication: { ...publication, baseVersionId: file.currentVersionId },
+              }
+            : { status: 'refused', completionClaim: revisedClaim(claim) };
+        }
+      } else {
+        undone = await undoAfterDelete(await ensureVersion());
+        if (undone !== undefined) return { kind: 'other', current: undone };
+        if (!file) {
+          // Deleted meanwhile: the upload creates it again.
+          undone = await undoAfterDelete(await createFile());
+          if (undone !== undefined) return { kind: 'other', current: undone };
+          continue;
+        }
+        if (file.currentVersionId === baseVersionId) {
+          await assertHeld();
+          // Compare-and-set. A write that matched nothing (another writer
+          // moved the file first) throws or returns nothing on some adapters:
+          // the row read back decides, and a failed write of an unchanged row
+          // rethrows.
+          let failure: unknown;
+          try {
+            const moved = await db.update<unknown>({
+              model: 'files',
+              where: [
+                { field: 'fileId', operator: 'eq', value: fileId },
+                { field: 'currentVersionId', operator: 'eq', value: baseVersionId },
+              ],
+              data: {
+                currentVersionId: versionId,
+                size: session.size,
+                mimeType: session.mimeType,
+                metadata: session.metadata ?? {},
+                updatedAt: new Date().toISOString(),
+              },
+              namespace,
+            });
+            if (moved) continue;
+          } catch (err) {
+            failure = err;
+          }
+          if ((await findFile())?.currentVersionId === baseVersionId) {
+            throw failure ?? new Error(`Conditional update of file ${fileId} did not apply`);
+          }
+          continue;
+        }
+      }
+
+      if (undone !== undefined) return { kind: 'other', current: undone };
+
+      if (rewrite) {
+        // Under a new revision, so a call still holding the decision it
+        // replaces (even one rewritten within the same millisecond) writes
+        // nothing more; then the row as written decides.
+        const target = rewrite;
+        const next = await updateSessionIf(
+          uploadSessionId,
+          { status: 'publishing', completionClaim: claim },
+          target,
+          (row) => row.status === (target.status ?? 'publishing') && row.completionClaim === (target.completionClaim ?? claim),
+        );
+        if (next.applied && target.status === 'refused') return { kind: 'refused' };
+        const current = next.applied ? await readNow() : next.current;
+        if (current?.status !== 'publishing') return { kind: 'other', current };
+        session = current;
+        continue;
+      }
+
+      // Calls finishing one publication share its claim, so the one that
+      // completes it is told by a token of its own. The version's object is
+      // read first: nothing may fail between completing the session and its
+      // effects.
+      const storageKey = (await findOwnVersion())?.storageKey || publication.storageKey;
+      // The account the completion charges, fixed now from the published
+      // file's owner (the session owner when this upload created it), so the
+      // charge never depends on a later lookup the file may be deleted under.
+      const published = await findFile();
+      const quotaAccount: QuotaAccount = published?.ownerId
+        ? quotaAccountOf(published.ownerId, published.tenantId)
+        : sessionQuotaAccount(session);
+      const finishedBy = randomBytes(6).toString('hex');
+      const finished = await updateSessionIf(
+        uploadSessionId,
+        { status: 'publishing', completionClaim: claim },
+        { status: 'completed', completionVersionId: versionId, completionPublication: { ...publication, finishedBy } },
+        (row) => row.status === 'completed' && row.completionPublication?.finishedBy === finishedBy,
+      );
+      if (finished.applied) return { kind: 'completed', storageKey, quotaAccount };
+      if (finished.current?.status !== 'publishing') return { kind: 'other', current: finished.current };
+      session = finished.current;
+    }
+  }
+
+  // Finishes a 'publishing' session (rollForward, under the fileId key) and,
+  // in the call that completed it, runs the completion's effects.
+  async function publishSession(session: UploadSession, ctx: FileProviderContext): Promise<{ fileId: string; versionId: string }> {
+    const fileId = session.fileId!;
+    const publication = session.completionPublication!;
+    const outcome = await runSerialized(
+      fileCommitLock.fileKey(fileId),
+      async (): Promise<PublishOutcome> => {
+        for (let current = session; ;) {
+          try {
+            return await rollForward(current, ctx);
+          } catch (err) {
+            if (!(err instanceof PublicationMoved)) throw err;
+            if (err.current?.status !== 'publishing') return { kind: 'other', current: err.current };
+            current = err.current;
+          }
+        }
+      },
+      { ...fileKeyOptions(session), keepWaiting: true },
+    );
+    if (outcome.kind === 'other') return lostClaimResult(session.uploadSessionId, outcome.current);
+    if (outcome.kind === 'refused') {
+      // Nothing was published: the rival's file never pointed at the version.
+      // A retake object left behind is deleted by the expiry sweep.
+      await deleteRefusedAttemptObjects(session);
+      await deleteRefusedUploads(session);
+      throw errors.forbidden({ fileId, operation: 'replace' });
+    }
+    await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, ctx);
+    return { fileId, versionId: publication.versionId };
+  }
+
+  // The session's file when it exists and was not written by this session
+  // itself (a files row pointing at the session's own version, as the write
+  // checks at completion also treat it); otherwise null.
+  async function rivalFile(session: UploadSession): Promise<{ ownerId: string; tenantId?: string | null } | null> {
+    const file = await db.findOne<{ currentVersionId: string; ownerId: string; tenantId?: string | null }>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: session.fileId! }],
+      namespace,
+    });
+    if (!file) return null;
+    return session.completionVersionId && file.currentVersionId === session.completionVersionId ? null : file;
+  }
+
+  // Whether a quota account is the caller's own (same principal and tenant).
+  function isCallersAccount(account: QuotaAccount, ctx: FileProviderContext): boolean {
+    return (account.principalId || 'anonymous') === (ctx.principalId || 'anonymous') && (account.tenantId || null) === (ctx.tenantId || null);
+  }
+
+  // A session's own account: the owner and tenant it was created for.
+  function sessionQuotaAccount(session: Pick<UploadSession, 'ownerId' | 'tenantId'>): QuotaAccount {
+    return quotaAccountOf(session.ownerId, session.tenantId);
+  }
+
+  // The quota provider's account for an owner: the reserved owner 'anonymous'
+  // (or none) is the provider's unset principal, as anonymous uploads have
+  // always been checked and charged.
+  function quotaAccountOf(ownerId: string | null | undefined, tenantId: string | null | undefined): QuotaAccount {
+    return {
+      principalId: ownerId && ownerId !== 'anonymous' ? ownerId : undefined,
+      tenantId: tenantId ?? undefined,
+    };
+  }
+
+  // The effects of a completion, run once by the call that completed the
+  // session: usage, the file:uploaded event and processing. Cleanup runs after
+  // the usage and the event and never stops them: a proxy part object that
+  // cannot be deleted keeps its part row, which the expiry sweep finishes.
+  async function finishCompletedSession(
+    session: UploadSession,
+    fileId: string,
+    publication: CompletionPublication,
+    storageKey: string,
+    quotaAccount: QuotaAccount,
+    ctx: FileProviderContext,
+  ): Promise<void> {
+    const { uploadSessionId } = session;
+    const { versionId } = publication;
+    if (quota) {
+      await quota.recordUsage({ ...quotaAccount, bytes: session.size });
+    }
+
+    events.emit('file:uploaded', createFileUploadedEvent({
+      fileId,
+      versionId,
+      fileName: session.fileName,
+      size: session.size,
+      mimeType: session.mimeType,
+      ownerId: session.ownerId,
+      tenantId: session.tenantId || undefined,
+    }, ctx.requestId));
+
+    logger?.info('Upload session completed', { uploadSessionId, fileId, versionId, requestId: ctx.requestId });
+
+    try {
+      await deleteCompletedParts(session);
+      // The session's objects the version does not use (see the publication).
+      const target = resolveStorageTarget(policies.get(session.policy) ?? {});
+      for (const key of publication.unusedKeys) {
+        if (key === storageKey || !storage.deleteObject) continue;
+        await storage.deleteObject({ key, target }).catch(() => {});
+      }
+    } catch (err) {
+      logger?.warn('Upload session cleanup failed; the expiry sweep retries it', {
+        uploadSessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    if (processingService) {
+      await processingService.triggerProcessing({
+        fileId,
+        versionId,
+        storageKey,
+        mimeType: session.mimeType,
+        size: session.size,
+        fileName: session.fileName,
+        tenantId: session.tenantId || undefined,
+      }, ctx);
+    }
+  }
+
+  // Deletes a completed session's proxy part objects, then its part rows (kept
+  // while any object delete failed).
+  async function deleteCompletedParts(session: UploadSession): Promise<void> {
+    if (!(await deleteProxyTempPartObjects(session))) return;
+    await db.deleteMany({
+      model: 'uploadParts',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      namespace,
+    });
+  }
+
+  const service = {
     assertSessionAccess(session: UploadSession, ctx: FileProviderContext, uploadSessionToken?: string): void {
-      // Legacy safety: pre-binding records may not carry ownerId.
-      // Current sessions always persist ownerId, so this only preserves older fixtures.
+      // Every session row records its owner. A row without one is refused rather
+      // than treated as open to every caller.
       if (!session.ownerId) {
-        return;
+        throw errors.forbidden();
       }
 
       if (!isAnonymousSession(session)) {
@@ -279,42 +1418,102 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       uploadSessionToken?: string;
     }> {
       const warnings: string[] = [];
+      // The route passes the JSON body through unchanged, so check every field
+      // against the contract before it reaches storage keys, quota or the DB.
+      // Read each field once (accessors included, never a spread) before any
+      // caller hook such as metadata.toJSON runs, then validate and use that
+      // same snapshot, with metadata replaced by its checked plain copy.
+      // Metadata is read last and lazily (once), so the scalar fields are
+      // checked before any metadata accessor or hook runs; a metadata accessor
+      // that throws is an invalid request.
+      const source = input;
+      let metadataRead = false;
+      let metadataValue: unknown;
+      const readField = <K extends keyof CreateSessionInput>(field: K): CreateSessionInput[K] => {
+        try {
+          return source[field];
+        } catch {
+          throw errors.invalidRequest(`${String(field)} could not be read`, { field });
+        }
+      };
+      const fields = {
+        policy: readField('policy'),
+        fileName: readField('fileName'),
+        size: readField('size'),
+        mimeType: readField('mimeType'),
+        fileId: readField('fileId'),
+        idempotencyKey: readField('idempotencyKey'),
+        get metadata(): unknown {
+          if (!metadataRead) {
+            metadataRead = true;
+            try {
+              metadataValue = source.metadata;
+            } catch {
+              throw errors.invalidRequest('metadata could not be read', { field: 'metadata' });
+            }
+          }
+          return metadataValue;
+        },
+      };
+      const checked = assertValidUploadInit(fields as unknown as UploadInitInput, { fingerprinted: !isAnonymousContext(ctx) });
+      const checkedMetadataJson = checked.metadataJson;
+      input = {
+        policy: fields.policy,
+        fileName: fields.fileName,
+        size: fields.size,
+        mimeType: fields.mimeType,
+        fileId: fields.fileId,
+        idempotencyKey: fields.idempotencyKey,
+        ...(checked.metadata !== undefined ? { metadata: checked.metadata } : {}),
+      };
+      const requestedFileId = parseRequestedFileId(input.fileId as unknown);
 
-      // Check idempotency
-      if (input.idempotencyKey) {
-        const existing = await db.findOne<UploadSession>({
+      // Check idempotency. The stored key is scoped to the caller (owner and
+      // tenant), so one caller's key never finds or blocks another caller's
+      // session.
+      // Anonymous callers get no idempotency: they all share one scope, and a
+      // replay could only return the session without its token (which only
+      // the creator holds), dead-ending the client's retry. A retry instead
+      // gets a fresh session and token; the abandoned one expires.
+      const scopedIdempotencyKey = input.idempotencyKey && !isAnonymousContext(ctx)
+        ? scopeIdempotencyKey(input.idempotencyKey, ctx)
+        : null;
+      if (scopedIdempotencyKey && input.idempotencyKey) {
+        const expectedHash = hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }, checkedMetadataJson);
+        let existing = await db.findOne<UploadSession>({
           model: 'uploadSessions',
-          where: [{ field: 'idempotencyKey', operator: 'eq', value: input.idempotencyKey }],
+          where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedIdempotencyKey }],
           namespace,
         });
+        // A row found under the scoped value must be this caller's (a legacy
+        // raw key could equal it); otherwise it is not this caller's session.
+        if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
+          throw errors.idempotencyConflict();
+        }
+        if (!existing && !SCOPED_IDEMPOTENCY_KEY.test(input.idempotencyKey)) {
+          // A session created before keys were scoped stores the raw key; it is
+          // this caller's only if owner and tenant match. A raw key shaped like
+          // a scoped one is never treated as legacy.
+          const legacy = await db.findOne<UploadSession>({
+            model: 'uploadSessions',
+            where: [{ field: 'idempotencyKey', operator: 'eq', value: input.idempotencyKey }],
+            namespace,
+          });
+          if (
+            legacy &&
+            // Exactly the key sent (a case-insensitive column could match another).
+            legacy.idempotencyKey === input.idempotencyKey &&
+            legacy.ownerId === ctx.principalId &&
+            (legacy.tenantId || null) === (ctx.tenantId || null)
+          ) {
+            existing = legacy;
+          }
+        }
 
         if (existing) {
-          const expectedHash = hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId });
           if (existing.idempotencyPayloadHash !== expectedHash) {
             throw errors.idempotencyConflict();
           }
-
-          let uploadSessionToken: string | undefined;
-          if (isAnonymousSession(existing)) {
-            if (existing.uploadSessionToken) {
-              uploadSessionToken = existing.uploadSessionToken;
-            } else {
-              // Older sessions may only have the hash persisted. Preserve access by
-              // minting and persisting a replacement token once, then replay it
-              // deterministically for future idempotent responses.
-              uploadSessionToken = generateUploadSessionToken();
-              await db.update({
-                model: 'uploadSessions',
-                where: [{ field: 'uploadSessionId', operator: 'eq', value: existing.uploadSessionId }],
-                data: {
-                  uploadSessionToken,
-                  uploadSessionTokenHash: hashUploadSessionToken(uploadSessionToken),
-                },
-                namespace,
-              });
-            }
-          }
-
           return {
             uploadSessionId: existing.uploadSessionId,
             uploadMode: existing.uploadMode,
@@ -322,7 +1521,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             totalParts: existing.totalParts,
             expiresAt: existing.expiresAt,
             warnings: [],
-            uploadSessionToken,
           };
         }
       }
@@ -344,27 +1542,47 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         throw errors.policyMaxSizeExceeded(input.policy, policy.maxSizeBytes, input.size);
       }
 
-      // Check authorization for replace-by-fileId
-      if (input.fileId && fileWriteChecker) {
-        const canWrite = await fileWriteChecker.canWriteFile(input.fileId, ctx);
+      // A client-chosen ID that names an existing file needs write permission on
+      // it. A new ID is accepted without reserving anything: the first completion
+      // that inserts the `files` row owns the file (see completeSession).
+      if (requestedFileId && fileWriteChecker) {
+        const canWrite = await fileWriteChecker.canWriteFile(requestedFileId, ctx);
         if (!canWrite) {
-          throw errors.forbidden({ fileId: input.fileId, operation: 'replace' });
+          throw errors.forbidden({ fileId: requestedFileId, operation: 'replace' });
         }
       }
 
-      // Check quota
+      // Check quota. One read of the file gives the account (an existing
+      // file's owner, else the caller); if the file appeared since the write
+      // check and the caller can't write it, a refusal reports no usage.
       if (quota) {
-        const quotaResult = await quota.checkQuota({
-          principalId: ctx.principalId,
-          tenantId: ctx.tenantId,
-          requestedBytes: input.size,
-        });
+        const existing = requestedFileId
+          ? await db.findOne<{ ownerId: string; tenantId?: string | null }>({
+              model: 'files',
+              where: [{ field: 'fileId', operator: 'eq', value: requestedFileId }],
+              namespace,
+            })
+          : null;
+        // A file that appeared since the write check above is checked again
+        // before its owner's quota is looked at: a caller who can't write it
+        // learns nothing (no usage, limit or warning) about that owner.
+        if (existing && requestedFileId && !(await canWriteFileNow(requestedFileId, ctx))) {
+          throw errors.forbidden({ fileId: requestedFileId, operation: 'replace' });
+        }
+        const account: QuotaAccount = existing
+          ? quotaAccountOf(existing.ownerId, existing.tenantId)
+          : quotaAccountOf(ctx.principalId, ctx.tenantId);
+        const quotaResult = await quota.checkQuota({ ...account, requestedBytes: input.size });
 
         if (!quotaResult.allowed) {
-          throw errors.quotaExceeded(quotaResult.current, quotaResult.limit, input.size);
+          recordQuotaDenial(metrics);
+          // Another account's usage and limit (a file owner's) are not the caller's to see.
+          throw isCallersAccount(account, ctx)
+            ? errors.quotaExceeded(quotaResult.current, quotaResult.limit, input.size)
+            : errors.ownerQuotaExceeded(input.size);
         }
 
-        if (quotaResult.warning) {
+        if (quotaResult.warning && isCallersAccount(account, ctx)) {
           warnings.push(quotaResult.warning);
         }
       }
@@ -373,20 +1591,46 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const uploadMode = selectUploadMode(storageTarget);
       const chunkSizeBytes = defaultChunkSizeBytes;
       const totalParts = computeTotalParts(input.size, chunkSizeBytes);
+      // At most 10,000 parts (the S3-compatible multipart limit), which also
+      // bounds part cleanup.
+      if (totalParts > MAX_UPLOAD_PARTS) {
+        throw errors.invalidRequest(`size needs more than ${MAX_UPLOAD_PARTS} parts of ${chunkSizeBytes} bytes`, {
+          field: 'size',
+          maxParts: MAX_UPLOAD_PARTS,
+        });
+      }
+      // Completion verifies the stored size with statObject; refuse before any
+      // upload starts rather than after storage was finalized.
+      if (typeof storage.statObject !== 'function') {
+        recordUploadFailure(metrics, 'size_unverified');
+        throw sizeUnverified('Upload storage adapter does not implement statObject', ctx.requestId);
+      }
       const uploadSessionId = generateId();
       const now = new Date();
       const expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
-      const fileId = input.fileId || generateFileFnId('file');
+      const fileId = requestedFileId ?? generateFileFnId('file');
       // The version this session will publish is fixed here, so its storage key is
       // the one object key no other session can write.
       const versionId = generateFileFnId('ver');
-      const storageKey = computeStorageKey(policy, {
+      const storageKey = computeStoragePath(policy, {
         fileName: input.fileName,
         principalId: ctx.principalId,
         tenantId: ctx.tenantId,
         fileId,
         versionId,
       });
+
+      // A key with a `.`/`..` segment, a backslash or a control character could
+      // resolve onto another file's object on adapters that normalize paths.
+      // Default keys are built from sanitized segments; this also covers a
+      // policy's own storagePath.
+      const unsafeReason = unsafeStorageKeyReason(storageKey);
+      if (unsafeReason) {
+        throw errors.invalidRequest('The storage key for this upload is not safe', {
+          policy: input.policy,
+          reason: unsafeReason,
+        });
+      }
 
       // The key must contain this session's whole versionId. Every session gets a
       // fresh random versionId, so two sessions can then never share a key (or the
@@ -433,12 +1677,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           storageUploadId,
           // Pre-allocated version ID; read as a result only once status is 'completed'.
           completionVersionId: versionId,
+          // Never claimed; the first completion claims it conditional on null.
+          completionClaim: null,
           ownerId: ctx.principalId || 'anonymous',
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
-          idempotencyKey: input.idempotencyKey || null,
-          idempotencyPayloadHash: input.idempotencyKey ? hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }) : null,
-          uploadSessionToken: uploadSessionToken || null,
+          idempotencyKey: scopedIdempotencyKey,
+          idempotencyPayloadHash: scopedIdempotencyKey ? hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }, checkedMetadataJson) : null,
+          // Only the hash is kept; the token is returned once, below.
+          uploadSessionToken: null,
           uploadSessionTokenHash,
           expiresAt,
           createdAt: now.toISOString(),
@@ -503,7 +1750,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       return {
         uploadSessionId,
         fileId: session.fileId ?? undefined,
-        status: session.status,
+        status: session.status === 'refused'
+          ? 'aborted'
+          : session.status === 'completing' || session.status === 'publishing' ? 'in_progress' : session.status,
         totalParts: session.totalParts,
         recordedParts,
         uploadedParts: recordedParts,
@@ -526,10 +1775,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (session.status === 'aborted') throw errors.uploadAborted();
+      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
       if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
+      // The completion has read the parts it publishes.
+      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
       if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
+      // Init refuses more than 10,000 parts; a session created before that
+      // keeps its declared part range (cleanup of its unrecorded parts stops
+      // at the cap).
       if (partNumber < 1 || partNumber > session.totalParts) throw errors.invalidPartNumber();
+      const partLimit = maxPartBytes(session, partNumber);
+      if (!Number.isSafeInteger(contentLength) || contentLength < 1) {
+        throw errors.invalidRequest('contentLength must be a positive integer', { field: 'contentLength' });
+      }
+      if (contentLength > partLimit) {
+        throw errors.partTooLarge(partNumber, partLimit);
+      }
 
       if (session.uploadMode === 'proxy') {
         // Return URL to the proxy PUT endpoint
@@ -570,7 +1831,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     },
 
     async uploadPartBytes(uploadSessionId: string, partNumber: number, body: ReadableStream | Blob | Buffer, contentLength: number, ctx: FileProviderContext, uploadSessionToken?: string): Promise<{ etag: string; size: number }> {
-      void contentLength;
       const session = await db.findOne<UploadSession>({
         model: 'uploadSessions',
         where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
@@ -579,11 +1839,21 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (session.status === 'aborted') throw errors.uploadAborted();
+      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
       if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
+      // The completion has read the parts it publishes.
+      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
       if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
+      // Init refuses more than 10,000 parts; a session created before that
+      // keeps its declared part range (cleanup of its unrecorded parts stops
+      // at the cap).
       if (partNumber < 1 || partNumber > session.totalParts) throw errors.invalidPartNumber();
       if (session.uploadMode !== 'proxy') throw errors.noSupportedUploadMode();
+      // Counted while streaming: the declared Content-Length is only an early refusal.
+      const partLimit = maxPartBytes(session, partNumber);
+      if (Number.isFinite(contentLength) && contentLength > partLimit) {
+        throw errors.partTooLarge(partNumber, partLimit);
+      }
 
       const existingPart = await db.findOne<{ etag: string; size: number }>({
         model: 'uploadParts',
@@ -598,8 +1868,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const hasher = createHash('sha256');
         let incomingSize = 0;
         await forEachBodyChunk(body, (chunk) => {
-          hasher.update(chunk);
           incomingSize += chunk.byteLength;
+          if (incomingSize > partLimit) throw errors.partTooLarge(partNumber, partLimit);
+          hasher.update(chunk);
         });
 
         const incomingEtag = `proxy-sha256-${hasher.digest('hex')}`;
@@ -628,12 +1899,39 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const writer = writeStream.getWriter();
       try {
         await forEachBodyChunk(body, async (chunk) => {
-          hasher.update(chunk);
           size += chunk.byteLength;
+          if (size > partLimit) throw errors.partTooLarge(partNumber, partLimit);
+          hasher.update(chunk);
           await writer.write(chunk);
         });
-      } finally {
-        await writer.close();
+      } catch (err) {
+        // The write is aborted, never committed. The shared part key is not
+        // deleted: a concurrent upload of the same part may have committed it.
+        // At most the part's bound was written, and the expiry sweep removes
+        // part objects of sessions that never complete.
+        await writer.abort(err).catch(() => {});
+        // If the session ended meanwhile (an expiry sweep removed it), no later
+        // cleanup will see this key: remove what this write left.
+        // Only a successful read that finds no row counts: a read error leaves
+        // the key alone (a concurrent upload may have committed it).
+        const now = await readSession(uploadSessionId).catch(() => 'unknown' as const);
+        if (storage.deleteObject && now === null) {
+          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
+        }
+        throw err;
+      }
+      await writer.close();
+      // A sweep may have ended the session while this write ran; then nothing
+      // would ever clean up the part it just committed.
+      // The same when it ended as refused, aborted or completed: such a
+      // session's parts are never used again, and its cleanup may already
+      // have run.
+      const afterWrite = await readSession(uploadSessionId).catch(() => 'unknown' as const);
+      if (afterWrite === null || (afterWrite !== 'unknown' && (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed'))) {
+        if (storage.deleteObject) {
+          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
+        }
+        throw afterWrite === null ? errors.sessionNotFound() : errors.uploadAborted();
       }
 
       const etag = `proxy-sha256-${hasher.digest('hex')}`;
@@ -645,9 +1943,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       });
 
       if (session.status === 'pending') {
-        await db.update({
+        // Conditional on 'pending': updateMany, so a session refused or moved on
+        // meanwhile is a zero-match no-op rather than a not-found error.
+        await db.updateMany({
           model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+          where: [
+            { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+            { field: 'status', operator: 'eq', value: 'pending' },
+          ],
           data: { status: 'in_progress' },
           namespace,
         });
@@ -666,9 +1969,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (session.status === 'aborted') throw errors.uploadAborted();
+      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
       if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
+      // The completion has read the parts it publishes.
+      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
       if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
+      // Init refuses more than 10,000 parts; a session created before that
+      // keeps its declared part range (cleanup of its unrecorded parts stops
+      // at the cap).
       if (partNumber < 1 || partNumber > session.totalParts) throw errors.invalidPartNumber();
       if (!etag || etag.trim() === '') throw errors.invalidEtag();
 
@@ -694,9 +2002,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       // Update status to in_progress if still pending
       if (session.status === 'pending') {
-        await db.update({
+        // Conditional on 'pending': updateMany, so a session refused or moved on
+        // meanwhile is a zero-match no-op rather than a not-found error.
+        await db.updateMany({
           model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+          where: [
+            { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+            { field: 'status', operator: 'eq', value: 'pending' },
+          ],
           data: { status: 'in_progress' },
           namespace,
         });
@@ -706,338 +2019,451 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     },
 
     async completeSession(uploadSessionId: string, ctx: FileProviderContext, uploadSessionToken?: string): Promise<{ fileId: string; versionId: string }> {
-      const session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
-
+      let session = await readSession(uploadSessionId);
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (session.status === 'aborted') throw errors.uploadAborted();
-      if (session.status === 'completed') {
-        // Idempotent: return existing result
-        if (session.fileId && session.completionVersionId) {
-          return { fileId: session.fileId, versionId: session.completionVersionId };
-        }
-        // Fallback for legacy sessions or partial failures (should not happen with transaction, but we assume eventual consistency here)
-        const file = await db.findOne<{ fileId: string; currentVersionId: string }>({
-          model: 'files',
-          where: [{ field: 'fileId', operator: 'eq', value: session.fileId! }],
-          namespace,
-        });
-        if (file) return { fileId: file.fileId, versionId: file.currentVersionId };
-        throw errors.uploadAlreadyCompleted();
-      }
-      if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
 
-      const parts = await db.findMany<{ partNumber: number; etag: string }>({
-        model: 'uploadParts',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
-
-      if (parts.length !== session.totalParts) {
-        throw errors.uploadIncomplete();
-      }
-
-      // Re-check quota
-      if (quota) {
-        const quotaResult = await quota.checkQuota({
-          principalId: ctx.principalId,
-          tenantId: ctx.tenantId,
-          requestedBytes: session.size,
-        });
-        if (!quotaResult.allowed) {
-          throw errors.quotaExceeded(quotaResult.current, quotaResult.limit, session.size);
-        }
-      }
-
-      if (session.fileId && fileWriteChecker) {
-        const canWrite = await fileWriteChecker.canWriteFile(session.fileId, ctx);
-        if (!canWrite) {
-          throw errors.forbidden({ fileId: session.fileId, operation: 'replace' });
-        }
-      }
-      const policy = policies.get(session.policy);
-      const policyStorageTarget = policy ? resolveStorageTarget(policy) : undefined;
-
-      // An earlier attempt may have written this session's version and then failed
-      // before marking the session completed. Its object and rows are already
-      // published, so resume from that version instead of re-running storage
-      // completion or inserting the same unique versionId again.
-      const publishedVersion = session.completionVersionId
-        ? await db.findOne<{ fileId: string; versionId: string; storageKey: string }>({
-            model: 'fileVersions',
-            where: [{ field: 'versionId', operator: 'eq', value: session.completionVersionId }],
-            namespace,
-          })
-        : null;
-
-      // Complete multipart upload
-      if (publishedVersion) {
-        // Storage completion already succeeded for this version.
-      } else if (
-        session.uploadMode === 'multipart-signed-url' &&
-        getStorageCapabilities(storage, policyStorageTarget).multipart &&
-        storage.completeMultipartUpload &&
-        session.storageUploadId
-      ) {
-        await storage.completeMultipartUpload({
-          key: session.storageKey,
-          target: policyStorageTarget,
-          uploadId: session.storageUploadId,
-          parts: parts.sort((a, b) => a.partNumber - b.partNumber).map(p => ({ partNumber: p.partNumber, etag: p.etag })),
-        });
-      } else if (session.uploadMode === 'proxy') {
-        // Stitch proxy parts
-        if (!storage.openUploadStream || !storage.openDownloadStream) {
-            throw new Error('Storage adapter does not support streaming required for proxy upload completion');
-        }
-
-        const sortedParts = parts.sort((a, b) => a.partNumber - b.partNumber);
-        const writeStream = await storage.openUploadStream({ 
-            key: session.storageKey,
-            target: policyStorageTarget,
-            contentType: session.mimeType
-        });
-
-        const writer = writeStream.getWriter();
-        try {
-            for (const part of sortedParts) {
-                const partKey = proxyPartKey(session.storageKey, part.partNumber);
-                const readStream = await storage.openDownloadStream({ key: partKey, target: policyStorageTarget });
-                const reader = readStream.getReader();
-
-                try {
-                    while (true) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-                        await writer.write(value);
-                    }
-                } finally {
-                    reader.releaseLock();
-                }
-            }
-        } finally {
-            await writer.close();
-        }
-
-        // Cleanup parts
-        for (const part of sortedParts) {
-             const partKey = proxyPartKey(session.storageKey, part.partNumber);
-             try {
-                 await storage.deleteObject({ key: partKey, target: policyStorageTarget });
-             } catch {
-                 // ignore
-             }
-        }
-      }
-
-      // Validate size if supported
-      if (!publishedVersion && storage.statObject) {
-        try {
-          const stat = await storage.statObject({ key: session.storageKey, target: policyStorageTarget });
-          if (stat.size !== session.size) {
-            throw errors.uploadSizeMismatch(session.size, stat.size);
-          }
-        } catch (err) {
-            if (err instanceof errors.FileFnError) throw err;
-            // Ignore stat errors if object doesn't exist (should exist though)
-        }
-      }
-
-      const now = new Date().toISOString();
-      const fileId = publishedVersion?.fileId || session.fileId || generateFileFnId('file');
-      // Publish the version allocated at init, whose ID is part of the storage key.
-      // Sessions created before init allocated it have none, so mint one for them.
-      const versionId = session.completionVersionId || generateFileFnId('ver');
-      const metadata = session.metadata ?? {};
-
-      // Check for deduplication
-      let finalStorageKey = publishedVersion?.storageKey || session.storageKey;
-      let checksumSha256Base64: string | null = null;
-      let isDeduplicated = false;
-
-      if (!publishedVersion && dedup && dedup.isEnabled()) {
-        const dedupResult = await dedup.computeAndCheckDuplicate(
-          session.storageKey,
-          session.tenantId,
-          policyStorageTarget ?? null,
-          storage
-        );
-
-        checksumSha256Base64 = dedupResult.checksumSha256Base64;
-
-        if (dedupResult.isDuplicate && dedupResult.existingStorageKey) {
-          // Reuse existing storage key (reference to existing object)
-          finalStorageKey = dedupResult.existingStorageKey;
-          isDeduplicated = true;
-
-          // Delete the newly uploaded file since we're reusing an existing one
-          if (storage.deleteObject && finalStorageKey !== session.storageKey) {
-            try {
-              await storage.deleteObject({ key: session.storageKey, target: policyStorageTarget });
-            } catch {
-              // Ignore deletion errors - storage cleanup is non-critical
-            }
+      // Claim the session ('completing') before changing anything, so it
+      // completes at most once and no abort runs alongside. A session another
+      // call holds (in another process: calls in this one run one at a time,
+      // see below) is polled until that call ends, for at most
+      // SERIALIZED_WAIT_TIMEOUT_MS; its recorded result is then returned. A
+      // claim past the completion timeout is taken over. A 'publishing'
+      // session is finished at once, even past its expiry: what it publishes
+      // is decided, and any completion call may finish it (publishSession).
+      const waitUntil = Date.now() + SERIALIZED_WAIT_TIMEOUT_MS;
+      let claim: string | undefined;
+      let parts: Array<{ partNumber: number; etag: string }> = [];
+      while (claim === undefined) {
+        if (isAbortedStatus(session.status)) throw errors.uploadAborted();
+        if (session.status === 'completed') return recordedResult(session);
+        if (session.status === 'publishing') return publishSession(session, ctx);
+        if (!(session.status === 'completing' && !isStaleClaim(session))) {
+          // A partly published session of an earlier FileFn is finished as published.
+          const adopted = await adoptLegacyPublication(session);
+          if (adopted !== undefined) {
+            if (!adopted) throw errors.sessionNotFound();
+            session = adopted;
+            continue;
           }
         }
+        if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
+
+        let current: UploadSession | null;
+        if (session.status === 'completing' && !isStaleClaim(session)) {
+          if (Date.now() >= waitUntil) throw errors.uploadCompletionInProgress();
+          await delay(COMPLETION_POLL_INTERVAL_MS);
+          current = await readSession(uploadSessionId);
+        } else {
+          const admission = await admitCompletion(session, ctx);
+          if ('error' in admission) {
+            // Checked against a session another call may have moved on
+            // meanwhile: decide again from the session as it is now.
+            const fresh = await readSession(uploadSessionId);
+            if (!fresh) throw errors.sessionNotFound();
+            if (fresh.status !== session.status || fresh.completionClaim !== session.completionClaim) {
+              session = fresh;
+              continue;
+            }
+            // A stale claim this call cannot take over is ended (claimed and
+            // released at once, the row keeping the stale claim for the object
+            // it may have stitched), so the owner can abort the session instead
+            // of waiting for it to expire. A stale holder that moved on
+            // meanwhile (to 'publishing', or completed) makes the end-claim
+            // lost: decide again from the session as it is now.
+            if (session.status === 'completing') {
+              const ended = await claimCompletion(session);
+              if (!('claim' in ended)) {
+                if (!ended.current) throw errors.sessionNotFound();
+                session = ended.current;
+                continue;
+              }
+              await releaseClaim(uploadSessionId, ended.claim, 'in_progress', session.completionClaim ?? null);
+            }
+            if (admission.failure === 'quota') recordQuotaDenial(metrics);
+            if (admission.failure === 'parts_missing') recordUploadFailure(metrics, 'parts_missing');
+            throw admission.error;
+          }
+          parts = admission.parts;
+          const claimed = await claimCompletion(session);
+          if ('claim' in claimed) {
+            claim = claimed.claim;
+            break;
+          }
+          current = claimed.current;
+        }
+        if (!current) throw errors.sessionNotFound();
+        session = current;
       }
 
-      // Create or update file
-      const existingFile = !publishedVersion && session.fileId ? await db.findOne({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: session.fileId }], namespace }) : null;
+      // A failure before the move to 'publishing' (this call writes nothing
+      // else) returns the session to the status it was claimed from
+      // ('in_progress' for a claim taken over from a stale one, whose parts
+      // were all recorded), so it can be retried or aborted at once, and
+      // deletes a proxy object it stitched. A failure after it leaves the
+      // session 'publishing' for the next completion call to finish; no abort,
+      // release or expiry ends it meanwhile. A call that failed after its claim
+      // was taken over and the session completed returns the recorded result.
+      const claimedSession = session;
+      let stitchedKey: string | undefined;
+      const claimedTarget = (() => {
+        const claimedPolicy = policies.get(claimedSession.policy);
+        return claimedPolicy ? resolveStorageTarget(claimedPolicy) : undefined;
+      })();
+      const discardStitched = async (): Promise<boolean> =>
+        stitchedKey === undefined || deleteAttemptObject(claimedSession, stitchedKey, claimedTarget);
+      try {
+        return await completeClaimedSession(session, claim, parts);
+      } catch (err) {
+        const discarded = await discardStitched();
+        const now = await readSession(uploadSessionId).catch(() => undefined);
+        // Completed by another call (a claim of another nonce): its result.
+        // An error of this call's own publication (its effects) is rethrown.
+        if (now?.status === 'completed' && claimNonce(now.completionClaim) !== claimNonce(claim)) {
+          return recordedResult(now);
+        }
+        if (now?.status === 'completing' && now.completionClaim === claim) {
+          const releasedStatus = claimedSession.status === 'completing' ? 'in_progress' : claimedSession.status;
+          // A stitch left behind keeps this claim, so the next call deletes it.
+          await releaseClaim(uploadSessionId, claim, releasedStatus, discarded ? claimedSession.completionClaim ?? null : claim);
+        }
+        if (err instanceof errors.FileFnError) {
+          switch (err.code) {
+            case errors.ErrorCodes.STORAGE_STAT_UNAVAILABLE:
+              recordUploadFailure(metrics, 'size_unverified');
+              break;
+            case errors.ErrorCodes.UPLOAD_INCOMPLETE:
+              recordUploadFailure(metrics, 'parts_missing');
+              break;
+            case errors.ErrorCodes.UPLOAD_SIZE_MISMATCH:
+              recordUploadFailure(metrics, 'size_mismatch');
+              break;
+          }
+        }
+        throw err;
+      }
 
-      if (publishedVersion) {
-        // The interrupted attempt already pointed the file at this version. Leave the
-        // file row alone so a later version published on it is not rolled back.
-      } else if (existingFile) {
-        await db.update({
+      async function completeClaimedSession(
+        session: UploadSession,
+        claim: string,
+        parts: Array<{ partNumber: number; etag: string }>,
+      ): Promise<{ fileId: string; versionId: string }> {
+        const policy = policies.get(session.policy);
+        const policyStorageTarget = policy ? resolveStorageTarget(policy) : undefined;
+        // The object this call finalizes, and the one the claim it took over (or
+        // followed) finalized: see attemptStorageKey.
+        const attemptKey = attemptStorageKey(session, claim);
+        const predecessorKey = session.completionClaim ? attemptStorageKey(session, session.completionClaim) : undefined;
+
+        const fileId = session.fileId || generateFileFnId('file');
+        // Publish the version allocated at init, whose ID is part of the storage key.
+        // Sessions created before init allocated it have none, so mint one for
+        // them; the move to 'publishing' records it before anything uses it.
+        const versionId = session.completionVersionId || generateFileFnId('ver');
+
+        const findFile = () => db.findOne<{ fileId: string; currentVersionId: string }>({
           model: 'files',
           where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-          data: {
-            currentVersionId: versionId,
-            size: session.size,
-            mimeType: session.mimeType,
-            metadata,
-            updatedAt: now,
-          },
           namespace,
         });
-      } else {
-        await db.create({
-          model: 'files',
-          data: {
-            fileId,
-            currentVersionId: versionId,
-            ownerId: session.ownerId,
-            tenantId: session.tenantId,
-            visibility: policy?.visibility || 'private',
-            policy: session.policy,
-            mimeType: session.mimeType,
-            size: session.size,
-            name: session.fileName,
-            metadata,
-            createdAt: now,
-            updatedAt: now,
-          },
-          namespace,
-        });
-      }
+        // A files row pointing at this session's own versionId was written by this
+        // session (as an earlier version of FileFn published), never by a rival.
+        const isOwnRow = (file: { currentVersionId: string } | null) => file?.currentVersionId === versionId;
+        const fileKey = fileCommitLock.fileKey(fileId);
 
-      // Create version (the interrupted attempt already created it when resuming)
-      if (!publishedVersion) {
-        await db.create({
-          model: 'fileVersions',
-          data: {
-            versionId,
-            fileId,
-            storageKey: finalStorageKey,
-            mimeType: session.mimeType,
-            size: session.size,
-            checksumSha256Base64,
-            tenantId: session.tenantId,
-            createdAt: now,
-          },
-          namespace,
-        });
-      }
+        // Refuse early, before any storage completion, when the file already exists
+        // and the caller cannot write it (for example a session whose init ran
+        // before another principal created the file). Nothing the session uploaded
+        // is kept, including a final object an interrupted attempt left.
+        if (session.fileId) {
+          const current = await findFile();
+          if (current && !isOwnRow(current) && !(await canWriteFileNow(fileId, ctx))) {
+            // Refused only while this call still holds the session: one
+            // whose claim was taken over refuses and deletes nothing.
+            if (!(await fenceRefusedSession(uploadSessionId, claim))) return lostClaimResult(uploadSessionId);
+            await abortStorageUpload(session);
+            await deleteRefusedUploads(session);
+            throw errors.forbidden({ fileId, operation: 'replace' });
+          }
+        }
 
-      // Update session
-      await db.update({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        data: { status: 'completed', fileId, completionVersionId: versionId },
-        namespace,
-      });
+        // Before storage completion, wait for a commit of this fileId that is
+        // already running. A stuck one makes this call fail with the retryable
+        // 409 while it has changed nothing; only a commit that starts during this
+        // call's own storage step can keep it waiting below.
+        await runSerialized(fileKey, async () => {}, { ...fileKeyOptions(session), evictableAt: undefined });
 
-      await db.deleteMany({
-        model: 'uploadParts',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+        // Finalize storage. A proxy stitch writes only this call's own object
+        // (attemptKey), so a holder that stalled past the completion timeout
+        // and was taken over cannot rewrite or truncate the object the call that
+        // took over published, even with its I/O already in flight; the claim
+        // checks before each storage step only save it work. Multipart
+        // completion assembles the same recorded parts whoever runs it; a call
+        // that finds the upload already consumed by an earlier holder of the
+        // session goes on from the object it left.
+        if (
+          session.uploadMode === 'multipart-signed-url' &&
+          getStorageCapabilities(storage, policyStorageTarget).multipart &&
+          storage.completeMultipartUpload &&
+          session.storageUploadId
+        ) {
+          if (!(await holdsClaim(uploadSessionId, claim))) return lostClaimResult(uploadSessionId);
+          // Checked before storage is finalized (sessions created before init
+          // checked it): the size is verified with statObject below.
+          if (typeof storage.statObject !== 'function') {
+            throw sizeUnverified('Upload storage adapter does not implement statObject', ctx.requestId, uploadSessionId);
+          }
+          try {
+            await storage.completeMultipartUpload({
+              key: session.storageKey,
+              target: policyStorageTarget,
+              uploadId: session.storageUploadId,
+              parts: parts.sort((a, b) => a.partNumber - b.partNumber).map(p => ({ partNumber: p.partNumber, etag: p.etag })),
+            });
+          } catch (err) {
+            // S3 and R2 answer NoSuchUpload for an upload already completed.
+            // Continue when the upload was consumed and the object exists, at
+            // any size: the size check below then refuses an oversized one and
+            // deletes it, instead of leaving it for good.
+            // Only a per-session key (a pre-allocated version ID) is known to
+            // hold this upload's object; a legacy shared key may hold another
+            // version's, so it keeps the exact-size check.
+            let recoveredSize: number;
+            try {
+              recoveredSize = (await storage.statObject({ key: session.storageKey, target: policyStorageTarget })).size;
+            } catch (error) {
+              if (isMissingStorageObject(error)) throw err;
+              throw sizeUnverified('Recovered upload storage stat failed', ctx.requestId, uploadSessionId);
+            }
+            if (!session.completionVersionId && recoveredSize !== session.size) throw err;
+          }
+        } else if (session.uploadMode === 'proxy') {
+          // Stitch proxy parts
+          if (!storage.openUploadStream || !storage.openDownloadStream) {
+              throw new Error('Storage adapter does not support streaming required for proxy upload completion');
+          }
+          const openDownloadStream = storage.openDownloadStream.bind(storage);
 
-      // Record quota usage
-      if (quota) {
-        await quota.recordUsage({ principalId: ctx.principalId, tenantId: ctx.tenantId, bytes: session.size });
-      }
+          // The part objects stay until the session is completed, so every
+          // holder of the session finds them.
+          const sortedParts = parts.sort((a, b) => a.partNumber - b.partNumber);
+          if (!(await proxyPartsPresent(session, sortedParts, policyStorageTarget, ctx.requestId))) {
+            // Never open (and so truncate) an object without every part.
+            // The public error names neither the session nor the part keys.
+            throw missingProxyPart(ctx.requestId, uploadSessionId);
+          } else {
+            if (!(await holdsClaim(uploadSessionId, claim))) return lostClaimResult(uploadSessionId);
+            stitchedKey = attemptKey;
+            const writeStream = await storage.openUploadStream({
+                key: attemptKey,
+                target: policyStorageTarget,
+                contentType: session.mimeType
+            });
 
-      events.emit('file:uploaded', createFileUploadedEvent({
-        fileId,
-        versionId,
-        fileName: session.fileName,
-        size: session.size,
-        mimeType: session.mimeType,
-        ownerId: session.ownerId,
-        tenantId: session.tenantId || undefined,
-      }, ctx.requestId));
+            const writer = writeStream.getWriter();
+            const readPart = async <T>(read: () => Promise<T>): Promise<T> => {
+              try {
+                return await read();
+              } catch (error) {
+                if (isMissingStorageObject(error)) throw missingProxyPart(ctx.requestId, uploadSessionId);
+                throw error;
+              }
+            };
+            try {
+                for (const part of sortedParts) {
+                    const partKey = proxyPartKey(session.storageKey, part.partNumber);
+                    const readStream = await readPart(() => openDownloadStream({ key: partKey, target: policyStorageTarget }));
+                    const reader = readStream.getReader();
 
-      logger?.info('Upload session completed', {
-        uploadSessionId,
-        fileId,
-        versionId,
-        requestId: ctx.requestId,
-      });
+                    try {
+                        while (true) {
+                            const { done, value } = await readPart(() => reader.read());
+                            if (done) break;
+                            await writer.write(value);
+                        }
+                    } finally {
+                        reader.releaseLock();
+                    }
+                }
+            } catch (err) {
+                // A failed stitch never commits the object it was writing.
+                await writer.abort(err).catch(() => {});
+                throw err;
+            }
+            await writer.close();
+          }
+        }
 
-      if (processingService) {
-        await processingService.triggerProcessing({
-          fileId,
+        // The stored object must be exactly the declared size: policy limits and
+        // quota were checked against it. A stat that fails (or an adapter that
+        // cannot stat) fails the completion, which can be retried; it never
+        // publishes an object of unknown size.
+        if (typeof storage.statObject !== 'function') {
+          throw sizeUnverified('Upload storage adapter does not implement statObject', ctx.requestId, uploadSessionId);
+        }
+        let storedSize: number;
+        try {
+          storedSize = (await storage.statObject({ key: attemptKey, target: policyStorageTarget })).size;
+        } catch {
+          throw sizeUnverified('Completed upload storage stat failed', ctx.requestId, uploadSessionId);
+        }
+        if (storedSize !== session.size) {
+          // Refused while this call still holds the session, then everything it
+          // uploaded is deleted: an oversized object is never left in storage.
+          if (!(await fenceRefusedSession(uploadSessionId, claim))) {
+            // Taken over meanwhile: this call's own stitch is never published.
+            if (session.uploadMode === 'proxy') {
+              // Reference-checked: never removes what the winner published.
+              await deleteAttemptObject(session, attemptKey, policyStorageTarget).catch(() => false);
+            }
+            return lostClaimResult(uploadSessionId);
+          }
+          // Refused for good; a cleanup failure leaves the row for the sweep
+          // and never replaces the size error.
+          await deleteRefusedUploads(session).catch((error: unknown) => {
+            logger?.warn('Refused upload not fully cleaned up; the expiry sweep retries it', {
+              uploadSessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          throw errors.uploadSizeMismatch(session.size, storedSize);
+        }
+
+        // Check for deduplication
+        let finalStorageKey = attemptKey;
+        let checksumSha256Base64: string | null = null;
+
+        if (dedup && dedup.isEnabled()) {
+          const dedupResult = await dedup.computeAndCheckDuplicate(
+            attemptKey,
+            session.tenantId,
+            policyStorageTarget ?? null,
+            storage
+          );
+
+          checksumSha256Base64 = dedupResult.checksumSha256Base64;
+
+          if (dedupResult.isDuplicate && dedupResult.existingStorageKey) {
+            // Reuse existing storage key (reference to existing object). This
+            // call's own object is deleted once the session is completed (it
+            // is in the publication's unusedKeys), so a call that takes the
+            // session over after this one stalled or crashed still finds it.
+            finalStorageKey = dedupResult.existingStorageKey;
+          }
+        }
+
+        // Publish. Under the fileId key (only database steps, see
+        // runSerialized above), decide against the file as it is now, refusing
+        // a file the caller cannot write, and move the session to 'publishing'
+        // with that decision recorded (completionPublication) before any file
+        // or version row is written. The move is conditional on this call's
+        // claim, so a call taken over (it ran past the completion timeout)
+        // writes nothing. From it on, the session is never released, aborted or
+        // expired, and any completion call finishes it (publishSession).
+        // This claim's history names the earlier retakes' objects.
+        const unused = new Set([attemptKey, ...claimStitchKeys(session, claim).slice(1)]);
+        if (session.completionVersionId) {
+          // Sessions from before per-session keys may share their key.
+          unused.add(session.storageKey);
+          if (predecessorKey !== undefined) unused.add(predecessorKey);
+        }
+        unused.delete(finalStorageKey);
+        const publication: CompletionPublication = {
           versionId,
           storageKey: finalStorageKey,
-          mimeType: session.mimeType,
-          size: session.size,
-          fileName: session.fileName,
-          tenantId: session.tenantId || undefined,
-        }, ctx);
-      }
+          checksumSha256Base64,
+          baseVersionId: null,
+          unusedKeys: [...unused],
+        };
+        const publishingClaim = revisedClaim(claim);
+        const decision = await runSerialized(fileKey, async (): Promise<'publishing' | 'refused' | 'lost'> => {
+          const current = await findFile();
+          if (current && !isOwnRow(current) && !(await canWriteFileNow(fileId, ctx))) {
+            // Fenced under the key; its storage deletes run after release.
+            return (await fenceRefusedSession(uploadSessionId, claim)) ? 'refused' : 'lost';
+          }
+          publication.baseVersionId = current?.currentVersionId ?? null;
+          const moved = await updateSessionIf(
+            uploadSessionId,
+            { status: 'completing', completionClaim: claim },
+            { status: 'publishing', fileId, completionClaim: publishingClaim, completionPublication: publication },
+            (row) => row.status !== 'completing' && row.completionClaim === publishingClaim,
+          );
+          return moved.applied ? 'publishing' : 'lost';
+        }, { ...fileKeyOptions(session), keepWaiting: true });
 
-      return { fileId, versionId };
+        if (decision === 'lost') {
+          await discardStitched();
+          const now = await readSession(uploadSessionId);
+          // Taken over and published by another call: help finish it.
+          if (now?.status === 'publishing') return publishSession(now, ctx);
+          return lostClaimResult(uploadSessionId, now);
+        }
+        if (decision === 'refused') {
+          // The session's own object is deleted (or kept for the sweep) here;
+          // a retake's stitch only this call knows of.
+          await deleteRefusedUploads(session);
+          if (attemptKey !== session.storageKey) await discardStitched();
+          stitchedKey = undefined;
+          throw errors.forbidden({ fileId, operation: 'replace' });
+        }
+        return publishSession(
+          { ...session, status: 'publishing', fileId, completionClaim: publishingClaim, completionPublication: publication },
+          ctx,
+        );
+      }
     },
 
     async abortSession(uploadSessionId: string, ctx: FileProviderContext, uploadSessionToken?: string): Promise<void> {
-      const session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+      let session = await readSession(uploadSessionId);
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
-
-      // Abort multipart upload
-      const policy = policies.get(session.policy);
-      const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
-      if (
-        getStorageCapabilities(storage, storageTarget).multipart &&
-        storage.abortMultipartUpload &&
-        session.storageUploadId
-      ) {
-        try {
-          await storage.abortMultipartUpload({ key: session.storageKey, target: storageTarget, uploadId: session.storageUploadId });
-        } catch {
-          // Ignore abort errors (may already be aborted)
+      // The session is ended with a conditional write before anything is
+      // deleted, so an abort and a completion's claim exclude each other: a
+      // session a completion holds gets 409, and one this abort ended can no
+      // longer be claimed.
+      for (;;) {
+        if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
+        // Held by a completion, or publishing: a completion call finishes it.
+        if (session.status === 'completing' || session.status === 'publishing') {
+          throw errors.uploadCompletionInProgress();
         }
+        // Already ended. A refused session may still have objects to delete; its
+        // row records them for the expiry sweep, so leave it in place.
+        if (isAbortedStatus(session.status)) return;
+        // A partly published session of an earlier FileFn is finished by a
+        // completion call (or the sweep), never aborted.
+        const adopted = await adoptLegacyPublication(session);
+        if (adopted !== undefined) {
+          if (!adopted) throw errors.sessionNotFound();
+          session = adopted;
+          continue;
+        }
+
+        const ended = await updateSessionIf(
+          uploadSessionId,
+          { status: session.status },
+          { status: 'aborted' },
+          (row) => row.status === 'aborted',
+        );
+        if (ended.applied) break;
+        // Deleted meanwhile by the expiry sweep, which also cleaned it up.
+        if (!ended.current) return;
+        session = ended.current;
       }
 
-      await deleteProxyTempPartObjects(session);
-      await db.deleteMany({
-        model: 'uploadParts',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
-
-      await db.update({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        data: { status: 'aborted' },
-        namespace,
-      });
+      await discardSessionUpload(session);
     },
 
     async cleanupExpiredSessions(): Promise<{ deletedSessions: number; abortedMultipart: number }> {
         const now = new Date().toISOString();
-        const expiredSessions = await db.findMany<UploadSession>({
+        // A 'publishing' session is finished by its next completion call, even
+        // past its expiry (the file may already point at its version), and a
+        // 'completing' one whose claim is live is still running: the sweep
+        // leaves both. A stale claim's holder writes nothing once the sweep
+        // deleted its row (see the conditional delete below).
+        const unfinished = await db.findMany<UploadSession>({
             model: 'uploadSessions',
             where: [
                 { field: 'expiresAt', operator: 'lt', value: now },
@@ -1045,14 +2471,64 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             ],
             namespace
         });
+        // A partly published session of an earlier FileFn is adopted as a
+        // publication (adoptLegacyPublication) and finished with them; one
+        // whose check fails is left for the next sweep.
+        const toFinish: UploadSession[] = [];
+        const expiredSessions: UploadSession[] = [];
+        for (const session of unfinished) {
+            if (session.status === 'publishing') {
+                toFinish.push(session);
+                continue;
+            }
+            if (session.status === 'completing' && !isStaleClaim(session)) continue;
+            // A refused publication is cleaned up once the completion timeout
+            // has passed since the refusal (its claim time, see rollForward);
+            // its record is kept for good (see below).
+            if (session.status === 'refused' && session.completionPublication && !isStaleClaim(session)) continue;
+            let adopted: UploadSession | null | undefined;
+            try {
+                adopted = await adoptLegacyPublication(session);
+            } catch {
+                continue;
+            }
+            if (adopted === undefined) expiredSessions.push(session);
+            else if (adopted?.status === 'publishing') toFinish.push(adopted);
+        }
+        // Nobody finished it: the sweep finishes it, as its owner's completion
+        // call would (a failure leaves it for the next sweep).
+        for (const session of toFinish) {
+            const ownerCtx = { principalId: isAnonymousSession(session) ? undefined : session.ownerId, tenantId: session.tenantId ?? undefined };
+            await publishSession(session, ownerCtx).catch((err: unknown) => {
+                logger?.warn('Expired upload session publication not finished; the next sweep retries it', {
+                    uploadSessionId: session.uploadSessionId,
+                    error: err instanceof Error ? err.message : String(err),
+                });
+            });
+        }
 
         let deletedSessions = 0;
         let abortedMultipart = 0;
 
+        // The sweep deletes a session's final object only when the session was
+        // refused: no completion can publish that object or let dedup share it.
+        // Any other expired session keeps its final object, as a completion of
+        // it may still be running and publish it.
+        // One reference lookup for the whole sweep keeps any refused session's
+        // object that a version or artifact references anyway.
+        const candidateRefs = new Set<string>();
+        for (const session of expiredSessions) {
+            const ownRef = ownObjectRef(session);
+            if (ownRef !== undefined && session.status === 'refused') candidateRefs.add(ownRef);
+        }
+        const referencedRefs = await findReferencedStorageRefs({ db, namespace, policies }, candidateRefs);
+
         for (const session of expiredSessions) {
             const policy = policies.get(session.policy);
             const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
-            if (session.storageUploadId && storage.abortMultipartUpload) {
+            // A refused publication's storage was finalized before its move to
+            // 'publishing': no multipart upload is left to abort.
+            if (session.storageUploadId && storage.abortMultipartUpload && !(session.status === 'refused' && session.completionPublication)) {
                 try {
                     await storage.abortMultipartUpload({
                         key: session.storageKey,
@@ -1065,24 +2541,150 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 }
             }
 
-            await deleteProxyTempPartObjects(session);
-            await db.deleteMany({
-                model: 'uploadParts',
-                where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+            // A refused publication's rows a completion call created and did
+            // not remove again (see rollForward).
+            const refusedVersionId = session.status === 'refused' ? session.completionPublication?.versionId : undefined;
+            if (refusedVersionId && session.fileId) {
+                await deletePublicationRows(session.fileId, refusedVersionId);
+            }
+
+            // If a part object or a refused session's final object cannot be
+            // deleted, keep the session and its part rows for the next sweep.
+            const partsDeleted = await deleteProxyTempPartObjects(session);
+            const objectDeleted = session.status === 'refused'
+                ? (await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session))
+                : true;
+            if (!partsDeleted || !objectDeleted) {
+                continue;
+            }
+            // A refused publication's record is never deleted: a completion
+            // call may resume after any delay and write its rows, which every
+            // later sweep removes (above). Its parts and objects are deleted.
+            if (session.status === 'refused' && session.completionPublication) {
+                await db.deleteMany({
+                    model: 'uploadParts',
+                    where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+                    namespace
+                });
+                continue;
+            }
+            // A proxy session's claims may have stitched objects, which its
+            // row records. It is first ended as aborted while it still has the
+            // status and claim this sweep read (a stale holder that moved it on
+            // meanwhile keeps it, and one that did not can no longer publish),
+            // then those objects are deleted; the row stays for the next sweep
+            // while a delete fails.
+            let status = session.status;
+            if (status !== 'refused' && session.uploadMode === 'proxy' && session.completionClaim) {
+                if (status !== 'aborted') {
+                    const fenced = await updateSessionIf(
+                        session.uploadSessionId,
+                        { status, completionClaim: session.completionClaim },
+                        { status: 'aborted' },
+                        (row) => row.status === 'aborted',
+                    ).catch(() => ({ applied: false as const }));
+                    if (!fenced.applied) continue;
+                    status = 'aborted';
+                }
+                if (!(await deleteClaimStitch(session))) continue;
+            }
+            // Only while it still has the status this sweep read (or ended it
+            // with): a session refused meanwhile keeps its row, the record of
+            // what to delete, and so does one a completion moved on (to
+            // 'publishing' or 'completed'). An expired session is never claimed
+            // anew, so a completion of it that loses its row here writes nothing.
+            const removed = await db.deleteMany({
+                model: 'uploadSessions',
+                where: [
+                    { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+                    { field: 'status', operator: 'eq', value: status },
+                ],
                 namespace
             });
-            
-            await db.delete({
-                model: 'uploadSessions',
+            if (removed === 0) {
+                continue;
+            }
+            await db.deleteMany({
+                model: 'uploadParts',
                 where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
                 namespace
             });
             deletedSessions++;
         }
 
+        // Rows a completion call resuming late wrote for a completed
+        // publication whose file was deleted since, and did not remove again
+        // (see rollForward). deleteFile records such a session (its claim),
+        // and the record is kept: a completion call may resume after any
+        // delay, so every sweep removes such rows again.
+        const deletedPublications = await db.findMany<UploadSession>({
+            model: 'uploadSessions',
+            where: [
+                { field: 'status', operator: 'eq', value: 'completed' },
+                { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
+            ],
+            namespace
+        });
+        for (const session of deletedPublications) {
+            const publication = session.completionPublication;
+            try {
+                if (publication && session.fileId) await deletePublicationRows(session.fileId, publication.versionId);
+            } catch (err) {
+                logger?.warn('Deleted file\'s late publication rows not removed; the next sweep retries it', {
+                    uploadSessionId: session.uploadSessionId,
+                    error: err instanceof Error ? err.message : String(err),
+                });
+            }
+        }
+
+        // Part rows a completed session kept because a part object delete
+        // failed (see finishCompletedSession).
+        const partRows = await db.findMany<{ uploadSessionId: string }>({
+            model: 'uploadParts',
+            where: [],
+            select: ['uploadSessionId'],
+            namespace
+        });
+        for (const uploadSessionId of new Set(partRows.map((part) => part.uploadSessionId))) {
+            const session = await readSession(uploadSessionId);
+            if (session?.status === 'completed') await deleteCompletedParts(session);
+        }
+
         return { deletedSessions, abortedMultipart };
     }
   };
+
+  // Calls completing one session run one at a time in this process, so a
+  // retried call never finalizes storage or refuses alongside another call of
+  // the same session; it reads the result the earlier call recorded. Across
+  // processes the session's 'completing' claim does the same (see
+  // completeSession). Once the call has run past the completion timeout (or
+  // the session has expired), its key may be taken by a call that has waited
+  // out SERIALIZED_WAIT_TIMEOUT_MS: that call finds the call's claim stale and
+  // takes the session over (or reports it expired), as a call in another
+  // process would. Sessions of one fileId run their storage steps concurrently (each
+  // has its own storage key) and only their commit decision per fileId (see the
+  // commit section) one at a time.
+  const completeSessionNow = service.completeSession;
+  service.completeSession = async (uploadSessionId, ctx, uploadSessionToken) => {
+    const complete = () => completeSessionNow.call(service, uploadSessionId, ctx, uploadSessionToken);
+    // expiresAt never changes after init; status is read again inside.
+    const session = await db.findOne<UploadSession>({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      namespace,
+    });
+    if (!session) {
+      return complete();
+    }
+    const expiresAtMs = Date.parse(session.expiresAt);
+    const staleAtMs = Date.now() + completionTimeoutMs;
+    return runSerialized(`session\u0000${namespace}\u0000${uploadSessionId}`, complete, {
+      evictableAt: Number.isNaN(expiresAtMs) ? staleAtMs : Math.min(expiresAtMs, staleAtMs),
+    });
+  };
+
+  return service;
 }
 
 export type UploadSessionService = ReturnType<typeof createUploadSessionService>;

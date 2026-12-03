@@ -83,7 +83,17 @@ function createFakeDbAdapter(): Adapter {
       }
     },
     async createMany(params) { return []; },
-    async updateMany(params) { return 0; },
+    async updateMany(params) {
+      const table = getTable(params.model);
+      let count = 0;
+      for (const [id, record] of table.entries()) {
+        if (matchesWhere(record, params.where)) {
+          table.set(id, { ...record, ...params.data });
+          count++;
+        }
+      }
+      return count;
+    },
     async deleteMany(params) { return 0; },
     async upsert(params) {
       const existing = await this.findOne({ model: params.model, where: params.where, namespace: params.namespace });
@@ -488,7 +498,7 @@ describe('@filefn/server upload sessions', () => {
       expect(result1.uploadSessionId).toBe(result2.uploadSessionId);
     });
 
-    it('should replay the original anonymous upload session token for identical input', async () => {
+    it('should give an anonymous retry a fresh session and token (FILE-30 F-11)', async () => {
       const input = {
         policy: 'user-avatar',
         fileName: 'avatar.png',
@@ -500,9 +510,10 @@ describe('@filefn/server upload sessions', () => {
       const first = await fileFn.createUploadSession(input, { requestId: 'req_anon_001' }) as any;
       const replay = await fileFn.createUploadSession(input, { requestId: 'req_anon_002' }) as any;
 
-      expect(first.uploadSessionId).toBe(replay.uploadSessionId);
+      expect(replay.uploadSessionId).not.toBe(first.uploadSessionId);
       expect(first.uploadSessionToken).toBeDefined();
-      expect(replay.uploadSessionToken).toBe(first.uploadSessionToken);
+      expect(replay.uploadSessionToken).toBeDefined();
+      expect(replay.uploadSessionToken).not.toBe(first.uploadSessionToken);
     });
   });
 

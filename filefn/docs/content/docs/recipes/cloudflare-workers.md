@@ -13,6 +13,8 @@ filefn's router takes a standard `Request` and returns a `Response`, so it runs 
 
 filefn's server imports Node built-ins (`crypto`, `events`, `Buffer`), so enable the `nodejs_compat` compatibility flag.
 
+For a complete Worker that authenticates FileFn with AuthFn, stores files in a regional R2 bucket and processes uploads through a queue and the processing container, see [Workers with AuthFn, R2 and Queues](./workers-authfn-r2-queues).
+
 ```jsonc
 // wrangler.jsonc
 {
@@ -127,9 +129,11 @@ async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
 - A message body that is not a processing job is acknowledged and dropped. Optional fields over 512 characters (`requestId`, `jobId`, `idempotencyKey`) are ignored rather than rejected.
 - Each artifact's `metadata.processing` holds `{ processor, durationMs, idempotencyKey, storageTarget }`. FileFn reserves that key and overwrites a processor's own `processing` metadata.
 
+Processors that need native tools (sharp, ffmpeg, tesseract) do not run in a Worker. To run them, forward each message to the [processing container](./processing-container) and acknowledge or retry it by the outcome the container returns.
+
 ## Expired upload sessions
 
-`fileFn.cleanupExpiredSessions()` deletes upload sessions that expired before completing. It also aborts their multipart uploads and removes proxy part objects. It returns `{ deletedSessions, abortedMultipart }`. Completed sessions are kept.
+`fileFn.cleanupExpiredSessions()` deletes upload sessions that expired before completing. It also aborts their multipart uploads and removes proxy part objects. It returns `{ deletedSessions, abortedMultipart }`. Completed sessions are kept, and so are sessions a running completion holds; an expired `publishing` session is finished, and part rows a completed session's cleanup left are deleted.
 
 ## IDs
 

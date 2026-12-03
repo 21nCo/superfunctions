@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `5` with fifteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `7` with seventeen table definitions.
 
 ## Tables
 
@@ -18,12 +18,14 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
 | `billingEvents` | Internal normalized billing event stream |
 | `refunds` | Normalized refund and revoke operations |
+| `refundLedgers` | One record per provider and charge reference ordering every decision about the charge's refunds |
 | `subscriptionChangeRequests` | Subscription change intent and fallback tracking |
 | `reconciliationJobs` | Operational replay and sync jobs |
 | `reconciliationCursors` | Provider backfill cursors |
 | `unlinkedWebhookEvents` | Verified webhook events waiting for their provider reference to be linked, kept 90 days |
 | `replacedProviderReferences` | Provider references a subscription write dropped, so no event naming them bootstraps another subscription |
 | `entitlementGrants` | Trials and comps that grant a plan's entitlements without payment until an expiry |
+| `lifecycleEvents` | Outbox of lifecycle events awaiting or after delivery to the host `onEvent` handler |
 
 ## Important Indexes
 
@@ -43,6 +45,10 @@ Phase 1 relies on a few critical indexes:
 - `replacedProviderReferences.provider + providerReference` as a unique key
 - `subscriptions.provider + replacedReferencesPending` for the subscriptions holding references not yet recorded as replaced
 - `entitlementGrants.billingAccountId + createdAt` for an account's grants
+- `entitlementGrants.expiresAt` for the `lifecycle-events` job's expiry sweep
+- `lifecycleEvents.status + nextAttemptAt` for due events
+- `refunds.provider + providerRefundId` is unique and supports settlement by provider refund id
+- `refunds.id` is unique. For a keyed refund, BillFn derives it from the stored `billingAccountId` and `idempotencyKey`. The unique `id` enforces one refund per key within each billing account. The optional `idempotencyKey` field stores the original key and is unindexed
 
 ## Example
 
@@ -54,9 +60,36 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `5`. Both helpers expose the same fifteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `7`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 6 to 7 (`@billfn/core` 0.9.0)
+
+Version `7` adds four optional fields to `refunds`: `idempotencyKey` (string), `dispatchReference` (string, the provider reference the refund was sent against: the charge, or the subscription's provider reference without one), `reservationId` (string, a token unique to the call that wrote the refund) and `clientAction` (json, the provider's client action, returned again when a retry answers the stored refund). It adds the optional `deferredHistoryRetry` field (string) to `reconciliationJobs`, with the index `reconciliation_jobs_deferred_history_retry_idx` on (`deferredHistoryRetry`, `provider`, `status`, `updatedAt`), which marks the job a notification history backfill records for an event whose refund settlement it deferred. It also adds the `refundLedgers` table (`id`, `provider`, `reference`, `chargeTotal`, `entries` json, `revision` number, `createdAt`, `updatedAt`): one record per provider and charge reference, with an id derived from them, whose `revision` fences every change to the charge's refunds. Create them before deploying `@billfn/core` 0.9.0: every `refundCharge` writes the refund (with `status: "pending"`) before calling the provider and is sent only after its charge's ledger admits it. A keyed refund's id is derived from its billing account and key, so its unique `id` holds one refund per key on every adapter; no index is placed on the raw key, whose comparison would follow the database collation. No backfill is needed: every read and write of a charge's ledger includes the refunds stored for that charge without `dispatchReference` (written before 0.9.0, or by a 0.8.x instance on the same database during a rolling deploy or after a rollback, also once the ledger exists), so a full refund of a charge refunded in full before the upgrade is refused (unless the provider, read before refusing, reports that earlier full refund `failed`: an earlier release did not follow refund settlement), one whose earlier partial refunds cover the payment total the provider reports before sending is refused too, and a provider event naming such a refund settles it. The migration is additive, so rolling back to 0.8.x leaves the fields and table unused; refunds written as `pending` by 0.9.0 whose dispatch never answered stay `pending`.
+
+### Schema 5 to 6 (`@billfn/core` 0.6.0)
+
+Version `6` adds one table, `lifecycleEvents`, one optional string field, `lifecycleEventIds`, to `subscriptions`, `checkoutSessions` and `entitlementSnapshots`, and, on `entitlementGrants`, one optional boolean field, `eventsPending`, and two indexes, `entitlement_grants_expires_idx` on `expiresAt` and `entitlement_grants_events_pending_idx` on `eventsPending, updatedAt`. Create them before deploying `@billfn/core` 0.6.0 with an `onEvent` handler: with one, subscription, checkout and grant writes write to `lifecycleEvents`, and the `lifecycle-events` reconciliation job reads `entitlementGrants` by `expiresAt` and, without transactions, by `eventsPending`. Without transactions, a write with lifecycle events also sets `lifecycleEventIds` on its row, and a grant write sets `eventsPending` until its billing event is recorded (see [Lifecycle events](/docs/server/lifecycle-events#consistency)). Without a handler BillFn never reads or writes the table or the fields. No backfill is needed (the fields are null): events are recorded for changes from the deploy on, apart from the few listed in [Events after a deploy](/docs/server/lifecycle-events#events-after-a-deploy). The migration is additive, so rolling back to 0.5.x leaves the table, fields and indexes unused (and any pending events undelivered).
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `id` | string, unique | yes |
+| `type` | string | yes |
+| `billingAccountId` | string | yes |
+| `occurredAt` | string | yes |
+| `data` | json | yes |
+| `status` | string (`staged`, `pending`, `delivered` or `failed`; `staged` only without transactions) | yes |
+| `attempts` | number | yes |
+| `nextAttemptAt` | string | yes |
+| `claimId` | string | no |
+| `lastError` | string | no |
+| `deliveredAt` | string | no |
+| `failedAt` | string | no |
+| `createdAt` | string | yes |
+| `updatedAt` | string | yes |
+
+Indexes: `lifecycle_events_status_next_attempt_idx` on `status, nextAttemptAt` and `lifecycle_events_billing_account_idx` on `billingAccountId, createdAt`.
 
 ### Schema 4 to 5 (`@billfn/core` 0.4.0)
 
@@ -75,10 +108,11 @@ Version `5` adds one table, `entitlementGrants`. Create it before deploying `@bi
 | `reason` | string | no |
 | `revokedBy` | json | no |
 | `revokeReason` | string | no |
+| `eventsPending` | boolean (schema 6) | no |
 | `createdAt` | string | yes |
 | `updatedAt` | string | yes |
 
-Index: `entitlement_grants_billing_account_idx` on `billingAccountId, createdAt`.
+Indexes: `entitlement_grants_billing_account_idx` on `billingAccountId, createdAt`; `entitlement_grants_expires_idx` on `expiresAt`; `entitlement_grants_events_pending_idx` on `eventsPending, updatedAt`.
 
 ### Schema 3 to 4 (`@billfn/core` 0.2.0)
 

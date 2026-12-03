@@ -69,7 +69,7 @@
     }
   },
   "devDependencies": {
-    "@superfunctions/db": "0.3.2",
+    "@superfunctions/db": "0.3.4",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.0.0",
     "better-sqlite3": "^12.5.0",
@@ -91,7 +91,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "watchfn/typescript"
   },
   "publishConfig": {

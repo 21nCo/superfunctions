@@ -1,7 +1,7 @@
-import { createObservabilityMiddleware, createRouter, type Route, type Router } from '@superfunctions/http';
+import { createObservabilityMiddleware, createRouter, type Middleware, type Route, type Router } from '@superfunctions/http';
 import type { AuthFnRuntimeConfig, AuthFnHooks } from '../types.js';
 import { AuthFnNotImplementedError, AuthFnUnauthenticatedError } from '../core/errors.js';
-import { AuthFnValidationError } from '../core/errors.js';
+import { AuthFnValidationError, isAuthFnErrorWithCookies } from '../core/errors.js';
 import { clearSessionCookies, issueSessionCookies } from '../core/cookies.js';
 import {
   assertValidCsrf,
@@ -18,6 +18,7 @@ import { createAuthFnRateLimitMiddleware } from '../core/rate-limit.js';
 import { createAuthFnCellPlacementMiddleware } from '../core/gateway-routing.js';
 import { getMultiRegionPluginConfig } from '../core/regions.js';
 import { findUserById } from '../core/users.js';
+import { assertAuthRequestBodyLimit, getOAuthBodyPolicy } from './body-limit.js';
 import { jsonError, jsonSuccess } from './envelopes.js';
 
 export function createAuthFnRouter(
@@ -25,12 +26,29 @@ export function createAuthFnRouter(
   _hooks: Partial<AuthFnHooks>,
   pluginRoutes: Route[]
 ): Router {
-  const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config);
+  function hasRouteBodyLimit(request: Request): boolean {
+    const route = router.match(request.method, new URL(request.url).pathname)?.route;
+    if (route?.method !== 'POST') return false;
+    // These OAuth routes already bound their reads and return protocol errors.
+    // Use their existing operation IDs so released plugins keep that behavior.
+    const policy = getOAuthBodyPolicy(route.path);
+    return policy !== undefined && route.meta?.openapi?.operationId === policy.operationId;
+  }
+  const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
+  const routes = [...createBaseRoutes(config, _hooks), ...pluginRoutes];
+  // Only handlers that declare themselves AuthFn global handlers skip the routing checks; an
+  // application plugin route or a route a host adds later still needs a routing assertion.
+  const globalRoutes = new Set<Route>(routes.filter(isAuthFnGlobalRoute));
   const placementMiddleware = multiRegionConfig
-    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig)
+    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig, {
+        unsignedGlobalRoutes: (request) => {
+          const route = router.match(request.method, new URL(request.url).pathname)?.route;
+          return route !== undefined && globalRoutes.has(route);
+        }
+      })
     : null;
-  const middleware = [
+  const middleware: Middleware[] = [
     ...(config.observability
       ? [
           createObservabilityMiddleware({
@@ -40,15 +58,22 @@ export function createAuthFnRouter(
           })
         ]
       : []),
+    async (request, _context, next) => {
+      if (!hasRouteBodyLimit(request)) {
+        await assertAuthRequestBodyLimit(request);
+      }
+      return next();
+    },
     ...(placementMiddleware ? [placementMiddleware] : []),
     ...(rateLimitMiddleware ? [rateLimitMiddleware] : [])
   ];
 
-  return createRouter({
+  const router = createRouter({
     basePath: config.basePath ?? '/auth',
     middleware: middleware.length > 0 ? middleware : undefined,
-    routes: [...createBaseRoutes(config, _hooks), ...pluginRoutes],
-    onError: async (error, request) => {
+    routes,
+    onError: async (thrown, request) => {
+      const error = isAuthFnErrorWithCookies(thrown) ? thrown.original : thrown;
       const metadata = sanitizeErrorMetadata(describeRouteError(error, request));
       if (isDebugErrorLoggingEnabled()) {
         console.error('[authfn route error]', JSON.stringify(metadata));
@@ -64,10 +89,18 @@ export function createAuthFnRouter(
         // Error handling must still return the original auth response.
       }
 
-      return jsonError(request, error);
+      const response = jsonError(request, error);
+      if (isAuthFnErrorWithCookies(thrown)) {
+        for (const cookie of thrown.setCookies) {
+          response.headers.append('set-cookie', cookie);
+        }
+      }
+      return response;
     }
   });
+  return router;
 }
+
 
 function isDebugErrorLoggingEnabled(): boolean {
   const globalProcess = globalThis as unknown as {
@@ -224,7 +257,11 @@ export function createBaseRoutes(
         const state = await getCookieSessionState(config, request);
         const body = await readOptionalJson<{ allSessions?: boolean }>(request);
 
-        if (!state.session || !state.sessionRecord || !state.user) {
+        // A disabled user can still end their own session (state.disabled
+        // with the record and user), so a copy of the token does not come
+        // back to life when the flag is cleared.
+        const sessionId = state.session?.id ?? (state.disabled ? state.sessionRecord?.id : undefined);
+        if (!sessionId || !state.sessionRecord || !state.user) {
           const cookies = Object.values(clearSessionCookies(state.cookiePolicy));
           return jsonSuccess(request, {
             revoked: false,
@@ -239,7 +276,7 @@ export function createBaseRoutes(
         if (body.allSessions) {
           await revokeSessionsForUser(config, state.user.id);
         } else {
-          await revokeSessionById(config, state.session.id, {
+          await revokeSessionById(config, sessionId, {
             userId: state.user.id
           });
         }
@@ -248,9 +285,9 @@ export function createBaseRoutes(
           type: 'authfn.session.revoked',
           requestId: eventRequestId(request),
           actorId: state.user.id,
-          sessionId: body.allSessions ? undefined : state.session.id,
+          sessionId: body.allSessions ? undefined : sessionId,
           userId: state.user.id,
-          regionId: state.session.regionId,
+          regionId: state.session?.regionId ?? state.runtime.regionId,
           outcome: body.allSessions ? 'revoked-all' : 'revoked-current',
           metadata: {
             allSessions: Boolean(body.allSessions)
@@ -349,10 +386,19 @@ export function issueCookiesForRequest(
   );
 }
 
+const AUTHFN_ROUTING_SCOPE_META = 'authfnRoutingScope';
+
+/**
+ * `routing.scope: 'global'` declares a first-party AuthFn global handler (discovery, region
+ * lookup), which a regional cell serves without a gateway routing assertion. Every other route
+ * on a cell needs a verified routing assertion. First-party plugins pin core exactly and are
+ * released with it, so their global handlers carry this declaration.
+ */
 export function createAuthFnRouteMeta(
   operationId: string,
   summary: string,
-  auth: { mode: 'none' | 'cookie-session' | 'bearer' | 'hybrid'; csrf?: boolean }
+  auth: { mode: 'none' | 'cookie-session' | 'bearer' | 'hybrid'; csrf?: boolean },
+  routing?: { scope: 'global' }
 ): Route['meta'] {
   return {
     auth,
@@ -360,8 +406,13 @@ export function createAuthFnRouteMeta(
       operationId,
       summary,
       tags: ['authfn']
-    }
+    },
+    ...(routing?.scope === 'global' ? { [AUTHFN_ROUTING_SCOPE_META]: 'global' } : {})
   };
+}
+
+function isAuthFnGlobalRoute(route: Route): boolean {
+  return route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global';
 }
 
 export async function readOptionalJson<T extends Record<string, unknown>>(

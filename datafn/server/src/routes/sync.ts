@@ -10,11 +10,11 @@ import { getBodyFromContext } from "../http/json.js";
 import { errorResponse } from "../http/errors.js";
 import { executeClone } from "../execution/sync/clone.js";
 import { executePull } from "../execution/sync/pull.js";
-import { executePush } from "../execution/sync/push.js";
+import { executePush, type PostWriteRowReader } from "../execution/sync/push.js";
 import { executeReconcile } from "../execution/sync/reconcile.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { logRequest } from "../logging.js";
-import type { DatafnLogger } from "../logger.js";
+import { logWithoutFailing, type DatafnLogger } from "../logger.js";
 import { ExecutionTimer, type TimingEmitter } from "../middleware/timing.js";
 import { buildSchemaIndex, validatePushMutations } from "../validation/index.js";
 import { validateMutationAuthz } from "../validation/authz.js";
@@ -30,6 +30,8 @@ export interface PushHandlerOpts extends MutationValidationOpts {
   allowUnknownResources?: boolean;
   /** FIX-SEC-006: Max batch size for push mutations (default 500) */
   maxBatchSize?: number;
+  /** DATA-41: post-write read-backs in flight at once (limits.maxBatchQueryConcurrency, default 20). */
+  maxPostWriteReadConcurrency?: number;
 }
 
 /**
@@ -86,7 +88,9 @@ export function createCloneHandler(
         const result = await executeClone(
         {
           ...(beforeHookResult.payload as any),
-          ...(actorId !== undefined ? { actorId } : {}),
+          // DFN-04: the actor is always the server-derived one; a client
+          // `actorId` in the body is overwritten, even when there is none.
+          actorId,
         },
         validatedSchema,
         db,
@@ -198,7 +202,9 @@ export function createPullHandler(
         const result = await executePull(
         {
           ...(beforeHookResult.payload as any),
-          ...(actorId !== undefined ? { actorId } : {}),
+          // DFN-04: the actor is always the server-derived one; a client
+          // `actorId` in the body is overwritten, even when there is none.
+          actorId,
         },
         validatedSchema,
         db,
@@ -248,6 +254,17 @@ export function createPullHandler(
 }
 
 /**
+ * DATA-41: push's post-write reader with its concurrency bound
+ * (limits.maxBatchQueryConcurrency, default 20); none without a reader.
+ */
+function postWriteReadOf(
+  read: PostWriteRowReader | undefined,
+  concurrency = 20,
+): { read: PostWriteRowReader; concurrency: number } | undefined {
+  return read && { read, concurrency };
+}
+
+/**
  * Create push route handler
  */
 export function createPushHandler(
@@ -263,7 +280,14 @@ export function createPushHandler(
   handlerOpts?: PushHandlerOpts,
   logger?: DatafnLogger,
 ) {
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  // DATA-41: the server's auth wrapper passes `readPostWriteRows`, the
+  // caller's own query of a written record; without it (direct handler use)
+  // no host read policy applies.
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options: { readPostWriteRows?: PostWriteRowReader } = {},
+  ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
     const timer = timingEmitter ? new ExecutionTimer() : null;
@@ -385,14 +409,17 @@ export function createPushHandler(
         });
         if (!validationResult.valid) {
           const firstError = validationResult.errors[0];
-          logger?.warn("Push validation rejected", {
+          logWithoutFailing(logger, "warn", "Push validation rejected", {
             operation: "push",
             clientId: payload.clientId,
             count: payload.mutations.length,
             error: firstError,
+          }, {
+            message: "DataFn logger failed to record a push rejection",
+            context: { operation: "push", code: firstError.code },
           });
           // VAL-009: In production (debug: false), strip field/schema details from messages
-          const debug = handlerOpts?.debug ?? true;
+          const debug = handlerOpts?.debug ?? false;
           const message = debug ? firstError.message : "Validation error";
           return errorResponse(
             {
@@ -424,6 +451,7 @@ export function createPushHandler(
             const authzResult = validateMutationAuthz(mut, validatedSchema, {
               allowUnknownResources: handlerOpts?.allowUnknownResources,
               debug: handlerOpts?.debug,
+              evaluateGuard: false, // Sync push validates guards but does not evaluate them.
             });
             if (!authzResult.ok) {
               return errorResponse({
@@ -451,16 +479,20 @@ export function createPushHandler(
         actorId,
         logger,
         getDatafnMultiRegionRuntimeConfig(plugins),
+        postWriteReadOf(options.readPostWriteRows, handlerOpts?.maxPostWriteReadConcurrency),
         );
 
         timer?.startPhase("changeLog");
         // If validation failed at the request level, return error response
         if (!result.ok && result.errors.length > 0) {
-        logger?.warn("Push execution rejected", {
+        logWithoutFailing(logger, "warn", "Push execution rejected", {
             operation: "push",
             clientId: body?.clientId,
             count: body?.mutations?.length,
             error: result.errors[0],
+        }, {
+            message: "DataFn logger failed to record a push rejection",
+            context: { operation: "push", code: result.errors[0].code },
         });
         return new Response(JSON.stringify({
           ok: false,
@@ -567,7 +599,9 @@ export function createReconcileHandler(
         const result = await executeReconcile(
         {
           ...(beforeHookResult.payload as any),
-          ...(actorId !== undefined ? { actorId } : {}),
+          // DFN-04: the actor is always the server-derived one; a client
+          // `actorId` in the body is overwritten, even when there is none.
+          actorId,
         },
         validatedSchema,
         db,

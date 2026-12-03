@@ -11,6 +11,7 @@ interface RecordedCall {
   method: string;
   headers: Headers;
   credentials: RequestCredentials | undefined;
+  redirect?: RequestRedirect;
 }
 
 function envelope(data: unknown, status = 200): Response {
@@ -29,7 +30,7 @@ function createFakeServer(partUrl: (partNumber: number) => string) {
   const fetchImpl = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     const method = init.method ?? 'GET';
-    calls.push({ url, method, headers: new Headers(init.headers), credentials: init.credentials });
+    calls.push({ url, method, headers: new Headers(init.headers), credentials: init.credentials, redirect: init.redirect });
 
     if (!url.startsWith(`${BASE}/`)) {
       return new Response(null, { status: 200, headers: { ETag: '"storage-etag"' } });
@@ -48,17 +49,17 @@ function createFakeServer(partUrl: (partNumber: number) => string) {
       case 'GET /upload/sess_1/status':
         return envelope({ status: 'in_progress', recordedParts: [1], totalParts: 2, chunkSizeBytes: 5, fileSize: 10 });
       case 'POST /upload/sess_1/complete':
-        return envelope({ fileId: 'file_1', versionId: 'ver_1' });
-      case 'GET /file_1':
-        return envelope({ fileId: 'file_1' });
-      case 'GET /file_1/artifacts':
+        return envelope({ fileId: 'file_00000001', versionId: 'ver_1' });
+      case 'GET /file_00000001':
+        return envelope({ fileId: 'file_00000001' });
+      case 'GET /file_00000001/artifacts':
         return envelope({ artifacts: [] });
-      case 'GET /file_1/download':
-      case 'GET /file_1/artifacts/art_1/download':
+      case 'GET /file_00000001/download':
+      case 'GET /file_00000001/artifacts/art_1/download':
         return envelope({ url: 'https://cdn.example.net/signed' });
-      case 'GET /file_1/render':
-        return envelope({ fileId: 'file_1', state: 'ready' });
-      case 'DELETE /file_1':
+      case 'GET /file_00000001/render':
+        return envelope({ fileId: 'file_00000001', state: 'ready' });
+      case 'DELETE /file_00000001':
         return new Response(null, { status: 204 });
       default:
         return new Response('not found', { status: 404 });
@@ -146,25 +147,25 @@ describe('client transport options', () => {
     });
 
     await expect(
-      client.uploadFile({ policy: 'p', file: tenBytes(), fileName: 'a.txt', fileId: 'file_1' }).done(),
-    ).resolves.toEqual({ fileId: 'file_1', versionId: 'ver_1' });
-    await client.resumeUpload('sess_1', tenBytes(), { uploadSessionToken: 'upls_1', fileId: 'file_1' }).done();
-    await client.getFile('file_1');
-    await client.listArtifacts('file_1');
-    await client.downloadUrl('file_1');
-    await client.downloadArtifact('file_1', 'art_1');
-    await client.resolveRenderable({ fileId: 'file_1', intent: 'preview' });
-    await client.deleteFile('file_1');
+      client.uploadFile({ policy: 'p', file: tenBytes(), fileName: 'a.txt', fileId: 'file_00000001' }).done(),
+    ).resolves.toEqual({ fileId: 'file_00000001', versionId: 'ver_1' });
+    await client.resumeUpload('sess_1', tenBytes(), { uploadSessionToken: 'upls_1', fileId: 'file_00000001' }).done();
+    await client.getFile('file_00000001');
+    await client.listArtifacts('file_00000001');
+    await client.downloadUrl('file_00000001');
+    await client.downloadArtifact('file_00000001', 'art_1');
+    await client.resolveRenderable({ fileId: 'file_00000001', intent: 'preview' });
+    await client.deleteFile('file_00000001');
 
     expect(globalFetch).not.toHaveBeenCalled();
     const seen = new Set(server.calls.map((c) => `${c.method} ${c.url.slice(BASE.length).split('?')[0]}`));
     expect([...seen].sort()).toEqual([
-      'DELETE /file_1',
-      'GET /file_1',
-      'GET /file_1/artifacts',
-      'GET /file_1/artifacts/art_1/download',
-      'GET /file_1/download',
-      'GET /file_1/render',
+      'DELETE /file_00000001',
+      'GET /file_00000001',
+      'GET /file_00000001/artifacts',
+      'GET /file_00000001/artifacts/art_1/download',
+      'GET /file_00000001/download',
+      'GET /file_00000001/render',
       'GET /upload/sess_1/status',
       'POST /upload/init',
       'POST /upload/sess_1/complete',
@@ -199,7 +200,7 @@ describe('client transport options', () => {
       getAuthHeaders: () => ({ Authorization: 'Bearer secret' }),
     });
 
-    await client.uploadFile({ policy: 'p', file: tenBytes(), fileName: 'a.txt', fileId: 'file_1' }).done();
+    await client.uploadFile({ policy: 'p', file: tenBytes(), fileName: 'a.txt', fileId: 'file_00000001' }).done();
 
     expect(globalFetch).not.toHaveBeenCalled();
     const storagePuts = server.calls.filter((c) => c.url === PRESIGNED);
@@ -227,6 +228,60 @@ describe('client transport options', () => {
     ['http://files.example.com/api/files/upload', false],
   ])('only sends FileFn headers and credentials to signed URL %s when it is under baseUrl (%s)', (url, toFileFn) =>
     expectPartUploadTransport({ baseUrl: `${BASE}/`, url, toFileFn, expectedUrl: url }));
+
+  it('sends the upload session token to FileFn part URLs only, never to a presigned storage URL (FILE-30 F-19)', async () => {
+    const server = createFakeServer(() => PRESIGNED);
+    const http = createHttpClient({ baseUrl: BASE, fetch: server.fetch });
+    await http.uploadPartToSignedUrl(PRESIGNED, {}, new Blob(['abc']), 'upls_1');
+    await http.uploadPartToSignedUrl('/upload/sess_1/parts/1', {}, new Blob(['abc']), 'upls_1');
+    const storagePut = server.calls.find((c) => c.url === PRESIGNED)!;
+    const proxyPut = server.calls.find((c) => c.url === `${BASE}/upload/sess_1/parts/1`)!;
+    expect(storagePut.headers.get('x-upload-session-token')).toBeNull();
+    expect(proxyPut.headers.get('x-upload-session-token')).toBe('upls_1');
+    // A token-bearing PUT follows no redirect.
+    expect(proxyPut.redirect).toBe('error');
+  });
+
+  it('drops a session token the auth headers carry unless the request is the FileFn part endpoint', async () => {
+    const server = createFakeServer(() => `${BASE}/bucket/object`);
+    const http = createHttpClient({ baseUrl: BASE, fetch: server.fetch, getAuthHeaders: () => ({ 'X-Upload-Session-Token': 'upls_auth' }) });
+    await http.uploadPartToSignedUrl(`${BASE}/bucket/object`, {}, new Blob(['abc']), 'upls_1').catch(() => undefined);
+    await http.uploadPartToSignedUrl('/upload/sess_1/parts/1', {}, new Blob(['abc']), 'upls_1');
+    expect(server.calls[0]!.headers.get('x-upload-session-token')).toBeNull();
+    expect(server.calls[1]!.headers.get('x-upload-session-token')).toBe('upls_1');
+  });
+
+  it('uses a session token from the auth headers for a part request when none is passed (resumed upload)', async () => {
+    const server = createFakeServer((n) => `/upload/sess_1/parts/${n}`);
+    const http = createHttpClient({ baseUrl: BASE, fetch: server.fetch, getAuthHeaders: () => ({ 'X-Upload-Session-Token': 'upls_auth' }) });
+    await http.uploadPartToSignedUrl('/upload/sess_1/parts/1', {}, new Blob(['abc']), undefined, undefined, { uploadSessionId: 'sess_1', partNumber: 1 });
+    expect(server.calls[0]!.headers.get('x-upload-session-token')).toBe('upls_auth');
+    expect(server.calls[0]!.redirect).toBe('error');
+  });
+
+  it('sends the token only to the exact part endpoint the upload names', async () => {
+    const server = createFakeServer((n) => `/upload/sess_1/parts/${n}`);
+    const http = createHttpClient({ baseUrl: BASE, fetch: server.fetch });
+    await http.uploadPartToSignedUrl('/upload/sess_1/parts/1', {}, new Blob(['abc']), 'upls_1', undefined, { uploadSessionId: 'sess_1', partNumber: 1 });
+    await http
+      .uploadPartToSignedUrl('/upload/sess_1/parts/2', {}, new Blob(['abc']), 'upls_1', undefined, { uploadSessionId: 'sess_1', partNumber: 1 })
+      .catch(() => undefined);
+    expect(server.calls[0]!.headers.get('x-upload-session-token')).toBe('upls_1');
+    expect(server.calls[1]!.headers.get('x-upload-session-token')).toBeNull();
+  });
+
+  it('keeps the session token off a presigned URL served under the FileFn origin and prefix', async () => {
+    const server = createFakeServer(() => `${BASE}/bucket/object?X-Amz-Signature=test-signature`);
+    const http = createHttpClient({ baseUrl: BASE, fetch: server.fetch });
+    await http.uploadPartToSignedUrl(`${BASE}/bucket/object?X-Amz-Signature=test-signature`, {}, new Blob(['abc']), 'upls_1').catch(() => undefined);
+    await http.uploadPartToSignedUrl(`${BASE}/upload/sess_1/parts/1?X-Amz-Signature=test-signature`, {}, new Blob(['abc']), 'upls_1').catch(() => undefined);
+    // An absolute, queryless URL on a FileFn-shaped path (storage signing through headers).
+    await http.uploadPartToSignedUrl(`${BASE}/upload/sess_1/parts/1`, { authorization: 'test-storage-signature' }, new Blob(['abc']), 'upls_1').catch(() => undefined);
+    expect(server.calls).toHaveLength(3);
+    for (const call of server.calls) {
+      expect(call.headers.get('x-upload-session-token')).toBeNull();
+    }
+  });
 
   it('lets request headers replace auth headers of any case on API requests', async () => {
     const server = createFakeServer((n) => `/upload/sess_1/parts/${n}`);
@@ -362,14 +417,14 @@ describe('client transport options', () => {
 
   it('defaults to the global fetch, resolved per request, and same-origin credentials', async () => {
     const client = createFileFnClient({ baseUrl: BASE });
-    const lateFetch = vi.fn(async () => envelope({ fileId: 'file_1' }));
+    const lateFetch = vi.fn(async () => envelope({ fileId: 'file_00000001' }));
     vi.stubGlobal('fetch', lateFetch);
 
-    await client.getFile('file_1');
+    await client.getFile('file_00000001');
 
     expect(lateFetch).toHaveBeenCalledTimes(1);
     expect(lateFetch.mock.calls[0]).toEqual([
-      `${BASE}/file_1`,
+      `${BASE}/file_00000001`,
       expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
     ]);
   });
@@ -379,7 +434,7 @@ describe('client transport options', () => {
     let attempt = 0;
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       tokens.push(new Headers(init?.headers).get('x-csrf-token')!);
-      return ++attempt === 1 ? new Response('busy', { status: 503 }) : envelope({ fileId: 'file_1' });
+      return ++attempt === 1 ? new Response('busy', { status: 503 }) : envelope({ fileId: 'file_00000001' });
     });
     let csrf = 0;
     const client = createFileFnClient({
@@ -389,7 +444,7 @@ describe('client transport options', () => {
       retryOptions: { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 1 },
     });
 
-    await expect(client.getFile('file_1')).resolves.toEqual({ fileId: 'file_1' });
+    await expect(client.getFile('file_00000001')).resolves.toEqual({ fileId: 'file_00000001' });
     expect(tokens).toEqual(['csrf-1', 'csrf-2']);
   });
 
@@ -399,11 +454,11 @@ describe('client transport options', () => {
       baseUrl: BASE,
       fetch: function (this: unknown) {
         receivers.push(this);
-        return Promise.resolve(envelope({ fileId: 'file_1' }));
+        return Promise.resolve(envelope({ fileId: 'file_00000001' }));
       } as typeof fetch,
     };
 
-    await createFileFnClient(config).getFile('file_1');
+    await createFileFnClient(config).getFile('file_00000001');
 
     expect(receivers).toEqual([undefined]);
   });

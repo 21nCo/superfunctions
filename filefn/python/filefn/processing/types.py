@@ -1,6 +1,8 @@
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from .limits import DEFAULT_MAX_PDF_PAGES
 
 
 class ProcessorInput(BaseModel):
@@ -45,6 +47,9 @@ class PdfPreviewConfig(BaseModel):
     density: Optional[int] = 144
     quality: Optional[int] = 85
     format: Optional[str] = 'png'
+    # PDFs with more pages are refused, as a terminal rejection, before any
+    # rasterization. A positive integer; 100 by default.
+    maxPages: int = Field(default=DEFAULT_MAX_PDF_PAGES, strict=True, ge=1)
 
 class CompressionConfig(BaseModel):
     algorithm: Optional[str] = 'gzip'

@@ -1,6 +1,6 @@
 {
   "name": "@uifn/solid",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Catalog-complete, permanently headless Solid compounds for uifn primitives",
   "type": "module",
   "main": "./dist/index.js",
@@ -46,14 +46,15 @@
     "prepack": "npm run generate:check && npm run build"
   },
   "dependencies": {
-    "@uifn/adapter-kit": "0.0.2",
-    "@uifn/core": "0.0.3",
-    "@uifn/dom": "0.0.2"
+    "@uifn/adapter-kit": "0.0.3",
+    "@uifn/core": "0.0.4",
+    "@uifn/dom": "0.0.3"
   },
   "peerDependencies": {
     "solid-js": ">=1.9.0 <2"
   },
   "devDependencies": {
+    "@types/node": "^20.0.0",
     "jsdom": "^27.0.1",
     "playwright": "^1.57.0",
     "solid-js": "1.9.13",

@@ -4,6 +4,12 @@ import type {
   UploadPreprocessor,
 } from './preprocessing/types.js';
 
+/** The server account an offline replay must act for: a FileFn principal and tenant. */
+export interface ReplayAccount {
+  principalId: string;
+  tenantId?: string | null;
+}
+
 export interface RetryOptions {
   maxRetries?: number;
   baseDelayMs?: number;
@@ -50,7 +56,27 @@ export interface UploadInput {
   file: File | Blob;
   fileName?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * File ID to create, matching `file_[A-Za-z0-9_-]{8,64}`. Omit it (or pass
+   * `null`) and the client generates one with `generateFileId()`. Any other
+   * value makes `uploadFile` throw `FILEFN_INVALID_FILE_ID` at once, online or
+   * offline, before anything is staged or sent. The ID is kept unchanged through
+   * offline staging, reload and replay.
+   *
+   * The server reserves nothing at `upload/init`: concurrent uploads may name the
+   * same new ID, and the first one to complete creates the file. Any other upload
+   * naming that ID is then refused at completion with 403 (`FILEFN_FORBIDDEN`)
+   * unless the caller may write to the existing file. An ID that names an existing
+   * file the caller may not write to is refused with 403 at `upload/init`.
+   */
   fileId?: string;
+  /**
+   * Sent as `x-idempotency-key`: 1-255 visible ASCII characters, else
+   * `uploadFile` throws `FILEFN_INVALID_IDEMPOTENCY_KEY`. The server matches a
+   * replay on the key and the request, `fileId` included, so an application
+   * retry must pass the same `fileId` as the first call (persist it with the
+   * key); a generated one differs and is refused as `FILEFN_IDEMPOTENCY_CONFLICT`.
+   */
   idempotencyKey?: string;
   preprocessors?: UploadPreprocessor[];
 }
@@ -78,7 +104,30 @@ export interface ArtifactDescriptor {
   kind: string;
   mimeType: string;
   size: number;
+  /** Who produced the artifact; servers that predate sources omit it. */
+  source?: ArtifactSource;
+  /** Processing time recorded for the artifact, in milliseconds. */
+  processingDurationMs?: number;
   createdAt: string;
+}
+
+/** Who produced an artifact: a server processor or the client on the device. */
+export type ArtifactSource = 'client' | 'server';
+
+/** Kinds a client may supply: the thumbnail sizes the viewer resolves, and a converted image. */
+export type ClientArtifactKind = 'thumbnail-small' | 'thumbnail-medium' | 'thumbnail-large' | 'converted';
+
+export interface UploadArtifactInput {
+  fileId: string;
+  versionId: string;
+  kind: ClientArtifactKind;
+  /** The artifact bytes. A Blob's own type is used when `mimeType` is omitted. */
+  data: Blob | Uint8Array;
+  /** image/webp, image/png or image/jpeg for a thumbnail; image/png for a converted image. */
+  mimeType?: string;
+  /** Time spent producing the artifact on the device, in milliseconds. */
+  durationMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface RenderDescriptor {
@@ -138,12 +187,41 @@ export interface InitUploadResponse {
   chunkSizeBytes: number;
   totalParts: number;
   expiresAt: string;
+  /**
+   * Set when the idempotency key replayed an existing session (servers 0.8+).
+   * `completed` carries the stored `fileId` and `versionId`; `aborted` and
+   * `expired` are final.
+   */
+  status?: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  fileId?: string;
+  versionId?: string;
+  /**
+   * `true` on a completed replay when the server checked, for the session's
+   * owner, that the recorded version is still stored under its file. The
+   * client then settles without reading the version back (no file read
+   * permission needed); otherwise it reads the version back.
+   */
+  versionConfirmed?: boolean;
+  /**
+   * `true` on an `in_progress` replay whose completion was already decided:
+   * no part is sent again, the completion call finishes it.
+   */
+  completionStarted?: boolean;
+  /**
+   * Returned to an offline replay (`x-filefn-replay-scope`): an opaque
+   * fingerprint of the owner and tenant the credentials resolved to. The
+   * queue pins it to the generation and sends it on every later replay, so
+   * the server refuses a replay under another (or no) account.
+   */
+  replayScope?: string;
 }
 
 export interface UploadStatusResponse {
   uploadSessionId?: string;
   fileId?: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'aborted';
+  status: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  /** `true` once the completion was decided: no part is sent, the completion call finishes it. */
+  completionStarted?: boolean;
   recordedParts: number[];
   uploadedParts?: number[];
   totalParts: number;

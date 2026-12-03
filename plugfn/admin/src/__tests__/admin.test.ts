@@ -5,7 +5,7 @@ import {
   MemoryAdapter,
   WorkflowStatus,
   plugFn,
-} from "plugfn";
+} from "@plugfn/core";
 import {
   createPlugFnDomainAdminAdapter,
   createPlugFnDomainAdminService,

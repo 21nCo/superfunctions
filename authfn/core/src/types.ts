@@ -32,6 +32,7 @@ export {
   AuthFnPlacementMovingError,
   AuthFnPluginAbortedError,
   AuthFnRateLimitedError,
+  AuthFnReauthenticationRequiredError,
   AuthFnRedirectUriDisallowedError,
   AuthFnRegionMismatchError,
   AuthFnRegionNotFoundError,
@@ -76,11 +77,12 @@ export interface AuthFnSessionCredential {
   id: string;
 }
 
-export interface AuthFnSession extends AuthSession {
+/**
+ * Fields every AuthFn session carries. `AuthFnSession` narrows on `type` to
+ * one of its two variants.
+ */
+interface AuthFnSessionBase extends AuthSession {
   id: string;
-  type: 'session' | 'api-key';
-  /** Present when an API key authenticated the request. */
-  credential?: AuthFnSessionCredential;
   subject: {
     actorId: string;
     actorType: AuthFnActorType;
@@ -104,6 +106,31 @@ export interface AuthFnSession extends AuthSession {
   expiresAt?: Date;
   metadata?: Record<string, unknown>;
 }
+
+/** An interactive session: a cookie or bearer session token for a user. */
+export interface AuthFnUserSession extends AuthFnSessionBase {
+  type: 'session';
+  /** Never set: only an API-key session carries a credential. */
+  credential?: undefined;
+}
+
+/**
+ * A session authenticated by an API key. A user-owned key acts as its owner
+ * (`actorType: 'user'`, `actorId` = owner); an unowned service key keeps
+ * `actorType: 'api-key'` with the key ID as `actorId`.
+ */
+export interface AuthFnApiKeySession extends AuthFnSessionBase {
+  type: 'api-key';
+  /** The API key that authenticated the request. */
+  credential: AuthFnSessionCredential;
+}
+
+/**
+ * The session AuthFn authenticates. Checking `session.type === 'api-key'`
+ * narrows `credential` to a required `AuthFnSessionCredential`, and
+ * `session.type === 'session'` narrows it to `undefined`.
+ */
+export type AuthFnSession = AuthFnUserSession | AuthFnApiKeySession;
 
 export interface AuthFnUserRecord {
   id: string;
@@ -147,6 +174,14 @@ export interface AuthFnTwoFactorEnrollmentRecord {
   userId: string;
   secretEncrypted: string;
   lastUsedCounter?: number | null;
+  /**
+   * TOTP checks counted against the failed-attempt limit. Only ever increases:
+   * every `maxFailedAttempts`-th check locks TOTP, and an accepted code moves
+   * it to the end of the current run.
+   */
+  failedAttemptCount?: number | null;
+  /** While in the future, TOTP codes are refused; recovery codes still work. */
+  lockedUntil?: Date | null;
   confirmedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -614,7 +649,10 @@ export interface AuthFnRateLimitConfig {
    * Use strict with an atomic store, best-effort with a shared cache, or local for process-local protection.
    */
   mode?: AuthFnRateLimitMode;
-  /** Per-category limits for password, OTP, OAuth, handoff, region lookup, and account routes. */
+  /**
+   * Per-category limits for password, OTP, OAuth, handoff, two-factor, region lookup, and account routes.
+   * The two-factor identifier limit counts attempts per sign-in challenge.
+   */
   policies?: Partial<Record<
     | 'password'
     | 'otp-send'
@@ -622,6 +660,7 @@ export interface AuthFnRateLimitConfig {
     | 'password-reset'
     | 'social-start'
     | 'handoff'
+    | 'two-factor'
     | 'region-lookup'
     | 'account',
     AuthFnRateLimitCategory

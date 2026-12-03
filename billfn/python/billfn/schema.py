@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-BILLFN_SCHEMA_VERSION = 5
+BILLFN_SCHEMA_VERSION = 7
 
 
 def get_schema() -> Dict[str, Any]:
@@ -42,6 +42,7 @@ def get_schema() -> Dict[str, Any]:
             "autoRenew": {"type": "boolean", "required": True},
             "metadata": {"type": "json", "required": False},
             "replacedReferencesPending": {"type": "boolean", "required": False},
+            "lifecycleEventIds": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
         },
@@ -79,6 +80,7 @@ def get_schema() -> Dict[str, Any]:
             "checkoutUrl": {"type": "string", "required": False},
             "clientAction": {"type": "json", "required": False},
             "metadata": {"type": "json", "required": False},
+            "lifecycleEventIds": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
         },
@@ -102,6 +104,7 @@ def get_schema() -> Dict[str, Any]:
             "effectiveAt": {"type": "string", "required": True},
             "expiresAt": {"type": "string", "required": False},
             "sourceEventId": {"type": "string", "required": False},
+            "lifecycleEventIds": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
         },
@@ -174,12 +177,16 @@ def get_schema() -> Dict[str, Any]:
             "provider": {"type": "string", "required": True},
             "providerChargeId": {"type": "string", "required": False},
             "providerRefundId": {"type": "string", "required": False},
+            "idempotencyKey": {"type": "string", "required": False},
+            "dispatchReference": {"type": "string", "required": False},
+            "reservationId": {"type": "string", "required": False},
             "mode": {"type": "string", "required": True},
             "amount": {"type": "number", "required": False},
             "currency": {"type": "string", "required": False},
             "reason": {"type": "string", "required": False},
             "status": {"type": "string", "required": True},
             "operationStatus": {"type": "string", "required": True},
+            "clientAction": {"type": "json", "required": False},
             "metadata": {"type": "json", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
@@ -193,6 +200,20 @@ def get_schema() -> Dict[str, Any]:
                 "unique": True,
             },
         ],
+    }
+
+    refund_ledgers: Dict[str, Any] = {
+        "modelName": "refundLedgers",
+        "fields": {
+            "id": {"type": "string", "required": True, "unique": True},
+            "provider": {"type": "string", "required": True},
+            "reference": {"type": "string", "required": True},
+            "chargeTotal": {"type": "number", "required": False},
+            "entries": {"type": "json", "required": True},
+            "revision": {"type": "number", "required": True},
+            "createdAt": {"type": "string", "required": True},
+            "updatedAt": {"type": "string", "required": True},
+        },
     }
 
     subscription_change_requests: Dict[str, Any] = {
@@ -235,6 +256,7 @@ def get_schema() -> Dict[str, Any]:
             "attempts": {"type": "number", "required": True},
             "error": {"type": "string", "required": False},
             "payload": {"type": "json", "required": False},
+            "deferredHistoryRetry": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
             "completedAt": {"type": "string", "required": False},
@@ -243,6 +265,10 @@ def get_schema() -> Dict[str, Any]:
             {
                 "name": "reconciliation_jobs_kind_status_idx",
                 "fields": ["kind", "status", "updatedAt"],
+            },
+            {
+                "name": "reconciliation_jobs_deferred_history_retry_idx",
+                "fields": ["deferredHistoryRetry", "provider", "status", "updatedAt"],
             },
             {
                 "name": "reconciliation_jobs_subscription_idx",
@@ -353,12 +379,51 @@ def get_schema() -> Dict[str, Any]:
             "reason": {"type": "string", "required": False},
             "revokedBy": {"type": "json", "required": False},
             "revokeReason": {"type": "string", "required": False},
+            "eventsPending": {"type": "boolean", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
         },
         "indexes": [
             {
                 "name": "entitlement_grants_billing_account_idx",
+                "fields": ["billingAccountId", "createdAt"],
+            },
+            {
+                "name": "entitlement_grants_expires_idx",
+                "fields": ["expiresAt"],
+            },
+            {
+                "name": "entitlement_grants_events_pending_idx",
+                "fields": ["eventsPending", "updatedAt"],
+            },
+        ],
+    }
+
+    lifecycle_events = {
+        "modelName": "lifecycleEvents",
+        "fields": {
+            "id": {"type": "string", "required": True, "unique": True},
+            "type": {"type": "string", "required": True},
+            "billingAccountId": {"type": "string", "required": True},
+            "occurredAt": {"type": "string", "required": True},
+            "data": {"type": "json", "required": True},
+            "status": {"type": "string", "required": True},
+            "attempts": {"type": "number", "required": True},
+            "nextAttemptAt": {"type": "string", "required": True},
+            "claimId": {"type": "string", "required": False},
+            "lastError": {"type": "string", "required": False},
+            "deliveredAt": {"type": "string", "required": False},
+            "failedAt": {"type": "string", "required": False},
+            "createdAt": {"type": "string", "required": True},
+            "updatedAt": {"type": "string", "required": True},
+        },
+        "indexes": [
+            {
+                "name": "lifecycle_events_status_next_attempt_idx",
+                "fields": ["status", "nextAttemptAt"],
+            },
+            {
+                "name": "lifecycle_events_billing_account_idx",
                 "fields": ["billingAccountId", "createdAt"],
             },
         ],
@@ -374,12 +439,14 @@ def get_schema() -> Dict[str, Any]:
         webhook_receipts,
         billing_events,
         refunds,
+        refund_ledgers,
         subscription_change_requests,
         reconciliation_jobs,
         reconciliation_cursors,
         unlinked_webhook_events,
         replaced_provider_references,
         entitlement_grants,
+        lifecycle_events,
     ]
 
     return {"version": BILLFN_SCHEMA_VERSION, "schemas": schemas}

@@ -10,11 +10,12 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
-import { authenticateRequest, issueSession } from 'authfn/core/sessions';
+import { authenticateAccountRequest, issueSession, revokeSessionById } from 'authfn/core/sessions';
 import { resolveEnvironment } from 'authfn/core/environment';
-import { signInWithPassword, signUpWithPassword } from 'authfn/core/passwords';
+import { getPasswordCredentialByUserId, signInWithPassword, signUpWithPassword } from 'authfn/core/passwords';
+import { AuthFnInvalidCredentialsError, AuthFnNotFoundError } from 'authfn/core/errors';
 import { jsonSuccess } from 'authfn/http/envelopes';
-import { completeResetPassword, sendOtpChallenge } from 'authfn/core/verifications';
+import { assertOtpEmailBudgetConfig, completeResetPassword, sendOtpChallenge } from 'authfn/core/verifications';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import { emitAccountLinkedEvent } from 'authfn/core/account-linking';
 import { buildSessionResponse, type AuthFnSessionResponseMode } from 'authfn/core/session-responses';
@@ -32,12 +33,37 @@ export type {
 
 export function authFnPasswordPlugin(
   config: PasswordPluginConfig = {}
-): AuthFnPlugin<'password', PasswordPluginRuntimeConfig, false> {
+): AuthFnPlugin<'password', PasswordPluginRuntimeConfig, false> & { readonly otpEmailLimits: PasswordOtpEmailLimits } {
+  // One snapshot of the factory `otp` options for the routes, the startup
+  // check and the published limits, so later changes to the caller's object
+  // cannot make them disagree. Other options are read as before.
+  const factoryOtp: PasswordPluginConfig['otp'] = config.otp ? { ...config.otp } : undefined;
   return {
     name: 'password',
+    // Read by core so every OTP route applies these deprecated limits.
+    otpEmailLimits: {
+      maxFailedAttemptsPerEmail: factoryOtp?.maxFailedAttemptsPerEmail,
+      maxChallengesPerEmail: factoryOtp?.maxChallengesPerEmail,
+      emailAttemptWindowSeconds: factoryOtp?.emailAttemptWindowSeconds,
+      // Reset codes may live this long, so every route's scan must reach them.
+      challengeTtlSeconds: factoryOtp?.challengeTtlSeconds
+    },
     schema: () => config.schema ?? createPasswordSchema(),
-    routes: (ctx) => createPasswordRoutes(ctx, config)
+    validateConfig: (runtime) => assertOtpEmailBudgetConfig(runtime, {
+      // The same merge the routes use, so the lifetime checked is theirs.
+      ...factoryOtp,
+      ...readPluginRuntimeConfig<PasswordPluginRuntimeConfig>(runtime, 'password').otp
+    }),
+    routes: (ctx) => createPasswordRoutes(ctx, config, factoryOtp)
   };
+}
+
+/** Per-email limits from the deprecated `otp` factory options. */
+export interface PasswordOtpEmailLimits {
+  maxFailedAttemptsPerEmail?: number;
+  maxChallengesPerEmail?: number;
+  emailAttemptWindowSeconds?: number;
+  challengeTtlSeconds?: number;
 }
 
 function createPasswordSchema(): AuthFnSchemaDefinition['schemas'] {
@@ -69,11 +95,12 @@ function createPasswordSchema(): AuthFnSchemaDefinition['schemas'] {
 
 function createPasswordRoutes(
   ctx: AuthFnPluginRuntimeContext,
-  config: PasswordPluginConfig
+  config: PasswordPluginConfig,
+  factoryOtp: PasswordPluginConfig['otp']
 ): Route[] {
   const runtimeConfig = readPluginRuntimeConfig<PasswordPluginRuntimeConfig>(ctx, 'password');
   const otpConfig = {
-    ...config.otp,
+    ...factoryOtp,
     ...runtimeConfig.otp
   };
 
@@ -92,7 +119,9 @@ function createPasswordRoutes(
           sessionMode?: AuthFnSessionResponseMode;
         }>(request);
         const runtime = await resolveEnvironment(ctx.config, request);
-        const authenticatedSession = await authenticateRequest(ctx.config, request);
+        // Adding a password to the signed-in account needs a session cookie
+        // with its CSRF token, or a bearer session token.
+        const authenticatedSession = await authenticateAccountRequest(ctx.config, request);
         const result = await signUpWithPassword(ctx.config, ctx.hooks, {
           email: body.email ?? '',
           password: body.password ?? '',
@@ -204,8 +233,20 @@ function createPasswordRoutes(
           email: body.email ?? '',
           password: body.password ?? ''
         }, {
-          requireEmailVerifiedForSignIn: config.requireEmailVerifiedForSignIn
+          requireEmailVerifiedForSignIn: config.requireEmailVerifiedForSignIn,
+          request
         });
+        const checkCredentialAfterWrite = async (discard: () => Promise<unknown>) => {
+          try {
+            const current = await getPasswordCredentialByUserId(ctx.config, result.user.id);
+            if (current?.id !== result.credential.id || current.passwordHash !== result.credential.passwordHash) {
+              throw new AuthFnInvalidCredentialsError('Invalid email or password');
+            }
+          } catch (error) {
+            await discard();
+            throw error;
+          }
+        };
         const twoFactorConfig = getTwoFactorPluginConfig(ctx.config);
         if (twoFactorConfig) {
           const challenge = await beginTwoFactorChallenge(
@@ -215,6 +256,13 @@ function createPasswordRoutes(
             twoFactorConfig
           );
           if (challenge) {
+            const discardChallenge = () =>
+              ctx.config.database.delete({
+                model: 'two_factor_challenges',
+                where: [{ field: 'id', operator: 'eq', value: challenge.challenge.id }],
+                namespace: ctx.namespace
+              });
+            await checkCredentialAfterWrite(discardChallenge);
             await emitAuthEvent(ctx.config, {
               type: 'authfn.2fa.challenged',
               requestId: eventRequestId(request),
@@ -226,15 +274,39 @@ function createPasswordRoutes(
                 primaryMethod: 'password'
               }
             });
+            await checkCredentialAfterWrite(discardChallenge);
             throw createPendingTwoFactorResponse(challenge.challenge);
           }
         }
-        const issued = await issueSession(ctx.config, ctx.hooks, {
+        const discardSession = async (sessionId: string) => {
+          try {
+            await revokeSessionById(ctx.config, sessionId);
+          } catch (error) {
+            if (error instanceof AuthFnNotFoundError) return;
+            // The account may also disappear between the revoke read and write.
+            const remaining = await ctx.config.database.findOne({
+              model: 'sessions',
+              where: [{ field: 'id', operator: 'eq', value: sessionId }],
+              namespace: ctx.namespace
+            });
+            if (remaining) throw error;
+          }
+        };
+        const issued = await issueSession(ctx.config, {
+          ...ctx.hooks,
+          async afterSessionIssue(hookContext, session) {
+            const discard = () => discardSession(session.id);
+            await checkCredentialAfterWrite(discard);
+            await ctx.hooks.afterSessionIssue?.(hookContext, session);
+            await checkCredentialAfterWrite(discard);
+          }
+        }, {
           request,
           userId: result.user.id,
           primaryEmail: result.user.primaryEmail,
           methods: ['password']
         });
+        await checkCredentialAfterWrite(() => discardSession(issued.session.id));
         const response = buildSessionResponse(issued, body.sessionMode);
 
         return jsonSuccess(request, response.data, {

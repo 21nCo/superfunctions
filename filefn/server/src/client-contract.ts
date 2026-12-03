@@ -354,6 +354,34 @@ export const fileFnClientContract = {
         },
       }),
     },
+    '/{fileId}/versions/{versionId}/artifacts/{kind}': {
+      put: operation('Attach a client-supplied artifact', {
+        tags: ['artifacts'],
+        parameters: [
+          ref('#/components/parameters/FileID'),
+          ref('#/components/parameters/VersionID'),
+          ref('#/components/parameters/ArtifactKind'),
+          queryParameter(
+            'durationMs',
+            { type: 'integer', minimum: 0, maximum: 86400000 },
+            'Time the client spent producing the artifact, in milliseconds',
+          ),
+        ],
+        includeAuth: true,
+        requestBody: {
+          required: true,
+          content: {
+            'image/webp': { schema: { type: 'string', contentMediaType: 'image/webp' } },
+            'image/png': { schema: { type: 'string', contentMediaType: 'image/png' } },
+            'image/jpeg': { schema: { type: 'string', contentMediaType: 'image/jpeg' } },
+          },
+        },
+        responses: {
+          '200': successResponse('#/components/schemas/ArtifactEnvelope'),
+          default: errorResponse(),
+        },
+      }),
+    },
     '/policies': {
       get: operation('List policies', {
         tags: ['policies'],
@@ -509,8 +537,8 @@ export const fileFnClientContract = {
         name: 'x-idempotency-key',
         in: 'header',
         required: false,
-        description: 'Optional idempotency key used for upload initialization.',
-        schema: { type: 'string' },
+        description: 'Optional idempotency key used for upload initialization: at most 255 characters, no control characters or lone surrogates.',
+        schema: { type: 'string', maxLength: 255 },
       },
       XUploadSessionToken: {
         name: 'x-upload-session-token',
@@ -524,6 +552,13 @@ export const fileFnClientContract = {
       UploadSessionID: pathParameter('uploadSessionId', 'Opaque FileFn upload-session identifier.'),
       PermissionID: pathParameter('permissionId', 'Opaque FileFn permission grant identifier.'),
       ArtifactID: pathParameter('artifactId', 'Opaque FileFn artifact identifier.'),
+      ArtifactKind: {
+        name: 'kind',
+        in: 'path',
+        required: true,
+        description: 'Client-supplied artifact kind.',
+        schema: { type: 'string', enum: ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'converted'] },
+      },
       Token: pathParameter('token', 'Opaque FileFn share-link token.'),
       PartNumber: {
         name: 'partNumber',
@@ -706,12 +741,25 @@ export const fileFnClientContract = {
       CreateUploadSessionRequest: {
         type: 'object',
         properties: {
-          policy: { type: 'string' },
-          fileName: { type: 'string' },
-          size: { type: 'integer' },
-          mimeType: { type: 'string' },
+          policy: { type: 'string', minLength: 1 },
+          fileName: {
+            type: 'string',
+            minLength: 1,
+            description: 'At most 255 UTF-16 code units; no "/", "\\", control characters or lone surrogates; not "." or "..".',
+          },
+          size: { type: 'integer', minimum: 0, maximum: 9007199254740991 },
+          mimeType: {
+            type: 'string',
+            minLength: 3,
+            maxLength: 1024,
+            description: 'One type/subtype of RFC 9110 tokens with optional parameters.',
+          },
           fileId: { type: 'string' },
-          metadata: { type: 'object', additionalProperties: ref('#/components/schemas/JSONValue') },
+          metadata: {
+            type: 'object',
+            additionalProperties: ref('#/components/schemas/JSONValue'),
+            description: 'At most 16384 bytes as JSON and 32 levels deep.',
+          },
         },
         required: ['policy', 'fileName', 'size', 'mimeType'],
       },
@@ -803,9 +851,18 @@ export const fileFnClientContract = {
           kind: { type: 'string' },
           mimeType: { type: 'string' },
           size: { type: 'integer' },
+          source: { type: 'string', enum: ['client', 'server'] },
+          processingDurationMs: { type: 'integer' },
           createdAt: { type: 'string' },
         },
         required: ['artifactId', 'kind', 'mimeType', 'size', 'createdAt'],
+      },
+      ArtifactEnvelope: {
+        type: 'object',
+        properties: {
+          artifact: ref('#/components/schemas/ArtifactDescriptor'),
+        },
+        required: ['artifact'],
       },
       ArtifactPage: {
         type: 'object',
@@ -935,6 +992,7 @@ export const fileFnClientContract = {
           size: { type: 'integer' },
           fileName: { type: 'string' },
           processors: { type: 'array', items: { type: 'string' } },
+          force: { type: 'boolean' },
         },
         required: ['storageKey', 'mimeType', 'size', 'fileName'],
       },

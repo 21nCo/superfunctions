@@ -39,6 +39,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       autoRenew: { type: 'boolean', required: true },
       metadata: { type: 'json', required: false },
       replacedReferencesPending: { type: 'boolean', required: false },
+      lifecycleEventIds: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
     },
@@ -65,6 +66,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       checkoutUrl: { type: 'string', required: false },
       clientAction: { type: 'json', required: false },
       metadata: { type: 'json', required: false },
+      lifecycleEventIds: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
     },
@@ -88,6 +90,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       effectiveAt: { type: 'string', required: true },
       expiresAt: { type: 'string', required: false },
       sourceEventId: { type: 'string', required: false },
+      lifecycleEventIds: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
     },
@@ -205,11 +208,38 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       reason: { type: 'string', required: false },
       revokedBy: { type: 'json', required: false },
       revokeReason: { type: 'string', required: false },
+      eventsPending: { type: 'boolean', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
     },
     indexes: [
-      { name: 'entitlement_grants_billing_account_idx', fields: ['billingAccountId', 'createdAt'] }
+      { name: 'entitlement_grants_billing_account_idx', fields: ['billingAccountId', 'createdAt'] },
+      { name: 'entitlement_grants_expires_idx', fields: ['expiresAt'] },
+      { name: 'entitlement_grants_events_pending_idx', fields: ['eventsPending', 'updatedAt'] }
+    ]
+  };
+
+  const lifecycleEvents: TableSchema = {
+    modelName: 'lifecycleEvents',
+    fields: {
+      id: { type: 'string', required: true, unique: true },
+      type: { type: 'string', required: true },
+      billingAccountId: { type: 'string', required: true },
+      occurredAt: { type: 'string', required: true },
+      data: { type: 'json', required: true },
+      status: { type: 'string', required: true },
+      attempts: { type: 'number', required: true },
+      nextAttemptAt: { type: 'string', required: true },
+      claimId: { type: 'string', required: false },
+      lastError: { type: 'string', required: false },
+      deliveredAt: { type: 'string', required: false },
+      failedAt: { type: 'string', required: false },
+      createdAt: { type: 'string', required: true },
+      updatedAt: { type: 'string', required: true }
+    },
+    indexes: [
+      { name: 'lifecycle_events_status_next_attempt_idx', fields: ['status', 'nextAttemptAt'] },
+      { name: 'lifecycle_events_billing_account_idx', fields: ['billingAccountId', 'createdAt'] }
     ]
   };
 
@@ -233,12 +263,16 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       provider: { type: 'string', required: true },
       providerChargeId: { type: 'string', required: false },
       providerRefundId: { type: 'string', required: false },
+      idempotencyKey: { type: 'string', required: false },
+      dispatchReference: { type: 'string', required: false },
+      reservationId: { type: 'string', required: false },
       mode: { type: 'string', required: true },
       amount: { type: 'number', required: false },
       currency: { type: 'string', required: false },
       reason: { type: 'string', required: false },
       status: { type: 'string', required: true },
       operationStatus: { type: 'string', required: true },
+      clientAction: { type: 'json', required: false },
       metadata: { type: 'json', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
@@ -248,6 +282,22 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       { name: 'refunds_provider_charge_idx', fields: ['provider', 'providerChargeId'] },
       { name: 'refunds_provider_refund_idx', fields: ['provider', 'providerRefundId'], unique: true }
     ]
+  };
+
+  // One record per (provider, charge reference), with an id derived from them: every decision about the charge's
+  // refunds is a conditional write on its revision (see the refunds section of the server setup docs).
+  const refundLedgers: TableSchema = {
+    modelName: 'refundLedgers',
+    fields: {
+      id: { type: 'string', required: true, unique: true },
+      provider: { type: 'string', required: true },
+      reference: { type: 'string', required: true },
+      chargeTotal: { type: 'number', required: false },
+      entries: { type: 'json', required: true },
+      revision: { type: 'number', required: true },
+      createdAt: { type: 'string', required: true },
+      updatedAt: { type: 'string', required: true }
+    }
   };
 
   const subscriptionChangeRequests: TableSchema = {
@@ -287,12 +337,17 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       attempts: { type: 'number', required: true },
       error: { type: 'string', required: false },
       payload: { type: 'json', required: false },
+      deferredHistoryRetry: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true },
       completedAt: { type: 'string', required: false }
     },
     indexes: [
       { name: 'reconciliation_jobs_kind_status_idx', fields: ['kind', 'status', 'updatedAt'] },
+      {
+        name: 'reconciliation_jobs_deferred_history_retry_idx',
+        fields: ['deferredHistoryRetry', 'provider', 'status', 'updatedAt']
+      },
       { name: 'reconciliation_jobs_subscription_idx', fields: ['subscriptionId', 'updatedAt'] },
       { name: 'reconciliation_jobs_account_idx', fields: ['billingAccountId', 'updatedAt'] }
     ]
@@ -323,16 +378,18 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     webhookReceipts,
     billingEvents,
     refunds,
+    refundLedgers,
     subscriptionChangeRequests,
     reconciliationJobs,
     reconciliationCursors,
     unlinkedWebhookEvents,
     replacedProviderReferences,
-    entitlementGrants
+    entitlementGrants,
+    lifecycleEvents
   ];
 
   return {
-    version: 5,
+    version: 7,
     schemas
   };
 }

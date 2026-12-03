@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '../../../../packages/db/src/adapters/memory/index.js';
-import { authfn } from 'authfn';
+import { authfn, type AuthFnRuntimeConfig } from 'authfn';
+import {
+  createInMemoryAuthFnPlacementDirectory,
+  createInMemoryAuthFnRoutingReplayStore
+} from 'authfn/core/gateway-routing';
+import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
+import { createAuthFnRouter } from 'authfn/http/router';
+import { createMetadataRoute } from '../metadata/index.js';
 import { secretsEqual } from '../http.js';
 import { authFnOAuthProviderPlugin } from '../index.js';
 import { trimTrailingSlashes } from '../runtime.js';
@@ -39,6 +46,36 @@ describe('metadata (RFC 8414)', () => {
       scopes_supported: ['memotron:read', 'memotron:write', 'pointron:read', 'pointron:write'],
       authorization_response_iss_parameter_supported: true
     });
+  });
+});
+
+describe('metadata on a regional cell', () => {
+  it('is an AuthFn global route a cell serves without a gateway routing assertion', async () => {
+    const config = {
+      basePath: '/auth',
+      plugins: [{ name: 'multiRegion' }],
+      environment: authFnMultiRegionEnvironment({
+        routing: {
+          mode: 'gateway',
+          publicAuthority: ORIGIN,
+          placementDirectory: createInMemoryAuthFnPlacementDirectory(),
+          identityKeyForIdentifier: (identifier) => identifier,
+          identityKeyForUserId: (userId) => userId,
+          cell: {
+            regionId: 'eu-west-1',
+            audience: 'cell:eu-west-1',
+            keyring: { active: { keyId: 'routing-test', secret: 'routing-test-secret-with-enough-entropy' } },
+            replayStore: createInMemoryAuthFnRoutingReplayStore()
+          }
+        }
+      })
+    } as unknown as AuthFnRuntimeConfig;
+    let runs = 0;
+    const route = { ...createMetadataRoute({} as never), handler: () => { runs += 1; return Response.json({ ok: true }); } };
+    const router = createAuthFnRouter(config, {}, [route]);
+    const response = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/oauth-authorization-server'));
+    expect(response.status).toBe(200);
+    expect(runs).toBe(1);
   });
 });
 
@@ -242,6 +279,76 @@ describe('authorization endpoint', () => {
     const otherPath = await provider.getAuthorize(provider.authorizeQuery({ redirect_uri: 'http://127.0.0.1:53682/other' }, MCP_HOST));
     expect(otherPath.status).toBe(400);
   });
+
+  it('matches a loopback redirect on another port only when everything but the port is byte-identical (AUTH-21)', async () => {
+    const loopback = { clientId: 'loopback-cb', name: 'Loopback', redirectUris: ['http://127.0.0.1/cb'] };
+    const provider = await setupProvider({ clients: [loopback] });
+    const callback = await provider.authorize({ redirect_uri: 'http://127.0.0.1:53111/cb' }, loopback);
+    expect(`${callback.origin}${callback.pathname}`).toBe('http://127.0.0.1:53111/cb');
+    expect(callback.searchParams.get('code')).toBeTruthy();
+
+    // Each of these parses to the registered path and query (or carries
+    // same-host userinfo), but is not written the same way.
+    for (const redirectUri of [
+      'http://127.0.0.1:53111/x/../cb',
+      'http://127.0.0.1:53111/%63b',
+      'http://127.0.0.1:53111/./cb',
+      'http://127.0.0.1:53111/cb?',
+      'HTTP://127.0.0.1:53111/cb',
+      'http://127.0.0.1:@127.0.0.1/cb',
+      'http://127.0.0.1:53111\\cb'
+    ]) {
+      const response = await provider.getAuthorize(provider.authorizeQuery({ redirect_uri: redirectUri }, loopback));
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('location')).toBeNull();
+    }
+  });
+
+  it('compares the whole written loopback host, ignoring only the port (AUTH-21)', async () => {
+    const plain = { clientId: 'loopback-plain', name: 'Plain', redirectUris: ['http://127.0.0.1/cb', 'http://[::1]/cb'] };
+    const dotted = { clientId: 'loopback-dotted', name: 'Dotted', redirectUris: ['http://127.0.0.1./cb'] };
+    const provider = await setupProvider({ clients: [plain, dotted] });
+    const expectRefused = async (client: typeof plain, redirectUri: string) => {
+      const response = await provider.getAuthorize(provider.authorizeQuery({ redirect_uri: redirectUri }, client));
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('location'), redirectUri).toBeNull();
+    };
+
+    // Only the port differs: a default, empty or other port matches.
+    for (const redirectUri of ['http://127.0.0.1:80/cb', 'http://127.0.0.1:/cb', 'http://[::1]:53111/cb', 'http://[::1]:/cb']) {
+      const callback = await provider.authorize({ redirect_uri: redirectUri }, plain);
+      expect(callback.searchParams.get('code'), redirectUri).toBeTruthy();
+    }
+    // The host parses to the registered one but is written differently.
+    for (const redirectUri of [
+      'http://127.0.0.1./cb',
+      'http://127.0.0.1.:/cb',
+      'http://127.0.0.1.:80/cb',
+      'http://127.0.0.1.:53111/cb',
+      'http://127.0.0.1%2E/cb',
+      'http://127.0.0.1%2E:53111/cb'
+    ]) {
+      await expectRefused(plain, redirectUri);
+    }
+    // The scheme and authority must be written as `http://host`.
+    for (const redirectUri of ['http:127.0.0.1:53111/cb', 'http:/127.0.0.1:53111/cb', 'http:///127.0.0.1:53111/cb']) {
+      await expectRefused(plain, redirectUri);
+    }
+    // The reverse: a registered trailing dot is matched as written, on any port.
+    for (const redirectUri of ['http://127.0.0.1./cb', 'http://127.0.0.1.:/cb', 'http://127.0.0.1.:80/cb', 'http://127.0.0.1.:53111/cb']) {
+      const callback = await provider.authorize({ redirect_uri: redirectUri }, dotted);
+      expect(callback.searchParams.get('code'), redirectUri).toBeTruthy();
+    }
+    await expectRefused(dotted, 'http://127.0.0.1.:53111/x/../cb');
+    for (const redirectUri of [
+      'http://127.0.0.1/cb',
+      'http://127.0.0.1:/cb',
+      'http://127.0.0.1:80/cb',
+      'http://127.0.0.1:53111/cb'
+    ]) {
+      await expectRefused(dotted, redirectUri);
+    }
+  });
 });
 
 describe('token endpoint', () => {
@@ -249,10 +356,11 @@ describe('token endpoint', () => {
     const provider = await setupProvider();
     const code = (await provider.authorize()).searchParams.get('code')!;
 
+    const failed = { error: 'invalid_client', error_description: 'Client authentication failed' };
     const wrongSecret = await provider.exchange(code, {}, { authorization: `Basic ${btoa('s6BhdRkqt3:nope')}` });
     expect(wrongSecret.status).toBe(401);
-    expect(wrongSecret.headers.get('www-authenticate')).toContain('Basic');
-    expect(await wrongSecret.json()).toMatchObject({ error: 'invalid_client' });
+    expect(wrongSecret.headers.get('www-authenticate')).toBe('Basic realm="oauth"');
+    expect(await wrongSecret.json()).toEqual(failed);
 
     // RFC 6749 5.2: 401 and a challenge only for an Authorization header attempt.
     const noSecret = await provider.exchange(code, { client_id: RFC6749_CLIENT.clientId }, {} as { authorization: string });
@@ -264,7 +372,7 @@ describe('token endpoint', () => {
     for (const response of [noSecret, inBody, noClient]) {
       expect(response.status).toBe(400);
       expect(response.headers.get('www-authenticate')).toBeNull();
-      expect(await response.json()).toMatchObject({ error: 'invalid_client' });
+      expect(await response.json()).toEqual(failed);
     }
 
     const otherClient = await provider.exchange(code, { client_id: MCP_HOST.clientId }, {} as { authorization: string });
@@ -306,8 +414,8 @@ describe('token endpoint', () => {
         for (const authorization of ['Bearer abc', 'Basic', 'Basic !!!', 'garbage', RFC6749_BASIC]) {
           const response = await call(form, { authorization });
           expect(response.status).toBe(401);
-          expect(response.headers.get('www-authenticate')).toContain('Basic');
-          expect(await response.json()).toMatchObject({ error: 'invalid_client' });
+          expect(response.headers.get('www-authenticate')).toBe('Basic realm="oauth"');
+          expect(await response.json()).toEqual({ error: 'invalid_client', error_description: 'Client authentication failed' });
         }
       }
     }
@@ -477,6 +585,25 @@ describe('configuration', () => {
       'HTTPS://Client.Example.com:443/cb',
       'com.example.app:/oauth/callback'
     ])).not.toThrow();
+  });
+
+  it('rejects a configured https or loopback redirect URI with a backslash or an @ in its authority (AUTH-21)', () => {
+    const create = (redirectUris: string[]) => createProviderApp().createServer({
+      database: memoryAdapter({ debug: false }),
+      pluginRuntime: { oauthProvider: { clients: [{ clientId: 'c', name: 'C', redirectUris }], resources: RESOURCES, ...hooks } }
+    });
+    for (const uri of [
+      'https://app.example\\cb',
+      'https://app.example/a\\b',
+      'https://app.example@app.example/cb',
+      'https://user@app.example/cb',
+      'http://127.0.0.1@127.0.0.1/cb',
+      'http://127.0.0.1\\cb'
+    ]) {
+      expect(() => create([uri]), uri).toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID' }));
+    }
+    // An @ after the authority is not userinfo.
+    expect(() => create(['https://app.example/cb?x=@', 'https://app.example/p@th'])).not.toThrow();
   });
 
   it('requires introspection secrets that are valid Bearer credentials (RFC 6750 2.1)', () => {

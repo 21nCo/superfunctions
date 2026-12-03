@@ -21,6 +21,7 @@ const temporaryRoot = mkdtempSync(path.join(tmpdir(), "mcpfn-release-"));
 const candidateManifest = path.join(temporaryRoot, "calculator.manifest.json");
 const scenarioReport = path.join(temporaryRoot, "calculator.report.json");
 const results = [];
+const STEP_OUTPUT_LIMIT = 256 * 1024 * 1024;
 
 function run(name, command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -34,23 +35,47 @@ function run(name, command, args, options = {}) {
     stdio: "pipe",
     encoding: "utf8",
     shell: false,
+    // The 1 MiB default kills verbose steps (the datafn server test lanes print
+    // close to it) with ENOBUFS and reports them as an ordinary failure.
+    maxBuffer: STEP_OUTPUT_LIMIT,
     ...(options.timeout ? { timeout: options.timeout } : {}),
   });
   const record = {
     name,
     command: [command, ...args].join(" "),
-    ok: (result.status ?? 1) === 0,
-    status: result.status ?? 1,
+    ok: result.status === 0 && !result.error,
+    pid: result.pid ?? null,
+    status: result.status,
+    signal: result.signal,
+    error: result.error ? (result.error.code ?? result.error.message) : null,
     stdout: result.stdout?.trim() ?? "",
     stderr: result.stderr?.trim() ?? "",
   };
   results.push(record);
   if (!record.ok) {
-    throw new Error(
-      `${name} failed with ${record.status}\n${record.stdout}\n${record.stderr}`,
-    );
+    const cause = [
+      `status ${record.status}`,
+      record.signal ? `signal ${record.signal}` : "",
+      record.error ? `error ${record.error}` : "",
+      `pid ${record.pid}`,
+    ].filter(Boolean).join(", ");
+    throw new Error(`${name} failed (${cause})\n${record.stdout}\n${record.stderr}`);
   }
   return record;
+}
+
+// A step must be able to print more than the 1 MiB spawnSync default and still
+// pass with its whole output captured.
+function verifyLargeStepOutput() {
+  const bytes = 2 * 1024 * 1024;
+  const record = run("gate:large-output-capture", process.execPath, [
+    "-e",
+    `process.stdout.write("x".repeat(${bytes}))`,
+  ]);
+  if (record.stdout.length !== bytes) {
+    record.ok = false;
+    throw new Error(`gate:large-output-capture captured ${record.stdout.length} of ${bytes} bytes`);
+  }
 }
 
 function npmStep(name, args, options) {
@@ -64,21 +89,22 @@ function packageVersion(packagePath) {
 }
 
 function verifyMcpSdkSecurityPolicy() {
-  const expectedVersion = "1.29.0";
+  // Exact SDK pins per package (MCP-13). Core and auth bundle the SDK into
+  // their dist, so every McpFn package moves to the same patched release.
+  const expectedVersions = {
+    "mcpfn/core": "1.32.2",
+    "mcpfn/client": "1.32.2",
+    "mcpfn/auth": "1.32.2",
+    "mcpfn/testing": "1.32.2",
+    "mcpfn/inspector": "1.32.2",
+    "mcpfn/cli": "1.32.2",
+  };
   const expectedOverrides = {
-    "fast-uri": "3.1.5",
+    "fast-uri": "3.1.9",
     nanoid: "3.3.18",
   };
-  const packagePaths = [
-    "mcpfn/core",
-    "mcpfn/client",
-    "mcpfn/auth",
-    "mcpfn/testing",
-    "mcpfn/inspector",
-    "mcpfn/cli",
-  ];
   const resolvedVersions = Object.fromEntries(
-    packagePaths.map((packagePath) => {
+    Object.keys(expectedVersions).map((packagePath) => {
       const manifest = JSON.parse(
         readFileSync(path.join(repoRoot, packagePath, "package.json"), "utf8"),
       );
@@ -86,7 +112,7 @@ function verifyMcpSdkSecurityPolicy() {
     }),
   );
   const mismatches = Object.entries(resolvedVersions).filter(
-    ([, version]) => version !== expectedVersion,
+    ([packagePath, version]) => version !== expectedVersions[packagePath],
   );
   const rootManifest = JSON.parse(
     readFileSync(path.join(repoRoot, "package.json"), "utf8"),
@@ -104,7 +130,7 @@ function verifyMcpSdkSecurityPolicy() {
     ok,
     status: ok ? 0 : 1,
     stdout: JSON.stringify({
-      expectedVersion,
+      expectedVersions,
       resolvedVersions,
       expectedOverrides,
       resolvedOverrides,
@@ -114,6 +140,143 @@ function verifyMcpSdkSecurityPolicy() {
   if (!ok) {
     throw new Error(
       `McpFn dependency security policy failed: ${JSON.stringify({ mismatches, overrideMismatches })}`,
+    );
+  }
+}
+
+// Semver order on major.minor.patch; a prerelease sorts below its release
+// (2.1.3-beta.1 < 2.1.3), so a prerelease of a fixed version still fails.
+function compareVersions(left, right) {
+  const [leftCore, leftPre] = left.split(/-(.*)/s);
+  const [rightCore, rightPre] = right.split(/-(.*)/s);
+  const a = leftCore.split(".").map(Number);
+  const b = rightCore.split(".").map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] - b[index];
+  }
+  if (leftPre && !rightPre) return -1;
+  if (!leftPre && rightPre) return 1;
+  return 0;
+}
+
+// Version policy for the McpFn dependency graph in the workspace lockfile
+// (MCP-13). @hono/node-server 2.1.11 is the first release without
+// GHSA-rmxm-3fg6-px4f, GHSA-8wcc-wqxr-28qp and GHSA-qhm2-7mpr-ghjp. Each
+// SDK-dependent McpFn package declares it as a devDependency, so npm nests that
+// copy next to the package's SDK (D3: no root override). This covers the
+// workspace only: the SDK's own range (^1.19.9 || ^2.0.5) lets a consumer
+// resolve 1.19.x on Node 18 or keep an older 2.x from its lockfile; that
+// consumer gap and the Node engine floor are tracked in MCP-22.
+const MCPFN_DEPENDENCY_POLICIES = {
+  "@modelcontextprotocol/sdk": (version) => version === "1.32.2",
+  "fast-uri": (version) => version === "3.1.9",
+  "@hono/node-server": (version) => compareVersions(version, "2.1.11") >= 0,
+};
+
+// Resolves `name` from lockfile location `from` the way Node walks node_modules.
+function resolveLockEntry(packages, from, name) {
+  let base = from;
+  for (;;) {
+    const candidate = base ? `${base}/node_modules/${name}` : `node_modules/${name}`;
+    if (packages[candidate]) return candidate;
+    if (!base) return undefined;
+    const nested = base.lastIndexOf("/node_modules/");
+    if (nested >= 0) base = base.slice(0, nested);
+    else if (base.startsWith("node_modules/")) base = "";
+    else base = base.includes("/") ? base.slice(0, base.lastIndexOf("/")) : "";
+  }
+}
+
+// Walks package-lock.json from every McpFn workspace (dependencies, dev and
+// peer dependencies, following workspace links) and checks each reachable copy
+// of the packages in MCPFN_DEPENDENCY_POLICIES.
+function walkMcpfnLockGraph(packages, workspaces) {
+  const resolved = {};
+  const violations = [];
+  const visited = new Set();
+  const queue = workspaces.map((location) => ({ location, root: true }));
+  while (queue.length > 0) {
+    const next = queue.shift();
+    const link = packages[next.location];
+    const { location, root } = link?.link ? { location: link.resolved, root: true } : next;
+    const entry = packages[location];
+    if (!entry || visited.has(location)) continue;
+    visited.add(location);
+    const names = new Set([
+      ...Object.keys(entry.dependencies ?? {}),
+      ...Object.keys(entry.optionalDependencies ?? {}),
+      ...Object.keys(entry.peerDependencies ?? {}),
+      ...(root ? Object.keys(entry.devDependencies ?? {}) : []),
+    ]);
+    for (const name of names) {
+      const target = resolveLockEntry(packages, location, name);
+      if (!target) continue;
+      const policy = MCPFN_DEPENDENCY_POLICIES[name];
+      if (policy) {
+        const version = packages[target].version;
+        resolved[name] ??= {};
+        resolved[name][target] = version;
+        if (!policy(version)) violations.push({ name, from: location, target, version });
+      }
+      queue.push({ location: target, root: false });
+    }
+  }
+  return { resolved, violations };
+}
+
+// Every workspace in the repository that depends directly on an McpFn
+// workspace package must link that workspace. An exact pin on an older version
+// (for example "@mcpfn/core": "0.0.6" after core moved to 0.0.7) silently
+// installs the published copy, with its older bundled SDK, instead.
+function unlinkedMcpfnDependents(packages) {
+  const isWorkspace = (location) => location && !location.includes("node_modules/");
+  const mcpfnWorkspaces = new Set(
+    Object.entries(packages)
+      .filter(([location, entry]) => isWorkspace(location) && entry.name?.startsWith("@mcpfn/"))
+      .map(([, entry]) => entry.name),
+  );
+  const unlinked = [];
+  for (const [location, entry] of Object.entries(packages).filter(([location]) => isWorkspace(location))) {
+    const ranges = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+      .flatMap((field) => Object.entries(entry[field] ?? {}))
+      .filter(([name]) => mcpfnWorkspaces.has(name));
+    for (const [name, range] of ranges) {
+      const target = resolveLockEntry(packages, location, name);
+      if (!target || !packages[target].link) {
+        unlinked.push({ from: location, name, range, target, version: target ? packages[target].version : undefined });
+      }
+    }
+  }
+  return unlinked;
+}
+
+function verifyMcpfnLockfileResolution() {
+  const workspaces = [
+    "mcpfn/core",
+    "mcpfn/auth",
+    "mcpfn/client",
+    "mcpfn/cli",
+    "mcpfn/testing",
+    "mcpfn/inspector",
+    "mcpfn/datafn",
+  ];
+  const lock = JSON.parse(readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
+  const packages = lock.packages ?? {};
+  const { resolved, violations } = walkMcpfnLockGraph(packages, workspaces);
+  const missing = Object.keys(MCPFN_DEPENDENCY_POLICIES).filter((name) => !resolved[name]);
+  const unlinked = unlinkedMcpfnDependents(packages);
+  const ok = violations.length === 0 && missing.length === 0 && unlinked.length === 0;
+  results.push({
+    name: "dependencies:mcpfn-lockfile-resolution",
+    command: "internal package-lock.json resolution check for McpFn workspaces",
+    ok,
+    status: ok ? 0 : 1,
+    stdout: JSON.stringify({ resolved, violations, missing, unlinked }),
+    stderr: "",
+  });
+  if (!ok) {
+    throw new Error(
+      `McpFn lockfile resolution failed: ${JSON.stringify({ violations, missing, unlinked })}`,
     );
   }
 }
@@ -323,11 +486,8 @@ await server.serveStdio();
   writeFileSync(roundtrip, String.raw`
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import {
-  createMcpFnClient,
-  stdioTarget,
-  streamableHttpTarget,
-} from "@mcpfn/client";
+import { createMcpFnClient, streamableHttpTarget } from "@mcpfn/client";
+import { stdioTarget } from "@mcpfn/client/stdio";
 import { McpFnRegistry, createMcpFnServer, structuredResult } from "@mcpfn/core";
 
 async function call(target) {
@@ -390,7 +550,9 @@ process.stdout.write(JSON.stringify({ ok: true, transports: ["stdio", "streamabl
 }
 
 try {
+  verifyLargeStepOutput();
   verifyMcpSdkSecurityPolicy();
+  verifyMcpfnLockfileResolution();
   for (const workspace of [
     "@superfunctions/auth",
     "@superfunctions/observability",
@@ -404,8 +566,9 @@ try {
   npmStep("oauth-core:build", ["run", "build", "--workspace", "@superfunctions/oauth-core"]);
 
   npmStep("core:typecheck", ["run", "typecheck", "--workspace", "@mcpfn/core"]);
-  npmStep("core:test", ["run", "test", "--workspace", "@mcpfn/core"]);
+  // Build before testing core and auth: their bundled-SDK version tests read dist.
   npmStep("core:build", ["run", "build", "--workspace", "@mcpfn/core"]);
+  npmStep("core:test", ["run", "test", "--workspace", "@mcpfn/core"]);
   for (const entry of ["esm", "cjs"]) {
     run(`core:built-schema-${entry}`, process.execPath, [
       "--disallow-code-generation-from-strings",
@@ -415,12 +578,28 @@ try {
   }
 
   npmStep("client:typecheck", ["run", "typecheck", "--workspace", "@mcpfn/client"]);
-  npmStep("client:test", ["run", "test", "--workspace", "@mcpfn/client"]);
+  // Build before testing the client: its workerd and packed-package tests read
+  // dist, and its test setup rejects a dist whose build stamp is stale.
   npmStep("client:build", ["run", "build", "--workspace", "@mcpfn/client"]);
+  npmStep("client:test", ["run", "test", "--workspace", "@mcpfn/client"]);
 
+  // The AuthFn token authority test (MCP-10) runs a real @authfn/oauth-provider,
+  // and auth's typecheck covers tests/, so build it and the workspace packages
+  // it resolves (auth, db, observability and oauth-storage are built above).
+  for (const workspace of [
+    "@superfunctions/delivery",
+    "@superfunctions/http",
+    "@superfunctions/http-openapi",
+    // By path: npm reads a bare "authfn" as the authfn/ directory and would
+    // build every AuthFn workspace.
+    "authfn/core",
+    "@authfn/oauth-provider",
+  ]) {
+    npmStep(`dependency:build:${workspace}`, ["run", "build", "--workspace", workspace]);
+  }
   npmStep("auth:typecheck", ["run", "typecheck", "--workspace", "@mcpfn/auth"]);
-  npmStep("auth:test", ["run", "test", "--workspace", "@mcpfn/auth"]);
   npmStep("auth:build", ["run", "build", "--workspace", "@mcpfn/auth"]);
+  npmStep("auth:test", ["run", "test", "--workspace", "@mcpfn/auth"]);
 
   npmStep("testing:typecheck", ["run", "typecheck", "--workspace", "@mcpfn/testing"]);
   npmStep("testing:test", ["run", "test", "--workspace", "@mcpfn/testing"]);
@@ -498,6 +677,11 @@ try {
   run("cloudflare:worker-startup", process.execPath, [
     "scripts/test-mcpfn-cloudflare-worker.mjs",
   ], { timeout: 90_000 });
+  // publish-tag.yml installs core and auth on their own (no root
+  // node_modules) before it builds, typechecks, tests and packs them.
+  run("release:isolated-pack", process.execPath, [
+    "scripts/test-mcpfn-isolated-release.mjs",
+  ], { timeout: 900_000 });
 
   const packageNames = ["@mcpfn/core", "@mcpfn/client", "@mcpfn/auth", "@mcpfn/testing", "@mcpfn/inspector", "@mcpfn/datafn", "@mcpfn/cli"];
   run("packages:esm-import", process.execPath, [

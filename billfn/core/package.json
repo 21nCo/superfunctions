@@ -1,6 +1,6 @@
 {
   "name": "@billfn/core",
-  "version": "0.5.0",
+  "version": "0.9.0",
   "description": "Core billfn contracts, persistence, router, and entitlements",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,10 +12,12 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "npm run clean && tsc",
     "test": "npm run test:node && npm run test:db-0.2 && npm run test:workers",
     "test:node": "vitest run",
     "test:db-0.2": "vitest run --config test/db-0.2/vitest.config.ts",
@@ -41,7 +43,7 @@
     "@superfunctions/metrics": "^0.1.1"
   },
   "devDependencies": {
-    "@superfunctions/db": "0.3.2",
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/db-0.2": "npm:@superfunctions/db@0.2.1",
     "@superfunctions/queue": "0.2.0",
     "@superfunctions/webhooks": "^0.1.1",

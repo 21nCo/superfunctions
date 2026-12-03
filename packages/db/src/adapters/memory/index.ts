@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
-import { NotFoundError } from '../../adapter/errors.js';
+import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -27,7 +27,7 @@ import type {
   InternalCrud,
   InternalColumnDef,
 } from '../../adapter/types.js';
-import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
+import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 export {
   createMemoryAtomicKVStore,
   createMemoryIndexedDirectoryStore,
@@ -346,7 +346,10 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           // Enforce uniqueness: create must fail if record with this ID already exists
           if (table.has(id)) {
-            throw new Error(`UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`);
+            throw new ConstraintViolationError(
+              `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
+              `${tableName}_pkey`,
+            );
           }
 
           const record = { ...params.data, id } as Record<string, any>;
@@ -603,7 +606,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           ) as unknown as TransactionAdapter;
 
           try {
-            return await callback(transactionAdapter);
+            return await callback(inheritAdapterCodecs(adapter, transactionAdapter));
           } catch (error) {
             if (!rolledBack) {
               restoreStore(storeSnapshot, schemaVersionsSnapshot);

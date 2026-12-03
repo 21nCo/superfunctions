@@ -1,14 +1,27 @@
-import type { Adapter } from '@superfunctions/db';
+import type { Adapter, WhereClause } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
 import type { FileFnEventEmitter } from '../events.js';
 import type { Logger } from '../observability/logger.js';
-import type { QuotaProvider } from '../upload-sessions/service.js';
+import { FILE_DELETED_CLAIM, type QuotaProvider } from '../upload-sessions/service.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
+import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createFileDeletedEvent } from '../events.js';
-import { PROCESSING_RUN_KIND } from '../processing/service.js';
+import { artifactSourceOf } from '../processing/client-artifacts.js';
+import {
+  DISPLACED_OBJECT_KIND,
+  PROCESSING_RUN_KIND,
+  UPLOAD_INTENT_KIND,
+  recordedStorageTarget,
+} from '../processing/service.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
+import { createImportObject } from './import.js';
+import { isGrantExpired } from '../authz/grant-expiry.js';
+import { isFileOwner } from '../authz/ownership.js';
+
+/** Kinds of the rows recording an artifact object no artifact row names (see the processing service). */
+const RECORD_KINDS = [DISPLACED_OBJECT_KIND, UPLOAD_INTENT_KIND];
 
 export interface FileRecord {
   fileId: string;
@@ -44,11 +57,13 @@ interface FileArtifactRecord {
   mimeType: string;
   size?: number | null;
   createdAt?: string;
+  metadata?: Record<string, unknown>;
 }
 
 interface UploadSessionRecord {
   uploadSessionId: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  completionPublication?: (Record<string, unknown> & { fileDeleted?: boolean }) | null;
   policy: string;
   uploadMode: string;
   storageKey: string;
@@ -84,6 +99,8 @@ export interface FileServiceConfig {
   authorizer?: Authorizer;
   namespace?: string;
   signedUrlTtlSeconds?: number;
+  /** The database the host passed, before FileFn's wrappers (default `db`); see `createFileCommitLock`. */
+  databaseIdentity?: object;
 }
 
 interface CursorTuple {
@@ -134,15 +151,15 @@ function createDefaultAuthorizer(): Authorizer {
   return {
     async canRead(file, ctx) {
       if (file.visibility === 'public') return true;
-      if (file.ownerId === ctx.principalId) return true;
+      if (isFileOwner(file, ctx)) return true;
       if (file.visibility === 'shared' && file.tenantId && file.tenantId === ctx.tenantId) return true;
       return false;
     },
     async canWrite(file, ctx) {
-      return file.ownerId === ctx.principalId;
+      return isFileOwner(file, ctx);
     },
     async canDelete(file, ctx) {
-      return file.ownerId === ctx.principalId;
+      return isFileOwner(file, ctx);
     },
   };
 }
@@ -170,16 +187,6 @@ function isAfterCursor(file: FileRecord, cursor: CursorTuple): boolean {
   return file.fileId.localeCompare(cursor.fileId) > 0;
 }
 
-function isGrantExpired(expiresAt: string | null | undefined): boolean {
-  if (!expiresAt) {
-    return false;
-  }
-  const expiresAtMs = Date.parse(expiresAt);
-  if (Number.isNaN(expiresAtMs)) {
-    return false;
-  }
-  return expiresAtMs <= Date.now();
-}
 
 function tryParseCursor(cursor: string): CursorTuple | null {
   try {
@@ -327,6 +334,7 @@ export function createFileService(config: FileServiceConfig) {
         key: artifact.storageKey,
         target: artifactStorageTarget,
         expiresInSeconds: signedUrlTtlSeconds,
+        ...signedDownloadConstraints(artifact.mimeType),
       });
       return { url: result.url, headers: result.headers };
     }
@@ -361,7 +369,19 @@ export function createFileService(config: FileServiceConfig) {
     };
   }
 
+  const importObject = createImportObject({
+    db, storage, policies, quota, logger, namespace, databaseIdentity: config.databaseIdentity,
+  });
+
   return {
+    /**
+     * Registers an object already in storage as a new file and version without
+     * copying it, after a HEAD confirms it exists with the given size. A trusted
+     * server-side API (no route, no authorization context): the caller decides
+     * the owner. Idempotent per object; see `ImportObjectInput`.
+     */
+    importObject,
+
     async getFile(fileId: string, ctx: FileProviderContext, versionId?: string): Promise<FileReadResult> {
       const file = await db.findOne<FileRecord>({
         model: 'files',
@@ -465,6 +485,7 @@ export function createFileService(config: FileServiceConfig) {
           key: version.storageKey,
           target: storageTarget,
           expiresInSeconds: signedUrlTtlSeconds,
+          ...signedDownloadConstraints(version.mimeType),
         });
         return { url: result.url, headers: result.headers };
       }
@@ -480,6 +501,7 @@ export function createFileService(config: FileServiceConfig) {
       stream: ReadableStream;
       contentType: string;
       size: number;
+      fileName: string;
     }> {
       const file = await this.getFile(fileId, ctx);
       const targetVersionId = versionId || file.currentVersionId;
@@ -495,6 +517,7 @@ export function createFileService(config: FileServiceConfig) {
         stream: stream as unknown as ReadableStream,
         contentType: version.mimeType,
         size: version.size,
+        fileName: file.name,
       };
     },
 
@@ -514,6 +537,16 @@ export function createFileService(config: FileServiceConfig) {
         ],
         namespace,
       });
+
+      // Thumbnails and previews must render in the browser: only inline-safe
+      // raster artifacts qualify, whatever their kind says.
+      // A guest (no principal, or the shared 'anonymous' one) reads artifacts
+      // of public files only, as the artifact routes do, so a descriptor never
+      // names an artifact URL its proxy would refuse.
+      const guestOnPrivate = (!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public';
+      const previewArtifacts = (guestOnPrivate ? [] : artifacts).filter(
+        (artifact) => contentTypeEssence(artifact.mimeType).startsWith('image/') && isInlineSafeContentType(artifact.mimeType),
+      );
 
       const originalDescriptor = async (): Promise<RenderDescriptor> => {
         const original = await this.getDownloadUrl(fileId, versionId, ctx);
@@ -557,85 +590,55 @@ export function createFileService(config: FileServiceConfig) {
         return originalDescriptor();
       }
 
+      const placeholder = (
+        state: 'unsupported' | 'processing',
+        placeholderKind: RenderPlaceholderKind,
+        warnings?: string[],
+      ): RenderDescriptor =>
+        createPlaceholderDescriptor({
+          fileId,
+          versionId,
+          intent: options.intent,
+          state,
+          mimeType: version.mimeType,
+          name: file.name,
+          size: version.size,
+          placeholderKind,
+          ...(warnings ? { warnings } : {}),
+        });
+      // An image: its preview artifact, else the original when it renders
+      // inline; SVG and other images served only as downloads get no preview.
+      const imagePreview = (kinds: string[], unsupportedKind: 'generic-file' | 'unsupported-preview') => {
+        const artifact = selectArtifactByKind(previewArtifacts, kinds);
+        if (artifact) return artifactDescriptor(artifact);
+        if (isInlineSafeContentType(version.mimeType)) return originalDescriptor();
+        return placeholder('unsupported', unsupportedKind);
+      };
+      const pdfPreview = (kinds: string[]) => {
+        const artifact = selectArtifactByKind(previewArtifacts, kinds);
+        if (artifact) return artifactDescriptor(artifact);
+        // A guest is never shown a private file's preview: not "processing",
+        // which a UI would poll forever.
+        if (guestOnPrivate) return placeholder('unsupported', 'generic-file');
+        return placeholder('processing', 'pdf-processing', ['PDF preview artifact is not available yet.']);
+      };
+
       if (options.intent === 'thumbnail') {
-        if (isImageMimeType(version.mimeType)) {
-          const artifact = selectArtifactByKind(artifacts, ['thumbnail-small', 'thumbnail-medium']);
-          if (artifact) {
-            return artifactDescriptor(artifact);
-          }
-          return originalDescriptor();
-        }
-
-        if (isPdfMimeType(version.mimeType)) {
-          const artifact = selectArtifactByKind(artifacts, ['pdf-preview-page-1-small', 'pdf-preview-page-1-medium']);
-          if (artifact) {
-            return artifactDescriptor(artifact);
-          }
-          return createPlaceholderDescriptor({
-            fileId,
-            versionId,
-            intent: options.intent,
-            state: 'processing',
-            mimeType: version.mimeType,
-            name: file.name,
-            size: version.size,
-            placeholderKind: 'pdf-processing',
-            warnings: ['PDF preview artifact is not available yet.'],
-          });
-        }
-
-        return createPlaceholderDescriptor({
-          fileId,
-          versionId,
-          intent: options.intent,
-          state: 'unsupported',
-          mimeType: version.mimeType,
-          name: file.name,
-          size: version.size,
-          placeholderKind: 'generic-file',
-        });
+        if (isImageMimeType(version.mimeType)) return imagePreview(['thumbnail-small', 'thumbnail-medium'], 'generic-file');
+        if (isPdfMimeType(version.mimeType)) return pdfPreview(['pdf-preview-page-1-small', 'pdf-preview-page-1-medium']);
+        return placeholder('unsupported', 'generic-file');
       }
 
-      if (isImageMimeType(version.mimeType)) {
-        const artifact = selectArtifactByKind(artifacts, ['thumbnail-large']);
-        if (artifact) {
-          return artifactDescriptor(artifact);
-        }
+      if (isImageMimeType(version.mimeType)) return imagePreview(['thumbnail-large'], 'unsupported-preview');
+      if (isPdfMimeType(version.mimeType)) return pdfPreview(['pdf-preview-page-1-large', 'pdf-preview-page-1-medium']);
+
+      // Only media the browser may play from the original (it is otherwise
+      // served as a download).
+      if (isMediaPreviewMimeType(version.mimeType) && isInlineSafeContentType(version.mimeType)) {
         return originalDescriptor();
       }
 
-      if (isPdfMimeType(version.mimeType)) {
-        const artifact = selectArtifactByKind(artifacts, ['pdf-preview-page-1-large', 'pdf-preview-page-1-medium']);
-        if (artifact) {
-          return artifactDescriptor(artifact);
-        }
-        return createPlaceholderDescriptor({
-          fileId,
-          versionId,
-          intent: options.intent,
-          state: 'processing',
-          mimeType: version.mimeType,
-          name: file.name,
-          size: version.size,
-          placeholderKind: 'pdf-processing',
-          warnings: ['PDF preview artifact is not available yet.'],
-        });
-      }
-
-      if (isMediaPreviewMimeType(version.mimeType)) {
-        return originalDescriptor();
-      }
-
-      return createPlaceholderDescriptor({
-        fileId,
-        versionId,
-        intent: options.intent,
-        state: 'unsupported',
-        mimeType: version.mimeType,
-        name: file.name,
-        size: version.size,
-        placeholderKind: 'unsupported-preview',
-      });
+      return placeholder('unsupported', 'unsupported-preview');
     },
 
     async deleteFile(fileId: string, ctx: FileProviderContext): Promise<void> {
@@ -654,18 +657,90 @@ export function createFileService(config: FileServiceConfig) {
         throw errors.forbidden();
       }
 
-      const versions = await db.findMany<FileVersionRecord>({
-        model: 'fileVersions',
-        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        namespace,
-      });
-
-      const pendingSessions = await db.findMany<UploadSessionRecord>({
+      // A refused session may still have objects to delete; its row is that
+      // record, so refused sessions are left to the expiry sweep, which finishes
+      // the cleanup. A session a completion holds ('completing') or is
+      // publishing may be writing the file and its versions: the delete waits
+      // for it (409, retryable) and never touches it. Every other open session
+      // is ended (aborted) first, with a write conditional on the status read
+      // here, so one a completion claims meanwhile is never torn down: the
+      // delete then gets 409 too.
+      const openSessionsWhere: WhereClause[] = [
+        { field: 'fileId', operator: 'eq', value: fileId },
+        { field: 'status', operator: 'ne', value: 'completed' },
+        { field: 'status', operator: 'ne', value: 'refused' },
+        { field: 'status', operator: 'ne', value: 'completing' },
+        { field: 'status', operator: 'ne', value: 'publishing' },
+      ];
+      const unfinishedSessions = await db.findMany<UploadSessionRecord>({
         model: 'uploadSessions',
         where: [
           { field: 'fileId', operator: 'eq', value: fileId },
           { field: 'status', operator: 'ne', value: 'completed' },
         ],
+        namespace,
+      });
+      if (unfinishedSessions.some((session) => session.status === 'completing' || session.status === 'publishing')) {
+        throw errors.uploadCompletionInProgress();
+      }
+      const pendingSessions: UploadSessionRecord[] = [];
+      for (const session of unfinishedSessions) {
+        if (session.status === 'refused') continue;
+        const sessionWhere: WhereClause[] = [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }];
+        let ended: unknown;
+        try {
+          ended = await db.update({
+            model: 'uploadSessions',
+            where: [...sessionWhere, { field: 'status', operator: 'eq', value: session.status }],
+            data: { status: 'aborted' },
+            namespace,
+          });
+        } catch {
+          ended = undefined;
+        }
+        if (!ended) {
+          const current = await db.findOne<UploadSessionRecord>({ model: 'uploadSessions', where: sessionWhere, namespace });
+          if (current?.status === 'refused' || !current) continue;
+          if (current.status !== 'aborted') throw errors.uploadCompletionInProgress();
+        }
+        pendingSessions.push(session);
+      }
+
+      // A completion call of a completed session may still be finishing its
+      // publication (it overlapped the call that completed it) and create a
+      // files or version row this delete removes. Each such call checks this
+      // mark after creating a row, and removes the row again. Right before the
+      // file row is deleted (below, after every other step of the delete), the
+      // claim records the session for the expiry sweep, which removes a row
+      // such a call left; a retry after a failed delete records every session
+      // an earlier attempt marked too.
+      const completedSessions = await db.findMany<UploadSessionRecord>({
+        model: 'uploadSessions',
+        where: [
+          { field: 'fileId', operator: 'eq', value: fileId },
+          { field: 'status', operator: 'eq', value: 'completed' },
+        ],
+        namespace,
+      });
+      const markedSessions: UploadSessionRecord[] = [];
+      for (const session of completedSessions) {
+        const publication = session.completionPublication;
+        if (!publication || publication.fileDeletedAt) continue;
+        markedSessions.push(session);
+        if (publication.fileDeleted) continue;
+        await db.update({
+          model: 'uploadSessions',
+          where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+          data: { completionPublication: { ...publication, fileDeleted: true } },
+          namespace,
+        });
+      }
+
+      // Read only now: no completion can publish a version of the file any
+      // more (none is completing or publishing, and every open session ended).
+      const versions = await db.findMany<FileVersionRecord>({
+        model: 'fileVersions',
+        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
 
@@ -762,7 +837,9 @@ export function createFileService(config: FileServiceConfig) {
 
       if (quota && totalBytesFreed > 0) {
         await quota.recordUsage({
-          principalId: file.ownerId,
+          // The reserved owner 'anonymous' is the provider's unset principal,
+          // the account its uploads were charged to.
+          principalId: file.ownerId && file.ownerId !== 'anonymous' ? file.ownerId : undefined,
           tenantId: file.tenantId ?? undefined,
           bytes: -totalBytesFreed,
         });
@@ -774,10 +851,22 @@ export function createFileService(config: FileServiceConfig) {
         namespace,
       });
 
+      // A client object is deleted where its row recorded storing it; a
+      // server artifact row's object is where reads find it, by policy. A
+      // server object no row names any more is never deleted here, and its
+      // record stays: its key is a processor's, which another file may publish
+      // again between any reference check and a delete, so reclaiming it needs
+      // coordination with publishers that file deletion does not have.
+      const displacedServerObject = (artifact: FileArtifactRecord) =>
+        artifact.kind === DISPLACED_OBJECT_KIND && artifactSourceOf(artifact) !== 'client';
+      const refOf = (artifact: FileArtifactRecord) => storageRef(
+        (artifactSourceOf(artifact) === 'client' ? recordedStorageTarget(artifact) : undefined) ?? artifactStorageTarget,
+        artifact.storageKey,
+      );
       const artifactStorageRefs = new Set<string>();
       for (const artifact of artifacts) {
-        if (artifact.kind !== PROCESSING_RUN_KIND) {
-          artifactStorageRefs.add(storageRef(artifactStorageTarget, artifact.storageKey));
+        if (artifact.kind !== PROCESSING_RUN_KIND && !displacedServerObject(artifact)) {
+          artifactStorageRefs.add(refOf(artifact));
         }
       }
 
@@ -787,21 +876,47 @@ export function createFileService(config: FileServiceConfig) {
         { fileId },
       );
 
+      // A client object's key is its upload's alone, so the record of one
+      // stays until `cleanupOrphanedArtifacts` confirms its delete, whatever
+      // happens to the deletes below or to a concurrent upload's: each client
+      // artifact row becomes such a record, and upload and displaced-object
+      // records stay.
+      const clientRowIds = artifacts
+        .filter((artifact) => artifactSourceOf(artifact) === 'client' && !RECORD_KINDS.includes(artifact.kind))
+        .map((artifact) => artifact.artifactId);
+      if (clientRowIds.length > 0) {
+        await db.updateMany({
+          model: 'fileArtifacts',
+          where: [{ field: 'artifactId', operator: 'in', value: clientRowIds }],
+          data: { kind: DISPLACED_OBJECT_KIND },
+          namespace,
+        });
+      }
       await db.deleteMany({
         model: 'fileArtifacts',
-        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        namespace,
-      });
-
-      await db.deleteMany({
-        model: 'uploadSessions',
         where: [
           { field: 'fileId', operator: 'eq', value: fileId },
-          { field: 'status', operator: 'ne', value: 'completed' },
+          { field: 'kind', operator: 'not_in', value: RECORD_KINDS },
         ],
         namespace,
       });
+      await db.deleteMany({
+        model: 'uploadSessions',
+        where: openSessionsWhere,
+        namespace,
+      });
 
+      for (const session of markedSessions) {
+        await db.update({
+          model: 'uploadSessions',
+          where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+          data: {
+            completionClaim: FILE_DELETED_CLAIM,
+            completionPublication: { ...session.completionPublication, fileDeleted: true, fileDeletedAt: new Date().toISOString() },
+          },
+          namespace,
+        });
+      }
       await db.delete({
         model: 'files',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
@@ -848,6 +963,19 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       return { versions };
+    },
+
+    /** Whether the principal may read an existing file: the authorizer or a read grant. Missing files read as false. */
+    async canReadFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {
+      const file = await db.findOne<FileRecord>({
+        model: 'files',
+        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+        namespace,
+      });
+      if (!file) {
+        return false;
+      }
+      return canReadFile(file, ctx, await getReadableGrantFileIds(ctx));
     },
 
     async canWriteFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {
