@@ -5,6 +5,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
@@ -16,6 +17,7 @@
       "env": ["CI"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
@@ -26,6 +28,7 @@
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",

@@ -5,6 +5,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/authfn/api-keys/src/**",
         "$TURBO_ROOT$/authfn/client/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
@@ -20,6 +21,7 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/authfn/api-keys/src/**",
         "$TURBO_ROOT$/authfn/client/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
@@ -35,6 +37,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/authfn/api-keys/src/**",
         "$TURBO_ROOT$/authfn/client/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
@@ -50,6 +53,7 @@
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
         "$TURBO_ROOT$/authfn/api-keys/src/**",
         "$TURBO_ROOT$/authfn/client/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
