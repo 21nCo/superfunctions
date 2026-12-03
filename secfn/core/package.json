@@ -1,6 +1,6 @@
 {
   "name": "@secfn/core",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Core contracts, encryption, scanning, and schema primitives for SecFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -56,7 +56,7 @@
     "vitest": "^3.2.4"
   },
   "peerDependencies": {
-    "@superfunctions/db": "0.4.0"
+    "@superfunctions/db": "^0.3.0 || ^0.4.0"
   },
   "bugs": {
     "url": "https://github.com/21nCo/super-functions/issues"

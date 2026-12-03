@@ -1,6 +1,6 @@
 {
   "name": "@secfn/server",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Adapter-backed SecFn server, vault, audit, RBAC, and runtime APIs",
   "type": "module",
   "main": "./dist/index.js",
@@ -37,12 +37,12 @@
   "author": "21n",
   "license": "MIT",
   "dependencies": {
-    "@secfn/core": "0.0.4",
+    "@secfn/core": "0.0.5",
     "@superfunctions/http": "0.2.0",
     "@superfunctions/middleware": "0.3.2"
   },
   "peerDependencies": {
-    "@superfunctions/db": "0.4.0"
+    "@superfunctions/db": "^0.3.4 || ^0.4.0"
   },
   "devDependencies": {
     "@superfunctions/db": "0.4.0",

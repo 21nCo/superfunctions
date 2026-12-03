@@ -403,11 +403,12 @@ export async function oauthRelayStatus(stateDir: string, proxy: Pick<OAuthRelayP
  * relay's record and listener claims end once every recorded relay process
  * is verifiably gone. Returns whether a route was removed. A relay command
  * holding the service lock past lockTimeoutMs fails with
- * DEVFN_REGISTRY_LOCK_TIMEOUT.
+ * DEVFN_REGISTRY_LOCK_TIMEOUT. busyTimeoutMs can shorten the wait when
+ * the holder is live or its identity cannot be verified.
  * onLocked runs once the service lock is held.
  */
-export async function recoverOAuthRelayRoute(stateDir: string, proxy: Pick<OAuthRelayProxy, "instanceRouteState" | "removeInstance">, options: { lockTimeoutMs?: number; onLocked?: () => void } = {}): Promise<boolean> {
+export async function recoverOAuthRelayRoute(stateDir: string, proxy: Pick<OAuthRelayProxy, "instanceRouteState" | "removeInstance">, options: { lockTimeoutMs?: number; busyTimeoutMs?: number; onLocked?: () => void } = {}): Promise<boolean> {
   await relayDirectory(stateDir);
   return await withFileLock(relayPaths(stateDir).serviceLock, async () => { options.onLocked?.(); return await reconcileRelayRoute(stateDir, proxy, await serviceStatus(stateDir, proxy)); },
-    { timeoutMs: options.lockTimeoutMs ?? SERVICE_LOCK_TIMEOUT_MS, staleMs: RELAY_LOCK_STALE_MS });
+    { timeoutMs: options.lockTimeoutMs ?? SERVICE_LOCK_TIMEOUT_MS, staleMs: RELAY_LOCK_STALE_MS, busyTimeoutMs: options.busyTimeoutMs });
 }
