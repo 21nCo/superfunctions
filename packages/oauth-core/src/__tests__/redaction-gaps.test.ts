@@ -1279,6 +1279,10 @@ describe("one parameter segmentation for quoted values and embedded authorities"
         expect(redacted).toMatch(/[?&]view=ok$/);
       }
     }
+    // Without a glued credential key the closing quote keeps the opening
+    // spelling, so an embedded URL in text runs on past an apostrophe.
+    expect(redactOAuthValue("see https://app.test/?state=%27it's?test-tail %27&next=https://h.test"))
+      .toBe("see https://app.test/?state=%5BREDACTED%5D %27&next=https://h.test/");
     // A quote of the other kind does not close it: the value runs to the line end.
     for (const [open, close] of [["%22", "%27"], ['"', "%22"], ["'", "%27"]]) {
       const pair = `%74oken=${open}${close}token=${LINK}`;

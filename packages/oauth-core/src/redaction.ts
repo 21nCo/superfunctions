@@ -63,6 +63,8 @@ const CREDENTIAL_VALUE = new RegExp(
 );
 // Scans text glued to a closing quote: a line break, or the next key.
 const GLUED_SCAN = /([\r\n])|(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
+// A key run glued to a closing quote, and its `=` or `:`.
+const GLUED_KEY = /([a-z0-9_-]+)["']?\s*[=:]/iy;
 /**
  * URL parameter values are decoded at most this many times: once by the URL
  * parser (or form decoding of a relative URL) and once more for a
@@ -1212,16 +1214,20 @@ function maskQuotedCredentials(
 }
 
 /**
- * The bytes of the quote that closes `span`, in either spelling of its kind,
- * or the opening spelling when the value ends unclosed or in glued text.
+ * The spelling of the quote that closes `span`. The opening spelling is kept,
+ * as an embedded URL in text reads it, except where a raw closing quote is
+ * glued to a credential key (`%22…"token=`): respelling it would join the
+ * escape to that key (`%22token`), so the raw quote stays and the assignment
+ * scan reads the key with its own boundary.
  */
 function closingQuote(value: string, span: QuotedCredential): string {
-  const kind = span.quote === '"' || span.quote.toLowerCase() === "%22" ? ['"', "%22"] : ["'", "%27"];
-  const contentStart = span.quoteIndex + span.quote.length;
-  const close = kind.find((quote) =>
-    span.end - quote.length >= contentStart &&
-    value.slice(span.end - quote.length, span.end).toLowerCase() === quote);
-  return close === undefined ? span.quote : value.slice(span.end - close.length, span.end);
+  const close = value[span.end - 1];
+  if (span.quote.length !== 3 || (close !== '"' && close !== "'") || span.end - 1 < span.quoteIndex + 3) {
+    return span.quote;
+  }
+  GLUED_KEY.lastIndex = span.end;
+  const key = GLUED_KEY.exec(value);
+  return key !== null && isAssignmentSecretKey(key[1]) ? close : span.quote;
 }
 
 /** A quoted credential value: its opening quote and where its value ends. */
