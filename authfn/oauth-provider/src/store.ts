@@ -404,9 +404,13 @@ async function retireGrantTokenPlacements(
 ): Promise<void> {
   const placement = placementOf(store);
   if (!placement || grantIds.length === 0) return;
-  if (!(await awaitAuthFnPlacementDeadline(retireGrantTokensInTurn(store, placement, grantIds, now, presented)))) {
+  const records: Array<Promise<void>> = [];
+  if (!(await awaitAuthFnPlacementDeadline(retireGrantTokensInTurn(store, placement, grantIds, now, records, presented)))) {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
+  // Every entry is retired: wait briefly for the rotation records, so a later revocation skips them,
+  // but a stalled record write never fails a confirmed revocation.
+  await settledOrAfter(Promise.all(records), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
 }
 
 /** Grants per inventory query, within the bind-parameter limits of supported adapters. */
@@ -423,8 +427,9 @@ const GRANT_INVENTORY_CHUNK = 50;
  * time, so current tokens of every chunk go first. A chunk whose read fails or stalls neither
  * drops the retirement of tokens already read nor keeps later chunks unread.
  * Each rotated token whose retirement confirms through the cell's configured
- * placement is recorded for its `indexId` (`recordRotationRetired`), and the
- * records are awaited, so a retry after a timeout skips them. Resolves whether every
+ * placement is recorded for its `indexId` (`recordRotationRetired`) as soon as
+ * it confirms, into `records`, so a retry after a timeout skips it; the result
+ * never waits on a record. Resolves whether every
  * chunk was read and every retirement confirmed; never rejects.
  */
 async function retireGrantTokensInTurn(
@@ -432,13 +437,12 @@ async function retireGrantTokensInTurn(
   placement: AuthFnResolvedCredentialPlacement,
   grantIds: string[],
   now: Date,
+  records: Array<Promise<void>>,
   presented?: OAuthTokenRecord
 ): Promise<boolean> {
   const indexId = authFnRetirementRecordIndexId(placement);
   const queue: RetirementQueue = { current: [], rotated: [], takenCurrent: 0, takenRotated: 0 };
   const attempts: Array<Promise<boolean>> = [];
-  // Records of confirmed rotations, awaited with the operation so a retry skips them.
-  const records: Array<Promise<void>> = [];
   const startedAt = Date.now();
   // The time each retirement runs at, so a fence written late still lasts its full TTL.
   const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
@@ -500,9 +504,7 @@ async function retireGrantTokensInTurn(
   const read = (await Promise.all(reads)).every(Boolean);
   // Every read has settled, so nothing is queued after the latest drain.
   await drained;
-  const retired = read && (await Promise.all(attempts)).every(Boolean);
-  await Promise.all(records);
-  return retired;
+  return read && (await Promise.all(attempts)).every(Boolean);
 }
 
 interface RetirementQueue {

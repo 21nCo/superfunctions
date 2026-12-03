@@ -10058,7 +10058,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
 ### Migration
 
-1. Add the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying `@authfn/oauth-provider` with credential placement support. Regenerate the schema with `@superfunctions/cli generate-schema` and apply the migration, or run `ALTER TABLE oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;`. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `@superfunctions/cli generate-schema`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` (`authfn_` is the default namespace prefix). Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
 2. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index, and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
@@ -10886,7 +10886,7 @@ Single-use codes for native and web handoffs.
 | --- | --- | --- |
 | `placement_retired_index_id` | text, nullable, at most 255 characters | Added with credential placement. The `indexId` of the cell's credential placement index that confirmed a rotated refresh token's retirement; null otherwise. |
 
-Add it before deploying a release that declares it. Regenerate the schema (below) and apply the generated migration, or run `ALTER TABLE oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` with your table name. Existing rows stay null.
+Every host with this plugin needs it before deploying a release that declares it, whether or not the cell opts in to credential placement: a generated ORM model selects every declared column, so token reads fail on a table without it. Regenerate the schema (below), generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` (`authfn_` is the default namespace prefix). Existing rows stay null.
 
 ## Source of truth
 

@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import { createRouter, type Router } from '@superfunctions/http';
 import type { AuthFnRuntimeConfig } from 'authfn';
@@ -43,7 +44,8 @@ import {
   stageTokens,
   type OAuthStore
 } from '../store.js';
-import { MEMOTRON, RFC6749_CLIENT, RFC7636_CHALLENGE, setupProvider } from './harness.js';
+import { createProviderApp, MEMOTRON, RFC6749_CLIENT, RFC7636_CHALLENGE, setupProvider } from './harness.js';
+import { generateDrizzleSchemaFile, generateLibraryAbstractSchema } from '../../../../packages/cli/src/utils/schema-generators.js';
 
 const AUTHORITY = 'https://api.example.com';
 const keyring: AuthFnRoutingKeyring = { active: { keyId: 'routing-test', secret: 'test-routing-secret-with-enough-entropy' } };
@@ -968,6 +970,30 @@ describe('OAuth provider credential placements', () => {
     expect(retireCalls).toBe(2);
   }, 60_000);
 
+  it('confirms a grant revocation whose entries are retired while its rotation record write stalls', async () => {
+    const failRetiresOf = new Set<string>();
+    const { index, us } = await createCells({ failRetiresOf });
+    const spent = await us.obtainTokens();
+    // The rotation's retirement of the spent token fails, so it is not recorded.
+    failRetiresOf.add(hashAuthFnCredential(spent.refresh_token));
+    const current = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
+    failRetiresOf.clear();
+    const updateMany = us.database.updateMany.bind(us.database);
+    us.database.updateMany = ((args: Parameters<typeof updateMany>[0]) => (
+      args.model === 'oauth_provider_tokens' && 'placementRetiredIndexId' in (args.data ?? {})
+        ? new Promise<never>(() => undefined)
+        : updateMany(args)
+    )) as typeof us.database.updateMany;
+
+    // Every entry is retired, so the stalled record write neither fails nor holds the revocation, nor its retry.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const started = performance.now();
+      expect((await us.revoke(current.refresh_token)).status).toBe(200);
+      expect(performance.now() - started).toBeLessThan(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
+      expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+    }
+  }, 20_000);
+
   it('keeps non-opted-in flows working on an unmigrated token table, and records rotations once it is migrated', async () => {
     // The default declared schema over a token table without placement_retired_index_id.
     const plain = await setupProvider({ sql: true, unmigrated: true });
@@ -996,6 +1022,31 @@ describe('OAuth provider credential placements', () => {
     expect((await findToken(store, middle.refresh_token))?.placementRetiredIndexId).toBe('test-index-a');
     expect((await findToken(store, after.refresh_token))?.placementRetiredIndexId ?? null).toBeNull();
     expect(await index.resolve(hashAuthFnCredential(after.access_token))).toMatchObject({ identityKey: idOf(cell.user.id) });
+  });
+
+  it('declares placement_retired_index_id in the generated Drizzle model, and the documented migration adds it', async () => {
+    const schema = await generateLibraryAbstractSchema({ getSchema: () => createProviderApp().getSchema() as never }, {});
+    const generated = generateDrizzleSchemaFile(schema, 'authfn', 'authfn', 'sqlite');
+    // The generated model selects the column, so every host needs it; it is nullable, so existing rows need no value.
+    const column = generated.split('\n').find((line) => line.includes("'placement_retired_index_id'"));
+    expect(column).toBeDefined();
+    expect(column).not.toContain('notNull');
+    expect(generated).toContain("'authfn_oauth_provider_tokens'");
+
+    // The token table as an earlier release created it, with its physical column names.
+    const model = createOAuthProviderSchema().find((table) => table.modelName === 'oauth_provider_tokens')!;
+    const columns = Object.values(model.fields).map((field) => (field as { fieldName: string }).fieldName)
+      .filter((name) => name !== 'placement_retired_index_id');
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE authfn_oauth_provider_tokens (${columns.join(', ')})`);
+    sqlite.prepare('INSERT INTO authfn_oauth_provider_tokens (id, kind) VALUES (?, ?)').run('otk_legacy', 'refresh');
+    // The DDL the README, schema reference and changelog give.
+    sqlite.exec('ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;');
+    const marker = () => sqlite.prepare('SELECT placement_retired_index_id AS marker FROM authfn_oauth_provider_tokens').get();
+    expect(marker()).toEqual({ marker: null });
+    sqlite.prepare('UPDATE authfn_oauth_provider_tokens SET placement_retired_index_id = ? WHERE id = ?').run('test-index-a', 'otk_legacy');
+    expect(marker()).toEqual({ marker: 'test-index-a' });
+    sqlite.close();
   });
 
   it('retires the tokens of an inventory read that settles after its attempt time', async () => {

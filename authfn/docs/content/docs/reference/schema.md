@@ -215,7 +215,7 @@ Single-use codes for native and web handoffs.
 | --- | --- | --- |
 | `placement_retired_index_id` | text, nullable, at most 255 characters | Added with credential placement. The `indexId` of the cell's credential placement index that confirmed a rotated refresh token's retirement; null otherwise. |
 
-Add it before deploying a release that declares it. Regenerate the schema (below) and apply the generated migration, or run `ALTER TABLE oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` with your table name. Existing rows stay null.
+Every host with this plugin needs it before deploying a release that declares it, whether or not the cell opts in to credential placement: a generated ORM model selects every declared column, so token reads fail on a table without it. Regenerate the schema (below), generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` (`authfn_` is the default namespace prefix). Existing rows stay null.
 
 ## Source of truth
 
