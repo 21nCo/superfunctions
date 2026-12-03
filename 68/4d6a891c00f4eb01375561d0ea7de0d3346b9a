@@ -1,0 +1,29 @@
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_629e99c638f250::t_f4b02f0955efdf 939-943
+authfn/oauth-provider/src/store.ts
+  s_eba21f6a2bfeb9::t_ffbf7282eb9f00 356,385,413-414,420,698,760,972
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "684d6a891c00f4eb01375561d0ea7de0d3346b9a",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_eba21f6a2bfeb9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7b5dd4af-e53d-4452-90db-dd3f62a4be61",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
