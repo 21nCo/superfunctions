@@ -13,8 +13,9 @@ adapter.
 npm install @billfn/core@0.9.1 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
 ```
 
-BillFn also accepts DB `0.4.x`. If you install `@superfunctions/queue@0.2.0`
-for reconciliation, keep DB on `^0.3.1` to satisfy the queue's peer dependency.
+BillFn also accepts DB `0.4.x`. If you use `@superfunctions/queue@0.2.0` for
+reconciliation, install `@superfunctions/db@^0.3.1` as a direct dependency.
+Add it when upgrading if npm previously installed DB automatically.
 <!-- endregion:install -->
 
 ## Usage
