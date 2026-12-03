@@ -192,6 +192,11 @@ describe('generate-migration AuthFn retirement marker', () => {
 
   it.each([
     { statement: `INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: true },
+    { statement: `INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: false },
+    {
+      statement: `DELETE FROM ${tokenTable} WHERE id = NEW.id; INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`,
+      replaceOnConflict: false,
+    },
     { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id`, replaceOnConflict: true },
     { statement: `UPDATE ${tokenTable} SET ('${marker}', id) = (NULL, NEW.id)`, replaceOnConflict: false },
   ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({ statement, replaceOnConflict }) => {
@@ -222,10 +227,13 @@ describe('generate-migration AuthFn retirement marker', () => {
     verifyMarkerAndCheck();
   });
 
-  it('accepts SQLite bigint pragma results and a trigger with an explicit column list', async () => {
-    createTokens('TEXT', { replaceOnConflict: true });
-    database.exec(`CREATE TRIGGER named_insert AFTER UPDATE ON ${tokenTable}
-      BEGIN INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id); END`);
+  it('accepts SQLite bigint pragma results and preserves a non-marker UPDATE trigger', async () => {
+    createTokens('TEXT');
+    database.exec(`
+      ALTER TABLE ${tokenTable} ADD COLUMN note TEXT;
+      CREATE TRIGGER update_note AFTER UPDATE ON ${tokenTable}
+        BEGIN UPDATE ${tokenTable} SET note = 'updated' WHERE id = NEW.id AND note IS NULL; END
+    `);
     const raw = {
       $queryRawUnsafe: async (sql: string, ...params: string[]) => {
         const statement = database.prepare(sql);
@@ -238,6 +246,7 @@ describe('generate-migration AuthFn retirement marker', () => {
     apply();
     expect(objects()).toEqual(before);
     verifyMarkerAndCheck();
+    expect(database.prepare(`SELECT note FROM ${tokenTable}`).get()?.note).toBe('updated');
   });
 
   it('checks SQLite TEMP triggers qualified to the resolved table and preserves the others', async () => {

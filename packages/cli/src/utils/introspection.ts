@@ -151,7 +151,8 @@ export async function introspectPostgres(
       JOIN pg_class c ON c.relname = i.indexname
       JOIN pg_namespace index_ns ON index_ns.oid = c.relnamespace
       JOIN pg_index ix ON ix.indexrelid = c.oid
-      JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ANY(ix.indkey)
+      JOIN pg_attribute a ON a.attrelid = ix.indrelid
+        AND a.attnum = ANY((ix.indkey::smallint[])[0:ix.indnkeyatts - 1])
       WHERE i.schemaname = $1 
         AND index_ns.nspname = $1
         AND i.tablename = $2
@@ -733,17 +734,20 @@ function triggerWriteColumns(
     else if (!mysql && !update) continue;
     if (tokenIs(tokens[target + 1], '.')) target += 2;
     if (tokens[target]?.kind === 'symbol' || foldSqlIdentifier(tokens[target]?.value ?? '') !== table) continue;
+    // A SQLite trigger can reinsert a deleted row or inherit the outer statement's
+    // conflict policy. Even a named INSERT can lose the stored marker. MySQL
+    // disallows trigger writes to the table used by the invoking statement.
+    if (!mysql && !update) return null;
     // REPLACE can delete the row holding the marker, even with a named column list.
     const policy = conflict ? tokens[index + 2] : undefined;
     const preservesRows = ['abort', 'fail', 'ignore', 'rollback'].some((word) => tokenIs(policy, word));
     if (replace || tokenIs(policy, 'replace') || (tableReplacesOnConflict && !preservesRows)) return null;
     if (update) continue;
-    if (mysql && tokenIs(tokens[target + 1], 'set')) continue;
+    if (tokenIs(tokens[target + 1], 'set')) continue;
     const columns = parenContents(tokens, target + 1);
     // An INSERT ... SELECT can also open with a parenthesis.
     if (!columns?.length || columns.length % 2 === 0 || !columns.every((column, i) =>
-      i % 2 ? tokenIs(column, ',') : ['word', 'identifier'].includes(column.kind) ||
-        (!mysql && column.kind === 'literal'))) return null;
+      i % 2 ? tokenIs(column, ',') : ['word', 'identifier'].includes(column.kind))) return null;
     references.push(...columns.filter((_, i) => i % 2 === 0).map(({ value }) => foldSqlIdentifier(value)));
   }
   return references;
