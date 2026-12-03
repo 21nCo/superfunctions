@@ -100,12 +100,10 @@ describe('theme-tailwind integration', () => {
       });
       expect(values).toEqual(utilities[selector]);
 
-      const markup = usesV4Compiler
-        ? `:where(&:not(:not(${selector}))${sizeScope})`
-        : `:where([class~="${candidate}"]${sizeScope})`;
       const layout: Record<string, string> = {};
-      output.walkRules(markup, (rule) => {
-        if (usesV4Compiler && (rule.parent?.type !== 'rule' || rule.parent.selector !== selector)) return;
+      output.walkRules((rule) => {
+        if (!rule.selector.includes(`[class~="${candidate}"]${usesV4Compiler ? ',' : sizeScope}`)) return;
+        if (usesV4Compiler && (rule.parent?.type !== 'atrule' || rule.parent.params !== 'base')) return;
         rule.walkDecls((decl) => { layout[decl.prop] = decl.value; });
       });
       expect(layout).toEqual({
@@ -121,10 +119,10 @@ describe('theme-tailwind integration', () => {
     const host = '.toolbar :is(.group-a, .group-b) > button';
     const output = await compile(`${host} { @apply uifn-button--lg; }`, []);
     const rules: string[] = [];
-    output.walkRules((rule) => { rules.push(rule.selector); });
-    expect(rules).toEqual(usesV4Compiler
-      ? [host, `:where(&:not(:not(.uifn-button--lg))${sizeScope})`]
-      : [host]);
+    output.walkRules((rule) => {
+      if (!rule.selector.includes('[class~="uifn-button--')) rules.push(rule.selector);
+    });
+    expect(rules).toEqual([host]);
     const values: Record<string, string> = {};
     output.walkRules(host, (rule) => {
       rule.each((node) => {
@@ -180,6 +178,7 @@ describe('theme-tailwind integration', () => {
   it.skipIf(usesV4Compiler).each([
     ['#app', '#app'],
     ['.app:not(.outside)', '[class~="app"]:not([class~="outside"])'],
+    ['.app >', '[class~="app"] >'],
   ])('scopes prefixed size classes under %s without requiring a content match', async (important, scope) => {
     const output = await compile(
       '@tailwind base; @tailwind utilities; .save { @apply tw-px-6; }',
@@ -187,18 +186,27 @@ describe('theme-tailwind integration', () => {
       { important, prefix: 'tw-' },
     );
     const css = output.toString();
-    expect(css).toContain(`:where(${scope}) :where([class~="tw-uifn-button--sm"]${sizeScope})`);
-    expect(css).toContain(`:where(${scope}) :is(button, input, optgroup, select, textarea)`);
+    const layoutScope = `:where(${scope} [class~="tw-uifn-button--sm"]${sizeScope})`;
+    expect(css).toContain(`${layoutScope} {`);
+    expect(css).toContain(`:is(button, input, optgroup, select, textarea)${layoutScope}`);
     expect(css).toContain('.tw-uifn-button--sm');
     expect(css).toMatch(/\.save\s*\{\s*padding-left: 1\.5rem/);
   });
 
-  it.skipIf(!usesV4Compiler)('preserves the markup requirement with a Tailwind 4 prefix', async () => {
+  it.skipIf(!usesV4Compiler)('keeps Tailwind 4 markup defaults below authored component padding', async () => {
     const output = await compile(
-      '@theme prefix(tw) { --spacing: .25rem; } @tailwind utilities; .save { @apply tw:uifn-button--sm; }',
+      '@import "tailwindcss/index.css" prefix(tw); @layer components { .save { @apply tw:px-6 tw:py-7; } }',
       ['tw:uifn-button--sm'],
     );
-    expect(output.toString()).toContain(`:where(&:not(:not(.tw\\:uifn-button--sm))${sizeScope})`);
+    const layers: Record<string, string> = {};
+    output.walkAtRules('layer', (rule) => {
+      layers[rule.params] = (layers[rule.params] ?? '') + rule.toString();
+    });
+    expect(output.toString()).toContain('@layer theme, base, components, utilities');
+    expect(layers.base).toContain('[class$=":uifn-button--sm"]');
+    expect(layers.base).toContain(`padding-inline: ${inlinePadding}`);
+    expect(layers.components).toContain('padding-inline: calc(var(--tw-spacing) * 6)');
+    expect(layers.components).toContain('padding-block: calc(var(--tw-spacing) * 7)');
   });
 
   it('TV-STYLE-005 negative rejects dynamic class fragments', () => {

@@ -76,14 +76,24 @@ function createSemanticColorMap(): Record<string, string> {
   );
 }
 
-function classAttributeScope(selector: string): string {
-  return selectorParser((root) => {
+function classAttributeScopes(selector: string): string[] {
+  const scopes = selectorParser((root) => {
     root.walkClasses((node) => {
       const attribute = selectorParser.attribute({ attribute: 'class', operator: '~=', raws: {} });
       attribute.setValue(node.value, { quoteMark: '"' });
       node.replaceWith(attribute);
     });
-  }).processSync(selector);
+  }).astSync(selector);
+  return scopes.nodes.map((scope) => scope.toString().trim());
+}
+
+function tailwind4SizeClass(name: string): string {
+  // CSS-defined prefixes aren't exposed by the v4 plugin config API.
+  // Match the end of a class token for the namespaced form.
+  const namespaced = `:${name}`;
+  return `:is([class~="${name}"], [class$="${namespaced}"], ${
+    [' ', '\\9 ', '\\A ', '\\C ', '\\D '].map((space) => `[class*="${namespaced}${space}"]`).join(', ')
+  })`;
 }
 
 function createUtilitiesPlugin(
@@ -98,33 +108,31 @@ function createUtilitiesPlugin(
       addUtilities(utilities);
       if (!buttonSizeClasses || !addBase) return;
 
-      if (!corePlugins) {
-        // Tailwind 4 keeps classes inside :not() literal when it expands an
-        // applied utility, and still adds its configured prefix to them.
-        addUtilities(Object.fromEntries(buttonSizeClasses.map((name) => [
-          `:where(.${name}:not(:not(.${name}))${BUTTON_SIZE_SCOPE})`, BUTTON_LAYOUT,
-        ])));
-        return;
-      }
-
       const important = config?.('important');
       // Keep class-based scopes independent of Tailwind's content candidates.
-      const scope = typeof important === 'string' && important ? `:where(${classAttributeScope(important)}) ` : '';
+      const scopes = typeof important === 'string' && important ? classAttributeScopes(important) : [];
       const configuredPrefix = config?.('prefix');
       const prefix = typeof configuredPrefix === 'string' ? configuredPrefix : '';
       // Attribute selectors match markup without becoming @apply candidates.
-      const selectors = buttonSizeClasses.map((name) =>
-        `:where([class~=${JSON.stringify(prefix + name)}]${BUTTON_SIZE_SCOPE})`
-      );
+      const selectors = buttonSizeClasses.map((name) => {
+        const sizeClass = corePlugins ? `[class~=${JSON.stringify(prefix + name)}]` : tailwind4SizeClass(name);
+        const host = sizeClass + BUTTON_SIZE_SCOPE;
+        const scopedHosts = scopes.length ? scopes.map((scope) => `${scope} ${host}`).join(', ') : host;
+        return `:where(${scopedHosts})`;
+      });
+      const layout = Object.fromEntries(selectors.map((selector) => [selector, BUTTON_LAYOUT]));
+      if (!corePlugins) {
+        // Tailwind 4's native base layer yields to padding in components or utilities.
+        addBase(layout);
+        return;
+      }
       if (corePlugins('preflight')) {
         // Match Preflight's type specificity only on explicitly sized controls.
         addBase(Object.fromEntries(selectors.map((selector) => [
-          `${scope}:is(button, input, optgroup, select, textarea)${selector}`, BUTTON_PADDING,
+          `:is(button, input, optgroup, select, textarea)${selector}`, BUTTON_PADDING,
         ])));
       }
-      addUtilities(Object.fromEntries(selectors.map((selector) => [
-        scope + selector, BUTTON_LAYOUT,
-      ])), { respectImportant: false });
+      addUtilities(layout, { respectImportant: false });
     },
     config: {},
   };
