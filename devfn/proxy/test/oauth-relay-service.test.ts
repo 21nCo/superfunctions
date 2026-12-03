@@ -4,12 +4,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus } from "@devfn/processes";
+import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus, type ProcessGroupStatus, type ProcessIdentityStatus } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
 import {
   OAUTH_RELAY_OWNER_ID, OAuthRelayClient, oauthRelayStatus, readRelayService, recoverOAuthRelayRoute, startOAuthRelay, stopOAuthRelay, type OAuthRelayProxy,
@@ -596,36 +595,40 @@ wait();
       try { process.kill(member, "SIGKILL"); } catch { /* stopped */ }
     }
   });
-  let stopSettled = false;
-  const stop = stopOAuthRelay(stateDir, proxy).then(async (result) => {
-    expect(result).toEqual({ stopped: true, routeRemoved: true });
-    expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
-    expect(await processIdentityStatus(member, memberBirth)).toBe("exited");
-  }).finally(() => { stopSettled = true; });
-
-  const observeClaims = async () => {
-    let sawGracePeriod = false;
-    while (!stopSettled) {
-      const leaderStatus = await processIdentityStatus(first.pid, first.birthSignature);
+  const releases: Array<{ member: ProcessIdentityStatus; group: ProcessGroupStatus }> = [];
+  const release = FilePortRegistry.prototype.release;
+  const releaseSpy = vi.spyOn(FilePortRegistry.prototype, "release").mockImplementation(async function (this: FilePortRegistry, input) {
+    if (input.invocationId === first.invocationId) {
+      // Check the verified member first, before the registry can change.
+      releases.push({
+        member: await processIdentityStatus(member, memberBirth),
+        group: await processGroupStatus(first.pid, first.birthSignature),
+      });
+    }
+    await release.call(this, input);
+  });
+  try {
+    const stop = stopOAuthRelay(stateDir, proxy).then(async (result) => {
+      expect(result).toEqual({ stopped: true, routeRemoved: true });
+      expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
+      expect(await processIdentityStatus(member, memberBirth)).toBe("exited");
+    });
+    // The member must outlive the leader while the claim and backend lease remain active.
+    const gracePeriod = expect.poll(async () => {
+      if (await processIdentityStatus(first.pid, first.birthSignature) !== "exited") return false;
       const { invocations, allocations } = await registry.read();
       const claim = invocations.find((item) => item.id === first.invocationId);
       const backend = allocations.find((item) => item.invocationId === first.invocationId && item.port === first.port);
-      const memberStatus = await processIdentityStatus(member, memberBirth);
-      if (claim?.state === "ready" && backend?.state === "active") {
-        // The leader has exited but the verified member is still in its SIGTERM grace period.
-        if (leaderStatus === "exited" && memberStatus === "running") sawGracePeriod = true;
-      } else {
-        expect(memberStatus, "member status when the relay claim or backend lease ends").toBe("exited");
-        expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
-      }
-      if (!stopSettled) await delay(50);
-    }
-    expect(sawGracePeriod, "observed the relay claim and backend lease during shutdown").toBe(true);
-  };
-  // Join both operations before fixture cleanup, even if an observation fails.
-  const [stopResult, observation] = await Promise.allSettled([stop, observeClaims()]);
-  if (stopResult.status === "rejected") throw stopResult.reason;
-  if (observation.status === "rejected") throw observation.reason;
+      return claim?.state === "ready" && backend?.state === "active"
+        && await processIdentityStatus(member, memberBirth) === "running";
+    }, { timeout: 10_000, message: "relay claim and backend lease during the SIGTERM grace period" }).toBe(true);
+    const [stopResult, graceResult] = await Promise.allSettled([stop, gracePeriod]);
+    if (stopResult.status === "rejected") throw stopResult.reason;
+    expect(releases, "process status when the registry starts releasing the relay claim").toEqual([{ member: "exited", group: "exited" }]);
+    if (graceResult.status === "rejected") throw graceResult.reason;
+  } finally {
+    releaseSpy.mockRestore();
+  }
   expect(await claims()).toEqual(["stopped"]);
   expect(await readRelayService(stateDir)).toBeUndefined();
 
