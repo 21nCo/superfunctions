@@ -5526,7 +5526,7 @@ async function recordRefundDispatchResult(
       }
       entry.answered = true;
       entry.dispatchOperationStatus = operation.operationStatus;
-      entry.operationStatus = entry.settlement?.outcome === 'succeeded' ? 'applied' : operation.operationStatus;
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.settlement) {
         entry.status = status;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
@@ -5553,6 +5553,11 @@ async function recordRefundDispatchResult(
   return answer;
 }
 
+/** A settlement takes precedence over the dispatch answer. Older entries may only have the stored projection. */
+function projectRefundOperationStatus(entry: RefundLedgerEntry): BillFnRefund['operationStatus'] {
+  return entry.settlement?.outcome === 'succeeded' ? 'applied' : entry.dispatchOperationStatus ?? entry.operationStatus;
+}
+
 /** The row fields a ledger entry decides, keeping the row's other metadata and adding `raw` from an answer. */
 function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: Record<string, unknown>): Partial<BillFnRefund> {
   const { [REFUND_SETTLEMENT_METADATA_KEY]: _settlement, dispatchError: _dispatchError, ...kept } = asRecord(row.metadata) ?? {};
@@ -5560,7 +5565,7 @@ function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: R
   const conflicting = readString(kept, 'providerRefundIdConflict');
   return {
     status: entry.status,
-    operationStatus: entry.operationStatus,
+    operationStatus: projectRefundOperationStatus(entry),
     ...(entry.providerRefundId && entry.providerRefundId !== conflicting ? { providerRefundId: entry.providerRefundId } : {}),
     ...(entry.status === 'requires_action' && entry.clientAction ? { clientAction: entry.clientAction } : {}),
     metadata: {
@@ -5749,9 +5754,7 @@ async function settleRefundFromEvent(
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
       entry.status = settlement.outcome;
-      entry.operationStatus = settlement.outcome === 'succeeded'
-        ? 'applied'
-        : entry.dispatchOperationStatus ?? entry.operationStatus;
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.providerRefundId && settlement.providerRefundId) {
         entry.providerRefundId = settlement.providerRefundId;
       }

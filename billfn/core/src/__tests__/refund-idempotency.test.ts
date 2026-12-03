@@ -382,6 +382,18 @@ describe('refund idempotency keys', () => {
       expect(result.ok && result.data.refund).toMatchObject({ status: 'failed', operationStatus });
     }
 
+    if (when === 'before' && operationStatus === 'unknown') {
+      // An older worker can write both settlements without clearing the earlier success projection.
+      const [ledger] = await env.rows<{ id: string; entries: Record<string, { operationStatus: string }> }>('refundLedgers');
+      ledger!.entries[refund!.id]!.operationStatus = 'applied';
+      await env.db.updateMany({
+        model: 'refundLedgers',
+        where: [{ field: 'id', operator: 'eq', value: ledger!.id }],
+        data: { entries: ledger!.entries },
+        namespace: 'billfn'
+      });
+    }
+
     const retry = await env.billfn.refundCharge(input);
     expect(retry.ok && retry.data.refund).toMatchObject({ id: refund!.id, status: 'failed', operationStatus });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
