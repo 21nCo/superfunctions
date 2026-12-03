@@ -140,12 +140,12 @@ export async function introspectPostgres(
     `;
     const columns = await db.query(columnsQuery, [schema, table_name]);
 
-    // Query indexes
+    // node-postgres parses text[] as an array, but returns name[] as a string.
     const indexesQuery = `
       SELECT 
         i.indexname as name,
         i.tablename,
-        ARRAY_AGG(a.attname ORDER BY array_position(ix.indkey, a.attnum)) as columns,
+        ARRAY_AGG(a.attname::text ORDER BY array_position(ix.indkey, a.attnum)) as columns,
         ix.indisunique as is_unique
       FROM pg_indexes i
       JOIN pg_class c ON c.relname = i.indexname
@@ -209,11 +209,20 @@ export async function introspectPostgresMarker(
     SELECT c.oid, n.nspname AS schema, c.relkind, c.relpersistence, c.relispartition, EXISTS (
       SELECT FROM pg_catalog.pg_attribute a
       WHERE a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
-    ) AS has_marker
+    ) AS has_marker, EXISTS (
+      SELECT FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid
+    ) AS has_children
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE c.oid = pg_catalog.to_regclass($1)
   `, [name, OAUTH_MARKER_COLUMN]);
-  const metadata: MarkerMetadata = { dependencies: [] };
+  if (relation?.has_children) {
+    throw new Error(`Cannot verify AuthFn marker on table '${relation.schema}.${name}' with inheritance children.`);
+  }
+  const { rows: [settings] } = await db.query(`
+    SELECT pg_catalog.pg_encoding_to_char(encoding) AS encoding
+    FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()
+  `);
+  const metadata: MarkerMetadata = { dependencies: [], databaseEncoding: settings?.encoding };
   if (!relation) return { metadata };
   if (relation.relpersistence === 't') {
     throw new Error(`Cannot verify AuthFn marker on temporary table '${relation.schema}.${name}'.`);
@@ -442,7 +451,7 @@ export async function introspectMySQLMarker(
     metadata.dependencies.push({
       kind: 'trigger', name: trigger.name,
       columns: typeof trigger.sql_mode === 'string'
-        ? triggerColumns(trigger.statement, table.name, 'mysql', trigger.sql_mode) : null,
+        ? triggerColumns(sqlTokens(trigger.statement, 'mysql', trigger.sql_mode), table.name, 'mysql') : null,
     });
   }
   return { table, metadata };
@@ -706,23 +715,29 @@ function sqliteCatalog(schema: string): string {
   return '"' + schema.replaceAll('"', '""') + '".sqlite_schema';
 }
 
-function triggerInsertColumns(tokens: SqlToken[], table: string, dialect: 'sqlite' | 'mysql'): string[] | null {
+function triggerWriteColumns(
+  tokens: SqlToken[], table: string, dialect: 'sqlite' | 'mysql', tableReplacesOnConflict: boolean,
+): string[] | null {
   const mysql = dialect === 'mysql';
   const references: string[] = [];
   for (const [index, token] of tokens.entries()) {
     const replace = tokenIs(token, 'replace');
-    if (!replace && !tokenIs(token, 'insert')) continue;
+    const update = !mysql && tokenIs(token, 'update');
+    if (!replace && !update && !tokenIs(token, 'insert')) continue;
     let target = index + 1;
     const conflict = tokenIs(tokens[target], 'or');
     if (conflict) target += 2;
     while (mysql && ['low_priority', 'delayed', 'high_priority', 'ignore']
       .some((word) => tokenIs(tokens[target], word))) target++;
     if (tokenIs(tokens[target], 'into')) target++;
-    else if (!mysql) continue;
+    else if (!mysql && !update) continue;
     if (tokenIs(tokens[target + 1], '.')) target += 2;
     if (tokens[target]?.kind === 'symbol' || foldSqlIdentifier(tokens[target]?.value ?? '') !== table) continue;
-    // A replacement can clear an omitted marker even with a named column list.
-    if (replace || (conflict && tokenIs(tokens[index + 2], 'replace'))) return null;
+    // REPLACE can delete the row holding the marker, even with a named column list.
+    const policy = conflict ? tokens[index + 2] : undefined;
+    const preservesRows = ['abort', 'fail', 'ignore', 'rollback'].some((word) => tokenIs(policy, word));
+    if (replace || tokenIs(policy, 'replace') || (tableReplacesOnConflict && !preservesRows)) return null;
+    if (update) continue;
     if (mysql && tokenIs(tokens[target + 1], 'set')) continue;
     const columns = parenContents(tokens, target + 1);
     // An INSERT ... SELECT can also open with a parenthesis.
@@ -734,8 +749,9 @@ function triggerInsertColumns(tokens: SqlToken[], table: string, dialect: 'sqlit
   return references;
 }
 
-function triggerColumns(sql: unknown, table: string, dialect: 'sqlite' | 'mysql', mode?: string): string[] | null {
-  let tokens = sqlTokens(sql, dialect, mode);
+function triggerColumns(
+  tokens: SqlToken[] | null, table: string, dialect: 'sqlite' | 'mysql', tableReplacesOnConflict = false,
+): string[] | null {
   if (!tokens?.length) return null;
   if (dialect === 'sqlite') {
     const event = tokens.findIndex((token) => ['insert', 'update', 'delete'].some((word) => tokenIs(token, word)));
@@ -743,14 +759,14 @@ function triggerColumns(sql: unknown, table: string, dialect: 'sqlite' | 'mysql'
     tokens = tokens.slice(event);
   }
   if (tokens.some((token) => ['call', '*'].some((word) => tokenIs(token, word)))) return null;
-  const insertColumns = triggerInsertColumns(tokens, foldSqlIdentifier(table), dialect);
-  if (!insertColumns) return null;
-  const columns = [...columnReferences(tokens), ...insertColumns];
+  const writeColumns = triggerWriteColumns(tokens, foldSqlIdentifier(table), dialect, tableReplacesOnConflict);
+  if (!writeColumns) return null;
+  const columns = [...columnReferences(tokens), ...writeColumns];
   if (dialect === 'sqlite') {
-    // In an UPDATE OF list or assignment SQLite can interpret a quoted string as a name.
-    columns.push(...tokens.filter((token, index) => token.kind === 'literal' &&
-      (['of', 'set', ','].some((word) => tokenIs(tokens![index - 1], word))))
-      .map((token) => foldSqlIdentifier(token.value)));
+    // SQLite accepts single-quoted column names, including in tuple assignments.
+    for (const token of tokens) {
+      if (token.kind === 'literal') columns.push(foldSqlIdentifier(token.value));
+    }
   }
   return columns;
 }
@@ -765,8 +781,7 @@ function parenContents(tokens: SqlToken[], open: number): SqlToken[] | null {
   return null;
 }
 
-function sqliteTableDependencies(sql: unknown, columns: any[]): MarkerDependency[] {
-  const tokens = sqlTokens(sql, 'sqlite');
+function sqliteTableDependencies(tokens: SqlToken[] | null, columns: any[]): MarkerDependency[] {
   const definitions = tokens && parenContents(tokens, tokens.findIndex((token) => tokenIs(token, '(')));
   if (!definitions) return [{ kind: 'table definition', name: 'sqlite_schema', columns: null }];
   const dependencies: MarkerDependency[] = [];
@@ -804,22 +819,30 @@ export function sqliteQuery(db: any): { all: (sql: string, params?: unknown[]) =
   };
 }
 
+function sqliteTriggerTargetsSchema(tokens: SqlToken[] | null, schema: string): boolean {
+  const on = tokens?.findIndex((token) => tokenIs(token, 'on')) ?? -1;
+  // An unqualified TEMP trigger may have bound to this table. Keep it in scope.
+  return !tokens || on < 0 || !tokenIs(tokens[on + 2], '.') ||
+    foldSqlIdentifier(tokens[on + 1].value) === foldSqlIdentifier(schema);
+}
+
 export async function introspectSQLiteMarker(
   connection: any, name: string,
 ): Promise<ResolvedMarker> {
   const db = sqliteQuery(connection);
   const databases = await db.all('PRAGMA database_list');
   // Unqualified SQLite names resolve in temp, then main, then attachment order.
-  const schemas = ['temp', 'main', ...databases.filter((row) => Number(row.seq) > 1)
-    .sort((a, b) => Number(a.seq) - Number(b.seq)).map((row) => row.name)];
-  for (const schema of schemas) {
+  const attachments = databases.filter((row) => Number(row.seq) > 1)
+    .sort((a, b) => Number(a.seq) - Number(b.seq));
+  const schemas = [{ name: 'temp', file: '' }, { name: 'main' }, ...attachments];
+  for (const { name: schema, file } of schemas) {
     const catalog = sqliteCatalog(schema);
     const [relation] = await db.all(
       "SELECT name, sql FROM " + catalog + " WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')",
       [name],
     );
     if (!relation) continue;
-    if (schema === 'temp') {
+    if (schema === 'temp' || (schema !== 'main' && !file)) {
       throw new Error(`Cannot verify AuthFn marker on temporary table '${schema}.${name}'.`);
     }
     const [description] = await db.all('SELECT type FROM pragma_table_list(?) WHERE schema = ?', [relation.name, schema]);
@@ -828,7 +851,10 @@ export async function introspectSQLiteMarker(
     if (description?.type !== 'table' || !table || columns.length === 0) {
       throw new Error('Cannot inspect resolved AuthFn OAuth token table ' + schema + '.' + name + '.');
     }
-    const dependencies = sqliteTableDependencies(relation.sql, columns);
+    const tokens = sqlTokens(relation.sql, 'sqlite');
+    const dependencies = sqliteTableDependencies(tokens, columns);
+    const tableReplacesOnConflict = tokens?.some((token, index) => tokenIs(token, 'on') &&
+      tokenIs(tokens[index + 1], 'conflict') && tokenIs(tokens[index + 2], 'replace')) ?? false;
     for (const index of table.indexes) {
       const [definition] = await db.all("SELECT sql FROM " + catalog + " WHERE type = 'index' AND name = ?", [index.name]);
       const tokens = sqlTokens(definition?.sql, 'sqlite');
@@ -842,12 +868,18 @@ export async function introspectSQLiteMarker(
           (definition?.sql === null && directColumns.length === index.columns.length ? directColumns : null),
       });
     }
-    for (const triggerCatalog of new Set([catalog, sqliteCatalog('temp')])) {
+    for (const triggerSchema of [schema, 'temp']) {
+      const triggerCatalog = sqliteCatalog(triggerSchema);
       const triggers = await db.all("SELECT name, sql FROM " + triggerCatalog +
         " WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE", [relation.name]);
-      for (const trigger of triggers) dependencies.push({
-        kind: 'trigger', name: trigger.name, columns: triggerColumns(trigger.sql, relation.name, 'sqlite'),
-      });
+      for (const trigger of triggers) {
+        const tokens = sqlTokens(trigger.sql, 'sqlite');
+        if (triggerSchema === 'temp' && !sqliteTriggerTargetsSchema(tokens, schema)) continue;
+        dependencies.push({
+          kind: 'trigger', name: trigger.name,
+          columns: triggerColumns(tokens, relation.name, 'sqlite', tableReplacesOnConflict),
+        });
+      }
     }
     const foreignKeys = await db.all('SELECT "from" AS column_name FROM pragma_foreign_key_list(?, ?)', [relation.name, schema]);
     for (const key of foreignKeys) dependencies.push({

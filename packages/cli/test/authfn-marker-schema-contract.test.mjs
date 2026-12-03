@@ -27,6 +27,16 @@ test('uses the effective MySQL charset for both existing and added columns', () 
   }
 });
 
+test('requires PostgreSQL UTF8 for both existing and added columns', () => {
+  for (const databaseEncoding of ['UTF8', 'LATIN1', 'SQL_ASCII', undefined]) {
+    for (const existingColumn of [column, undefined]) {
+      const problem = markerSchemaProblem('postgres', { column: existingColumn, dependencies: [], databaseEncoding }, planned);
+      if (databaseEncoding === 'UTF8') assert.equal(problem, undefined);
+      else assert.match(problem, /PostgreSQL database encoding/);
+    }
+  }
+});
+
 test('follows generated columns to downstream indexes, triggers and CHECKs', () => {
   const metadata = {
     column: { ...column, characterSet: 'utf8mb4' },

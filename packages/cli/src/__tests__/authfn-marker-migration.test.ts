@@ -77,9 +77,10 @@ describe('generate-migration AuthFn retirement marker', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  function createTokens(markerDefinition?: string) {
-    database.exec(`CREATE TABLE ${tokenTable} (
-      id TEXT NOT NULL PRIMARY KEY ${unrelatedCheck}${markerDefinition ? `, ${marker} ${markerDefinition}` : ''}
+  function createTokens(markerDefinition?: string, { schema = 'main', replaceOnConflict = false } = {}) {
+    database.exec(`CREATE TABLE ${schema}.${tokenTable} (
+      id TEXT NOT NULL PRIMARY KEY ${replaceOnConflict ? 'ON CONFLICT REPLACE' : ''}
+      ${unrelatedCheck}${markerDefinition ? `, ${marker} ${markerDefinition}` : ''}
     )`);
   }
 
@@ -189,8 +190,40 @@ describe('generate-migration AuthFn retirement marker', () => {
     expect(fs.readdirSync(migrations)).toEqual(files);
   });
 
+  it.each([
+    { statement: `INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: true },
+    { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id`, replaceOnConflict: true },
+    { statement: `UPDATE ${tokenTable} SET ('${marker}', id) = (NULL, NEW.id)`, replaceOnConflict: false },
+  ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({ statement, replaceOnConflict }) => {
+    createTokens('TEXT', { replaceOnConflict });
+    database.exec(`CREATE TRIGGER marker_write AFTER UPDATE ON ${tokenTable} BEGIN ${statement}; END`);
+    await refuse(/trigger marker_write/);
+    database.exec('DROP TRIGGER marker_write');
+    const corrected = objects();
+    await run();
+    const { files } = apply();
+    expect(objects()).toEqual(corrected);
+    verifyMarkerAndCheck();
+    await run();
+    expect(fs.readdirSync(migrations)).toEqual(files);
+  });
+
+  it('refuses an ephemeral SQLite attachment and permits retry on main', async () => {
+    database.exec("ATTACH ':memory:' AS scratch");
+    createTokens('TEXT', { schema: 'scratch' });
+    const attachedObjects = () => database.prepare('SELECT name, sql FROM scratch.sqlite_schema ORDER BY name').all();
+    const before = attachedObjects();
+    await refuse(/temporary table.*scratch/);
+    expect(attachedObjects()).toEqual(before);
+    database.exec('DETACH DATABASE scratch');
+    createTokens();
+    await run();
+    apply();
+    verifyMarkerAndCheck();
+  });
+
   it('accepts SQLite bigint pragma results and a trigger with an explicit column list', async () => {
-    createTokens('TEXT');
+    createTokens('TEXT', { replaceOnConflict: true });
     database.exec(`CREATE TRIGGER named_insert AFTER UPDATE ON ${tokenTable}
       BEGIN INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id); END`);
     const raw = {
@@ -205,6 +238,28 @@ describe('generate-migration AuthFn retirement marker', () => {
     apply();
     expect(objects()).toEqual(before);
     verifyMarkerAndCheck();
+  });
+
+  it('checks SQLite TEMP triggers qualified to the resolved table and preserves the others', async () => {
+    createTokens('TEXT');
+    database.exec("ATTACH ':memory:' AS scratch");
+    createTokens('TEXT', { schema: 'scratch' });
+    for (const schema of ['main', 'scratch']) {
+      database.exec(`CREATE TEMP TRIGGER ${schema}_marker_trigger AFTER UPDATE ON ${schema}.${tokenTable}
+        WHEN NEW.${marker} IS NOT NULL BEGIN SELECT RAISE(ABORT, 'test-trigger'); END`);
+    }
+    const triggers = () => database.prepare("SELECT sql FROM temp.sqlite_schema WHERE type = 'trigger' ORDER BY name").all();
+    const before = triggers();
+    await refuse(/schema objects \(trigger main_marker_trigger\)/);
+    expect(triggers()).toEqual(before);
+    database.exec('DROP TRIGGER temp.main_marker_trigger');
+    await run();
+    apply();
+    expect(triggers()).toEqual(before.slice(1));
+    verifyMarkerAndCheck();
+    database.exec(`INSERT INTO scratch.${tokenTable} (id) VALUES ('test-token')`);
+    expect(() => database.prepare(`UPDATE scratch.${tokenTable} SET ${marker} = ?`).run(configuredIndexId))
+      .toThrow(/test-trigger/);
   });
 
   it.each([
@@ -289,7 +344,7 @@ describe('generate-migration AuthFn retirement marker', () => {
   ])('refuses PostgreSQL $kind metadata from the table that shadows public', async (dependency) => {
     createTokens('TEXT');
     const dependencies = [dependency, { kind: 'policy', name: 'unrelated_policy', columns: ['id'] }];
-    const raw = postgresFixture('p', dependencies);
+    const raw = postgresFixture({ dependencies });
     await refuse(new RegExp(dependency.name), 'postgres', raw);
     dependencies.shift();
     await run('postgres', raw);
@@ -297,24 +352,44 @@ describe('generate-migration AuthFn retirement marker', () => {
     verifyMarkerAndCheck();
   });
 
-  it('refuses a PostgreSQL temporary table before inspecting its columns', async () => {
-    createTokens('TEXT');
-    const dependencies: Array<{ kind: string; name: string; columns: string[] | null }> = [];
-    await refuse(/temporary table.*pg_temp/, 'postgres', postgresFixture('t', dependencies));
-    await run('postgres', postgresFixture('p', dependencies));
-    apply();
+  it.each([
+    { description: 'temporary shadow', options: { persistence: 't' }, reason: /temporary table.*pg_temp/ },
+    { description: 'inheritance parent', options: { hasChildren: true }, reason: /inheritance children/ },
+    { description: 'LATIN1 with an existing marker', options: { encoding: 'LATIN1' }, reason: /database encoding.*LATIN1/ },
+    {
+      description: 'SQL_ASCII with a planned marker', options: { encoding: 'SQL_ASCII', existing: false },
+      reason: /database encoding.*SQL_ASCII/,
+    },
+  ])('refuses a PostgreSQL $description and permits retry with safe catalog metadata', async ({ options, reason }) => {
+    const existing = options.existing ?? true;
+    createTokens(existing ? 'TEXT' : undefined);
+    await refuse(reason, 'postgres', postgresFixture(options));
+    const before = objects();
+    await run('postgres', postgresFixture({ existing }));
+    const { sql } = apply();
+    expect(sql.includes(`ADD COLUMN ${marker}`)).toBe(!existing);
+    if (existing) expect(objects()).toEqual(before);
     verifyMarkerAndCheck();
   });
 });
 
-function postgresFixture(relpersistence: 'p' | 't', dependencies: unknown[]) {
+function postgresFixture({
+  persistence = 'p', hasChildren = false, encoding = 'UTF8', existing = true, dependencies = [] as unknown[],
+} = {}) {
   return {
     query: async (sql: string, params: unknown[]) => {
       if (sql.includes('to_regclass')) {
         expect(params).toEqual([tokenTable, marker]);
         expect(sql).toContain('c.relpersistence');
-        const schema = relpersistence === 't' ? 'pg_temp_5' : 'tenant';
-        return { rows: [{ oid: 15, schema, relkind: 'r', relpersistence, has_marker: true }] };
+        if (hasChildren) expect(sql).toContain('pg_catalog.pg_inherits');
+        const schema = persistence === 't' ? 'pg_temp_5' : 'tenant';
+        return { rows: [{
+          oid: 15, schema, relkind: 'r', relpersistence: persistence, has_marker: existing, has_children: hasChildren,
+        }] };
+      }
+      if (sql.includes('pg_encoding_to_char')) {
+        expect(sql).toContain('pg_catalog.current_database()');
+        return { rows: [{ encoding }] };
       }
       if (sql.includes('objects(kind,')) {
         expect(params).toEqual([15]);
@@ -322,11 +397,15 @@ function postgresFixture(relpersistence: 'p' | 't', dependencies: unknown[]) {
       }
       if (sql.includes('information_schema.tables')) return { rows: [{ table_name: tokenTable }] };
       if (sql.includes('information_schema.columns')) return {
-        rows: ['id', ...(params[0] === 'public' ? [] : [marker])].map((name) => ({
+        rows: ['id', ...(params[0] === 'public' || !existing ? [] : [marker])].map((name) => ({
           column_name: name, data_type: 'text', is_nullable: name === 'id' ? 'NO' : 'YES', column_default: null,
         })),
       };
-      if (sql.includes('FROM pg_indexes')) return { rows: [] };
+      if (sql.includes('FROM pg_indexes')) {
+        // node-postgres returns the catalog's name[] as text unless the query returns text[].
+        const columns = sql.includes('a.attname::text') ? ['id'] : '{id}';
+        return { rows: [{ name: 'token_pkey', columns, is_unique: true }] };
+      }
       throw new Error(`Unexpected PostgreSQL catalog query: ${sql}`);
     },
   };

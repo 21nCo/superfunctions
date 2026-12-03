@@ -15,6 +15,7 @@ export interface MarkerDependency {
 export interface MarkerMetadata {
   column?: DatabaseColumn;
   dependencies: MarkerDependency[];
+  databaseEncoding?: string | null;
   /** Table default for ADD COLUMN, database default for CREATE TABLE. */
   inheritedCharset?: string | null;
 }
@@ -54,6 +55,9 @@ export function markerSchemaProblem(
     if (!charset || !/^(utf8mb4|utf16|utf16le|utf32)$/i.test(charset)) {
       return `has an incompatible or unknown effective MySQL character set (${charset ?? 'unknown'})`;
     }
+  }
+  if (dialect === 'postgres' && metadata.databaseEncoding !== 'UTF8') {
+    return `has an incompatible or unknown PostgreSQL database encoding (${metadata.databaseEncoding ?? 'unknown'})`;
   }
 
   const normalize = dialect === 'postgres' ? (name: string) => name : foldSqlIdentifier;
