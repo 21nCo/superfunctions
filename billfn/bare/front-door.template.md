@@ -9,7 +9,7 @@ so your product can ask a simpler question: what is this account allowed to do r
 ## Install
 
 ```bash
-npm install billfn @billfn/provider-dodo @superfunctions/db
+npm install billfn@0.9.0 @billfn/provider-dodo@0.10.0 @superfunctions/db@0.3.4
 ```
 
 `import ... from "billfn"` gives `@billfn/core` at the same version. Add a provider adapter (`@billfn/provider-dodo`,

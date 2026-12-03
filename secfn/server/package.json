@@ -39,7 +39,7 @@
   "dependencies": {
     "@secfn/core": "0.0.4",
     "@superfunctions/http": "0.2.0",
-    "@superfunctions/middleware": "0.3.1"
+    "@superfunctions/middleware": "0.3.2"
   },
   "peerDependencies": {
     "@superfunctions/db": "0.4.0"

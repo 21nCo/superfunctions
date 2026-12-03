@@ -10,7 +10,7 @@ BillFn needs three things to start: a `@superfunctions/db` adapter, a billing ca
 adapter.
 
 ```bash
-npm install @billfn/core @billfn/provider-dodo @superfunctions/db
+npm install @billfn/core@0.9.0 @billfn/provider-dodo@0.10.0 @superfunctions/db@0.3.4
 ```
 <!-- endregion:install -->
 
