@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { build } from "esbuild";
 
 const temporary = mkdtempSync(join(tmpdir(), "feature-map-packed-"));
@@ -27,6 +28,16 @@ if (!(await loadFeatureMaps(process.cwd())).ok || schema.$id !== "urn:superfunct
 `;
   writeFileSync(join(temporary, "consumer.mjs"), main + node);
   execFileSync(process.execPath, ["consumer.mjs"], { cwd: temporary });
+  writeFileSync(join(temporary, "typed.ts"), `
+import { featureMapSchemaV1 } from "@superfunctions/feature-map";
+const title: string = featureMapSchemaV1.title;
+// @ts-expect-error The packaged schema value must have an inferred type.
+const count: number = featureMapSchemaV1.title;
+`);
+  const require = createRequire(import.meta.url);
+  execFileSync(process.execPath, [
+    require.resolve("typescript/bin/tsc"), "--strict", "--noEmit", "--module", "NodeNext", "typed.ts",
+  ], { cwd: temporary, stdio: "inherit" });
   await build({
     stdin: { contents: main, loader: "js", resolveDir: temporary },
     bundle: true,

@@ -87,7 +87,7 @@ describe("validate feature maps", () => {
       .toEqual(["title", "ownedPaths[0]", "subFeatures[0].reach"]);
   });
 
-  it.each(["Introduction\n---\na: b\n---", "---\nvalue: [\n---", "---\na: *missing\n---", "---\nx: 1\nx: 2\n---"])(
+  it.each(["Introduction\n---\na: b\n---", "---\nvalue: [\n---", "---\na: *missing\n---", "---\nx: 1\nx: 2\n---", "---\n&k title: First\n*k : Second\n---"])(
     "reports invalid YAML or missing leading front matter", (input) => {
       expect(parseFeatureMap(input, { path: "files.md" }).failures[0]?.code).toBe("FEATURE_MAP_PARSE");
     },
@@ -117,6 +117,7 @@ describe("feature impact", () => {
       unmapped: ["unowned.ts"],
     });
     expect(featuresForPaths([files], ["src/files/upload1.ts"]).features[0]?.subFeatures).toEqual(["upload"]);
+    expect(featuresForPaths([files], ["src/files/upload😀.ts"]).features[0]?.subFeatures).toEqual(["upload"]);
   });
 
   it.each([...pathKinds, "custom:retry"] as const)("round-trips subject kind %s", (kind) => {

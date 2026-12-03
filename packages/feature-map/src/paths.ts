@@ -34,16 +34,18 @@ export function parseSubjectId(id: string): { featureId: string; subFeatureId: s
 }
 
 function matchesSegment(pattern: string, value: string): boolean {
+  const patternCharacters = Array.from(pattern);
+  const valueCharacters = Array.from(value);
   let index = 0;
   let offset = 0;
   let lastStar = -1;
   let starEnd = 0;
-  while (offset < value.length) {
-    const char = pattern[index];
+  while (offset < valueCharacters.length) {
+    const char = patternCharacters[index];
     if (char === "*") {
       lastStar = index++;
       starEnd = offset;
-    } else if (char === "?" || char === value[offset]) {
+    } else if (char === "?" || char === valueCharacters[offset]) {
       index++;
       offset++;
     } else if (lastStar !== -1) {
@@ -53,8 +55,8 @@ function matchesSegment(pattern: string, value: string): boolean {
       return false;
     }
   }
-  while (pattern[index] === "*") index++;
-  return index === pattern.length;
+  while (patternCharacters[index] === "*") index++;
+  return index === patternCharacters.length;
 }
 
 export function matchesGlob(glob: string, path: string): boolean {

@@ -113,7 +113,7 @@ export function parseFeatureMap(text: unknown, { path }: { path: string }): Feat
     if (typeof text !== "string") throw new Error("Expected Markdown text");
     const source = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text);
     if (!source || source.index !== 0) throw new Error("Expected YAML front matter at the start of the file");
-    const document = parseDocument(source[1] ?? "", { schema: "core", version: "1.2" });
+    const document = parseDocument(source[1] ?? "", { schema: "core", version: "1.2", stringKeys: true });
     if (document.errors.length || document.warnings.length) {
       throw document.errors[0] ?? document.warnings[0];
     }

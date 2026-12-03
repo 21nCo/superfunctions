@@ -1,11 +1,13 @@
 import { isRelativePath, matchesGlob } from "./paths.js";
 import type { FeatureMap } from "./types.js";
+import schema from "../schema/feature-map.v1.json" with { type: "json" };
 
 export { parseSubjectId, subjectId } from "./paths.js";
 export { pathKinds } from "./types.js";
 export type { FeatureMap, FeatureMapFailure, FeatureMapResult, FailureCode, PathKind, Proof, SubFeature } from "./types.js";
 export { parseFeatureMap, validateFeatureMap, validateFeatureMaps } from "./validate.js";
-export { default as featureMapSchemaV1 } from "../schema/feature-map.v1.json" with { type: "json" };
+
+export const featureMapSchemaV1 = schema;
 
 export function featuresForPaths(maps: readonly FeatureMap[], changedPaths: readonly string[]): {
   features: { featureId: string; subFeatures: string[]; matchedPaths: string[] }[];

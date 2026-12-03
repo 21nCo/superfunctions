@@ -53,7 +53,8 @@ it("checks flows are files inside the checkout", async () => {
   const external = path.join(scratch, "external.yml");
   await writeFile(external, "");
   await symlink(external, path.join(root, "flows/outside.yml"));
-  for (const invalid of ["flows/missing.yml", "flows/outside.yml", "flows"]) {
+  await symlink("loop.yml", path.join(root, "flows/loop.yml"));
+  for (const invalid of ["flows/missing.yml", "flows/outside.yml", "flows/loop.yml", `flows/${"x".repeat(260)}.yml`, "flows"]) {
     await writeFile(file, mapText("files", 0, invalid));
     const result = await loadFeatureMaps(root);
     expect(result.ok).toBe(false);
@@ -69,5 +70,6 @@ it("supports a custom root and rejects a root escaping the checkout", async () =
   expect((await loadFeatureMaps(root, { root: "empty" })).maps).toEqual([]);
   await symlink(scratch, path.join(root, "outside"));
   await expect(loadFeatureMaps(root, { root: "outside" })).rejects.toThrow("outside the checkout");
+  await expect(loadFeatureMaps(root, { root: "outside/missing" })).rejects.toThrow("outside the checkout");
   await expect(loadFeatureMaps(root, { root: "../maps" })).rejects.toThrow("repository-relative");
 });
