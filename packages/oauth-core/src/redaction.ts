@@ -556,21 +556,19 @@ function findRouteQuotedCredential(
   if (last === undefined || routeStart + last.end < routeEnd) return undefined;
   // The cut stops at a raw quote, so only an encoded quote opens in the
   // route. The value is measured to its first close past the cut, as the
-  // quote pass measures an unchained value. An unclosed value, a raw quote or
-  // a credential key past the cut (`token"=`, `authorization=`) is left to the
-  // text passes, which mask that key's value on its own. Each route reads
-  // only up to its first close, so the scan stays linear.
+  // quote pass measures an unchained value; every byte up to it is masked.
+  // An unclosed value or a raw quote past the cut (`token"=`) is left to the
+  // text passes. Each route reads only up to its first close, so the scan
+  // stays linear.
   const quoteIndex = routeStart + last.quoteIndex;
   if (text[quoteIndex] !== "%") return undefined;
   const quote = text.slice(quoteIndex, quoteIndex + 3);
   const end = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
   if (end <= routeEnd || text[end - 1] === '"' || text[end - 1] === "'") return undefined;
-  const rest = text.slice(routeEnd, end - 3);
-  if (/["']/.test(rest)) return undefined;
-  const keys = new ParameterKeys(rest);
-  for (let key = keys.next(); key !== undefined; key = keys.next()) {
-    if (isCredentialParameterKey(key.key)) return undefined;
-  }
+  if (/["']/.test(text.slice(routeEnd, end - 3))) return undefined;
+  // A close that opens a later credential's value (`… code=%22`) chains on;
+  // the quote pass reads that chain in the text after the route.
+  if (endsInCredentialKey(text, quoteIndex + 3, end - 3, depth)) return undefined;
   return { start: quoteIndex, end, whitespace: "", quote };
 }
 
@@ -683,6 +681,8 @@ function isQuotedAuthorizationScheme(text: string, opening: number, quote: strin
     (text.startsWith(quote, close) || text[close] === rawQuote) &&
     isAuthorizationScheme(text.slice(opening + quote.length, close));
 }
+/** A Digest parameter list continued after a quoted value (`"…", response=…`). */
+const PARAMETER_LIST_CONTINUATION = /[ \t]*,/y;
 
 function isAuthorizationScheme(value: string): boolean {
   const scheme = decodeFormComponent(value);
@@ -716,8 +716,14 @@ function extendAuthorizationValue(
   credential: NonNullable<ReturnType<typeof matchCredentialValue>>,
   allowCompleteQuote = false,
 ): { end: number; whitespace: string; quote: string } {
-  if (!AUTHORIZATION_KEY.test(key) ||
-    (allowCompleteQuote && credential.close !== -1 && !isAuthorizationSchemeOnly(text, key, start, credential))) {
+  if (!AUTHORIZATION_KEY.test(key)) return credential;
+  // A complete quoted payload ends at its closing quote unless a parameter
+  // list continues after it.
+  PARAMETER_LIST_CONTINUATION.lastIndex = credential.end;
+  if (
+    allowCompleteQuote && credential.close !== -1 && !isAuthorizationSchemeOnly(text, key, start, credential) &&
+    !PARAMETER_LIST_CONTINUATION.test(text)
+  ) {
     return credential;
   }
   return {
@@ -1183,7 +1189,7 @@ function stripEmbeddedUserinfo(
     // close (a `:` and a password after it) is still removed through its `@`.
     if (
       span !== undefined && span.quoteIndex < schemeStart && schemeStart < span.end &&
-      (mode !== "text" || span.end >= value.length || /[&;#\s<>"']/.test(value[span.end]))
+      (mode !== "text" || span.end >= value.length || /[&#\s<>"']/.test(value[span.end]))
     ) {
       continue;
     }

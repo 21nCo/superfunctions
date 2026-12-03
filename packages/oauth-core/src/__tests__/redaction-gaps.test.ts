@@ -1325,6 +1325,27 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(result).not.toMatch(/test-(user|password)|example\.test/);
   });
 
+  it("removes userinfo with a sub-delimiter after an encoded quote around an embedded scheme in text", () => {
+    const userinfo = ["test-user%22;part", "test-password"].join(":");
+    const result = String(redactOAuthValue(`see /cb?token=%22+https://${userinfo}${AT}example.test/ statusCode=500`));
+    expect(result).not.toMatch(/test-(user|password)|part:/);
+  });
+
+  it("masks every byte of a kept route's quoted value that holds an inner credential key", () => {
+    const authority = `next=https://h.test&code=test-left${AT}test-right`;
+    const result = String(redactOAuthValue(`see /cb?${authority}#/r?token=%22${LINK} view=${STATE} code=${CODE}%22 statusCode=500`));
+    expect(result).not.toMatch(/test-(left|right|link-token|state|oauth-code)/);
+    expect(result).toMatch(/ statusCode=500$/);
+  });
+
+  it("masks Digest parameters continued after a quoted value at a URL's end", () => {
+    const result = String(redactOAuthValue(
+      `see https://app.test/#authorization = "Digest username=${LINK}", response=${CODE}\nstatusCode=500`,
+    ));
+    expect(result).not.toMatch(/response=|test-(link-token|oauth-code)/);
+    expect(result).toMatch(/\nstatusCode=500$/);
+  });
+
   it("keeps public parameters after an encoded quote around an embedded scheme in a text URL", () => {
     const email = `user${AT}example.test`;
     const url = `https://app.test/cb?token=%22+https://private.test%22&email=${email}`;
