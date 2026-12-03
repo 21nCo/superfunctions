@@ -1269,6 +1269,53 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue(nested)).toBe("see /cb?next=https://#/r?/x?next=https://#[REDACTED]&code=[REDACTED] statusCode=500");
   });
 
+  it("masks a nested route credential whose separator is outside the route", () => {
+    const authority = `next=https://h.test&code=test-left${AT}test-right`;
+    const nested = `next=https://h.test;code=test-left${AT}test-right`;
+    const route = `/cb?${authority}#/r?/x?${nested}#/s/token`;
+    const publicField = "statusCode=500";
+    for (const value of [LINK, `"${LINK}"`]) {
+      const text = String(redactOAuthValue(`see ${route} = ${value} ${publicField}`));
+      expect(text).not.toMatch(/test-(left|right|link-token)/);
+      expect(text).toMatch(/ = "?\[REDACTED\]"? statusCode=500$/);
+    }
+    const absolute = `https://app.test${route} = ${LINK} ${publicField}`;
+    expect(redactOAuthValue(`see ${absolute}`)).toBe("see https://app.test/cb?next=https:// = [REDACTED] statusCode=500");
+    expect(redactOAuthValue(new URL(absolute))).toBe("https://app.test/cb?next=https://");
+  });
+
+  it("keeps public parameters after the quote enclosing an embedded authority", () => {
+    const email = `user${AT}example.test`;
+    for (const quote of ['"', "'", "%22", "%27"]) {
+      const query = `token=${quote}https://private.test${quote}&email=${email}&view=ok`;
+      const relative = `/cb?${query}`;
+      const absolute = `https://app.test${relative}`;
+      expect(redactOAuthValue(relative)).toBe(`/cb?token=[REDACTED]&email=${email}&view=ok`);
+      for (const value of [absolute, new URL(absolute)]) {
+        const url = new URL(String(redactOAuthValue(value)));
+        expect(Object.fromEntries(url.searchParams)).toEqual({ token: "[REDACTED]", email, view: "ok" });
+      }
+      const text = String(redactOAuthValue(`see ${absolute}`));
+      expect(text).not.toContain("private.test");
+      expect(text).toMatch(/&email=user(?:@|%40)example\.test&view=ok$/);
+    }
+  });
+
+  it.each(["authorization", "proxy-authorization"])("masks the full %s payload past an embedded URL", (key) => {
+    for (const scheme of ["Basic", "Digest"]) {
+      for (const [separator, lineBreak] of [["=", "\n"], [" = ", "\r\n"]]) {
+        const embedded = `https://app.test/#%74oken=%22"${key}${separator}${scheme} username=${LINK} response=${CODE}`;
+        for (const prefix of ["see ", "see /cb?next="]) {
+          const value = `${prefix}${embedded}${lineBreak}statusCode=500`;
+          const redacted = String(redactOAuthValue(value));
+          expect(redacted).not.toMatch(/test-(link-token|oauth-code)|username=|response=/);
+          expect(redacted).toContain(`[REDACTED]${lineBreak}statusCode=500`);
+        }
+        expect(redactOAuthValue(embedded)).toBe("https://app.test/");
+      }
+    }
+  });
+
   it("reads a key glued to a closing quote alike in either spelling of the quote", () => {
     expect(redactOAuthValue(`note %74oken=%22"token=${LINK} https://example.test/`))
       .toBe("note %74oken=%22[REDACTED]%22token=[REDACTED] https://example.test/");
@@ -1577,6 +1624,14 @@ describe("linear-time redaction", () => {
       `see ${`/cb?next=https://h&code=a${AT}b#/r?x=${AT} `.repeat(Math.floor(ONE_MB / 39))}`,
       `see ${`/x?/y?next=https://h;code=a${AT}b#/r?`.repeat(Math.floor(ONE_MB / 33))}`,
       `see /x?${`/y?next=https://h;code=a${AT}b#/r?`.repeat(Math.floor(ONE_MB / 30))}`,
+      // A route's trailing key read past its end, and an authorization payload
+      // or a quoted scheme read once per route or URL.
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = x `.repeat(Math.floor(ONE_MB / 41))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?/authorization = Digest x\n`.repeat(Math.floor(ONE_MB / 59))}`,
+      `see ${'https://h.test/#%74oken=%22"authorization = Basic x\n'.repeat(Math.floor(ONE_MB / 51))}`,
+      `see https://h.test/authorization =${"\t".repeat(ONE_MB)}x`,
+      `/cb?${`token="https://h"&e=a${AT}`.repeat(Math.floor(ONE_MB / 22))}`,
+      `https://app.test/cb?${`token="https://h"&e=a${AT}`.repeat(Math.floor(ONE_MB / 22))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

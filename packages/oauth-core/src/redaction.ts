@@ -401,7 +401,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
       findContinuedCredential(text, urlStart, urlEnd, redactionMarker),
     );
     if (trailing !== undefined) {
-      redacted += `${text.slice(urlEnd, trailing.start)}${trailing.whitespace}${trailing.quote}${redactionMarker}${trailing.quote}`;
+      redacted += redactTrailingCredential(text, urlEnd, trailing, redactionMarker);
       cursor = trailing.end;
     }
   }
@@ -489,9 +489,16 @@ function findTrailingCredential(
   if (text[separator] === '"' || text[separator] === "'") separator += 1;
   while (separator < text.length && /\s/.test(text[separator])) separator += 1;
   if (text[separator] !== "=" && text[separator] !== ":") return undefined;
-  if (credentialKeyRun(text, keyStart, text.slice(keyStart, keyEnd), [redactionMarker]) === undefined) return undefined;
+  const key = credentialKeyRun(text, keyStart, text.slice(keyStart, keyEnd), [redactionMarker]);
+  if (key === undefined) return undefined;
   const start = separator + 1;
   if (start < urlEnd) return undefined;
+  if (AUTHORIZATION_KEY.test(key)) {
+    const end = lineEnd(text, start);
+    let payload = start;
+    while (payload < end && isLinePadding(text[payload])) payload += 1;
+    return payload === end ? undefined : { start, end, whitespace: text.slice(start, payload), quote: "" };
+  }
   const credential = matchCredentialValue(text, start);
   return credential === undefined ? undefined : { start, ...credential };
 }
@@ -501,6 +508,16 @@ interface TrailingCredential {
   end: number;
   whitespace: string;
   quote: string;
+}
+
+function redactTrailingCredential(
+  text: string,
+  from: number,
+  credential: TrailingCredential,
+  marker: string,
+): string {
+  const { start, whitespace, quote } = credential;
+  return `${text.slice(from, start)}${whitespace}${quote}${marker}${quote}`;
 }
 
 function laterEnd(
@@ -1044,6 +1061,9 @@ function stripEmbeddedUserinfo(
         lastBreak = scanned;
       }
     }
+    // The quote pass already masks any scheme inside this value. An
+    // authority scan here could consume its closing quote and the next field.
+    if (span !== undefined && span.quoteIndex < schemeStart && schemeStart < span.end) continue;
     const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
     const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode, inFragment);
@@ -1060,6 +1080,9 @@ function stripEmbeddedUserinfo(
       // parameters and is redacted as that reference's fragment would be.
       let routeEnd = end + 1;
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
+      // The route transformation can consume the final key. Read its
+      // continuation from the original text before splitting the route off.
+      const trailing = findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
       inKeptRoute = true;
       try {
         tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
@@ -1067,6 +1090,10 @@ function stripEmbeddedUserinfo(
         inKeptRoute = false;
       }
       end = routeEnd;
+      if (trailing !== undefined) {
+        tail += redactTrailingCredential(value, routeEnd, trailing, redactionMarker);
+        end = trailing.end;
+      }
     } else if (credential && /[\s#]/.test(value.charAt(end))) {
       // Text reads a value on past whitespace or any other `#`, which end the
       // URL or its parameter. At whitespace every reading's free-text extent
