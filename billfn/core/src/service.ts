@@ -178,6 +178,22 @@ function reconciliationLeaseConflict(message: string) {
 function isReconciliationLeaseConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
+
+/** Only failures BillFn can identify as permanent for this stored webhook job. */
+const terminalWebhookJobFailures = new WeakSet<object>();
+
+function terminalWebhookJobFailure(code: 'BILLFN_VALIDATION_ERROR' | 'BILLFN_NOT_FOUND', message: string) {
+  const error = createBillFnError({ code, message });
+  terminalWebhookJobFailures.add(error);
+  return error;
+}
+
+type RecordedReconciliationFailure = {
+  error: unknown;
+  attempts: number;
+  updatedAt: string;
+};
+
 const DUPLICATE_RECORD_ERROR_CODES = new Set([
   'P2002',
   '23505',
@@ -864,8 +880,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
    * runner holds, fails and waits for the next. It is retried until a deferral decided at or after its event's
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
-   * none of it; it is marked exhausted only then (`exhaustWebhookRetry`). With a queue, a backfill puts those recorded
-   * while there was none on it, keeping their budget.
+   * none of it. A recorded missing receipt or missing event identity exhausts the job. With a queue, a backfill puts jobs
+   * recorded while there was none on it, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
     const retries = await deps.db.findMany<BillFnReconciliationJob>({
@@ -890,11 +906,24 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         await setDeferredHistoryRetry(retry, 'queued');
         continue;
       }
-      await runReconciliationJobInternal(retry.id).catch(async (error: unknown) => {
-        deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' });
-        if (isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error)) {
-          // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
-          await exhaustWebhookRetry(retry.id, error, false);
+      let failure: RecordedReconciliationFailure | undefined;
+      await runReconciliationJobInternal(retry.id, undefined, (recorded) => {
+        failure = recorded;
+      }).catch(async (error: unknown) => {
+        const budgeted = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
+        const terminal = typeof error === 'object' && error !== null && terminalWebhookJobFailures.has(error);
+        deps.metrics.track('reconciliation.event.skipped', {
+          provider,
+          jobId: retry.id,
+          reason: terminal ? 'deferred_retry_terminal' : 'deferred_retry_pending'
+        });
+        if (budgeted) {
+          await exhaustWebhookRetry(retry.id, error, 'retry-budget');
+        } else if (terminal && failure && Object.is(failure.error, error)) {
+          await exhaustWebhookRetry(retry.id, error, failure).catch(() => {
+            // The failed mark leaves the retry visible for the next backfill.
+            deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_mark_failed' });
+          });
         }
       });
     }
@@ -906,7 +935,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * (`atDeliveryCap`), whether the job could be marked spent. A spent job is marked `exhausted` (`deferredHistoryRetry`,
    * one write) before its message is dead-lettered, so no backfill runs it again and a redelivery is dead-lettered
    * without running (`exhaustedWebhookRetry`). The mark is written only on the failed record of the run whose failure it
-   * judged (`failedRunAttempts`), and moves its `updatedAt`, which the claim of a run fences on
+   * judged (`failedRunAttempts`). A terminal history retry without a queue passes its own invocation's failure record
+   * so a reused error cannot mark the job. The mark moves `updatedAt`, which the claim of a run fences on
    * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When another run
    * claimed it first, it is reported spent only once that is recorded; otherwise its message is retried and meets the
    * newer run's outcome. At the delivery cap the message is dead-lettered whatever this returns: a job whose last run is
@@ -914,7 +944,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * retry the queue held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
    * queues it again and its event's settlement deadline still decides it.
    */
-  async function exhaustWebhookRetry(jobId: string, error: unknown, atDeliveryCap: boolean) {
+  async function exhaustWebhookRetry(
+    jobId: string,
+    error: unknown,
+    trigger: 'retry-budget' | 'delivery-cap' | RecordedReconciliationFailure
+  ) {
+    const atDeliveryCap = trigger === 'delivery-cap';
+    const terminalFailure = typeof trigger === 'object' ? trigger : undefined;
     const job = await getReconciliationJobRecord(deps, jobId);
     if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
@@ -924,8 +960,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     }
     if (
       job.status !== 'failed' ||
-      failedRunAttempts.get(error as object) !== job.attempts ||
-      (!atDeliveryCap && !webhookRetryExhausted(job, error))
+      (terminalFailure ? terminalFailure.attempts : failedRunAttempts.get(error as object)) !== job.attempts ||
+      (terminalFailure && terminalFailure.updatedAt !== job.updatedAt) ||
+      (trigger === 'retry-budget' && !webhookRetryExhausted(job, error))
     ) {
       // Only the failure this run recorded is judged: when its claim or record was lost, or another run holds or
       // replaced it (with its own budget), the message is retried and meets that run's outcome, or ends at the cap.
@@ -1003,8 +1040,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     });
   }
 
-  /** `onLeaseRenewed` runs after every renewal of the job's processing lease. */
-  async function runReconciliationJobInternal(jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard) {
+  /** Report a lease renewal or a failed attempt only after its store write completes. */
+  async function runReconciliationJobInternal(
+    jobId: string,
+    onLeaseRenewed?: ReconciliationLeaseGuard,
+    onFailureRecorded?: (failure: RecordedReconciliationFailure) => void
+  ) {
     let job = await getReconciliationJobRecord(deps, jobId);
     if (!job) {
       throw createBillFnError({
@@ -1137,8 +1178,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           },
           namespace: deps.namespace
         });
-        if (failed === 1 && typeof error === 'object' && error !== null) {
-          failedRunAttempts.set(error, attempts);
+        if (failed === 1) {
+          if (typeof error === 'object' && error !== null) {
+            failedRunAttempts.set(error, attempts);
+          }
+          onFailureRecorded?.({ error, attempts, updatedAt: failedAt });
         }
       } finally {
         if (
@@ -2312,7 +2356,11 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
             // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
-            const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
+            const exhausted = await exhaustWebhookRetry(
+              claimed.payload.jobId,
+              error,
+              atDeliveryCap ? 'delivery-cap' : 'retry-budget'
+            ).catch((markError: unknown) => {
               // At the cap a failed job-store write does not keep the message alive: it is dead-lettered all the same,
               // and its event stays unprocessed for an operator (a by-ID run or a new replay).
               if (atDeliveryCap) {
@@ -2374,10 +2422,7 @@ async function processReconciliationJob(
     case 'webhook-event':
     case 'webhook-replay': {
       if (!job.provider || !job.providerEventId) {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'Webhook reconciliation requires provider and providerEventId'
-        });
+        throw terminalWebhookJobFailure('BILLFN_VALIDATION_ERROR', 'Webhook reconciliation requires provider and providerEventId');
       }
       const receipt = await deps.db.findOne<BillFnWebhookReceipt>({
         model: TABLES.webhookReceipts,
@@ -2388,10 +2433,7 @@ async function processReconciliationJob(
         namespace: deps.namespace
       });
       if (!receipt) {
-        throw createBillFnError({
-          code: 'BILLFN_NOT_FOUND',
-          message: 'Webhook receipt not found'
-        });
+        throw terminalWebhookJobFailure('BILLFN_NOT_FOUND', 'Webhook receipt not found');
       }
       if (receipt.processedAt && job.kind === 'webhook-event') {
         return;
