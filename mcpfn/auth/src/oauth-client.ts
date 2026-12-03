@@ -317,12 +317,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Refresh request inits that received a redirect: a request re-sending one is never sent on. */
   private readonly redirectedInits = new WeakSet<RequestInit>();
   /**
-   * Continuations by refresh token, until their redirect settles. Until
-   * then, a refresh of that token to a target that carries no continuation
-   * (a follow whose form was rebuilt, or a new refresh sent there) cannot be
-   * told from that redirect's follow, so it is refused unsent.
+   * Request targets (without fragment) the redirects of each refresh token
+   * named. A refresh of that token to one of them that carries no
+   * continuation (a follow whose form was rebuilt, a retry of one, or a new
+   * refresh sent there) cannot be told from a follow, so it is refused unsent.
    */
-  private readonly pendingFollows = new Map<string, Set<RedirectBinding>>();
+  private readonly redirectTargets = new Map<string, Set<string>>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -429,10 +429,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
           (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
       // A serialized refresh form carries no continuation marker and no token version.
-      if (!grant && this.versioned && await serializedRefresh(init)) {
-        throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
+      if (!grant) {
+        const inspected = this.versioned ? await inspectSerialized(init) : { refresh: false, init };
+        if (inspected.refresh) throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
+        return send(url, inspected.init);
       }
-      if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
       if (grant.type === "authorization_code") {
@@ -465,7 +466,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const refreshForm = body as URLSearchParams;
         const sentTo = urlOf(url);
-        if (!redirected && sentTo && this.followPending(grant.refreshToken, sentTo.href)) throw redirectNotShared();
+        if (!redirected && sentTo && this.redirectTargets.get(grant.refreshToken)?.has(requestTarget(sentTo))) {
+          throw redirectNotShared();
+        }
         const manual = init!.redirect === "manual";
         result = redirected
           ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm)
@@ -493,41 +496,19 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const binding = redirect && target && withinOrigin(redirect.from, target)
       ? { expected: target.href, form: body.toString(), send, redirect }
       : undefined;
+    if (redirect && target) {
+      const targets = this.redirectTargets.get(redirect.refreshToken) ?? new Set<string>();
+      remember(this.redirectTargets, redirect.refreshToken, targets.add(requestTarget(target)));
+    }
     const prior = this.redirectedRequests.get(body);
-    // A form reused across versions before the first redirect is ambiguous:
-    // its follow is refused, and so is any request to its target that cannot be told from it.
+    // A form reused across versions before the first redirect is ambiguous: its follow is refused.
     if (prior === null || (prior && redirect && prior.version !== redirect.base.version)) {
       this.redirectedRequests.set(body, null);
-      if (binding) this.trackBinding([], binding, true);
       return;
     }
     const state = prior ?? { version: redirect?.base.version, bindings: [] };
     this.redirectedRequests.set(body, state);
-    if (binding) this.trackBinding(state.bindings, binding, true);
-  }
-
-  /**
-   * Adds a continuation to its form and its token's pending follows, or
-   * consumes it from its form; it stays pending until its redirect settles.
-   */
-  private trackBinding(bindings: RedirectBinding[], binding: RedirectBinding, pending: boolean): void {
-    if (!pending) {
-      bindings.splice(bindings.indexOf(binding), 1);
-      return;
-    }
-    bindings.unshift(binding);
-    const { refreshToken } = binding.redirect;
-    remember(this.pendingFollows, refreshToken, (this.pendingFollows.get(refreshToken) ?? new Set()).add(binding));
-  }
-
-  /** Whether a redirect of this refresh token to `target` may still be followed: it has not settled. */
-  private followPending(refreshToken: string, target: string): boolean {
-    const follows = this.pendingFollows.get(refreshToken);
-    for (const binding of follows ?? []) {
-      if (binding.redirect.settled) follows!.delete(binding);
-      else if (binding.expected === target) return true;
-    }
-    return false;
+    if (binding) state.bindings.unshift(binding);
   }
 
   /**
@@ -555,12 +536,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
+      const request = { ...init, body, signal };
       // A request sent on goes out as captured, with the caller's own headers object.
-      if (expected && !sameRequest(expected, captureRequest(init), true)) throw new RefreshNotSent(redirectNotShared());
+      if (expected && !sameRequest(expected, captureRequest(request), true)) throw new RefreshNotSent(redirectNotShared());
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
-      return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, body, signal }), signal), signal), signal);
+      return snapshotOf(await untilAborted(cancelLate(send(url, request), signal), signal), signal);
     };
     const started = run(signal, sendOnce);
     this.flightControls.set(started, control);
@@ -632,8 +614,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (hop && (hop.send !== send || hop.url !== expected || !sameRequest(hop.request, request))) {
       throw redirectNotShared();
     }
-    this.trackBinding(bindings, binding, false);
-    const restoreBinding = () => this.trackBinding(bindings, binding, true);
+    bindings.splice(index, 1);
+    const restoreBinding = () => { bindings.unshift(binding); };
     if (hop) {
       hop.restore.push(restoreBinding);
       return this.awaitFlight(hop.flight, signal ?? undefined);
@@ -2219,25 +2201,37 @@ function sameRequest(sent: RedirectRequest, request: RedirectRequest, sameObject
   return true;
 }
 
+/** A URL's HTTP request target: a fragment is never sent. */
+function requestTarget(url: URL): string {
+  const target = new URL(url);
+  target.hash = "";
+  return target.href;
+}
+
 /**
- * Whether a POST may carry a refresh grant in a form other than the SDK's
- * URLSearchParams. A stream declared as a URL-encoded form cannot be read
- * without consuming it, so it counts as one unread.
+ * Whether a POST carries a refresh grant in a form other than the SDK's
+ * URLSearchParams, and the request to forward otherwise. A stream declared
+ * as a URL-encoded form is read from one branch of a tee and forwarded with
+ * the other.
  */
-async function serializedRefresh(init: RequestInit | undefined): Promise<boolean> {
+async function inspectSerialized(init: RequestInit | undefined): Promise<{ refresh: boolean; init: RequestInit | undefined }> {
   const body = init?.body;
-  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body == null || body instanceof URLSearchParams) return false;
-  if (body instanceof FormData) return body.get("grant_type") === "refresh_token";
+  const unchanged = { refresh: false, init };
+  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body == null || body instanceof URLSearchParams) return unchanged;
+  if (body instanceof FormData) return { refresh: body.get("grant_type") === "refresh_token", init };
   const urlEncoded = (type: string | null) => /application\/x-www-form-urlencoded/i.test(type ?? "");
   const declared = urlEncoded(new Headers(init.headers).get("content-type"));
   let text: string;
+  let forwarded = init;
   if (typeof body === "string") text = body;
   else if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) text = new TextDecoder().decode(body);
-  else if (body instanceof Blob) {
-    if (!declared && !urlEncoded(body.type)) return false;
-    text = await body.text();
-  } else return declared;
-  return new URLSearchParams(text).get("grant_type") === "refresh_token";
+  else if (body instanceof Blob && (declared || urlEncoded(body.type))) text = await body.text();
+  else if (body instanceof ReadableStream && declared) {
+    const [read, rest] = body.tee();
+    text = await new Response(read).text();
+    forwarded = { ...init, body: rest };
+  } else return unchanged;
+  return { refresh: new URLSearchParams(text).get("grant_type") === "refresh_token", init: forwarded };
 }
 
 function uncoordinatedRefresh(what: string): Error & { code: string } {
