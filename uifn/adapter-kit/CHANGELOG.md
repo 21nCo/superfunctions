@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Use @uifn/core 0.0.5.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/core` 0.0.4. Declares `@types/node` as a development dependency, so the release build can type-check `vitest.config.ts` with only this package's dependencies installed. No other changes.

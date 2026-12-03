@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Use @uifn/core 0.0.5.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/core` 0.0.4. No other changes.

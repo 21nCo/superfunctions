@@ -2,7 +2,7 @@
 
 ## 0.0.4
 
-- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2.
+- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2 and `@uifn/solid` 0.0.4.
 
 ## 0.0.3 - 2026-11-30
 
