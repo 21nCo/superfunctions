@@ -447,10 +447,11 @@ an earlier release stored or changed before that read; one stored after it is
 not seen, which is why earlier releases' refund calls are drained first, as
 described above) and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
-event's outcome replaces the status the provider's first answer gave (Dodo
-accepts a refund as `pending` and BillFn records an accepted refund as
-`succeeded` until the event arrives), and `metadata.billfnSettlement` names
-the event. If the refund's own answer later names another provider refund id
+event's outcome replaces the status the provider's first answer gave, and
+`metadata.billfnSettlement` names the event. Dodo's explicit `succeeded`
+answer records an applied refund. If Dodo accepts the request and its answer
+is pending, in review, or unreadable, the call returns the refund as `pending`
+with `operationStatus: "unknown"` until its event settles it. If the refund's own answer later names another provider refund id
 than the event did, the event was another refund's: the answer replaces its
 settlement. Settlements are ordered by the provider's time only (Dodo's
 `timestamp`, else the event's `created_at`; Apple's signed date), never by

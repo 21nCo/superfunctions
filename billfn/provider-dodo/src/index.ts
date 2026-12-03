@@ -10,6 +10,7 @@ import type {
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnProviderRefundState,
   BillFnRefundChargeInput,
   BillFnRestorePurchasesInput,
@@ -594,11 +595,12 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           }
         });
       }
-      // Dodo accepted the refund: an unreadable answer still records it, without its id.
+      // Dodo accepted the refund. Only an explicit success confirms its outcome.
       const refund = asPlainRecord(response.data) ?? {};
-      if (readString(refund, ['status']) === 'failed') {
+      const status = readString(refund, ['status']);
+      const providerRefundId = readString(refund, ['refund_id', 'id']);
+      if (status === 'failed') {
         // The refund's id lets BillFn match its later refund.failed event to it rather than to another refund.
-        const providerRefundId = readString(refund, ['refund_id', 'id']);
         throw createBillFnError({
           code: 'BILLFN_PROVIDER_ERROR',
           message: 'Dodo reported the refund as failed',
@@ -614,10 +616,10 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
 
       // A full refund of a one-time purchase is revoked by its refund.succeeded webhook.
       return {
-        operationStatus: 'applied',
-        providerRefundId: readString(refund, ['refund_id', 'id']),
+        operationStatus: status === 'succeeded' ? 'applied' : 'unknown',
+        providerRefundId,
         raw: committedRaw(response)
-      } satisfies BillFnProviderOperationResult;
+      } satisfies BillFnProviderRefundResult;
     },
     async getRefund(input: BillFnGetRefundInput): Promise<BillFnProviderRefundState> {
       // A failed read throws: BillFn then keeps refusing on the refund it asked about.

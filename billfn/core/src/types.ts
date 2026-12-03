@@ -491,6 +491,11 @@ export interface BillFnProviderOperationResult {
   raw?: Record<string, unknown>;
 }
 
+export interface BillFnProviderRefundResult extends Omit<BillFnProviderOperationResult, 'operationStatus'> {
+  /** `unknown` when the provider accepted the refund but has yet to confirm its outcome. */
+  operationStatus: BillFnRefundOperationStatus;
+}
+
 /**
  * How far a failed refund dispatch got, set by a provider adapter as `details.refundDispatch` on the error its
  * `refundCharge` throws: `not_sent` (it failed before the refund request left), `refused` (the provider answered
@@ -707,7 +712,7 @@ export interface BillFnProviderAdapter {
    * (`BillFnRefundDispatchPhase`); BillFn marks the refund failed only when the request was not sent or was refused,
    * and otherwise keeps it pending for the provider's refund event.
    */
-  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
+  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderRefundResult>;
   /**
    * Reads one refund's current status from the provider. BillFn reads it only before refusing a full refund because
    * of a refund an earlier release stored as `succeeded` or `pending` without following the provider's settlement:

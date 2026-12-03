@@ -9,7 +9,7 @@ import type {
   BillFnConfig,
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
-  BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnQueuedJob,
   BillFnReconciliationJob,
   BillFnRefund,
@@ -45,7 +45,7 @@ const catalog: BillFnCatalog = {
 const SUBJECT = { principalId: 'refund_user' };
 const ADMITTED_AT = '2026-11-30T09:00:00.000Z';
 
-type RefundImpl = (input: BillFnRefundChargeInput) => Promise<BillFnProviderOperationResult>;
+type RefundImpl = (input: BillFnRefundChargeInput) => Promise<BillFnProviderRefundResult>;
 
 type DbArgs = {
   model: string;
@@ -202,13 +202,13 @@ function unknownOutcome() {
 
 /** A provider answer the test releases when it chooses. */
 function heldAnswer(env: { refundCharge: ReturnType<typeof vi.fn<RefundImpl>> }) {
-  let answer!: (result: BillFnProviderOperationResult) => void;
+  let answer!: (result: BillFnProviderRefundResult) => void;
   env.refundCharge.mockImplementationOnce(
-    () => new Promise<BillFnProviderOperationResult>((resolve) => {
+    () => new Promise<BillFnProviderRefundResult>((resolve) => {
       answer = resolve;
     })
   );
-  return (result: BillFnProviderOperationResult) => answer(result);
+  return (result: BillFnProviderRefundResult) => answer(result);
 }
 
 /** The event without the provider's own time for its refund settlement. */
@@ -260,9 +260,9 @@ function transactionEvent(providerEventId: string, providerChargeId: string, out
 describe('refund idempotency keys', () => {
   it('sends one refund for two concurrent calls with one key and answers both with the same refund', async () => {
     const env = await setup();
-    let answer!: (result: BillFnProviderOperationResult) => void;
+    let answer!: (result: BillFnProviderRefundResult) => void;
     env.refundCharge.mockImplementationOnce(
-      () => new Promise<BillFnProviderOperationResult>((resolve) => {
+      () => new Promise<BillFnProviderRefundResult>((resolve) => {
         answer = resolve;
       })
     );
@@ -316,6 +316,35 @@ describe('refund idempotency keys', () => {
     }
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
     expect(await env.refunds()).toHaveLength(1);
+  });
+
+  it.each(['succeeded', 'failed'] as const)('keeps an accepted refund pending until its %s event', async (outcome) => {
+    const env = await setup();
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: 'ref_pending' });
+    const input = { subject: SUBJECT, idempotencyKey: 'pending-refund' };
+
+    const first = await env.billfn.refundCharge(input);
+    expect(first.ok && first.data).toMatchObject({
+      operationStatus: 'unknown',
+      refund: { status: 'pending', providerRefundId: 'ref_pending' }
+    });
+    const [stored] = await env.refunds();
+    expect(stored).toMatchObject({ status: 'pending', operationStatus: 'unknown', providerRefundId: 'ref_pending' });
+    const retry = await env.billfn.refundCharge(input);
+    expect(retry.ok && retry.data.refund).toMatchObject({ id: stored!.id, status: 'pending' });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+
+    await env.deliver([refundEvent('evt_pending_refund', env.charge, { providerRefundId: 'ref_pending', outcome })]);
+
+    expect(await env.refunds()).toMatchObject([{
+      id: stored!.id,
+      status: outcome,
+      operationStatus: outcome === 'succeeded' ? 'applied' : 'unknown'
+    }]);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
   it('marks a refund failed when the provider refuses it before accepting, and its key answers that refund', async () => {
@@ -2434,7 +2463,7 @@ describe('a refund call that stops between its admission and the provider', () =
 
   it("leaves another call's in-flight refund with the same key alone when this call's row write fails", async () => {
     const env = await setup();
-    let answer!: (result: BillFnProviderOperationResult) => void;
+    let answer!: (result: BillFnProviderRefundResult) => void;
     let first!: ReturnType<typeof env.billfn.refundCharge>;
     env.hooks.beforeCreate = async (args) => {
       if (args.model === 'refunds' && args.data?.mode === 'custom') {
@@ -2859,7 +2888,7 @@ describe('full refund remainder settlement in any delivery order', () => {
       await input.recordChargeTotal?.(1200);
       if (input.mode === 'full') {
         // The call is interrupted after sending: no answer is ever recorded.
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_later' };
     });
@@ -2926,7 +2955,7 @@ describe('full refund remainder settlement in any delivery order', () => {
         await paused;
         await input.recordChargeTotal?.(1200);
         // The caller is interrupted after sending: no answer is ever recorded.
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       await input.recordChargeTotal?.(1200);
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_200' };
@@ -3024,7 +3053,7 @@ describe('full refund events correlated by the BillFn refund the provider record
       await input.recordChargeTotal?.(1200);
       if (input.mode === 'full') {
         // The caller is interrupted after sending: no answer is ever recorded.
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
     });
@@ -3060,7 +3089,7 @@ describe('full refund events correlated by the BillFn refund the provider record
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
       if (input.mode === 'full') {
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
     });
@@ -3380,7 +3409,7 @@ describe('unmarked full refund events after another refund of the charge reached
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
       if (input.mode === 'full') {
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
     });
@@ -3445,7 +3474,7 @@ describe('unmarked full refund events after another refund of the charge reached
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
       if (input.mode === 'full') {
-        return new Promise<BillFnProviderOperationResult>(() => undefined);
+        return new Promise<BillFnProviderRefundResult>(() => undefined);
       }
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
     });
@@ -3498,7 +3527,7 @@ describe('unmarked full refund events after another refund of the charge reached
     await storeLegacyRefund(env, { id: 'rfd_legacy_300', mode: 'custom', amount: 300, providerRefundId: 'ref_legacy_300', createdAt: at(170), updatedAt: at(170) });
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
-      return new Promise<BillFnProviderOperationResult>(() => undefined);
+      return new Promise<BillFnProviderRefundResult>(() => undefined);
     });
     void env.billfn.refundCharge({ subject: SUBJECT });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
@@ -3520,7 +3549,7 @@ describe('unmarked full refund events after another refund of the charge reached
       if (input.mode !== 'full') {
         throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'not sent', details: { refundDispatch: phase } });
       }
-      return new Promise<BillFnProviderOperationResult>(() => undefined);
+      return new Promise<BillFnProviderRefundResult>(() => undefined);
     });
     if (phase) {
       await expect(env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 })).rejects.toBeDefined();
@@ -3686,7 +3715,7 @@ describe('deferred settlement retries spend a time window, apart from receipt co
 
   it('settles a queued history retry once a refund admitted late in its window has answered', async () => {
     const { env, worker, advance } = await queuedDeferral();
-    let answerLate!: (result: BillFnProviderOperationResult) => void;
+    let answerLate!: (result: BillFnProviderRefundResult) => void;
     for (let run = 1; run <= 11; run += 1) {
       advance(15_000);
       if (run === 7) {

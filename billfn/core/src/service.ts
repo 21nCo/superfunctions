@@ -61,6 +61,7 @@ import type {
   BillFnImportSubscriptionResponse,
   BillFnPriceDefinition,
   BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnProviderAdapter,
   BillFnQueueAdapter,
   BillFnQueuedJob,
@@ -1594,7 +1595,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // A concurrent call with this key reserved it first: its refund is authorized for this caller before it answers.
         return replayKeyedRefund(reservation.stored, billingAccount, request, options.authorize);
       }
-      let operation: BillFnProviderOperationResult;
+      let operation: BillFnProviderRefundResult;
       try {
         // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
         await admitRefund(deps, ledgerKey, reservation.refund, provider.capabilities.refundMarker === true);
@@ -5478,19 +5479,25 @@ function omitInactiveRefundAction(refund: BillFnRefund): BillFnRefund {
   return inactive;
 }
 
+const REFUND_STATUS_BY_OPERATION = {
+  applied: 'succeeded',
+  requires_action: 'requires_action',
+  unknown: 'pending'
+} as const;
+
 /**
  * Records what the provider answered in the ledger, then on the row. A settlement a provider event wrote first keeps
  * its status and the answer adds the details it carries, unless the settlement recorded another provider refund id:
  * it belonged to another refund, and the answer replaces it. The answer is returned even if these writes fail, since
- * the provider moved the money.
+ * the provider accepted the request.
  */
 async function recordRefundDispatchResult(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   refund: BillFnRefund,
-  operation: BillFnProviderOperationResult
+  operation: BillFnProviderRefundResult
 ): Promise<BillFnRefund> {
-  const status: BillFnRefund['status'] = operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action';
+  const status = REFUND_STATUS_BY_OPERATION[operation.operationStatus];
   let answer: BillFnRefund = {
     ...refund,
     status,

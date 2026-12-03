@@ -836,15 +836,20 @@ describe('refundCharge -> POST /refunds', () => {
     ...patch
   });
 
-  it('refunds a whole payment by its id', async () => {
-    const api = dodoApi({ 'POST /refunds': { ...recorded.createRefund.response, is_partial: false, amount: 1200 } });
+  it.each([
+    ['succeeded', 'applied'],
+    ['pending', 'unknown'],
+    ['review', 'unknown'],
+    ['unrecognized', 'unknown']
+  ] as const)('refunds a whole payment by its id and maps %s to %s', async (status, operationStatus) => {
+    const api = dodoApi({ 'POST /refunds': { ...recorded.createRefund.response, status, is_partial: false, amount: 1200 } });
 
     const result = await provider(api.fetchMock).refundCharge?.(refundInput());
 
     expect(api.calls).toEqual([
       expect.objectContaining({ method: 'POST', body: { payment_id: PAYMENT_ID, reason: 'requested_by_customer' } })
     ]);
-    expect(result).toMatchObject({ operationStatus: 'applied', providerRefundId: recorded.createRefund.response.refund_id });
+    expect(result).toMatchObject({ operationStatus, providerRefundId: recorded.createRefund.response.refund_id });
   });
 
   it('returns no billing state for a succeeded full refund; its refund.succeeded webhook revokes the purchase', async () => {
@@ -1067,12 +1072,12 @@ describe('refundCharge -> POST /refunds', () => {
     expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`, `GET /subscriptions/${SUBSCRIPTION_ID}`]);
   });
 
-  it('keeps a refund Dodo accepted applied when its answer is unreadable', async () => {
+  it('keeps a refund Dodo accepted unsettled when its answer is unreadable', async () => {
     const api = dodoApi({ 'POST /refunds': () => new Response('<html>gateway</html>', { status: 200 }) });
 
     const result = await provider(api.fetchMock).refundCharge?.(refundInput());
 
-    expect(result).toMatchObject({ operationStatus: 'applied', raw: { bodyError: expect.stringContaining('SyntaxError') } });
+    expect(result).toMatchObject({ operationStatus: 'unknown', raw: { bodyError: expect.stringContaining('SyntaxError') } });
     expect(result?.providerRefundId).toBeUndefined();
   });
 
@@ -1195,7 +1200,7 @@ describe('refundCharge -> POST /refunds', () => {
     }
   });
 
-  it('keeps a refund Dodo accepted applied when the success body does not arrive before the deadline', async () => {
+  it('keeps a refund Dodo accepted unsettled when the success body does not arrive before the deadline', async () => {
     vi.useFakeTimers();
     try {
       const fetchMock = vi.fn(async () => ({
@@ -1206,7 +1211,7 @@ describe('refundCharge -> POST /refunds', () => {
       const pending = provider(fetchMock).refundCharge?.(refundInput());
       await Promise.all([
         expect(pending).resolves.toMatchObject({
-          operationStatus: 'applied',
+          operationStatus: 'unknown',
           raw: { bodyError: 'Dodo accepted the change but the response body did not arrive before the deadline' }
         }),
         vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
