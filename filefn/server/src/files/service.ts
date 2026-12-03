@@ -123,7 +123,7 @@ interface CursorTuple {
 /**
  * A list cursor: the position `(updatedAt, fileId)` a page resumes after. Its
  * `updatedAt` is the stored string of the row it names, as written, and the
- * store query starts from that string (see `compareUpdatedAt`).
+ * store query starts from that string (see `listsBeforeInEveryStore`).
  */
 type ListCursor = CursorTuple;
 
@@ -187,20 +187,44 @@ function createDefaultAuthorizer(): Authorizer {
 }
 
 /**
- * List order is `updatedAt` newest first, then file ID ascending as the store
- * orders the `fileId` column. FileFn compares the stored `updatedAt` strings
- * itself (the uniform UTC ISO form it writes sorts the same under any
- * collation) and leaves file IDs to the store, whose collation may differ from
- * code-unit order (Postgres at a locale collation, a case-insensitive one).
- * A row stored in another valid form (the Python server's `isoformat()`, such
- * as `…00.123456+00:00`) sorts by its string among the others. Every read
- * resumes from the stored string of the row a page ended on, never from a
- * rewritten form of it, so paging moves strictly past that row whatever its
- * form and reaches each row once.
+ * List order is `updatedAt` newest first, then file ID ascending, both as the
+ * store orders those columns: every read resumes in the store's order from the
+ * stored strings of the row a page ended on, never from a rewritten form of
+ * them, so paging moves strictly past that row and reaches each row once.
+ * The uniform UTC ISO form the TypeScript server writes sorts by time under
+ * any collation. A row stored in another valid form (the Python server's
+ * `isoformat()`, such as `…00.123456+00:00` or `…00+00:00`) sorts among rows
+ * of the same second as the store's collation says: code-unit order puts `+`
+ * before `.`, ICU and UCA collations (Postgres ICU, MySQL `utf8mb4_0900_*`)
+ * the reverse. FileFn so orders two such values only through the store
+ * (`storeFirstHead`), and itself only the pairs every store orders alike.
  */
-function compareUpdatedAt(a: string, b: string): number {
-  if (a === b) return 0;
-  return a > b ? -1 : 1;
+
+/** An ISO date and second, `YYYY-MM-DDTHH:MM:SS`, that every form of `updatedAt` starts with. */
+const ISO_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?!\d)/;
+
+/** The ISO second `updatedAt` starts with, if any. */
+function isoSecond(updatedAt: string): string | undefined {
+  return ISO_SECOND.exec(updatedAt)?.[0];
+}
+
+/** `updatedAt` with each digit replaced by 0: values of one shape differ only in digits, at the same places. */
+function digitShape(updatedAt: string): string {
+  return updatedAt.replace(/\d/g, '0');
+}
+
+/**
+ * Whether every store lists stored `updatedAt` `a` before `b` (`a` is newer),
+ * whatever its collation: both start with an ISO second and `a`'s is later, or
+ * both have one shape (as every value one writer stores does) and `a` has the
+ * larger digit where they first differ. Collations order digits alike, and
+ * runs of digits of equal length alike. Any other pair the store orders.
+ */
+function listsBeforeInEveryStore(a: string, b: string): boolean {
+  const secondA = isoSecond(a);
+  const secondB = isoSecond(b);
+  if (secondA !== undefined && secondB !== undefined && secondA !== secondB) return secondA > secondB;
+  return a > b && digitShape(a) === digitShape(b);
 }
 
 function encodeCursor(position: CursorTuple): string {
@@ -210,6 +234,11 @@ function encodeCursor(position: CursorTuple): string {
 
 function positionOf(file: FileRecord): CursorTuple {
   return { updatedAt: file.updatedAt, fileId: file.fileId };
+}
+
+/** A row's position as one string, to tell the rows of one file ID read at different times apart. */
+function listHeadKey(position: CursorTuple): string {
+  return JSON.stringify([position.updatedAt, position.fileId]);
 }
 
 /**
@@ -256,9 +285,19 @@ function tryParseCursor(cursor: string): ListCursor | null {
   return null;
 }
 
+/**
+ * Whether a list cursor's `updatedAt` can be bound in a store query: at most
+ * 64 characters, none of them a control character. `Date.parse` accepts a
+ * date followed by NUL, which Postgres refuses in text, so such a cursor
+ * lists from the start.
+ */
+function isCursorUpdatedAt(value: string): boolean {
+  return value.length <= 64 && !/\p{Cc}/u.test(value);
+}
+
 /** The cursor at a decoded position whose values a store query can bind, or null. */
 function toBoundListCursor(updatedAt: string, fileId: string): ListCursor | null {
-  if (!isCursorFileId(fileId) || updatedAt.length > 64) return null;
+  if (!isCursorFileId(fileId) || !isCursorUpdatedAt(updatedAt)) return null;
   return toListCursor({ updatedAt, fileId });
 }
 
@@ -576,8 +615,10 @@ export function createFileService(config: FileServiceConfig) {
       limit: batchSize,
       namespace,
     });
-    if (position && rows.some((row) => compareUpdatedAt(row.updatedAt, position.updatedAt) <= 0)) {
-      // A store that ignored the bound would return the same rows again.
+    if (position && rows.some((row) =>
+      row.updatedAt === position.updatedAt || listsBeforeInEveryStore(row.updatedAt, position.updatedAt))) {
+      // A store that ignored the bound would return the same rows again. A
+      // row only the store's collation orders after the bound is its order.
       stream.done = true;
       return;
     }
@@ -651,79 +692,100 @@ export function createFileService(config: FileServiceConfig) {
   }
 
   /**
-   * The file ID the store sorts first among `fileIds`, distinct IDs of stream
-   * heads sharing one `updatedAt`, or the IDs among them the store no longer
-   * has. Per `LIST_GRANT_CHUNK` IDs (then once more among the chunks' first
-   * IDs): one `fileId in (…)` query ordered by file ID that selects only the
-   * file ID and returns every head still there. Order and presence so come
-   * from one read: a head it doesn't return is gone, and the caller drops it
-   * and reads its stream on, because a deleted head must not decide the order
-   * (rows after it in its stream may sort before the others).
-   * Every stream reads and resumes its rows in the store's file-ID order, so
-   * merging in that order keeps each stream's keyset right under any collation.
+   * The key of the head the store lists first among `heads`, distinct stream
+   * heads none of which every store lists after another, or the keys of the
+   * heads the store no longer has as read. Per `LIST_GRANT_CHUNK` heads (then
+   * once more among the chunks' first heads): one `fileId in (…)` query in
+   * list order (`updatedAt` descending, then file ID) that selects only those
+   * two columns and returns every head still there. Order and presence so
+   * come from one read: a head it doesn't return with the `updatedAt` it was
+   * read with is gone (deleted, or updated and so listed newer), and the
+   * caller drops it and reads its stream on, because such a head must not
+   * decide the order (rows after it in its stream may sort before the others).
+   * Every stream reads and resumes its rows in the store's order, so merging
+   * in that order keeps each stream's keyset right under any collation.
    */
-  async function storeFirstFileId(fileIds: string[]): Promise<{ first: string } | { gone: string[] }> {
-    let pool = fileIds;
+  async function storeFirstHead(heads: CursorTuple[]): Promise<{ first: string } | { gone: string[] }> {
+    let pool = heads;
     while (pool.length > 1) {
-      const firsts: string[] = [];
+      const firsts: CursorTuple[] = [];
       for (let i = 0; i < pool.length; i += LIST_GRANT_CHUNK) {
         const chunk = pool.slice(i, i + LIST_GRANT_CHUNK);
         if (chunk.length === 1) {
           firsts.push(chunk[0]);
           continue;
         }
-        const heads = new Set(chunk);
-        let present: string[];
+        const keys = new Set(chunk.map(listHeadKey));
+        const fileIds = [...new Set(chunk.map((head) => head.fileId))];
+        let present: CursorTuple[];
         // A store comparing file IDs case-insensitively may also return other
         // rows; they can push a head past the limit, so read on until a read
         // isn't cut off before calling a missing head gone.
-        for (let rows = chunk.length; ; rows *= 2) {
-          const read = await db.findMany<Pick<FileRecord, 'fileId'>>({
+        for (let rows = fileIds.length; ; rows *= 2) {
+          const read = await db.findMany<CursorTuple>({
             model: 'files',
-            where: [{ field: 'fileId', operator: 'in', value: chunk }],
-            select: ['fileId'],
-            orderBy: [{ field: 'fileId', direction: 'asc' }],
+            where: [{ field: 'fileId', operator: 'in', value: fileIds }],
+            select: ['fileId', 'updatedAt'],
+            orderBy: [
+              { field: 'updatedAt', direction: 'desc' },
+              { field: 'fileId', direction: 'asc' },
+            ],
             limit: rows,
             namespace,
           });
-          present = read.map((row) => row.fileId).filter((fileId) => heads.has(fileId));
-          if (present.length === heads.size || read.length < rows) break;
+          present = read.filter((row) => keys.has(listHeadKey(row)));
+          if (present.length === keys.size || read.length < rows) break;
         }
-        const kept = new Set(present);
-        const gone = chunk.filter((fileId) => !kept.has(fileId));
+        const kept = new Set(present.map(listHeadKey));
+        const gone = chunk.map(listHeadKey).filter((key) => !kept.has(key));
         if (gone.length > 0) return { gone };
         // Every head was there when this one read ordered them.
         firsts.push(present[0]);
       }
       pool = firsts;
     }
-    return { first: pool[0] };
+    return { first: listHeadKey(pool[0]) };
   }
 
   /**
    * The stream whose head lists first: the newest `updatedAt`, then the
-   * store's file-ID order among the heads tied on it, settled in one query
-   * (per `LIST_GRANT_CHUNK` tied heads) per merge step. Null when tied heads
-   * were deleted since they were read: they are dropped from their streams
-   * and the caller reads those streams on before picking again.
+   * store's file-ID order among the heads tied on it. Heads whose order every
+   * store agrees on (`listsBeforeInEveryStore`) are ordered here; the rest
+   * (ties, and values of one second in different forms) are settled in one
+   * query (per `LIST_GRANT_CHUNK` heads) per merge step. Null when such heads
+   * are gone since they were read: they are dropped from their streams and
+   * the caller reads those streams on before picking again.
    */
   async function firstInListOrder(streams: ListStream[]): Promise<ListStream | null> {
-    let newest = streams[0].buffer[0].updatedAt;
+    // The newest second among the heads, then the newest value of each shape
+    // in it: no head lists before those in any store.
+    let newestSecond: string | undefined;
     for (const stream of streams) {
-      if (compareUpdatedAt(stream.buffer[0].updatedAt, newest) < 0) newest = stream.buffer[0].updatedAt;
+      const second = isoSecond(stream.buffer[0].updatedAt);
+      if (second !== undefined && (newestSecond === undefined || second > newestSecond)) newestSecond = second;
     }
-    const tied = streams.filter((stream) => stream.buffer[0].updatedAt === newest);
-    const fileIds = [...new Set(tied.map((stream) => stream.buffer[0].fileId))];
-    if (fileIds.length === 1) return tied[0];
-    const order = await storeFirstFileId(fileIds);
+    const newestOfShape = new Map<string, string>();
+    for (const stream of streams) {
+      const updatedAt = stream.buffer[0].updatedAt;
+      const second = isoSecond(updatedAt);
+      if (second !== undefined && second !== newestSecond) continue;
+      const shape = digitShape(updatedAt);
+      const newest = newestOfShape.get(shape);
+      if (newest === undefined || updatedAt > newest) newestOfShape.set(shape, updatedAt);
+    }
+    const newest = new Set(newestOfShape.values());
+    const leading = streams.filter((stream) => newest.has(stream.buffer[0].updatedAt));
+    const heads = new Map(leading.map((stream) => [listHeadKey(stream.buffer[0]), positionOf(stream.buffer[0])]));
+    if (heads.size === 1) return leading[0];
+    const order = await storeFirstHead([...heads.values()]);
     if ('gone' in order) {
       const gone = new Set(order.gone);
-      for (const stream of tied) {
-        if (gone.has(stream.buffer[0].fileId)) stream.buffer.shift();
+      for (const stream of leading) {
+        if (gone.has(listHeadKey(stream.buffer[0]))) stream.buffer.shift();
       }
       return null;
     }
-    return tied.find((stream) => stream.buffer[0].fileId === order.first) ?? tied[0];
+    return leading.find((stream) => listHeadKey(stream.buffer[0]) === order.first) ?? leading[0];
   }
 
   /**
@@ -732,8 +794,9 @@ export function createFileService(config: FileServiceConfig) {
    * a time; a caller may hold many grants, so each grant chunk's stream reads
    * two rows first and twice as many each time its rows run out (never more
    * than the page still needs). A request so reads about a page per rule plus
-   * two rows per grant chunk, and settles ties between rules in one read of
-   * file IDs per listed row (per `LIST_GRANT_CHUNK` tied heads). Rows the store matched but the rules don't
+   * two rows per grant chunk, and settles ties between rules (and values of
+   * one second stored in different forms) in one read per listed row (per
+   * `LIST_GRANT_CHUNK` heads). Rows the store matched but the rules don't
    * (a store whose comparison is looser than FileFn's, such as a
    * case-insensitive collation) are skipped and the merge reads on. At the
    * `listScanLimit`-th skipped row in a request the page ends, with a cursor

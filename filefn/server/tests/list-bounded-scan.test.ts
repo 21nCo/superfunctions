@@ -21,6 +21,8 @@ interface CountingDbOptions {
   caseInsensitive?: string[];
   /** Order, compare and match (`in`) `files.fileId` with this collation, as a store at a locale collation does. */
   fileIdCollation?: (a: string, b: string) => number;
+  /** Order and compare (`eq`, `lt`, `gt`) `files.updatedAt` with this collation, as a store at an ICU or UCA collation does. */
+  updatedAtCollation?: (a: string, b: string) => number;
   /** Refuse a bound string holding NUL, as Postgres refuses it in a text parameter. */
   refuseNul?: boolean;
   /** Serve `files` reads with a `fileId in` filter by primary key, as a SQL store does, from rows seeded before the first read. */
@@ -42,26 +44,33 @@ function countingDb(options: CountingDbOptions = {}) {
   const reads = { fileRows: 0, fileQueries: 0, grantQueries: 0, maxBatch: 0 };
   const fileReads: FileRead[] = [];
   const loose = new Set(options.caseInsensitive ?? []);
-  const collate = options.fileIdCollation;
+  const collations = new Map<string, (a: string, b: string) => number>();
+  if (options.fileIdCollation) collations.set('fileId', options.fileIdCollation);
+  if (options.updatedAtCollation) collations.set('updatedAt', options.updatedAtCollation);
+  const collatedOperators: Record<string, string[]> = { fileId: ['gt', 'lt', 'in'], updatedAt: ['eq', 'gt', 'lt'] };
   /** Whether the double compares this clause itself instead of the memory adapter. */
   const ownClause = (clause: WhereClause) =>
     (clause.operator === 'eq' && loose.has(clause.field))
-    || (collate !== undefined && clause.field === 'fileId' && ['gt', 'lt', 'in'].includes(clause.operator));
+    || (collations.has(clause.field) && collatedOperators[clause.field].includes(clause.operator));
   function matches(row: Record<string, unknown>, clause: WhereClause): boolean {
-    if (clause.operator === 'eq') {
+    if (clause.operator === 'eq' && loose.has(clause.field)) {
       return String(row[clause.field] ?? '').toLowerCase() === String(clause.value ?? '').toLowerCase();
     }
+    const collate = collations.get(clause.field)!;
+    const value = String(row[clause.field]);
     if (clause.operator === 'in') {
-      return (clause.value as unknown[]).some((value) => collate!(String(row.fileId), String(value)) === 0);
+      return (clause.value as unknown[]).some((other) => collate(value, String(other)) === 0);
     }
-    const order = collate!(String(row.fileId), String(clause.value));
+    const order = collate(value, String(clause.value));
+    if (clause.operator === 'eq') return order === 0;
     return clause.operator === 'gt' ? order > 0 : order < 0;
   }
   function compareRows(a: Record<string, unknown>, b: Record<string, unknown>, orderBy: FindManyParams['orderBy'] = []) {
     for (const { field, direction } of orderBy) {
       const x = String(a[field]);
       const y = String(b[field]);
-      const order = field === 'fileId' && collate ? collate(x, y) : x < y ? -1 : x > y ? 1 : 0;
+      const collate = collations.get(field);
+      const order = collate ? collate(x, y) : x < y ? -1 : x > y ? 1 : 0;
       if (order !== 0) return direction === 'asc' ? order : -order;
     }
     return 0;
@@ -84,7 +93,7 @@ function countingDb(options: CountingDbOptions = {}) {
   async function findFiles(params: FindManyParams) {
     const where = params.where ?? [];
     const ids = options.fileIdIndex ? where.find((clause) => clause.field === 'fileId' && clause.operator === 'in') : undefined;
-    if (loose.size === 0 && !collate && !ids) return inner.findMany(params);
+    if (loose.size === 0 && collations.size === 0 && !ids) return inner.findMany(params);
     // Run the clauses this store compares differently here, then order and page like a store.
     const rows = (ids
       ? await indexedRows(where, ids.value as unknown[])
@@ -407,6 +416,41 @@ describe('listFiles with the built-in read rules (FILE-99)', () => {
     const page = await service(db).listFiles(alice, { limit: 3, cursor: value });
 
     expect(page.files.map((file) => file.fileId)).toEqual(expectedOrder.slice(0, 3));
+  });
+
+  // `Date.parse` accepts a date with NUL in it, which Postgres refuses in a
+  // text parameter: such a cursor lists from the start on either path,
+  // tuple or sealed, and never reaches the store.
+  const allowAll: Authorizer = {
+    async canRead() { return true; },
+    async canWrite() { return false; },
+    async canDelete() { return false; },
+  };
+  const controlUpdatedAt = [
+    { updatedAt: 'ending in NUL', value: `${at(90)}\0` },
+    { updatedAt: 'holding NUL', value: `${at(90).slice(0, -1)}\0Z` },
+    { updatedAt: 'holding NUL after the second', value: `${at(90).slice(0, 19)}\0${at(90).slice(19)}` },
+    { updatedAt: 'ending in another control character', value: `${at(90)}\u0001` },
+  ];
+  it.each(controlUpdatedAt.flatMap((row) => [
+    { ...row, path: 'the built-in rules', authorizer: undefined, sealed: false },
+    { ...row, path: 'a custom authorizer', authorizer: allowAll, sealed: false },
+    { ...row, path: 'a custom authorizer', authorizer: allowAll, sealed: true },
+  ]))('lists from the start for a cursor whose updatedAt is $updatedAt under $path (sealed $sealed)', async ({
+    value,
+    authorizer,
+    sealed,
+  }) => {
+    const { db } = await parityStore({ refuseNul: true });
+    const files = service(db, { authorizer });
+    const position = { updatedAt: value, fileId: 'file_t_D' };
+    const binding = JSON.stringify([alice.tenantId, alice.principalId]);
+    const cursor = sealed ? await createListCursorSealer(LIST_CURSOR_KEY).seal(position, binding) : encode(position);
+    const start = await files.listFiles(alice, { limit: 3 });
+
+    const page = await files.listFiles(alice, { limit: 3, cursor });
+
+    expect(page.files.map((file) => file.fileId)).toEqual(start.files.map((file) => file.fileId));
   });
 
   it('lists from the start for a legacy cursor matching another file only case-insensitively', async () => {
@@ -911,6 +955,57 @@ describe('listFiles over updatedAt values stored in another form (FILE-99)', () 
       expect(page.files.map((file) => file.fileId)).toEqual(expected);
     }
   });
+
+  // An ICU or UCA collation (Postgres ICU, MySQL `utf8mb4_0900_ai_ci`) puts
+  // `.` before `+`, unlike code units, so `…40+00:00` sorts after `…40.000Z`
+  // there. Rows of one second in both forms, split across the own,
+  // tenant-public and granted rules, list once each in the store's order.
+  const sameSecond = [
+    { fileId: 'file_own_41_nofrac', ownerId: 'user_alice', updatedAt: '2026-03-20T00:01:41+00:00' },
+    { fileId: 'file_pub_41_zero', ownerId: 'user_bob', visibility: 'public' as const, updatedAt: '2026-03-20T00:01:41.000Z' },
+    { fileId: 'file_grant_41_zero', ownerId: 'user_carol', tenantId: 'org_b', updatedAt: '2026-03-20T00:01:41.000Z' },
+    { fileId: 'file_pub_40_nofrac', ownerId: 'user_bob', visibility: 'public' as const, updatedAt: '2026-03-20T00:01:40+00:00' },
+    { fileId: 'file_grant_40_nofrac', ownerId: 'user_carol', tenantId: 'org_b', updatedAt: '2026-03-20T00:01:40+00:00' },
+    { fileId: 'file_bob_40_nofrac', ownerId: 'user_bob', updatedAt: '2026-03-20T00:01:40+00:00' },
+    { fileId: 'file_pub_40_canon', ownerId: 'user_bob', visibility: 'public' as const, updatedAt: '2026-03-20T00:01:40.123Z' },
+    { fileId: 'file_own_40_micro', ownerId: 'user_alice', updatedAt: '2026-03-20T00:01:40.123456+00:00' },
+    { fileId: 'file_own_40_zero', ownerId: 'user_alice', updatedAt: '2026-03-20T00:01:40.000Z' },
+    { fileId: 'file_own_39', ownerId: 'user_alice', updatedAt: '2026-03-20T00:01:39.999Z' },
+  ];
+  const granted = ['file_grant_41_zero', 'file_grant_40_nofrac'];
+  const allowed = new Set(['file_own_41_nofrac', 'file_pub_40_nofrac', 'file_own_40_zero', 'file_own_39']);
+  const denyMost: Authorizer = {
+    async canRead(file) { return allowed.has(file.fileId); },
+    async canWrite() { return false; },
+    async canDelete() { return false; },
+  };
+  const icu = new Intl.Collator('en-US').compare;
+  const codeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const storeOrder = (compare: (a: string, b: string) => number) => [...sameSecond]
+    .sort((a, b) => compare(b.updatedAt, a.updatedAt) || compare(a.fileId, b.fileId))
+    .map((row) => row.fileId);
+  const paths = [
+    { path: 'the built-in rules', options: {}, listable: (id: string) => id !== 'file_bob_40_nofrac' },
+    { path: 'a deny-most authorizer', options: { authorizer: denyMost, listScanLimit: 2 }, listable: (id: string) => allowed.has(id) || granted.includes(id) },
+  ];
+  it.each([
+    { store: 'code-unit order', compare: codeUnits },
+    { store: 'an ICU collation', compare: icu },
+  ].flatMap((store) => paths.flatMap((path) => [1, 3].map((limit) => ({ ...store, ...path, limit })))))(
+    'lists rows of one second in both forms once, in the store\'s order, under $path on $store (limit $limit)',
+    async ({ compare, options, listable, limit }) => {
+      const collation = compare === icu ? { fileIdCollation: icu, updatedAtCollation: icu } : {};
+      const { db } = countingDb(collation);
+      await seed(db, sameSecond.map((row) => fileRow(row)), granted.map((fileId) => ({
+        permissionId: `perm_${fileId}`, fileId, userId: 'user_alice', canRead: true,
+      })));
+      const files = service(db, options);
+
+      const pages = await listAllPages((ctx, page) => files.listFiles(ctx, page), alice, limit, 50);
+
+      expect(pages.flat()).toEqual(storeOrder(compare).filter(listable));
+    },
+  );
 });
 
 describe('sealed list cursors (FILE-99)', () => {
@@ -1104,11 +1199,12 @@ describe('files schema list indexes (FILE-99)', () => {
     const rules = ['', 'tenantId eq, visibility eq', 'ownerId eq, tenantId eq', 'fileId in'];
     const served = new Set(rules.flatMap((rule) => keyset.map(([where, order]) =>
       `${[rule, where].filter(Boolean).join(', ')} | ${order}`)));
-    // Two tied rows of different rules, ordered by the store (one row, by the unique file ID).
-    served.add('fileId in | fileId asc');
+    // Tied heads of different rules, ordered by the store: at most
+    // LIST_GRANT_CHUNK rows read by their unique file IDs, then sorted.
+    served.add('fileId in | updatedAt desc, fileId asc');
     const shapes = new Set(fileReads.map(readShape));
     expect([...shapes].filter((shape) => !served.has(shape))).toEqual([]);
-    expect(shapes).toContain('fileId in | fileId asc');
+    expect(shapes).toContain('fileId in | updatedAt desc, fileId asc');
     expect(fileReads.every((read) => typeof read.limit === 'number' && read.limit <= 8)).toBe(true);
     // Resuming is by the keyset only, never a positional offset.
     expect(fileReads.every((read) => read.offset === undefined)).toBe(true);
