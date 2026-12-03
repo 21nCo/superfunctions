@@ -118,18 +118,24 @@ describe('appearance', () => {
     expect(createAppearance({ contrast: 'more' }).getSnapshot().theme.name).toBe('uifn-high-contrast-light');
   });
 
-  it('publishes nested media changes in order to all subscribers', () => {
-    const dark = media();
+  it.each([false, true])('publishes nested media changes in order when a subscriber throws: %s', (throws) => {
+    const dark = { matches: false, addEventListener: vi.fn<['change', () => void], void>() };
     const forced = media();
+    const error = new Error('test-subscriber-error');
     const appearance = createAppearance({
       environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : query.includes('forced-colors') ? forced : media() },
     });
     appearance.subscribe(({ forcedColors }) => {
-      if (!forcedColors) forced.set(true);
+      if (forcedColors) return;
+      forced.set(true);
+      if (throws) throw error;
     });
     const themes: string[] = [];
     appearance.subscribe(({ theme }) => themes.push(theme.name));
-    dark.set(true);
+    dark.matches = true;
+    const emit = dark.addEventListener.mock.calls[0]![1];
+    if (throws) expect(emit).toThrow(error);
+    else emit();
     expect(themes).toEqual(['uifn-dark', 'uifn-high-contrast-dark']);
   });
 
@@ -227,6 +233,16 @@ describe('appearance', () => {
     ]);
   });
 
+  it('reports malformed IDs even when their coerced form names a registered theme', () => {
+    const options = {
+      scheme: { light: ['custom'] },
+      themes: { custom: { theme: FIRST_PARTY_THEMES['uifn-dark'] } },
+    } as unknown as CreateAppearanceOptions;
+    expect(createAppearance(options).getSnapshot()).toMatchObject({
+      themeId: 'uifn-light',
+      fallbacks: [{ axis: 'scheme.light', requested: '[object Array]', resolved: 'uifn-light' }],
+    });
+  });
   it('reports removed IDs and uses registered defaults before built-ins', () => {
     const theme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'app-light' };
     const appearance = createAppearance({

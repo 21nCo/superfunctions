@@ -117,6 +117,10 @@ function defaultId<T>(registry: Map<string, T>, fallback: string | undefined, bu
   return fallback !== undefined && registry.has(fallback) ? fallback : builtin;
 }
 
+function choiceLabel(value: unknown): string {
+  return value !== null && typeof value === 'object' ? Object.prototype.toString.call(value) : String(value);
+}
+
 function freezeThemeTree(value: unknown): void {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
   Object.freeze(value);
@@ -137,7 +141,7 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   function choice<T extends string | number>(axis: AppearanceFallback['axis'], requested: T | undefined, allowed: readonly T[], fallback: T) {
     if (requested === undefined) return fallback;
     if (allowed.includes(requested)) return requested;
-    fallbacks.push(Object.freeze({ axis, requested: String(requested), resolved: String(fallback) }));
+    fallbacks.push(Object.freeze({ axis, requested: choiceLabel(requested), resolved: String(fallback) }));
     return fallback;
   }
   const defaults = {
@@ -146,32 +150,39 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     shape: defaultId(shapes, options.defaults?.shape, 'soft')!,
     typeface: defaultId(typefaces, options.defaults?.typeface),
   };
-  const requestedTypeface = options.typeface ?? defaults.typeface;
+  const requested = {
+    light: options.scheme?.light ?? defaults.light,
+    dark: options.scheme?.dark ?? defaults.dark,
+    shape: options.shape ?? defaults.shape,
+    typeface: options.typeface ?? defaults.typeface,
+  };
   const value: AppearanceValue = Object.freeze({
     scheme: Object.freeze({
       mode: choice('scheme.mode', options.scheme?.mode, ['light', 'dark', 'system'], 'system'),
-      light: String(options.scheme?.light ?? defaults.light),
-      dark: String(options.scheme?.dark ?? defaults.dark),
+      light: choiceLabel(requested.light),
+      dark: choiceLabel(requested.dark),
     }),
-    shape: String(options.shape ?? defaults.shape),
-    typeface: requestedTypeface === undefined ? undefined : String(requestedTypeface),
+    shape: choiceLabel(requested.shape),
+    typeface: requested.typeface === undefined ? undefined : choiceLabel(requested.typeface),
     size: choice('size', options.size, APPEARANCE_SIZES, 1),
     density: choice('density', options.density, ['compact', 'comfortable', 'spacious'], 'comfortable'),
     direction: choice('direction', options.direction, ['ltr', 'rtl'], 'ltr'),
     contrast: choice('contrast', options.contrast, ['standard', 'more'], 'standard'),
   });
-  function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], requested: string, fallback: string | undefined) {
-    if (registry.has(requested)) return requested;
-    fallbacks.push(Object.freeze({ axis, requested, resolved: fallback ?? null }));
+  function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], input: unknown, fallback: string | undefined) {
+    if (typeof input === 'string' && registry.has(input)) return input;
+    fallbacks.push(Object.freeze({ axis, requested: choiceLabel(input), resolved: fallback ?? null }));
     return fallback;
   }
   const scheme = Object.freeze({
     mode: value.scheme.mode,
-    light: resolveId(themes, 'scheme.light', value.scheme.light, defaults.light)!,
-    dark: resolveId(themes, 'scheme.dark', value.scheme.dark, defaults.dark)!,
+    light: resolveId(themes, 'scheme.light', requested.light, defaults.light)!,
+    dark: resolveId(themes, 'scheme.dark', requested.dark, defaults.dark)!,
   });
-  const shape = resolveId(shapes, 'shape', value.shape, defaults.shape)!;
-  const typeface = value.typeface === undefined ? undefined : resolveId(typefaces, 'typeface', value.typeface, defaults.typeface);
+  const shape = resolveId(shapes, 'shape', requested.shape, defaults.shape)!;
+  const typeface = requested.typeface === undefined
+    ? undefined
+    : resolveId(typefaces, 'typeface', requested.typeface, defaults.typeface);
   const face = typeface === undefined ? undefined : typefaces.get(typeface);
   const shapeVars = shapes.get(shape)!;
   const overrides = {
@@ -222,16 +233,25 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     if (destroyed) return;
     getSnapshot();
     if (publishing) return;
+    const errors: unknown[] = [];
     publishing = true;
     try {
       while (snapshot !== lastNotifiedSnapshot) {
         const next = snapshot;
         lastNotifiedSnapshot = next;
-        for (const listener of listeners) listener(next);
+        for (const listener of listeners) {
+          try {
+            listener(next);
+          } catch (error) {
+            errors.push(error);
+          }
+        }
       }
     } finally {
       publishing = false;
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'UIfn appearance subscribers failed');
   });
   return {
     value,
