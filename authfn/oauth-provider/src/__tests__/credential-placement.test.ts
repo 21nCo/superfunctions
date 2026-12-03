@@ -965,6 +965,27 @@ describe('OAuth provider credential placements', () => {
     }
   }, 60_000);
 
+  it('retires the current tokens of a chunk a disconnect has read while later inventory reads run', async () => {
+    const started: number[] = [];
+    const onRetire = { value: (() => { started.push(performance.now()); }) as ((credentialHash: string) => void) | null };
+    const { us, runtimeConfig } = await createCells({ onRetire });
+    for (let grant = 0; grant < 101; grant += 1) await us.obtainTokens();
+    const grants = await us.database.findMany<{ id: string }>({ model: 'oauth_provider_grants', where: [], namespace: 'authfn' });
+    // Each of the three inventory reads takes 600 ms, under the attempt time.
+    const findMany = us.database.findMany.bind(us.database);
+    us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+      const inventory = args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId' && clause.operator === 'in');
+      if (inventory) await new Promise((resolve) => setTimeout(resolve, 600));
+      return findMany(args);
+    }) as typeof us.database.findMany;
+
+    const begin = performance.now();
+    await revokeOAuthGrant(runtimeConfig(us), grants[0].id, { now: us.now });
+    // The first chunk's tokens start retiring as soon as it is read, not once all three reads are done (1.8 s).
+    expect(started[0] - begin).toBeLessThan(1_000);
+    expect(started).toHaveLength(202);
+  }, 60_000);
+
   it('paces one retirement queue across every inventory chunk of a disconnect, current tokens first', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const started: string[] = [];

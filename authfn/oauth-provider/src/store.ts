@@ -408,12 +408,12 @@ const GRANT_INVENTORY_CHUNK = 50;
 /**
  * Reads the grants' tokens a chunk of grants at a time, starting the next
  * read once the previous one has settled or `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`
- * has passed, into one retirement queue for the whole operation. Once every
- * read has settled, or as soon as one outlasts its time, the queue starts one retirement at a
- * time, the next once the previous has settled or that time has passed, so a
- * stalled index gets at most one new call per attempt time: current and
- * `presented` tokens of every chunk first, then rotated ones, and the tokens
- * of a read that settles late. A chunk whose read fails or stalls neither
+ * has passed, into one retirement queue for the whole operation. The queue
+ * starts one retirement at a time, the next once the previous has settled or
+ * that time has passed, so a stalled index gets at most one new call per
+ * attempt time: current and `presented` tokens as soon as they are read, and
+ * rotated ones only once every read has settled or one has outlasted its
+ * time, so current tokens of every chunk go first. A chunk whose read fails or stalls neither
  * drops the retirement of tokens already read nor keeps later chunks unread.
  * Each rotated token whose retirement confirms through the cell's configured
  * placement is recorded for its `indexId` (`recordRotationRetired`). Resolves whether every
@@ -432,13 +432,14 @@ async function retireGrantTokensInTurn(
   const startedAt = Date.now();
   // The time each retirement runs at, so a fence written late still lasts its full TTL.
   const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
+  // Rotated tokens wait until every read has settled or one has outlasted its time.
   let started = false;
   // Set and cleared synchronously, so tokens queued while it drains are taken by the same drain.
   let running = false;
   let drained: Promise<void> = Promise.resolve();
   const drain = async () => {
     try {
-      for (let token = nextToRetire(queue); token; token = nextToRetire(queue)) {
+      for (let token = nextToRetire(queue, started); token; token = nextToRetire(queue, started)) {
         const record = token;
         const attempt = retireAuthFnCredentialPlacement(placement, tokenCredential(record), clock).then(() => {
           if (indexId && record.rotatedAt) void recordRotationRetired(store, { field: 'id', value: record.id }, indexId);
@@ -452,7 +453,7 @@ async function retireGrantTokensInTurn(
     }
   };
   const startDrain = () => {
-    if (!started || running) return;
+    if (running) return;
     running = true;
     drained = drain();
   };
@@ -478,7 +479,7 @@ async function retireGrantTokensInTurn(
     let settled = false;
     void read.then(() => { settled = true; });
     await settledOrAfter(read, AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS); // NOSONAR S9382: one chunk read at a time bounds storage load
-    // A read that outlasts its time starts the queue, so stalled reads cannot hold back what was read.
+    // A read that outlasts its time releases rotated tokens, so stalled reads cannot hold back what was read.
     if (!settled) {
       started = true;
       startDrain();
@@ -500,10 +501,10 @@ interface RetirementQueue {
   takenRotated: number;
 }
 
-/** The next queued token to retire, current tokens (also ones a late read queued) before rotated ones. */
-function nextToRetire(queue: RetirementQueue): OAuthTokenRecord | undefined {
+/** The next queued token to retire, current tokens (also ones a late read queued) before rotated ones, if `rotated`. */
+function nextToRetire(queue: RetirementQueue, rotated: boolean): OAuthTokenRecord | undefined {
   if (queue.takenCurrent < queue.current.length) return queue.current[queue.takenCurrent++];
-  if (queue.takenRotated < queue.rotated.length) return queue.rotated[queue.takenRotated++];
+  if (rotated && queue.takenRotated < queue.rotated.length) return queue.rotated[queue.takenRotated++];
   return undefined;
 }
 
