@@ -1,0 +1,88 @@
+uifn/components/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 1-5
+mdfn/examples/svelte/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 16
+uifn/patterns/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 24
+uifn/components/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,28-30
+uifn/components-react/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 3-6
+uifn/tokens/src/__tests__/tokens.test.ts
+  s_c0f946004603a0::t_97eaff9bb82b49 3,87-120
+mdfn/components-svelte/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 5
+mdfn/examples/react/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 15
+mdfn/components-solid/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 5
+uifn/components-svelte/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 3-6
+superconsole/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 30-32
+uifn/components-solid/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,19
+uifn/theme/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 1-5
+uifn/create/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 27-28
+uifn/tokens/src/validate.ts
+  s_c0f946004603a0::t_b95803737ba936 206-212
+  s_fd24769d0aae4e::t_b4cb9a4167303c 213
+uifn/components-solid/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 3-6
+uifn/theme-tailwind/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 24-26
+uifn/components-react/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,19
+uifn/recipes/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,29-30
+uifn/tokens/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3
+uifn/theme/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,24
+uifn/recipes/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 1-5
+uifn/tokens/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 1-5
+uifn/storybook/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,46
+uifn/storybook/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 3-6
+uifn/components-svelte/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 3,21
+mdfn/examples/solid/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 15
+uifn/theme-tailwind/CHANGELOG.md
+  s_c0f946004603a0::t_8381ff67c6b1fa 1-2,7-8
+uifn/tokens/src/schema.ts
+  s_c0f946004603a0::t_8234b968eb979c 144-147,149,156-161,164-176
+mdfn/components-react/package.json
+  s_c0f946004603a0::t_8381ff67c6b1fa 5
+package-lock.json
+  s_c0f946004603a0::t_d1f8dad8c16023 65322,73535
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ff965983143ec4a2bfd21f429185324cde9e60a7",
+  "prompts": {},
+  "sessions": {
+    "s_c0f946004603a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-763a-7b62-a211-f7d2ee64bfff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_fd24769d0aae4e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-493b-7941-bb10-fa6f33d40d7c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
