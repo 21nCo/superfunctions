@@ -64,7 +64,9 @@ describe('@superfunctions/db peer closure', () => {
 
   it('accepts supported DB releases in every peer range core installs', () => {
     const ranges = dbPeerRangesInClosure();
-    expect(ranges.map((entry) => entry.from)).toContain(`@billfn/core@${readManifest(coreDir).version}`);
+    const core = readManifest(coreDir);
+    expect(ranges.map((entry) => entry.from)).toContain(`@billfn/core@${core.version}`);
+    expect(core.dependencies?.[DB]).toBeUndefined();
     const rejecting = ranges.filter(({ range }) =>
       supportedDbVersions.some((version) => !semver.satisfies(version, range))
     );

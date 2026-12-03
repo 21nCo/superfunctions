@@ -37,13 +37,13 @@
     "access": "public"
   },
   "dependencies": {
-    "@superfunctions/db": "^0.2.0 || ^0.3.0 || ^0.4.0",
     "@superfunctions/envelope": "^0.0.2",
     "@superfunctions/errors": "^0.0.2",
     "@superfunctions/http": "^0.3.1",
     "@superfunctions/metrics": "^0.1.1"
   },
   "devDependencies": {
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/db-0.2": "npm:@superfunctions/db@0.2.1",
     "@superfunctions/queue": "0.2.0",
     "@superfunctions/webhooks": "^0.1.1",
