@@ -419,7 +419,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       const grant = tokenGrantOf(init);
       const body = init?.body;
       const redirected = body instanceof URLSearchParams ? this.redirectedRequests.get(body) : undefined;
-      if ((init && this.redirectedInits.has(init)) || redirected === null ||
+      if ((init && body != null && this.redirectedInits.has(init)) || redirected === null ||
           (redirected && grant?.type !== "refresh_token")) throw redirectNotShared();
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
@@ -456,7 +456,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         const sentTo = urlOf(url);
         const manual = init!.redirect === "manual";
         result = redirected
-          ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm.toString())
+          ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm)
           : await this.sendRefresh(grant.refreshToken, send, url, init!);
         if (this.versioned && result.snapshot.status >= 300 && result.snapshot.status < 400) {
           this.redirectedInits.add(init!);
@@ -498,6 +498,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     init: RequestInit,
     run: (signal: AbortSignal, sendOnce: () => Promise<TokenResponseSnapshot>) => Promise<CoordinatedResult>,
     detach: (flight: Promise<CoordinatedResult>) => void,
+    expectedForm?: string,
   ): Promise<CoordinatedResult> {
     const control: RefreshFlightControl = {
       controller: new AbortController(),
@@ -506,17 +507,18 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       stop: () => detach(started),
     };
     const signal = control.controller.signal;
+    const body = init.body as URLSearchParams;
     let sentForm: string | undefined;
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
+      if (expectedForm !== undefined && body.toString() !== expectedForm) throw new RefreshNotSent(redirectNotShared());
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
-      const request = { ...init, signal };
-      const response = await untilAborted(cancelLate(send(url, request), signal), signal);
-      // The wrapped fetch may decorate the form before returning the redirect.
-      if (this.versioned && request.body instanceof URLSearchParams) sentForm = request.body.toString();
+      const response = await untilAborted(cancelLate(send(url, { ...init, body, signal }), signal), signal);
+      // Bind the next hop to the form the SDK carries, including in-place adapter edits.
+      if (this.versioned) sentForm = body.toString();
       return snapshotOf(response, signal);
     };
     const started = run(signal, sendOnce).then((result) => {
@@ -573,9 +575,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     send: FetchLike,
     url: string | undefined,
     init: RequestInit,
-    form: string,
+    body: URLSearchParams,
   ): Promise<CoordinatedResult> {
     if (init.redirect !== "manual") throw redirectNotShared();
+    const form = body.toString();
     const version = this.handedOut.get(refreshToken)?.version;
     const index = bindings.findIndex(({ expected, send: receiver, redirect }) =>
       !redirect.settled && expected === url && receiver === send &&
@@ -606,9 +609,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const started = this.startFlight(
       send,
       expected,
-      { ...request, body: new URLSearchParams(request.body), headers: new Headers(request.headers) },
+      { ...request, body, headers: new Headers(request.headers) },
       (signal, sendOnce) => this.continueRedirectedRefresh(refreshToken, redirect, signal, sendOnce, new URL(expected)),
       detach,
+      form,
     );
     redirect.hop = { flight: started, send, url: expected, request, restore };
     const settle = () => {

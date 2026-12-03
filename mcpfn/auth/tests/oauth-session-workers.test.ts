@@ -2542,16 +2542,20 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
   });
 
-  it("leaves a same-origin redirect chain to the SDK's own limit: the grant goes out at most 6 times under one claim, with no synthetic invalid_grant", async () => {
+  it.each(["initial", "intermediate", "replacement"] as const)("keeps the SDK redirect chain under one claim when the adapter changes the %s form", async (change) => {
     const session = await authorized();
     const store = session();
     const hops: string[] = [];
     const chain: FetchLike = async (url, init) => {
       hops.push(String(url));
-      const body = init!.body as URLSearchParams;
       await Promise.resolve();
-      if (url === TOKEN_URL) body.set("scope", "test-scope");
-      expect(body.get("scope")).toBe("test-scope");
+      const changeAt = change === "intermediate" ? 2 : 1;
+      if (hops.length === changeAt) {
+        if (change === "replacement") init!.body = new URLSearchParams(init!.body as URLSearchParams);
+        (init!.body as URLSearchParams).set("scope", "test-scope");
+      }
+      const hasScope = hops.length === changeAt || (change !== "replacement" && hops.length > changeAt);
+      expect((init!.body as URLSearchParams).get("scope")).toBe(hasScope ? "test-scope" : null);
       return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops.length}` } });
     };
     const provider = worker(store, { refreshClaimTtlMs: 200 });
@@ -2731,6 +2735,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(fetchFn(TOKEN_URL, init)).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     expect(hops).toEqual([TOKEN_URL]);
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+    delete init.body;
+    init.method = "GET";
+    await expect(fetchFn(`${ISSUER}metadata`, init)).resolves.toMatchObject({ status: 307 });
+    expect(hops).toEqual([TOKEN_URL, `${ISSUER}metadata`]);
   });
 
   it("starts a redirected refresh anew, under the kept claim, when the last caller left it before it was sent", async () => {
