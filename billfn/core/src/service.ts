@@ -1630,6 +1630,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             currency,
             reason,
             recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total),
+            acceptsPendingResult: true,
             refundId: reservation.refund.id
           });
         } catch (error) {

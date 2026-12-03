@@ -833,6 +833,7 @@ describe('refundCharge -> POST /refunds', () => {
     subscription: subscription(),
     mode: 'full' as const,
     reason: 'requested_by_customer',
+    acceptsPendingResult: true as const,
     ...patch
   });
 
@@ -850,6 +851,16 @@ describe('refundCharge -> POST /refunds', () => {
       expect.objectContaining({ method: 'POST', body: { payment_id: PAYMENT_ID, reason: 'requested_by_customer' } })
     ]);
     expect(result).toMatchObject({ operationStatus, providerRefundId: recorded.createRefund.response.refund_id });
+  });
+
+  it('preserves the charge hold when a legacy caller receives an accepted pending refund', async () => {
+    const api = dodoApi({ 'POST /refunds': recorded.createRefund.response });
+
+    await expect(provider(api.fetchMock).refundCharge?.(refundInput({ acceptsPendingResult: undefined }))).resolves.toMatchObject({
+      operationStatus: 'applied',
+      providerRefundId: recorded.createRefund.response.refund_id
+    });
+    expect(paths(api.calls)).toEqual(['POST /refunds']);
   });
 
   it('returns no billing state for a succeeded full refund; its refund.succeeded webhook revokes the purchase', async () => {

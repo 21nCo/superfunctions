@@ -492,7 +492,10 @@ export interface BillFnProviderOperationResult {
 }
 
 export interface BillFnProviderRefundResult extends Omit<BillFnProviderOperationResult, 'operationStatus'> {
-  /** `unknown` when the provider accepted the refund but has yet to confirm its outcome. */
+  /**
+   * `unknown` when the provider accepted the refund but has yet to confirm its outcome. Return it only
+   * when `BillFnRefundChargeInput.acceptsPendingResult` is set.
+   */
   operationStatus: BillFnRefundOperationStatus;
 }
 
@@ -644,6 +647,11 @@ export interface BillFnRefundChargeInput {
    * the charge's partial refunds add up to the total, so it must be stored even if the refund's answer is lost.
    */
   recordChargeTotal?: (amount: number) => Promise<void>;
+  /**
+   * This caller can record an accepted refund as pending. Older core versions interpret an `unknown` adapter
+   * result as requiring customer action and release its charge hold, so adapters must not return it to them.
+   */
+  acceptsPendingResult?: true;
   /**
    * The BillFn refund this dispatch sends. An adapter that can store it with the provider's refund returns it in that
    * refund's events (`BillFnParsedRefundSettlement.billfnRefundId`), so an event names its refund even when the

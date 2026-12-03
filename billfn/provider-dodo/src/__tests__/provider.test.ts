@@ -335,7 +335,7 @@ describe('@billfn/provider-dodo', () => {
         method: 'POST'
       })
     );
-    expect(response?.operationStatus).toBe('unknown');
+    expect(response?.operationStatus).toBe('applied');
     expect(response?.providerRefundId).toBe('rfd_123');
   });
 

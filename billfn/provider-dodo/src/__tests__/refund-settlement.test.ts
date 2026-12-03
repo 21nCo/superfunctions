@@ -349,7 +349,7 @@ describe('Dodo refund settlement', () => {
   it('settles a refund Dodo accepted with an unreadable answer from its refund.failed webhook, which frees the charge', async () => {
     const env = await purchased(async () => new Response('<html>accepted</html>', { status: 200 }));
     const refunded = await env.billfn.refundCharge({ subject: env.subject });
-    expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'succeeded' });
+    expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
     expect(refunded.ok && refunded.data.refund.providerRefundId).toBeUndefined();
 
     await env.billfn.handleWebhook(
@@ -490,7 +490,11 @@ describe('Dodo refund reads', () => {
 
     env.api.storedRefunds.ref_dodo_legacy.status = 'failed';
     const sent = await env.billfn.refundCharge({ subject: env.subject });
-    expect(sent.ok && sent.data.refund).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_dodo_new' });
+    expect(sent.ok && sent.data.refund).toMatchObject({
+      status: 'pending',
+      operationStatus: 'unknown',
+      providerRefundId: 'ref_dodo_new'
+    });
     expect(env.api.refundPosts).toHaveLength(1);
     expect((await env.refunds()).find((row) => row.id === 'rfd_legacy_full')).toMatchObject({
       status: 'failed',

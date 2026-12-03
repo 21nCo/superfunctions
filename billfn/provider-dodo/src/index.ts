@@ -614,9 +614,10 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         });
       }
 
+      // Older core versions keep the charge held only if the adapter reports this accepted refund as applied.
       // A full refund of a one-time purchase is revoked by its refund.succeeded webhook.
       return {
-        operationStatus: status === 'succeeded' ? 'applied' : 'unknown',
+        operationStatus: status === 'succeeded' || !input.acceptsPendingResult ? 'applied' : 'unknown',
         providerRefundId,
         raw: committedRaw(response)
       } satisfies BillFnProviderRefundResult;
