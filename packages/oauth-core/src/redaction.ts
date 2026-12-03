@@ -504,6 +504,13 @@ function findTrailingCredential(
   if (key === undefined) return undefined;
   const start = separator + 1;
   if (start < urlEnd) return undefined;
+  // At the cut a kept route owns an empty value unless a quote continues it;
+  // looking for that quote first keeps repeated empty routes linear.
+  if (keptRoute && start === urlEnd) {
+    let padded = start;
+    while (padded < text.length && /\s/.test(text[padded])) padded += 1;
+    if (findQuoteOpening(text, padded, depth) === undefined) return undefined;
+  }
   const credential = matchCredentialValue(text, start);
   if (credential === undefined) return undefined;
   const contentStart = start + credential.whitespace.length;
@@ -557,7 +564,7 @@ function findRouteQuotedCredential(
   // The cut stops at a raw quote, so only an encoded quote opens in the
   // route. The value is measured to its first close past the cut, as the
   // quote pass measures an unchained value; every byte up to it is masked.
-  // An unclosed value or a raw quote past the cut (`token"=`) is left to the
+  // An unclosed value or one closed by a raw quote (`token"=`) is left to the
   // text passes. Each route reads only up to its first close, so the scan
   // stays linear.
   const quoteIndex = routeStart + last.quoteIndex;
@@ -565,7 +572,6 @@ function findRouteQuotedCredential(
   const quote = text.slice(quoteIndex, quoteIndex + 3);
   const end = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
   if (end <= routeEnd || text[end - 1] === '"' || text[end - 1] === "'") return undefined;
-  if (/["']/.test(text.slice(routeEnd, end - 3))) return undefined;
   // A close that opens a later credential's value (`… code=%22`) chains on;
   // the quote pass reads that chain in the text after the route.
   if (endsInCredentialKey(text, quoteIndex + 3, end - 3, depth)) return undefined;
@@ -684,6 +690,11 @@ function isQuotedAuthorizationScheme(text: string, opening: number, quote: strin
 /** A Digest parameter list continued after a quoted value (`"…", response=…`). */
 const PARAMETER_LIST_CONTINUATION = /[ \t]*,/y;
 
+function continuesParameterList(text: string, at: number): boolean {
+  PARAMETER_LIST_CONTINUATION.lastIndex = at;
+  return PARAMETER_LIST_CONTINUATION.test(text);
+}
+
 function isAuthorizationScheme(value: string): boolean {
   const scheme = decodeFormComponent(value);
   // Decoded padding around the scheme is not part of it, but a CR or LF
@@ -719,10 +730,9 @@ function extendAuthorizationValue(
   if (!AUTHORIZATION_KEY.test(key)) return credential;
   // A complete quoted payload ends at its closing quote unless a parameter
   // list continues after it.
-  PARAMETER_LIST_CONTINUATION.lastIndex = credential.end;
   if (
     allowCompleteQuote && credential.close !== -1 && !isAuthorizationSchemeOnly(text, key, start, credential) &&
-    !PARAMETER_LIST_CONTINUATION.test(text)
+    !continuesParameterList(text, credential.end)
   ) {
     return credential;
   }
@@ -1189,7 +1199,7 @@ function stripEmbeddedUserinfo(
     // close (a `:` and a password after it) is still removed through its `@`.
     if (
       span !== undefined && span.quoteIndex < schemeStart && schemeStart < span.end &&
-      (mode !== "text" || span.end >= value.length || /[&#\s<>"']/.test(value[span.end]))
+      (mode !== "text" || span.end >= value.length || /^(?:[#\s<>"']|&[^&=:@/\s]+=)/.test(value.slice(span.end, span.end + 256)))
     ) {
       continue;
     }
@@ -1448,8 +1458,9 @@ class QuotedCredentials {
       let replacementQuote = quote;
       // A quote around the scheme alone does not enclose the authorization
       // payload. Read the scheme here, before the replacement erases it.
-      if (this.mode === "text" && AUTHORIZATION_KEY.test(key) && /[ \t]/.test(this.value.charAt(end)) &&
-        isQuotedAuthorizationScheme(this.value, quoteIndex, quote, end)) {
+      // So does a parameter list continued after the close (`"…", response=…`).
+      if (this.mode === "text" && AUTHORIZATION_KEY.test(key) && (continuesParameterList(this.value, end) ||
+        (/[ \t]/.test(this.value.charAt(end)) && isQuotedAuthorizationScheme(this.value, quoteIndex, quote, end)))) {
         end = lineEnd(this.value, end);
         replacementQuote = "";
       }

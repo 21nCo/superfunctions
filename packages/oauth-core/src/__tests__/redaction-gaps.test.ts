@@ -1346,6 +1346,27 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(result).toMatch(/\nstatusCode=500$/);
   });
 
+  it("removes userinfo with an ampersand after an encoded quote around an embedded scheme in text", () => {
+    const userinfo = ["test-user%22&part", "test-password"].join(":");
+    const input = `see https://app.test/cb?token=%22+https://${userinfo}${AT}example.test/%22&view=ok statusCode=500`;
+    expect(String(redactOAuthValue(input))).not.toMatch(/test-(user|password)|part:/);
+  });
+
+  it("masks a kept route's double-quoted value that holds an apostrophe", () => {
+    const authority = `next=https://h.test&code=test-left${AT}test-right`;
+    const result = String(redactOAuthValue(`see /cb?${authority}#/r?token=%22${LINK} view=${STATE}'s%22 statusCode=500`));
+    expect(result).not.toMatch(/test-(left|right|link-token|state)/);
+    expect(result).toMatch(/ statusCode=500$/);
+  });
+
+  it("masks Digest parameters continued after a quoted value inside a URL's fragment", () => {
+    const result = String(redactOAuthValue(
+      `see https://app.test/#authorization=%22Digest+username%3D${LINK}%22, response=${CODE}\nstatusCode=500`,
+    ));
+    expect(result).not.toMatch(/response=|test-(link-token|oauth-code)/);
+    expect(result).toMatch(/\nstatusCode=500$/);
+  });
+
   it("keeps public parameters after an encoded quote around an embedded scheme in a text URL", () => {
     const email = `user${AT}example.test`;
     const url = `https://app.test/cb?token=%22+https://private.test%22&email=${email}`;
@@ -1761,6 +1782,7 @@ describe("linear-time redaction", () => {
       `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a code=b%22 `.repeat(Math.floor(ONE_MB / 52))}`,
       `see /cb?next=https://h&code=a${AT}b#/r?token=%22${"a ".repeat(ONE_MB / 2)}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a x `.repeat(Math.floor(ONE_MB / 44))}%22`,
+      `see ${`/cb?next=https://h.test&code=a${AT}b#/r?token= `.repeat(Math.floor(ONE_MB / 44))}`,
       `see ${`https://h.test/cb?token=%22+https://p.test%22&e=u${AT}h&`.repeat(Math.floor(ONE_MB / 50))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/authorization = Digest x\n`.repeat(Math.floor(ONE_MB / 59))}`,
       `see ${'https://h.test/#%74oken=%22"authorization = Basic x\n'.repeat(Math.floor(ONE_MB / 51))}`,
