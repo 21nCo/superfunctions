@@ -4,6 +4,17 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
+import {
+  columnReferences,
+  expressionColumns,
+  foldSqlIdentifier,
+  OAUTH_MARKER_COLUMN,
+  sqlTokens,
+  tokenIs,
+  type MarkerDependency,
+  type MarkerMetadata,
+  type SqlToken,
+} from './authfn-marker-schema.js';
 
 export interface DatabaseColumn {
   dialect?: 'postgres' | 'mysql' | 'sqlite';
@@ -15,6 +26,8 @@ export interface DatabaseColumn {
   maxLength?: number | null;
   extra?: string | null;
   generationExpression?: string | null;
+  domainName?: string | null;
+  isGenerated?: boolean;
   isVisible?: boolean;
   characterSet?: string | null;
   /** MySQL bytes per character of `characterSet` (CHARACTER_SETS.MAXLEN). */
@@ -37,6 +50,7 @@ export interface DatabaseTable {
   serverVersion?: string | null;
   /** MySQL bytes per character of the table's default character set. */
   characterSetMaxBytes?: number | null;
+  characterSet?: string | null;
   columns: DatabaseColumn[];
   indexes: DatabaseIndex[];
   constraints: DatabaseConstraint[];
@@ -97,14 +111,16 @@ export async function introspectPostgres(
         c.character_maximum_length,
         c.is_nullable,
         c.column_default,
+        c.domain_name,
+        c.is_generated,
         CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
         CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
       FROM information_schema.columns c
       LEFT JOIN (
         SELECT ku.column_name
         FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage ku 
-          ON tc.constraint_name = ku.constraint_name
+        JOIN information_schema.key_column_usage ku
+          USING (constraint_catalog, constraint_schema, constraint_name, table_catalog, table_schema, table_name)
         WHERE tc.table_schema = $1 
           AND tc.table_name = $2
           AND tc.constraint_type = 'PRIMARY KEY'
@@ -112,8 +128,8 @@ export async function introspectPostgres(
       LEFT JOIN (
         SELECT ku.column_name
         FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage ku 
-          ON tc.constraint_name = ku.constraint_name
+        JOIN information_schema.key_column_usage ku
+          USING (constraint_catalog, constraint_schema, constraint_name, table_catalog, table_schema, table_name)
         WHERE tc.table_schema = $1 
           AND tc.table_name = $2
           AND tc.constraint_type = 'UNIQUE'
@@ -155,6 +171,8 @@ export async function introspectPostgres(
           : Number(c.character_maximum_length),
         isNullable: c.is_nullable === 'YES',
         defaultValue: c.column_default,
+        domainName: c.domain_name,
+        isGenerated: c.is_generated === 'ALWAYS',
         isPrimaryKey: c.is_primary_key,
         isUnique: c.is_unique,
       })),
@@ -169,6 +187,85 @@ export async function introspectPostgres(
   }
 
   return result;
+}
+
+type ResolvedMarker = { table?: DatabaseTable; metadata: MarkerMetadata };
+
+export function withResolvedMarkerTable(tables: DatabaseTable[], name: string, resolved: ResolvedMarker): DatabaseTable[] {
+  const { table, metadata } = resolved;
+  const others = tables.filter((candidate) => candidate.name !== name && candidate.name !== table?.name);
+  if (!table) return others;
+  const column = metadata.column;
+  const columns = table.columns.filter((candidate) => candidate.columnName !== column?.columnName);
+  if (column) columns.push({ ...column, columnName: OAUTH_MARKER_COLUMN });
+  return [...others, { ...table, name, columns }];
+}
+
+/** Read dependencies for the relation the generated, unqualified DDL will address. */
+export async function introspectPostgresMarker(
+  db: any, name: string, tables: DatabaseTable[],
+): Promise<ResolvedMarker> {
+  const { rows: [relation] } = await db.query(`
+    SELECT c.oid, n.nspname AS schema, c.relkind, c.relispartition, EXISTS (
+      SELECT FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
+    ) AS has_marker
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = pg_catalog.to_regclass($1)
+  `, [name, OAUTH_MARKER_COLUMN]);
+  const metadata: MarkerMetadata = { dependencies: [] };
+  if (!relation) return { metadata };
+  if (relation.relkind !== 'r' || relation.relispartition) {
+    throw new Error(`Cannot verify AuthFn marker on non-ordinary relation '${relation.schema}.${name}'.`);
+  }
+  const candidates = relation.schema === 'public' ? tables : await introspectPostgres(db, relation.schema, name);
+  const table = candidates.find((candidate) => candidate.name === name);
+  if (!table || table.columns.length === 0) {
+    throw new Error(`Cannot inspect resolved AuthFn OAuth token table '${relation.schema}.${name}'.`);
+  }
+  metadata.column = table.columns.find((column) => column.columnName === OAUTH_MARKER_COLUMN);
+  if (relation.has_marker !== Boolean(metadata.column)) {
+    throw new Error(`Cannot read the AuthFn marker definition on resolved table '${relation.schema}.${name}'.`);
+  }
+  const { rows } = await db.query(`
+    WITH objects(kind, name, attnums, generates) AS (
+      SELECT 'index', c.relname::text, ARRAY(
+        SELECT key FROM unnest(i.indkey::smallint[]) AS key WHERE key <> 0
+        UNION
+        SELECT d.refobjsubid::smallint FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = i.indexrelid
+          AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = i.indrelid
+          AND (d.refobjsubid <> 0 OR d.deptype = 'n')
+      ), NULL::text
+      FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+      WHERE i.indrelid = $1
+      UNION ALL
+      SELECT 'generated column', a.attname, ARRAY(
+        SELECT d.refobjsubid::smallint FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = f.oid
+          AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = f.adrelid
+          AND d.refobjsubid <> f.adnum
+      ), a.attname
+      FROM pg_catalog.pg_attrdef f JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
+      WHERE f.adrelid = $1 AND a.attgenerated <> ''
+      UNION ALL
+      SELECT 'constraint', conname, COALESCE(conkey, '{}'::smallint[]), NULL
+      FROM pg_catalog.pg_constraint WHERE conrelid = $1
+      UNION ALL
+      SELECT 'foreign key', conname, confkey, NULL FROM pg_catalog.pg_constraint WHERE confrelid = $1
+      UNION ALL
+      SELECT 'trigger', tgname, NULL, NULL FROM pg_catalog.pg_trigger
+      WHERE tgrelid = $1 AND NOT tgisinternal AND tgenabled <> 'D'
+    )
+    SELECT kind, name, generates, CASE WHEN attnums IS NULL OR 0 = ANY(attnums)
+      THEN NULL ELSE ARRAY(
+        SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = $1 AND a.attnum = ANY(attnums)
+      ) END AS columns
+    FROM objects
+  `, [relation.oid]);
+  // A trigger procedure can read or mutate NEW/OLD without catalog column dependencies.
+  metadata.dependencies = rows;
+  return { table, metadata };
 }
 
 type MySqlQuery = (sql: string, params: unknown[]) => Promise<[any[], unknown?]>;
@@ -187,6 +284,140 @@ function mysqlQuery(db: any): MySqlQuery {
     return (sql, params) => promisePool.query(sql, params);
   }
   return (sql, params) => db.query(sql, params);
+}
+
+function mysqlQuotedIdentifier(name: string): string {
+  return '`' + name.replaceAll('`', '``') + '`';
+}
+
+async function mysqlCanSeeAllTriggers(query: MySqlQuery, table: DatabaseTable): Promise<boolean> {
+  if (!table.schema) return false;
+  const schema = mysqlQuotedIdentifier(table.schema);
+  const scopes = ['*.*', `${schema}.*`, `${schema}.${mysqlQuotedIdentifier(table.name)}`];
+  const [rows] = await query('SHOW GRANTS FOR CURRENT_USER', []);
+  const grants = rows.flatMap((row) => {
+    const [statement] = Object.values(row);
+    if (typeof statement !== 'string') return [];
+    return scopes.flatMap((scope) => {
+      const location = statement.indexOf(` ON ${scope} `);
+      if (location < 0) return [];
+      const privilege = /^(GRANT|REVOKE) (.*)$/.exec(statement.slice(0, location));
+      return privilege && privilege[2].split(/,\s*/).some((value) => /^(TRIGGER|ALL PRIVILEGES|ALL)$/.test(value))
+        ? [privilege[1]] : [];
+    });
+  });
+  return grants.includes('GRANT') && !grants.includes('REVOKE');
+}
+
+export async function introspectMySQLMarker(
+  db: any, name: string, tables: DatabaseTable[],
+): Promise<ResolvedMarker> {
+  const query = mysqlQuery(db);
+  const [[settings]] = await query(`
+    SELECT @@lower_case_table_names AS case_mode, @@sql_mode AS sql_mode,
+      (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA
+        WHERE SCHEMA_NAME = DATABASE()) AS database_charset
+  `, []);
+  const caseMode = Number(settings?.case_mode ?? NaN);
+  if (![0, 1, 2].includes(caseMode) || typeof settings.sql_mode !== 'string') {
+    throw new Error('Cannot resolve the AuthFn OAuth token table with unknown MySQL identifier or SQL mode.');
+  }
+  const matches = (actual: string) => (caseMode === 0 ? actual : foldSqlIdentifier(actual)) === name;
+  const [relations] = await query(`
+    SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND IF(@@lower_case_table_names = 0, BINARY TABLE_NAME, BINARY LOWER(TABLE_NAME)) = BINARY ?
+  `, [name]);
+  const metadata: MarkerMetadata = { dependencies: [], inheritedCharset: settings.database_charset };
+  try {
+    const [[definition]] = await query(`SHOW CREATE TABLE ${mysqlQuotedIdentifier(name)}`, []);
+    if (typeof definition?.['Create Table'] !== 'string' || !/^CREATE TABLE\s/i.test(definition['Create Table'])) {
+      throw new Error(`Cannot verify the resolved AuthFn OAuth token table '${name}' as a persistent base table.`);
+    }
+  } catch (error) {
+    const failure = error as { code?: string; errno?: number; meta?: { code?: string } };
+    if (relations.length === 0 && !tables.some((table) => matches(table.name)) &&
+        (failure?.errno === 1146 || failure?.code === 'ER_NO_SUCH_TABLE' || failure?.meta?.code === '1146')) {
+      return { metadata };
+    }
+    throw error;
+  }
+  const [relation] = relations;
+  const table = tables.find((candidate) => candidate.name === relation?.name);
+  if (relations.length !== 1 || relation.type !== 'BASE TABLE' || !table?.columns.length) {
+    throw new Error(`Cannot inspect resolved AuthFn OAuth token table '${name}'.`);
+  }
+  metadata.inheritedCharset = table.characterSet;
+  metadata.column = table.columns.find((column) => foldSqlIdentifier(column.columnName) === OAUTH_MARKER_COLUMN);
+  const dependency = (kind: string, name: string, sql: unknown) => ({
+    kind, name, columns: expressionColumns(sql, 'mysql', settings.sql_mode),
+  });
+  for (const column of table.columns) {
+    if (!column.generationExpression && !/\b(?:VIRTUAL|STORED) GENERATED\b/i.test(column.extra ?? '')) continue;
+    column.isGenerated = true;
+    metadata.dependencies.push({
+      ...dependency('generated column', column.columnName, column.generationExpression),
+      generates: column.columnName,
+    });
+  }
+  const params = [table.name];
+  const tableMatch = 'TABLE_SCHEMA = DATABASE() AND BINARY TABLE_NAME = BINARY ?';
+  const hasFunctionalIndex = table.indexes.some((index) => index.columns.some((column) => column == null));
+  const [expressions] = hasFunctionalIndex ? await query(`
+    SELECT INDEX_NAME AS name, EXPRESSION AS expression FROM information_schema.STATISTICS
+    WHERE ${tableMatch} AND COLUMN_NAME IS NULL
+  `, params) : [[]];
+  for (const index of table.indexes) {
+    const missingParts = index.columns.filter((column) => column == null).length;
+    const parts = expressions.filter((row) => row.name === index.name)
+      .map((row) => expressionColumns(row.expression, 'mysql', settings.sql_mode));
+    metadata.dependencies.push({
+      kind: 'index', name: index.name,
+      columns: parts.length !== missingParts || parts.some((part) => part === null)
+        ? null : [...index.columns.filter((column) => column != null), ...parts.flatMap((part) => part ?? [])],
+    });
+  }
+  for (const key of table.constraints) {
+    const columns = [
+      ...(key.tableName === table.name && key.tableSchema === table.schema ? key.columns : []),
+      ...(key.referencedTable === table.name && key.referencedTableSchema === table.schema ? key.referencedColumns ?? [] : []),
+    ];
+    metadata.dependencies.push({ kind: key.type, name: key.name, columns });
+  }
+  const [checks] = await query(`
+    SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
+    WHERE ${tableMatch} AND CONSTRAINT_TYPE = 'CHECK'
+  `, params);
+  if (checks.length) {
+    // Probe TABLE_CONSTRAINTS first for servers without a CHECK_CONSTRAINTS catalog.
+    const [clauses] = await query(`
+      SELECT tc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS clause
+      FROM information_schema.TABLE_CONSTRAINTS tc
+      JOIN information_schema.CHECK_CONSTRAINTS cc
+        ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+      WHERE tc.TABLE_SCHEMA = DATABASE() AND BINARY tc.TABLE_NAME = BINARY ? AND tc.CONSTRAINT_TYPE = 'CHECK'
+    `, params);
+    for (const { name: check } of checks) {
+      const matchingClauses = clauses.filter(({ name }) => name === check);
+      metadata.dependencies.push(dependency('CHECK', check, matchingClauses.length === 1 ? matchingClauses[0].clause : null));
+    }
+  }
+  const [triggers] = await query(`
+    SELECT TRIGGER_NAME AS name, ACTION_STATEMENT AS statement, SQL_MODE AS sql_mode
+    FROM information_schema.TRIGGERS
+    WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND BINARY EVENT_OBJECT_TABLE = BINARY ?
+  `, params);
+  // MySQL hides trigger rows from accounts without TRIGGER on the table.
+  if (triggers.length === 0 && !await mysqlCanSeeAllTriggers(query, table)) {
+    metadata.dependencies.push({ kind: 'trigger catalog', name: 'TRIGGER privilege could not be verified', columns: null });
+  }
+  for (const trigger of triggers) {
+    metadata.dependencies.push({
+      kind: 'trigger', name: trigger.name,
+      columns: typeof trigger.sql_mode === 'string' ? triggerColumns(trigger.statement, 'mysql', trigger.sql_mode) : null,
+    });
+  }
+  return { table, metadata };
 }
 
 /** The connection's default database (`SELECT DATABASE()`), which introspection reads. */
@@ -210,6 +441,8 @@ export async function introspectMySQL(
   // Query tables
   const tablesQuery = `
     SELECT TABLE_NAME as table_name, ENGINE as engine, ROW_FORMAT as row_format,
+      (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co
+        WHERE co.COLLATION_NAME = t.TABLE_COLLATION) as character_set_name,
       (SELECT cs.MAXLEN FROM information_schema.COLLATIONS co
         JOIN information_schema.CHARACTER_SETS cs ON cs.CHARACTER_SET_NAME = co.CHARACTER_SET_NAME
         WHERE co.COLLATION_NAME = t.TABLE_COLLATION) as character_set_max_bytes
@@ -226,7 +459,7 @@ export async function introspectMySQL(
 
   const result: DatabaseTable[] = [];
 
-  for (const { table_name, engine, row_format, character_set_max_bytes } of tables) {
+  for (const { table_name, engine, row_format, character_set_name, character_set_max_bytes } of tables) {
     // Query columns
     const columnsQuery = `
       SELECT 
@@ -340,6 +573,7 @@ export async function introspectMySQL(
       rowFormat: row_format ?? null,
       innodbPageSize: toNumber(pageSizeRow?.page_size),
       serverVersion: pageSizeRow?.server_version ?? null,
+      characterSet: character_set_name ?? null,
       characterSetMaxBytes: toNumber(character_set_max_bytes),
       columns: (columns as any[]).map((c) => ({
         dialect: 'mysql' as const,
@@ -375,39 +609,42 @@ export async function introspectMySQL(
  */
 export async function introspectSQLite(
   db: any,
-  tablePrefix?: string
+  tablePrefix?: string,
+  schema = 'main',
+  exactTable?: string,
 ): Promise<DatabaseTable[]> {
   // Query tables
   const tablesQuery = `
     SELECT name as table_name
-    FROM sqlite_master 
+    FROM ${sqliteCatalog(schema)}
     WHERE type = 'table' 
-      AND name NOT LIKE 'sqlite_%'
+      AND name NOT GLOB 'sqlite_*'
       ${tablePrefix ? `AND name LIKE ?` : ''}
+      ${exactTable ? `AND name = ? COLLATE NOCASE` : ''}
     ORDER BY name
   `;
   const tables = await db.all(
     tablesQuery,
-    tablePrefix ? [`${tablePrefix}%`] : []
+    [...(tablePrefix ? [`${tablePrefix}%`] : []), ...(exactTable ? [exactTable] : [])],
   );
 
   const result: DatabaseTable[] = [];
 
   for (const { table_name } of tables) {
     // Query columns using PRAGMA
-    const columns = await db.all(`PRAGMA table_info(${table_name})`);
+    const columns = await db.all('SELECT * FROM pragma_table_info(?, ?)', [table_name, schema]);
 
     // Query indexes
     const indexesQuery = await db.all(
-      `SELECT name, "unique" AS is_unique FROM pragma_index_list(?)`,
-      [table_name]
+      `SELECT name, "unique" AS is_unique FROM pragma_index_list(?, ?)`,
+      [table_name, schema],
     );
 
     const indexes: DatabaseIndex[] = [];
     for (const { name, is_unique } of indexesQuery) {
       const indexInfo = await db.all(
-        `SELECT name, seqno FROM pragma_index_info(?) ORDER BY seqno`,
-        [name],
+        `SELECT name, seqno FROM pragma_index_info(?, ?) ORDER BY seqno`,
+        [name, schema],
       );
       indexes.push({
         name,
@@ -435,6 +672,135 @@ export async function introspectSQLite(
   }
 
   return result;
+}
+
+function sqliteCatalog(schema: string): string {
+  return '"' + schema.replaceAll('"', '""') + '".sqlite_schema';
+}
+
+function triggerColumns(sql: unknown, dialect: 'sqlite' | 'mysql', mode?: string): string[] | null {
+  let tokens = sqlTokens(sql, dialect, mode);
+  if (!tokens?.length) return null;
+  if (dialect === 'sqlite') {
+    const event = tokens.findIndex((token) => ['insert', 'update', 'delete'].some((word) => tokenIs(token, word)));
+    if (event < 0) return null;
+    tokens = tokens.slice(event);
+  }
+  if (tokens.some((token) => ['call', '*'].some((word) => tokenIs(token, word)))) return null;
+  const columns = columnReferences(tokens);
+  if (dialect === 'sqlite') {
+    // In an UPDATE OF list or assignment SQLite can interpret a quoted string as a name.
+    columns.push(...tokens.filter((token, index) => token.kind === 'literal' &&
+      (['of', 'set', ','].some((word) => tokenIs(tokens![index - 1], word))))
+      .map((token) => foldSqlIdentifier(token.value)));
+  }
+  return columns;
+}
+
+function parenContents(tokens: SqlToken[], open: number): SqlToken[] | null {
+  if (open < 0 || !tokenIs(tokens[open], '(')) return null;
+  let depth = 1;
+  for (let i = open + 1; i < tokens.length; i++) {
+    if (tokenIs(tokens[i], '(')) depth++;
+    if (tokenIs(tokens[i], ')') && --depth === 0) return tokens.slice(open + 1, i);
+  }
+  return null;
+}
+
+function sqliteTableDependencies(sql: unknown, columns: any[]): MarkerDependency[] {
+  const tokens = sqlTokens(sql, 'sqlite');
+  const definitions = tokens && parenContents(tokens, tokens.findIndex((token) => tokenIs(token, '(')));
+  if (!definitions) return [{ kind: 'table definition', name: 'sqlite_schema', columns: null }];
+  const dependencies: MarkerDependency[] = [];
+  const generated = new Set(columns.filter((column) => column.hidden > 1)
+    .map((column) => foldSqlIdentifier(column.name)));
+  let columnName: string | undefined;
+  for (let i = 0; i < definitions.length; i++) {
+    const token = definitions[i];
+    if (i === 0 || tokenIs(definitions[i - 1], ',')) columnName = foldSqlIdentifier(token.value);
+    const check = tokenIs(token, 'check') && tokenIs(definitions[i + 1], '(');
+    const generates = columnName && generated.has(columnName) && tokenIs(token, 'as') && tokenIs(definitions[i + 1], '(');
+    if (check || generates) {
+      const expression = parenContents(definitions, i + 1);
+      dependencies.push({
+        kind: check ? 'CHECK' : 'generated column', name: columnName ?? 'sqlite_schema',
+        columns: expression ? columnReferences(expression) : null,
+        ...(generates ? { generates: columnName } : {}),
+      });
+      if (generates) generated.delete(columnName!);
+    }
+    // Ignore nested names and commas in a type, DEFAULT, CHECK or generated expression.
+    if (tokenIs(token, '(')) {
+      const contents = parenContents(definitions, i);
+      if (contents) i += contents.length + 1;
+    }
+  }
+  for (const name of generated) dependencies.push({ kind: 'generated column', name, columns: null });
+  return dependencies;
+}
+
+export function sqliteQuery(db: any): { all: (sql: string, params?: unknown[]) => Promise<any[]> } {
+  return {
+    all: async (sql, params = []) => typeof db.all === 'function' ? db.all(sql, params)
+      : typeof db.$queryRawUnsafe === 'function' ? db.$queryRawUnsafe(sql, ...params) : db.prepare(sql).all(...params),
+  };
+}
+
+export async function introspectSQLiteMarker(
+  connection: any, name: string,
+): Promise<ResolvedMarker> {
+  const db = sqliteQuery(connection);
+  const databases = await db.all('PRAGMA database_list');
+  // Unqualified SQLite names resolve in temp, then main, then attachment order.
+  const schemas = ['temp', 'main', ...databases.filter((row) => row.seq > 1)
+    .sort((a, b) => a.seq - b.seq).map((row) => row.name)];
+  for (const schema of schemas) {
+    const catalog = sqliteCatalog(schema);
+    const [relation] = await db.all(
+      "SELECT name, sql FROM " + catalog + " WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')",
+      [name],
+    );
+    if (!relation) continue;
+    const [description] = await db.all('SELECT type FROM pragma_table_list(?) WHERE schema = ?', [relation.name, schema]);
+    const [table] = await introspectSQLite(db, undefined, schema, name);
+    const columns = await db.all('SELECT * FROM pragma_table_xinfo(?, ?)', [relation.name, schema]);
+    if (description?.type !== 'table' || !table || columns.length === 0) {
+      throw new Error('Cannot inspect resolved AuthFn OAuth token table ' + schema + '.' + name + '.');
+    }
+    const dependencies = sqliteTableDependencies(relation.sql, columns);
+    for (const index of table.indexes) {
+      const [definition] = await db.all("SELECT sql FROM " + catalog + " WHERE type = 'index' AND name = ?", [index.name]);
+      const tokens = sqlTokens(definition?.sql, 'sqlite');
+      const on = tokens?.findIndex((token) => tokenIs(token, 'on')) ?? -1;
+      const open = tokens?.findIndex((token, i) => i > on && tokenIs(token, '(')) ?? -1;
+      const directColumns = index.columns.filter((column) => column != null);
+      const references = tokens && on >= 0 && open > on ? columnReferences(tokens.slice(open)) : null;
+      dependencies.push({
+        kind: 'index', name: index.name,
+        columns: references ? [...directColumns, ...references] :
+          (definition?.sql === null && directColumns.length === index.columns.length ? directColumns : null),
+      });
+    }
+    for (const triggerCatalog of new Set([catalog, sqliteCatalog('temp')])) {
+      const triggers = await db.all("SELECT name, sql FROM " + triggerCatalog +
+        " WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE", [relation.name]);
+      for (const trigger of triggers) dependencies.push({
+        kind: 'trigger', name: trigger.name, columns: triggerColumns(trigger.sql, 'sqlite'),
+      });
+    }
+    const foreignKeys = await db.all('SELECT "from" AS column_name FROM pragma_foreign_key_list(?, ?)', [relation.name, schema]);
+    for (const key of foreignKeys) dependencies.push({
+      kind: 'foreign key', name: key.column_name, columns: [key.column_name],
+    });
+    const actual = columns.find((column) => foldSqlIdentifier(column.name) === OAUTH_MARKER_COLUMN);
+    const column = actual && {
+      dialect: 'sqlite' as const, tableName: table.name, columnName: actual.name, dataType: actual.type,
+      isNullable: actual.notnull === 0, defaultValue: actual.dflt_value, isPrimaryKey: actual.pk > 0,
+      isUnique: false, isGenerated: actual.hidden !== 0,
+    };
+    return { table, metadata: { column, dependencies } };
+  }
+  return { metadata: { dependencies: [] } };
 }
 
 /**

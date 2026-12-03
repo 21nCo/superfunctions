@@ -23,11 +23,22 @@ import {
 } from '../utils/generators.js';
 import {
   introspectPostgres,
+  introspectPostgresMarker,
   introspectMySQL,
+  introspectMySQLMarker,
   mysqlConnectionDatabase,
   introspectSQLite,
+  introspectSQLiteMarker,
+  sqliteQuery,
+  withResolvedMarkerTable,
   type DatabaseTable,
 } from '../utils/introspection.js';
+import {
+  markerSchemaProblem,
+  OAUTH_MARKER_COLUMN,
+  OAUTH_TOKEN_MODEL,
+  type MarkerMetadata,
+} from '../utils/authfn-marker-schema.js';
 import { parseLibraryInitializations } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
@@ -115,12 +126,21 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
+function isAuthFn(library: LibrarySchema): boolean {
+  return (library.libraryName ?? library.namespace) === 'authfn';
+}
+
+function needsAuthFnMarker(library: LibrarySchema, currentVersion: number): boolean {
+  return isAuthFn(library) && currentVersion < 4 && library.version >= 4;
+}
+
 export function createPendingMigration(input: {
   adapterType: 'drizzle' | 'prisma' | 'kysely';
   dialect: Dialect;
   library: LibrarySchema;
   currentVersion: number;
   currentTables: DatabaseTable[];
+  markerMetadata?: MarkerMetadata;
 }): {
   tableDiffs: ReturnType<typeof diffTables>;
   migrationFile: { filename: string; content: string };
@@ -130,7 +150,7 @@ export function createPendingMigration(input: {
 
   const preserveAuthFnV1MySqlText =
     dialect === 'mysql' &&
-    (library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn')) &&
+    isAuthFn(library) &&
     currentVersion > 0 &&
     library.version >= 2;
   const tableDiffs = diffTables(library.tables, currentTables, library.namespace, {
@@ -138,6 +158,32 @@ export function createPendingMigration(input: {
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
+  if (needsAuthFnMarker(library, currentVersion)) {
+    const name = resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL);
+    const required = library.tables.find((table) => resolvePhysicalTableName(library.namespace, table.modelName) === name);
+    if (required || currentTables.some((table) => table.name === name)) {
+      const diff = tableDiffs.find((candidate) => candidate.tableName === name);
+      const declared = Object.entries(required?.fields ?? {})
+        .find(([key, field]) => (field.fieldName ?? key) === OAUTH_MARKER_COLUMN)?.[1];
+      const planned = diff?.action === 'create' || diff?.missingColumns?.includes(OAUTH_MARKER_COLUMN)
+        ? declared : undefined;
+      const plannedIndexes = diff?.action === 'create' ? required?.indexes ?? [] :
+        [...(diff?.missingIndexes ?? []), ...(diff?.changedIndexes ?? []).map(({ name, required }) => ({ name, ...required }))];
+      const unsafeIndex = plannedIndexes.find((index) => ('fields' in index
+        ? index.fields.map((field) => required?.fields[field]?.fieldName ?? field) : index.columns
+      ).includes(OAUTH_MARKER_COLUMN));
+      const problem = !input.markerMetadata ? 'has no verified catalog metadata' : unsafeIndex
+        ? `would depend on planned index ${unsafeIndex.name}` : markerSchemaProblem(dialect, input.markerMetadata, planned);
+      if (problem) {
+        throw new Error(`Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
+          `${name}.${OAUTH_MARKER_COLUMN} ${problem}. Correct the OAuth token schema and retry.`);
+      }
+      // The verified existing column already meets the contract. Keep its native definition.
+      if (diff?.columnChanges) {
+        diff.columnChanges = diff.columnChanges.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
+      }
+    }
+  }
   const plan = createMigrationPlan(
     library.namespace,
     currentVersion,
@@ -166,7 +212,7 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    return introspectSQLite(rawConn);
+    return introspectSQLite(sqliteQuery(rawConn));
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -390,12 +436,24 @@ export async function generateMigrations(
         continue;
       }
 
+      let tables = currentTables;
+      let markerMetadata: MarkerMetadata | undefined;
+      if (needsAuthFnMarker(lib, currentVersion)) {
+        const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
+        const raw = getRawConnection(connection);
+        const resolved = connection.dialect === 'postgres' ? await introspectPostgresMarker(raw, name, tables)
+          : connection.dialect === 'mysql' ? await introspectMySQLMarker(raw, name, tables)
+            : await introspectSQLiteMarker(raw, name);
+        tables = withResolvedMarkerTable(tables, name, resolved);
+        markerMetadata = resolved.metadata;
+      }
       const pending = createPendingMigration({
         adapterType,
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
-        currentTables,
+        currentTables: tables,
+        markerMetadata,
       });
       if (pending === null) {
         console.log(`   ✅ Already up-to-date\n`);
