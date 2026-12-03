@@ -502,15 +502,17 @@ test('the signing preflight requires catalog pins generated from the target bran
   const generate = (mode) => spawnSync(process.execPath, ['scripts/generate-uifn-registry.mjs', mode], {
     cwd: root, encoding: 'utf8', timeout: 10_000,
   });
-  const initial = generate('--write');
-  assert.equal(initial.status, 0, initial.stderr);
   const catalogPath = path.join(root, REGISTRY_CATALOG_PATH);
   const readCatalog = () => JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const initial = generate('--write');
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.deepEqual(readFileSync(catalogPath), readFileSync(path.join(repositoryRoot, REGISTRY_CATALOG_PATH)));
   const oldCatalog = readCatalog();
+  const bumpedVersions = ['99.0.0', '99.0.1-rc.1+test'];
   for (const [index, relative] of manifests.slice(0, 2).entries()) {
     const pathname = path.join(root, relative);
     const manifest = JSON.parse(readFileSync(pathname, 'utf8'));
-    writeFileSync(pathname, JSON.stringify({ ...manifest, version: `99.0.${index}` }));
+    writeFileSync(pathname, JSON.stringify({ ...manifest, version: bumpedVersions[index] }));
   }
 
   const stale = generate('--check');
@@ -529,13 +531,23 @@ test('the signing preflight requires catalog pins generated from the target bran
     assert.equal(artifact.provenance.generatorSha256, catalog.generatorSha256);
     for (const entry of Object.values(artifact.frameworks)) {
       assert.deepEqual(entry.dependencies.slice(0, 2).map(({ name, version }) => [name, version]), [
-        ['@uifn/components', '99.0.0'],
-        ['@uifn/recipes', '99.0.1'],
+        ['@uifn/components', bumpedVersions[0]],
+        ['@uifn/recipes', bumpedVersions[1]],
       ]);
     }
   }
   const check = generate('--check');
   assert.equal(check.status, 0, check.stderr);
+
+  const recipesPath = path.join(root, manifests[1]);
+  const recipes = JSON.parse(readFileSync(recipesPath, 'utf8'));
+  for (const version of ['not a version', '^0.0.1', '01.0.0']) {
+    writeFileSync(recipesPath, JSON.stringify({ ...recipes, version }));
+    const invalid = generate('--write');
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.match(invalid.stderr, /Expected @uifn\/recipes and an exact SemVer version/);
+    assert.deepEqual(readCatalog(), catalog);
+  }
 });
 
 /** The body of a `run: |` step of the signing workflow. */

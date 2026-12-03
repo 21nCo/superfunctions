@@ -14,6 +14,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mode = process.argv.includes('--write') ? 'write' : 'check';
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const stable = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const number = '(?:0|[1-9][0-9]*)';
+const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
+const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
 
 // Preserve provenance only for the exact catalog already signed at the time
 // manifest-derived pins were introduced. All new catalogs record today's generator.
@@ -50,8 +53,8 @@ function frameworkFiles(delivery, primitive, framework) {
 function runtimeDependency(packageDir) {
   const relative = `uifn/${packageDir}/package.json`;
   const { name, version } = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
-  if (name !== `@uifn/${packageDir}` || typeof version !== 'string' || !version.trim()) {
-    throw new Error(`Invalid UIfn package name or version in ${relative}`);
+  if (name !== `@uifn/${packageDir}` || typeof version !== 'string' || !exactVersion.test(version)) {
+    throw new Error(`Expected @uifn/${packageDir} and an exact SemVer version in ${relative}`);
   }
   return { name, version, relationship: 'runtime' };
 }
