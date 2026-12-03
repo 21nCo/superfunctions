@@ -392,10 +392,17 @@ describe('refund idempotency keys', () => {
         data: { entries: ledger!.entries },
         namespace: 'billfn'
       });
+      await env.db.updateMany({
+        model: 'refunds',
+        where: [{ field: 'id', operator: 'eq', value: refund!.id }],
+        data: { operationStatus: 'applied' },
+        namespace: 'billfn'
+      });
     }
 
     const retry = await env.billfn.refundCharge(input);
     expect(retry.ok && retry.data.refund).toMatchObject({ id: refund!.id, status: 'failed', operationStatus });
+    expect((await env.refunds())[0]).toMatchObject({ status: 'failed', operationStatus });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 

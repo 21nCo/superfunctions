@@ -460,6 +460,9 @@ dated one. A `failed` settlement replaces a `succeeded` one only when both are
 dated and the failed one is strictly later, so neither a tie nor a missing
 time can release the charge for another refund. If failure supersedes success,
 the refund uses the dispatch's operation status when that status is recorded.
+During a rolling upgrade, an older webhook worker can leave an earlier
+`operationStatus: "applied"` on a failed refund. A retry with the same key on
+the updated core repairs the stored projection from the ledger.
 A redelivery, or an event the provider issued before the one that settled the
 refund, changes nothing in the
 ledger, also when the two arrive at once; a redelivery still writes the
