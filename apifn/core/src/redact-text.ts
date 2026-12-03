@@ -294,7 +294,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     if (close < 0) break;
     begin.lastIndex = close;
   }
-  for (const match of text.matchAll(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9\-._~+/]+=*)/g)) {
+  for (const match of text.matchAll(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9\-._~+/]+=*)/gi)) {
     if (isTokenShaped(match[1])) spans.push([match.index! + match[0].length - match[1].length, match.index! + match[0].length]);
   }
   return spans;

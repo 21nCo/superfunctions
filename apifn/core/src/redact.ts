@@ -978,7 +978,6 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it; a throwing getter loses only its slot, and the walk throws once every other slot is read.
     const [entries, keys] = [entriesOf(source, shape, thrown), new Set(isArray ? [] : shape.map(([key]) => key as string))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);

@@ -4223,9 +4223,9 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
   };
 
   describe("form-body-media-type-parameter-match: the media type is read from tokens, and an ambiguous one never emits a marked value", () => {
-    it("F1a: a form field whose well-formed quoted parameter holds a comma and a type with its own parameter keeps its safe fields; collection completes", () => {
-      const contentType = `${form}; note="examples, text/plain; charset=utf-8"`;
-      const body = `safe=1&client_secret=${hidden}`;
+    it.each(["examples, text/plain; charset=utf-8", "text/plain, text/html"])("F1a: quoted type mention %s keeps the safe prefix and completes collection", (note) => {
+      const contentType = `${form}; note="${note}"`;
+      const body = `safe=1&client_secret=${hidden}&ok=2`;
       const { ctx, state } = recording();
       expect(redactBodyIn(body, ctx, contentType)).toBe(`safe=1&client_secret=${REDACTED}`);
       expect(state.unparsed).toBe(0);
@@ -4265,6 +4265,37 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
       ["", false],
     ])("normal classification: %j is %s", (contentType, expected) => {
       expect(isFormBody("a=1", contentType)).toBe(expected);
+    });
+
+    it.each(["\u00a0", "\u2003", "\ufeff"])("whitespace %j before a quoted media type still triggers safe handling of ambiguous metadata", (space) => {
+      const mediaTypes = `text/plain; note="example,${space}${form}; q=`;
+      const body = "page=1&limit=2";
+      const { ctx, state } = recording();
+      expect(isFormBody(body, `${mediaTypes}x"`)).toBe("both");
+      const contentType = `${mediaTypes}"`;
+      expect(redactBodyIn(body, ctx, contentType)).toBe(REDACTED);
+      expect(state.unparsed).toBeGreaterThan(0);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never))
+          .toThrow(/could not be read completely/);
+      }
+    });
+  });
+
+  describe("free-text-auth-scheme-case-sensitivity", () => {
+    it.each([
+      ["bEaReR", () => `${word("test", "bearer", "value")}+1`],
+      ["bAsIc", () => Buffer.from("example-user:test-password").toString("base64")],
+    ])("masks and captures a synthetic credential following %s while keeping plain words", (scheme, makeValue) => {
+      const value = makeValue();
+      const body = `note ${scheme} ${value} then ${scheme} documentation`;
+      expect(redactText(body)).toBe(`note ${scheme} ${REDACTED} then ${scheme} documentation`);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": "text/plain" }, body } as never);
+        expect(registry.scrub(`echo ${value} documentation`)).toBe(`echo ${REDACTED} documentation`);
+      }
     });
   });
 
