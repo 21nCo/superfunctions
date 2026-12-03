@@ -1,6 +1,6 @@
 {
   "name": "@uifn/theme-tailwind",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Tailwind preset and plugin generation for uifn themes and recipes",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -23,7 +23,8 @@
   "dependencies": {
     "@uifn/recipes": "0.0.2",
     "@uifn/theme": "0.0.2",
-    "@uifn/tokens": "0.0.2"
+    "@uifn/tokens": "0.0.2",
+    "postcss-selector-parser": "^6.1.4"
   },
   "peerDependencies": {
     "tailwindcss": ">=3 <5"
