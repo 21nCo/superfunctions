@@ -102,7 +102,7 @@ jobs:
         run: |
           ./node_modules/.bin/turbo run build --filter=@superfunctions/middleware --concurrency=2
           # Resolve the integration-only modules from their owning workspaces.
-          SUPERFUNCTIONS_SQL_KV_PG_MODULE=$(npm exec --workspace @datafn/server -- node -p 'require.resolve("pg")')
-          SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE=$(npm exec --workspace @superfunctions/middleware -- node -p 'require.resolve("@superfunctions/middleware/rate-limit")')
+          SUPERFUNCTIONS_SQL_KV_PG_MODULE=$(cd datafn/server && node -p 'require.resolve("pg")')
+          SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE=$(cd packages/middleware && node -p 'require.resolve("@superfunctions/middleware/rate-limit")')
           export SUPERFUNCTIONS_SQL_KV_PG_MODULE SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE
           npm --workspace @superfunctions/db test -- src/adapters/sql-kv/index.test.ts --maxWorkers=2 --minWorkers=1
