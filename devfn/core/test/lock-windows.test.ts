@@ -83,8 +83,9 @@ function evaluate(node: ts.Expression): Value {
   if (ts.isObjectLiteralExpression(node)) {
     const value: Record<string, Value> = {};
     for (const item of node.properties) {
-      // A cancellation signal sets no timing.
-      if ((ts.isShorthandPropertyAssignment(item) || ts.isPropertyAssignment(item)) && item.name.getText() === "signal") continue;
+      // The busy budget only bounds live or unverified waits. Neither it
+      // nor cancellation changes the verified-dead recovery budget.
+      if ((ts.isShorthandPropertyAssignment(item) || ts.isPropertyAssignment(item)) && ["signal", "busyTimeoutMs"].includes(item.name.getText())) continue;
       if (ts.isPropertyAssignment(item)) value[item.name.getText()] = evaluate(item.initializer);
       else if (ts.isSpreadAssignment(item)) Object.assign(value, evaluate(item.expression));
       else throw new Error(`Unreadable option at ${where(item)}.`);

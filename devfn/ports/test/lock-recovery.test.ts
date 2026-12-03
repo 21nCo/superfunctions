@@ -59,11 +59,13 @@ it("never takes a live holder over however old its record, and the timeout names
 it("treats a holder whose identity cannot be verified as live", async () => {
   // A running PID recorded without a birth signature may still be its holder.
   await heldBy({ pid: process.pid, createdAt: ago(3_600_000) });
-  await expect(withFileLock(lockPath, async () => "taken", { timeoutMs: 300 })).rejects.toMatchObject({
+  const started = performance.now();
+  await expect(withFileLock(lockPath, async () => "taken", { timeoutMs: 6_000, busyTimeoutMs: 300 })).rejects.toMatchObject({
     code: "DEVFN_REGISTRY_LOCK_TIMEOUT", details: { lock: "registry.json.lock", holderPid: process.pid, holderState: "unverified" },
   });
+  expect(performance.now() - started).toBeLessThan(3_000);
   expect(JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"))).toMatchObject({ token: "holder" });
-});
+}, 10_000);
 
 it("reports a dead holder whose record is still inside the window as dead", async () => {
   const pid = deadPid();

@@ -510,13 +510,10 @@ async function withStateDirLifecycleLock<T>(stateDir: string, instanceId: string
 }
 
 /**
- * Orphaned-route recovery skips an owner whose lifecycle or relay command
- * holds its lock past this timeout, as a running command owns its routes. A
- * killed command's lock is recovered as up and down recover it: the wait
- * outlasts the stale window, so even a holder killed just before is taken
- * over rather than mistaken for a running command.
+ * Give busy owners one second. For a verified-dead holder, allow the
+ * lock record to age past the stale window so gc can recover it.
  */
-const ORPHAN_PROBE_LOCK = { timeoutMs: LIFECYCLE_LOCK.staleMs + 1_000, staleMs: LIFECYCLE_LOCK.staleMs };
+const ORPHAN_PROBE_LOCK = { busyTimeoutMs: 1_000, timeoutMs: LIFECYCLE_LOCK.staleMs + 1_000, staleMs: LIFECYCLE_LOCK.staleMs };
 
 /**
  * Remove proxy routes no lifecycle can still own, for example after a
@@ -546,7 +543,11 @@ export async function recoverOrphanedProxyRoutes(requestedStateDir: string, tunn
   if (routed.includes(OAUTH_RELAY_OWNER_ID) || await lstat(relayPaths(stateDir).dir).then(() => true, () => false)) {
     let entered = false;
     try {
-      if (await recoverOAuthRelayRoute(stateDir, proxy, { lockTimeoutMs: ORPHAN_PROBE_LOCK.timeoutMs, onLocked: () => { entered = true; } })) recovered.push(OAUTH_RELAY_OWNER_ID);
+      if (await recoverOAuthRelayRoute(stateDir, proxy, {
+        lockTimeoutMs: ORPHAN_PROBE_LOCK.timeoutMs,
+        busyTimeoutMs: ORPHAN_PROBE_LOCK.busyTimeoutMs,
+        onLocked: () => { entered = true; },
+      })) recovered.push(OAUTH_RELAY_OWNER_ID);
     } catch (error) {
       // Only a relay command holding the service lock is skipped; a lock timeout inside it fails recovery.
       if (entered || !(error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT")) throw error;

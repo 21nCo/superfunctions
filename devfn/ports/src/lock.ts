@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { link, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -68,13 +68,22 @@ function parseOwnerRecord(text: string): LockOwner | undefined {
  * already recorded. Once recorded, owner.json is never absent until its holder
  * releases: recovery replaces a dead holder's record in place (recoverLock),
  * and only a lock recording this holder is removed.
+ * With busyTimeoutMs, only a verified-dead holder warrants waiting beyond
+ * that shorter budget, up to timeoutMs.
  */
-export async function withFileLock<T>(lockPath: string, action: () => Promise<T>, options: { timeoutMs?: number; staleMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+export async function withFileLock<T>(lockPath: string, action: () => Promise<T>, options: {
+  timeoutMs?: number;
+  staleMs?: number;
+  busyTimeoutMs?: number;
+  signal?: AbortSignal;
+} = {}): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   const staleMs = options.staleMs ?? DEAD_HOLDER_LOCK_STALE_MS;
   const token = randomUUID();
   const ownerRecord = JSON.stringify({ token, pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: new Date().toISOString() });
-  const deadline = Date.now() + timeoutMs;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+  const busyDeadline = Math.min(deadline, started + (options.busyTimeoutMs ?? timeoutMs));
   let previousOwner: string | undefined;
   let blockingTaker: LockHolder | undefined;
   for (;;) {
@@ -92,16 +101,15 @@ export async function withFileLock<T>(lockPath: string, action: () => Promise<T>
     if (recovery === true) break;
     if (recovery && recovery !== "deadline") blockingTaker = recovery;
     options.signal?.throwIfAborted();
-    const remaining = deadline - Date.now();
-    if (remaining > 0) {
-      await delay(Math.min(remaining, 20 + Math.floor(Math.random() * 20)));
-      continue;
+    let remaining = busyDeadline - Date.now();
+    if (remaining <= 0) {
+      // A partial marker walk cannot establish that the predecessor was the blocker.
+      const holder = blockingTaker ?? (recovery === "deadline" ? unknownHolder : await describeHolder(observed));
+      options.signal?.throwIfAborted();
+      remaining = deadline - Date.now();
+      if (remaining <= 0 || holder.holderState !== "dead") throw lockTimeout(lockPath, holder);
     }
-    // A partial marker walk cannot establish that the predecessor was the blocker.
-    const holder = blockingTaker ?? (recovery === "deadline" ? unknownHolder : undefined);
-    const error = await lockTimeout(lockPath, observed, holder);
-    options.signal?.throwIfAborted();
-    throw error;
+    await delay(Math.min(remaining, randomInt(20, 40)));
   }
   // Cancelled while the lock was being acquired: release it without running the action.
   if (options.signal?.aborted) { await releaseLock(lockPath, token); options.signal.throwIfAborted(); }
@@ -151,9 +159,8 @@ async function ownerDead(owner: LockOwner): Promise<boolean> {
  * but not yet recoverable. A lock without a well-formed owner record has no
  * verifiable holder.
  */
-async function lockTimeout(lockPath: string, observed: string | undefined, lastBlocker: LockHolder | undefined): Promise<PortRegistryError> {
+function lockTimeout(lockPath: string, details: LockHolder): PortRegistryError {
   const lock = path.basename(lockPath);
-  const details = lastBlocker ?? await describeHolder(observed);
   const holder = details.holderPid === null ? "an unverified holder" : `process ${details.holderPid} (${details.holderState})`;
   return new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", `Timed out acquiring DevFn lock ${lock}, held by ${holder}.`, { lock, ...details });
 }

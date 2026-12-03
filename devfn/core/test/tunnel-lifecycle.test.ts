@@ -154,7 +154,6 @@ it("withdraws an orphaned owner's public routes during recovery and leaves an ow
   expect(recovered).toEqual(["orphan-owner"]);
   expect([...provider.records.keys()]).toEqual([live]);
   expect((await readTunnelState(stateDir, "preview")).hostnames.map((item) => item.ownerId)).toEqual(["live-owner"]);
-  // Recovery waits out the live owner's lifecycle lock past the stale window before leaving it.
 }, 30_000);
 
 it("withdraws public routes before stopping processes, also for a replacement, and stops nothing while withdrawal fails", async () => {

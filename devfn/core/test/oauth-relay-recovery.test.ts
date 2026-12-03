@@ -91,7 +91,9 @@ it("skips a relay whose command holds its lock, and ends a dead relay's claim af
     const holder = withFileLock(path.join(stateDir, "oauth-relay", "service.lock"), async () => { held(); await new Promise<void>((resolve) => { release = resolve; }); });
     await holding;
     try {
+      const started = performance.now();
       expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual(["dead"]);
+      expect(performance.now() - started).toBeLessThan(4_500);
     } finally { release(); await holder; }
     expect(await routedOwners()).toEqual([OAUTH_RELAY_OWNER_ID]);
     // A route transition already dropped the dead relay's route; gc still ends its claim and record.
