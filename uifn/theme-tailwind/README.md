@@ -14,25 +14,20 @@ For Tailwind 4, use `createTailwindPreset({ themeSelectors: [] })`. Tailwind 4
 requires class selectors in `addUtilities`, and the default theme selectors
 are attribute selectors.
 
-## Button size values
+## Button sizes
 
-The `uifn-button--sm`, `uifn-button--md`, and `uifn-button--lg` utilities expose
-theme-backed size and padding values. To apply them, add a size utility to the
-button and read the custom properties in your app's CSS.
+Use `uifn-button--sm`, `uifn-button--md`, or `uifn-button--lg` to apply the
+theme's minimum block size and padding to a standalone button or an unstyled
+UIFn component. Styled UIFn components get their geometry from their component
+stylesheet and `size` prop. Tailwind padding utilities such as `px-6` and
+`py-3` can override either axis.
 
 ```html
-<button type="button" class="app-button uifn-button uifn-button--sm">Save</button>
+<button type="button" class="uifn-button uifn-button--sm px-6">Save</button>
 ```
 
-```css
-.app-button {
-  min-block-size: var(--uifn-tailwind-button-block-size);
-  padding-block: var(--uifn-tailwind-button-padding-block);
-  padding-inline: var(--uifn-tailwind-button-padding-inline);
-}
-```
-
-Place the consuming rule in your app's cascade so any authored or responsive
-spacing overrides have the intended precedence.
+The size utilities also expose `--uifn-tailwind-button-block-size`,
+`--uifn-tailwind-button-padding-block`, and `--uifn-tailwind-button-padding-inline`
+for apps that use these values in custom CSS.
 
 Status: `ga-candidate`.

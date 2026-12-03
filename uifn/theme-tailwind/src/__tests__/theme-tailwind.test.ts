@@ -1,6 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import postcss from 'postcss';
+import tailwindcss from 'tailwindcss';
 import { describe, expect, it } from 'vitest';
 import {
   UIFnTailwindError,
@@ -10,6 +12,32 @@ import {
 } from '../index';
 
 const compilerFixture = process.env.UIFN_TAILWIND_FIXTURE;
+const requireCompiler = compilerFixture && createRequire(join(compilerFixture, 'package.json'));
+const tailwind = requireCompiler ? requireCompiler('tailwindcss') : tailwindcss;
+const usesV4Compiler = typeof tailwind.compile === 'function';
+const sizeScope = ':not([data-uifn-component]:not([data-uifn-unstyled="true"]))';
+const buttonPadding = 'var(--uifn-tailwind-button-padding-block) var(--uifn-tailwind-button-padding-inline)';
+
+async function compile(input: string, candidates: string[], overrides: Record<string, unknown> = {}) {
+  const preset = createTailwindPreset(usesV4Compiler ? { themeSelectors: [] } : undefined);
+  const config = { presets: [preset], ...overrides };
+  if (usesV4Compiler && requireCompiler) {
+    const compiler = await tailwind.compile(`@config "./tailwind.config.js"; ${input}`, {
+      base: compilerFixture,
+      loadModule: async () => ({ base: compilerFixture, module: config }),
+      loadStylesheet: async (id: string, base: string) => {
+        const requireStylesheet = createRequire(join(base, 'package.json'));
+        const path = requireStylesheet.resolve(id);
+        return { base: dirname(path), content: await readFile(path, 'utf8') };
+      },
+    });
+    return postcss.parse(compiler.build(candidates));
+  }
+  return (await postcss([tailwind({
+    ...config,
+    content: [{ raw: candidates.join(' ') }],
+  })]).process(input, { from: undefined })).root;
+}
 
 describe('theme-tailwind integration', () => {
   it('TV-STYLE-005 emits static classes and CSS-variable-backed colors', () => {
@@ -56,38 +84,81 @@ describe('theme-tailwind integration', () => {
     });
   });
 
-  it.skipIf(!compilerFixture)('compiles each size class with its geometry declarations', async () => {
-    const require = createRequire(join(compilerFixture!, 'package.json'));
-    const tailwind = require('tailwindcss');
-    const usesV4Compiler = typeof tailwind.compile === 'function';
-    // Tailwind 4 rejects the default attribute selectors in addUtilities.
-    const preset = createTailwindPreset(usesV4Compiler ? { themeSelectors: [] } : undefined);
+  it('compiles each size class with its geometry values and scoped layout', async () => {
     const selectors = ['.uifn-button--sm', '.uifn-button--md', '.uifn-button--lg'];
     const candidates = selectors.map((selector) => selector.slice(1));
-    const input = '@tailwind utilities;';
-
-    let css: string;
-    if (usesV4Compiler) {
-      const compiler = await tailwind.compile(`@config "./tailwind.config.js"; ${input}`, {
-        base: compilerFixture,
-        loadModule: async () => ({ base: compilerFixture, module: { presets: [preset] } }),
-      });
-      css = compiler.build(candidates);
-    } else {
-      const config = { presets: [preset], content: [{ raw: candidates.join(' ') }] };
-      css = (await postcss([tailwind(config)]).process(input, { from: undefined })).css;
-    }
-
-    const output = postcss.parse(css);
+    const output = await compile('@tailwind utilities;', [...candidates, 'uifn-button']);
+    const preset = createTailwindPreset();
     for (const selector of selectors) {
       const values: Record<string, string> = {};
       output.walkRules(selector, (rule) => {
-        rule.walkDecls((declaration) => {
-          values[declaration.prop] = declaration.value.trim();
+        rule.each((node) => {
+          if (node.type === 'decl') values[node.prop] = node.value.trim();
         });
       });
       expect(values).toEqual(preset.plugins[0]?.utilities[selector]);
+      const sizeSelector = `:where(${usesV4Compiler ? '&' : selector}${sizeScope})`;
+      const layout: Record<string, string> = {};
+      output.walkRules(sizeSelector, (rule) => {
+        if (usesV4Compiler && (rule.parent?.type !== 'rule' || rule.parent.selector !== selector)) return;
+        rule.walkDecls((decl) => { layout[decl.prop] = decl.value; });
+      });
+      expect(layout).toEqual({
+        'box-sizing': 'border-box',
+        'min-block-size': 'var(--uifn-tailwind-button-block-size)',
+        padding: buttonPadding,
+      });
     }
+  });
+
+  it('assigns padding below authored horizontal and vertical utilities', async () => {
+    const candidates = ['uifn-button--md', 'px-6', 'py-7'];
+    const input = usesV4Compiler ? '@import "tailwindcss/index.css";' : '@tailwind base; @tailwind utilities;';
+    const css = (await compile(input, candidates)).toString();
+    const sizeSelector = `:where(${usesV4Compiler ? '&' : '.uifn-button--md'}${sizeScope})`;
+    expect(css).toContain(sizeSelector);
+    expect(css).toContain(`padding: ${buttonPadding}`);
+    if (usesV4Compiler) {
+      expect(css).toContain('padding-inline: calc(var(--spacing) * 6)');
+      expect(css).toContain('padding-block: calc(var(--spacing) * 7)');
+    } else {
+      const reset = css.indexOf('padding: 0');
+      const preflightPadding = css.indexOf(`button${sizeSelector}`);
+      expect(reset).toBeGreaterThanOrEqual(0);
+      expect(preflightPadding).toBeGreaterThan(reset);
+      expect(preflightPadding).toBeLessThan(css.indexOf('.px-6'));
+      expect(preflightPadding).toBeLessThan(css.indexOf('.py-7'));
+      expect(css).toContain('padding-left: 1.5rem');
+      expect(css).toContain('padding-top: 1.75rem');
+    }
+  });
+
+  it.each(['.save', 'button'])('preserves padding authored alongside a size applied to %s', async (host) => {
+    const base = usesV4Compiler ? '@import "tailwindcss/index.css";' : '@tailwind base;';
+    const output = await compile(`${base} ${host} { @apply uifn-button--lg px-6 py-7; }`, []);
+    const css = output.toString();
+    expect(css).toContain('min-block-size: var(--uifn-tailwind-button-block-size)');
+    expect(css).toContain(`:where(${usesV4Compiler ? '&' : host}${sizeScope})`);
+    expect(css).toContain(usesV4Compiler ? 'padding-inline: calc(var(--spacing) * 6)' : 'padding-left: 1.5rem');
+    expect(css).toContain(usesV4Compiler ? 'padding-block: calc(var(--spacing) * 7)' : 'padding-top: 1.75rem');
+    if (!usesV4Compiler) {
+      const preflightPadding = css.indexOf(`button:where(${host}${sizeScope})`);
+      expect(preflightPadding).toBeGreaterThan(css.indexOf('padding: 0'));
+      expect(preflightPadding).toBeLessThan(css.indexOf('padding-left: 1.5rem'));
+      expect(preflightPadding).toBeLessThan(css.indexOf('padding-top: 1.75rem'));
+    }
+  });
+
+  it.skipIf(usesV4Compiler)('scopes prefixed sizing to the configured important selector', async () => {
+    const output = await compile('@tailwind base; @tailwind utilities;', ['tw-uifn-button--sm', 'tw-px-6'], {
+      important: '#app',
+      prefix: 'tw-',
+    });
+    const css = output.toString();
+    const selector = `:where(.tw-uifn-button--sm${sizeScope})`;
+    expect(css).toContain(`:where(#app) button${selector}`);
+    expect(css).toMatch(/#app[^{}]+\.tw-px-6/);
+    expect(css).toMatch(/#app[^{}]+\.tw-uifn-button--sm/);
   });
 
   it('TV-STYLE-005 negative rejects dynamic class fragments', () => {

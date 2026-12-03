@@ -32,6 +32,10 @@ export interface TailwindPresetOutput {
 
 export interface TailwindPluginApi {
   addUtilities: (utilities: Record<string, Record<string, string>>) => void;
+  addBase?: (base: Record<string, Record<string, string>>) => void;
+  config?: (path: string) => unknown;
+  corePlugins?: (path: string) => boolean;
+  prefix?: (selector: string) => string;
 }
 
 /**
@@ -49,6 +53,8 @@ export interface UIFnTailwindPlugin {
 const UNSAFE_DYNAMIC_FRAGMENT_PATTERN = /\$\{|computed|`|\+|:\$\{|hover:\$\{|hover:\{|\[object Object\]/;
 const BUTTON_VARIANTS = ['primary', 'secondary', 'ghost', 'danger'] as const;
 const BUTTON_SIZES = ['sm', 'md', 'lg'] as const;
+const BUTTON_SIZE_SCOPE = ':not([data-uifn-component]:not([data-uifn-unstyled="true"]))';
+const BUTTON_PADDING = 'var(--uifn-tailwind-button-padding-block) var(--uifn-tailwind-button-padding-inline)';
 const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
 
 function createSemanticColorMap(): Record<string, string> {
@@ -61,16 +67,46 @@ function createSemanticColorMap(): Record<string, string> {
 
 function createUtilitiesPlugin(
   name: string,
-  utilities: Record<string, Record<string, string>>
+  utilities: Record<string, Record<string, string>>,
+  preflightPadding?: Record<string, Record<string, string>>
 ): UIFnTailwindPlugin {
   return {
     name,
     utilities,
-    handler({ addUtilities }) {
+    handler({ addUtilities, addBase, config, corePlugins, prefix }) {
+      if (preflightPadding && corePlugins?.('preflight')) {
+        const important = config?.('important');
+        const scope = typeof important === 'string' && important ? `:where(${important}) ` : '';
+        addBase?.(Object.fromEntries(Object.entries(preflightPadding).map(([selector, declarations]) => [
+          scope + (prefix?.(selector) ?? selector),
+          declarations,
+        ])));
+      }
       addUtilities(utilities);
     },
     config: {},
   };
+}
+
+function createButtonSizing() {
+  const geometry: Record<string, Record<string, string>> = {};
+  const preflightPadding: Record<string, Record<string, string>> = {};
+
+  for (const size of BUTTON_SIZES) {
+    const selector = `:where(.uifn-button--${size}${BUTTON_SIZE_SCOPE})`;
+    geometry[selector] = {
+      boxSizing: 'border-box',
+      minBlockSize: 'var(--uifn-tailwind-button-block-size)',
+      padding: BUTTON_PADDING,
+    };
+    // Tailwind 3 Preflight resets form controls with type specificity. Tie it
+    // in the base rules, then let authored utilities override either axis.
+    // Separate rules keep Tailwind 3.0's comma-splitting @apply parser working.
+    preflightPadding[`button${selector}`] = { padding: BUTTON_PADDING };
+    preflightPadding[`${selector}:not(button)`] = { padding: BUTTON_PADDING };
+  }
+
+  return { geometry, preflightPadding };
 }
 
 export function assertSafeTailwindClassFragments(fragments: string[]): void {
@@ -95,6 +131,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
     '[data-uifn-theme="uifn-high-contrast-dark"]',
   ];
   const button = buttonTailwindClasses({ variant: 'primary', hoverEffect: 'tint' });
+  const { geometry, preflightPadding } = createButtonSizing();
   const safelist = [
     'uifn-button',
     ...BUTTON_VARIANTS.map((variant) => `uifn-button--${variant}`),
@@ -152,7 +189,8 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
         '.uifn-hover--border': { '--uifn-hover-effect': 'border' },
         '.uifn-hover--lift': { '--uifn-hover-effect': 'lift' },
         '.uifn-hover--none': { '--uifn-hover-effect': 'none' },
-      }),
+        ...geometry,
+      }, preflightPadding),
       createUtilitiesPlugin(
         'uifn-theme-selectors',
         Object.fromEntries(selectors.map((selector) => [selector, {}]))
