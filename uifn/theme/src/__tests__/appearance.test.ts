@@ -119,6 +119,20 @@ describe('appearance', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['addEventListener', 'removeListener'],
+    ['addListener', 'removeEventListener'],
+  ])('cleans up a query that pairs %s with %s', (addMethod, removeMethod) => {
+    const add = vi.fn();
+    const remove = vi.fn();
+    const query = { matches: false, [addMethod]: add, [removeMethod]: remove };
+    const controller = createThemePreferenceController({ environment: { matchMedia: () => query } });
+    expect(add).toHaveBeenCalledTimes(1);
+    controller.destroy();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0]?.at(-1)).toBe(add.mock.calls[0]?.at(-1));
+  });
+
   it('handles a null preference environment from an untyped caller', () => {
     const options = { environment: null } as unknown as CreateThemePreferenceOptions;
     expect(createThemePreferenceController(options).getSnapshot().resolvedMode).toBe('light');

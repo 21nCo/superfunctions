@@ -22,18 +22,16 @@ export function createPreferenceMedia(environment?: ThemePreferenceEnvironment) 
       const dispatch = () => notify?.();
       const remove: Array<() => void> = [];
       for (const query of queries) {
-        if (query.addEventListener && query.removeEventListener) {
-          const removeEventListener = query.removeEventListener;
-          query.addEventListener('change', dispatch);
+        const { addEventListener, removeEventListener, addListener, removeListener } = query;
+        const modern = addEventListener && (removeEventListener || !(addListener && removeListener));
+        if (modern) addEventListener.call(query, 'change', dispatch);
+        else if (addListener) addListener.call(query, dispatch);
+        else continue;
+
+        if (removeEventListener && (modern || !removeListener)) {
           remove.push(() => removeEventListener.call(query, 'change', dispatch));
-        } else if (query.addListener && query.removeListener) {
-          const removeListener = query.removeListener;
-          query.addListener(dispatch);
+        } else if (removeListener) {
           remove.push(() => removeListener.call(query, dispatch));
-        } else if (query.addEventListener) {
-          query.addEventListener('change', dispatch);
-        } else {
-          query.addListener?.(dispatch);
         }
       }
       return () => {
