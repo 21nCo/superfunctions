@@ -15,7 +15,7 @@ The core design is entitlement-first:
 ## Install
 
 ```bash
-npm install billfn @billfn/provider-dodo @superfunctions/db
+npm install billfn@0.9.1 @billfn/provider-dodo@0.10.0 '@superfunctions/db@^0.3.0 || ^0.4.0'
 ```
 
 `import ... from "billfn"` gives `@billfn/core` at the same version. Add a provider adapter (`@billfn/provider-dodo`,
