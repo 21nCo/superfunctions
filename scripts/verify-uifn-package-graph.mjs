@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -66,21 +66,25 @@ function canonicalWorkspacePath(workspacePath) {
     : null;
 }
 
-function workspaceIdentity(repoRoot, workspacePath) {
-  if (workspacePath === null) return null;
-  const resolved = path.resolve(repoRoot, workspacePath);
+function resolveWorkspaceDirectory(directory) {
   try {
-    return realpathSync.native(resolved);
+    const resolved = realpathSync.native(directory);
+    return statSync(resolved).isDirectory() ? resolved : null;
   } catch (error) {
-    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+    if (error.code !== 'ENOENT') return null;
   }
-  // A dangling symlink still occupies the path. Only absent paths get the fallback.
+  // A dangling symlink still occupies the path.
   try {
-    lstatSync(resolved);
+    lstatSync(directory);
     return null;
   } catch (error) {
-    return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? resolved : null;
+    if (error.code !== 'ENOENT') return null;
   }
+  // An absent workspace can still be beneath a symlinked directory.
+  const parent = path.dirname(directory);
+  if (parent === directory) return null;
+  const resolvedParent = resolveWorkspaceDirectory(parent);
+  return resolvedParent === null ? null : path.join(resolvedParent, path.basename(directory));
 }
 
 function isWithinWorkspace(workspace, target) {
@@ -100,7 +104,7 @@ export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
     const workspacePath = canonicalWorkspacePath(node.path);
     if (workspacePath === null) continue;
     privateRoots.add(path.resolve(repoRoot, workspacePath));
-    const identity = workspaceIdentity(repoRoot, workspacePath);
+    const identity = resolveWorkspaceDirectory(path.resolve(repoRoot, workspacePath));
     if (identity !== null) privateRoots.add(identity);
   }
   const privateFolders = [...privateRoots];
@@ -114,9 +118,10 @@ export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
   // checks their manifest's dist-tag and release lane.
   for (const { name, path: workspacePath } of releaseRows) {
     const canonical = canonicalWorkspacePath(workspacePath);
-    const declared = canonical === workspacePath && publicPaths.get(name) === workspacePath && !privateNames.has(name);
-    const identity = declared ? workspaceIdentity(repoRoot, canonical) : null;
-    const absolute = identity !== null ? path.resolve(repoRoot, canonical) : null;
+    const declared = canonical !== null && canonical === workspacePath
+      && publicPaths.get(name) === workspacePath && !privateNames.has(name);
+    const absolute = declared ? path.resolve(repoRoot, canonical) : null;
+    const identity = absolute === null ? null : resolveWorkspaceDirectory(absolute);
     if (identity === null || privateFolders.some((folder) =>
       isWithinWorkspace(folder, identity) || isWithinWorkspace(folder, absolute)
     )) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -102,10 +102,12 @@ test('an experimental target cannot resolve to a private workspace or any descen
       { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
     )));
 
-  childAlias.path = childPath;
-  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, childAlias], root), [
-    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: childAlias.name, path: childPath },
-  ]);
+  for (const target of [childPath, `${privateAlias.path}/missing/child`]) {
+    childAlias.path = target;
+    assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, childAlias], root), [
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: childAlias.name, path: target },
+    ]);
+  }
 });
 
 test('broken release target paths produce graph failures while absent targets are allowed', (t) => {
@@ -125,6 +127,17 @@ test('broken release target paths produce graph failures while absent targets ar
   assert.deepEqual(validateReleaseRows(graph, rows, root), [loop, dangling].map(({ name, path }) => (
     { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
   )));
+
+  const filePath = 'uifn/file';
+  writeFileSync(path.join(root, filePath), 'not a directory');
+  const fixture = clone(graph);
+  const experimental = fixture.experimental[0];
+  for (const target of [filePath, `${filePath}/child`, `${dangling.path}/child`]) {
+    experimental.path = target;
+    assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental], root), [
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: target },
+    ]);
+  }
 });
 
 test('Svelte import filtering accepts whitespace before a script end tag', () => {
