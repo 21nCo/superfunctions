@@ -569,17 +569,24 @@ it.skipIf(process.platform === "win32")("counts the relay stopped only when its 
   const stateDir = await registeredState();
   const proxy = fakeProxy([sibling]);
   const wrapper = path.join(stateDir, "relay-group.cjs");
+  const registryPath = path.join(stateDir, "registry.json");
   // The recorded relay leads a group with the relay entry and a member that ignores SIGTERM.
+  const memberScript = `const { readFileSync, writeFileSync } = require("node:fs");
+const pidFile = process.argv[1];
+process.on("SIGTERM", () => writeFileSync(pidFile + ".sigterm", readFileSync(${JSON.stringify(registryPath)})));
+writeFileSync(pidFile, String(process.pid));
+setInterval(() => undefined, 1000);
+`;
   await writeFile(wrapper, `const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const [pidFile, ...relay] = process.argv.slice(2);
-spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => undefined); require("node:fs").writeFileSync(\${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => undefined, 1000);\`], { stdio: "ignore" });
+spawn(process.execPath, ["-e", ${JSON.stringify(memberScript)}, pidFile], { stdio: "ignore" });
 const wait = () => fs.existsSync(pidFile) ? spawn(relay[0], relay.slice(1), { stdio: "inherit" }) : setTimeout(wait, 10);
 wait();
 `);
   // An orphaned member force-stopped where no init reaps it stays a zombie, which runs nothing.
   const alive = (pid: number) => processExists(pid);
-  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  const registry = new FilePortRegistry(registryPath);
   const claims = async () => (await registry.read()).invocations.filter((item) => item.instanceId === OAUTH_RELAY_OWNER_ID).map((item) => item.state);
   const start = async (pidFile: string) => await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy,
     command: [process.execPath, wrapper, path.join(stateDir, pidFile), ...RELAY_COMMAND] });
@@ -587,9 +594,13 @@ wait();
   // stop forces the member that ignored SIGTERM before it releases anything.
   await start("member-1");
   const first = (await readRelayService(stateDir))!;
-  const member = Number(await readFile(path.join(stateDir, "member-1"), "utf8"));
-  const memberBirth = await processBirthSignature(member);
-  expect(memberBirth).toBeDefined();
+  const memberPidFile = path.join(stateDir, "member-1");
+  const member = Number(await readFile(memberPidFile, "utf8"));
+  let memberBirth: string | undefined;
+  await expect.poll(async () => {
+    memberBirth = await processBirthSignature(member);
+    return memberBirth;
+  }, { timeout: 5_000, message: "relay member birth signature" }).toBeDefined();
   cleanup.push(async () => {
     if (await processIdentityStatus(member, memberBirth) === "running") {
       try { process.kill(member, "SIGKILL"); } catch { /* stopped */ }
@@ -608,24 +619,16 @@ wait();
     await release.call(this, input);
   });
   try {
-    const stop = stopOAuthRelay(stateDir, proxy).then(async (result) => {
-      expect(result).toEqual({ stopped: true, routeRemoved: true });
-      expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
-      expect(await processIdentityStatus(member, memberBirth)).toBe("exited");
-    });
-    // The member must outlive the leader while the claim and backend lease remain active.
-    const gracePeriod = expect.poll(async () => {
-      if (await processIdentityStatus(first.pid, first.birthSignature) !== "exited") return false;
-      const { invocations, allocations } = await registry.read();
-      const claim = invocations.find((item) => item.id === first.invocationId);
-      const backend = allocations.find((item) => item.invocationId === first.invocationId && item.port === first.port);
-      return claim?.state === "ready" && backend?.state === "active"
-        && await processIdentityStatus(member, memberBirth) === "running";
-    }, { timeout: 10_000, message: "relay claim and backend lease during the SIGTERM grace period" }).toBe(true);
-    const [stopResult, graceResult] = await Promise.allSettled([stop, gracePeriod]);
-    if (stopResult.status === "rejected") throw stopResult.reason;
+    expect(await stopOAuthRelay(stateDir, proxy)).toEqual({ stopped: true, routeRemoved: true });
+    expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
+    expect(await processIdentityStatus(member, memberBirth)).toBe("exited");
     expect(releases, "process status when the registry starts releasing the relay claim").toEqual([{ member: "exited", group: "exited" }]);
-    if (graceResult.status === "rejected") throw graceResult.reason;
+    // The registry uses atomic replacement, so the member can capture its state in the signal handler.
+    await expect(readFile(`${memberPidFile}.sigterm`, "utf8").then((snapshot) => JSON.parse(snapshot)),
+      "the relay member recorded SIGTERM while the claim and backend lease were active").resolves.toMatchObject({
+      invocations: expect.arrayContaining([expect.objectContaining({ id: first.invocationId, state: "ready" })]),
+      allocations: expect.arrayContaining([expect.objectContaining({ invocationId: first.invocationId, port: first.port, state: "active" })]),
+    });
   } finally {
     releaseSpy.mockRestore();
   }
