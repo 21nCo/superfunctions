@@ -366,15 +366,28 @@ describe('generate command migration planning', () => {
       expect(addColumn).toContain(tableName);
       expect(addColumn).not.toContain('NOT NULL');
 
-      if (dialect === 'sqlite') {
-        // A CREATE IF NOT EXISTS for the lower-case alias would not add the column.
-        expect(() => createPendingMigration({
+      if (dialect !== 'postgres') {
+        const alias = { ...currentTables(dialect)[0]!, name: tableName.toUpperCase() };
+        const aliasInput = {
           adapterType: 'drizzle',
           dialect,
           library,
           currentVersion: 3,
-          currentTables: [{ ...currentTables(dialect)[0]!, name: tableName.toUpperCase() }],
+          currentTables: [alias],
+          mysqlTableNamesIgnoreCase: true,
+        } satisfies Parameters<typeof createPendingMigration>[0];
+        expect(createPendingMigration(aliasInput)?.tableDiffs[0]?.missingColumns).toEqual([
+          'placement_retired_index_id',
+        ]);
+        expect(() => createPendingMigration({
+          ...aliasInput, library: { ...library, tables: [] },
         })).toThrow(/migration would not add it/);
+        alias.columns.push({
+          ...column(dialect, alias.name, 'PLACEMENT_RETIRED_INDEX_ID'),
+          isNullable: true,
+          ...(dialect === 'mysql' ? { dataType: 'varchar', maxLength: 255 } : {}),
+        });
+        expect(createPendingMigration(aliasInput)?.migrationFile.content).not.toContain('ADD COLUMN');
       }
     }
   });
@@ -425,7 +438,7 @@ describe('generate-migration AuthFn v4 command', () => {
           initialize: async () => {},
           getSchemaVersion: async (name: string) => readVersion(name),
         } as Awaited<ReturnType<typeof createAdapterFromConfig>>['adapter'],
-        rawConnection: { all: (sql: string, values: string[] = []) => database.prepare(sql).all(...values) },
+        rawConnection: database,
         close,
       });
 

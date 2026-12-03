@@ -121,6 +121,7 @@ export function createPendingMigration(input: {
   library: LibrarySchema;
   currentVersion: number;
   currentTables: DatabaseTable[];
+  mysqlTableNamesIgnoreCase?: boolean;
 }): {
   tableDiffs: ReturnType<typeof diffTables>;
   migrationFile: { filename: string; content: string };
@@ -129,30 +130,41 @@ export function createPendingMigration(input: {
   if (currentVersion >= library.version) return null;
 
   const isAuthFn = library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn');
+  const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
+  const columnName = 'placement_retired_index_id';
+  const foldCase = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const foldTable = dialect === 'sqlite' || (dialect === 'mysql' && input.mysqlTableNamesIgnoreCase);
+  const tokenTable = isAuthFn && currentVersion < 4 && library.version >= 4
+    ? currentTables.find((table) => (foldTable ? foldCase(table.name) : table.name) === tableName)
+    : undefined;
+  const marker = tokenTable?.columns.find((column) =>
+    (dialect === 'postgres' ? column.columnName : foldCase(column.columnName)) === columnName,
+  );
+  // Introspection can preserve casing even when SQL resolves the canonical name.
+  const tables = tokenTable
+    ? currentTables.map((table) => table === tokenTable ? {
+      ...table,
+      name: tableName,
+      columns: table.columns.map((column) => column === marker ? { ...column, columnName } : column),
+    } : table)
+    : currentTables;
   const preserveAuthFnV1MySqlText =
     dialect === 'mysql' &&
     isAuthFn &&
     currentVersion > 0 &&
     library.version >= 2;
-  const tableDiffs = diffTables(library.tables, currentTables, library.namespace, {
+  const tableDiffs = diffTables(library.tables, tables, library.namespace, {
     preserveUnboundedMySqlStringColumnLengths: preserveAuthFnV1MySqlText
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
 
-  if (isAuthFn && currentVersion < 4 && library.version >= 4) {
-    const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
-    const columnName = 'placement_retired_index_id';
-    // SQLite preserves identifier spelling in introspection and resolves ASCII case aliases.
-    const identifierMatches = (name: string, expected: string) =>
-      (dialect === 'sqlite' ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name) === expected;
-    const existingTable = currentTables.find((table) => identifierMatches(table.name, tableName));
-    const hasMarker = existingTable?.columns.some((column) => identifierMatches(column.columnName, columnName));
-    // Plugin discovery can omit the table. A create for a case alias also cannot update an existing table.
+  if (tokenTable && !marker) {
+    // Static plugin discovery can omit the table that needs the new column.
     const addsMarker = tableDiffs.some((diff) =>
       diff.tableName === tableName && diff.action === 'alter' && diff.missingColumns?.includes(columnName),
     );
-    if (existingTable && !hasMarker && !addsMarker) {
+    if (!addsMarker) {
       throw new Error(
         `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
         `${tableName}.${columnName} is missing and the migration would not add it. ` +
@@ -189,9 +201,23 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    return introspectSQLite(rawConn);
+    if (typeof rawConn.all === 'function') return introspectSQLite(rawConn);
+    return introspectSQLite({
+      all: (sql: string, params: unknown[] = []) => typeof rawConn.$queryRawUnsafe === 'function'
+        ? rawConn.$queryRawUnsafe(sql, ...params)
+        : rawConn.prepare(sql).all(...params),
+    });
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
+}
+
+async function mysqlTableNamesIgnoreCase(connection: AdapterConnection): Promise<boolean> {
+  const raw = getRawConnection(connection);
+  const sql = 'SELECT @@lower_case_table_names AS case_mode';
+  const rows = typeof raw.$queryRawUnsafe === 'function'
+    ? await raw.$queryRawUnsafe(sql)
+    : (await (typeof raw.promise === 'function' ? raw.promise() : raw).query(sql))[0];
+  return Number(rows[0]?.case_mode) > 0;
 }
 
 export async function generateMigrations(
@@ -399,6 +425,7 @@ export async function generateMigrations(
 
     // Generate migrations for each library
     const generatedFiles: Array<{ namespace: string; filename: string; content: string }> = [];
+    let foldMySqlTables: boolean | undefined;
 
     for (const lib of librarySchemas) {
       console.log(`📝 Analyzing ${lib.namespace}...`);
@@ -413,12 +440,16 @@ export async function generateMigrations(
         continue;
       }
 
+      if (connection.dialect === 'mysql' && lib.libraryName === 'authfn' && currentVersion < 4 && lib.version >= 4) {
+        foldMySqlTables ??= await mysqlTableNamesIgnoreCase(connection);
+      }
       const pending = createPendingMigration({
         adapterType,
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
         currentTables,
+        mysqlTableNamesIgnoreCase: foldMySqlTables,
       });
       if (pending === null) {
         console.log(`   ✅ Already up-to-date\n`);
