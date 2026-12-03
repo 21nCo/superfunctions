@@ -5,6 +5,14 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "typesVersions": {
+    "*": {
+      "node": ["dist/node.d.ts"]
+    }
+  },
   "sideEffects": false,
   "exports": {
     ".": {

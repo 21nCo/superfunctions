@@ -2,7 +2,10 @@ export const pathKinds = ["success", "cancel", "error", "empty", "persistence"] 
 type BasePathKind = typeof pathKinds[number];
 type CustomPathKind = `custom:${string}`;
 export type PathKind = BasePathKind | CustomPathKind;
-export type Proof = { flow: string } | { manual: string } | { notApplicable: string };
+export type Proof =
+  | { flow: string; manual?: never; notApplicable?: never }
+  | { manual: string; flow?: never; notApplicable?: never }
+  | { notApplicable: string; flow?: never; manual?: never };
 
 export interface SubFeature {
   id: string;

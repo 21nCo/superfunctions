@@ -1,18 +1,26 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 
-const temporary = mkdtempSync(join(tmpdir(), "feature-map-packed-"));
+const npmCli = process.env.npm_execpath;
+if (!npmCli) throw new Error("Run packed verification through npm test.");
+
 function npm(args, cwd = process.cwd()) {
-  return execFileSync("npm", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  return execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 }
 
+const temporary = mkdtempSync(join(tmpdir(), "feature-map-packed-"));
 try {
-  npm(["run", "build"]);
-  const [packed] = JSON.parse(npm(["pack", "--json", "--pack-destination", temporary, "--ignore-scripts"]));
+  const staging = join(temporary, "package");
+  mkdirSync(staging);
+  for (const entry of ["package.json", "README.md", "schema"]) {
+    cpSync(entry, join(staging, entry), { recursive: true });
+  }
+  npm(["run", "build", "--", "--outDir", join(staging, "dist")]);
+  const [packed] = JSON.parse(npm(["pack", "--json", "--pack-destination", temporary, "--ignore-scripts"], staging));
   writeFileSync(join(temporary, "package.json"), JSON.stringify({ name: "test-feature-map-consumer", private: true, type: "module" }));
   npm(["install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", join(temporary, packed.filename)], temporary);
   const main = `
@@ -22,14 +30,53 @@ if (!parseSubjectId("files/upload#success") || validateFeatureMap(null).ok || fe
 }
 `;
   const node = `
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { loadFeatureMaps } from "@superfunctions/feature-map/node";
 import schema from "@superfunctions/feature-map/schema/feature-map.v1.json" with { type: "json" };
-if (!(await loadFeatureMaps(process.cwd())).ok || schema.$id !== "urn:superfunctions:feature-map:v1") throw new Error("Feature map subpath export failed");
+
+assert.equal(schema.$id, "urn:superfunctions:feature-map:v1");
+const map = {
+  schemaVersion: 1,
+  id: "files",
+  title: "Files",
+  ownedPaths: ["src/files/**"],
+  entryPoints: ["Open Files"],
+  subFeatures: [{
+    id: "browse",
+    title: "Browse",
+    reach: "Open Files",
+    paths: {
+      success: { flow: "flows/browse.yml" },
+      cancel: { manual: "Close the file picker" },
+      error: { notApplicable: "Uses a local fixture" },
+      empty: { manual: "Open an empty folder" },
+      persistence: { manual: "Reopen Files" },
+    },
+  }],
+};
+await mkdir("docs/features", { recursive: true });
+await mkdir("flows");
+const mapFile = "docs/features/files.md";
+const source = "---\\n" + JSON.stringify(map) + "\\n---\\n";
+await writeFile(mapFile, source);
+await writeFile("flows/browse.yml", "version: 1\\n");
+const hash = (input) => createHash("sha256").update(input).digest("hex");
+assert.deepEqual(await loadFeatureMaps(process.cwd()), {
+  ok: true,
+  maps: [map],
+  mapsDigest: hash(mapFile + "\\0" + hash(source) + "\\n"),
+  failures: [],
+});
+await unlink("flows/browse.yml");
+assert.deepEqual((await loadFeatureMaps(process.cwd())).failures.map((failure) => failure.code), ["FEATURE_MAP_FLOW_NOT_FOUND"]);
 `;
   writeFileSync(join(temporary, "consumer.mjs"), main + node);
   execFileSync(process.execPath, ["consumer.mjs"], { cwd: temporary });
   writeFileSync(join(temporary, "typed.ts"), `
 import { featureMapSchemaV1, type Proof, type SubFeature } from "@superfunctions/feature-map";
+import { loadFeatureMaps } from "@superfunctions/feature-map/node";
 const title: string = featureMapSchemaV1.title;
 // @ts-expect-error The packaged schema value must have an inferred type.
 const count: number = featureMapSchemaV1.title;
@@ -37,6 +84,9 @@ declare const subFeature: SubFeature;
 const baseProof: Proof = subFeature.paths.success;
 // @ts-expect-error Custom proofs may be absent.
 const customProof: Proof = subFeature.paths["custom:retry"];
+// @ts-expect-error Each proof carries exactly one method.
+const mixedProof: Proof = { flow: "flows/file.yml", manual: "Open Files" };
+const loader: typeof loadFeatureMaps = loadFeatureMaps;
 `);
   const require = createRequire(import.meta.url);
   for (const resolution of [["--module", "NodeNext"], ["--moduleResolution", "node10"]]) {

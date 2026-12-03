@@ -36,6 +36,6 @@ const impact = featuresForPaths(loaded.maps, ["src/files/upload.ts"]);
 const proofSubject = subjectId("files", "upload", "success");
 ```
 
-The package root exports the browser-compatible parser, validators, path mapping and subject ID helpers. The structural schema is available as `featureMapSchemaV1` or `@superfunctions/feature-map/schema/feature-map.v1.json`. File-name agreement, duplicate IDs and flow file existence are checked separately.
+On Node.js, use Node 22 or newer. The package root exports the browser-compatible parser, validators, path mapping and subject ID helpers. The structural schema is available as `featureMapSchemaV1` or `@superfunctions/feature-map/schema/feature-map.v1.json`. File-name agreement, duplicate IDs and flow file existence are checked separately.
 
-The Node loader accepts a repository-relative `root` override. It checks that referenced flow files exist within the checkout and computes a SHA-256 digest over the sorted repository-relative map paths and their raw bytes. A missing map directory returns an empty collection with the empty SHA-256 digest. Check `ok` before using the returned maps or digest.
+The Node loader accepts a repository-relative `root` override and checks that referenced flow files exist within the checkout. For `mapsDigest`, sort files by repository-relative POSIX path. For each file, concatenate its path, a NUL byte, the lowercase hexadecimal SHA-256 of its raw bytes, and an LF byte. The digest is the hexadecimal SHA-256 of those concatenated UTF-8 records. A missing map directory returns an empty collection and the SHA-256 of zero bytes. Check `ok` before using the returned maps or digest.

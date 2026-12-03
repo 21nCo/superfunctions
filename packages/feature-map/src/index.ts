@@ -21,9 +21,8 @@ export function featuresForPaths(maps: readonly FeatureMap[], changedPaths: read
       const subFeatures = new Set<string>();
       for (const path of paths) {
         if (!isRelativePath(path)) continue;
-        const matchesFeature = map.ownedPaths.some((glob) => matchesGlob(glob, path));
+        if (!map.ownedPaths.some((glob) => matchesGlob(glob, path))) continue;
         const narrowerMatches = map.subFeatures.filter((sub) => sub.ownedPaths?.some((glob) => matchesGlob(glob, path)));
-        if (!matchesFeature && narrowerMatches.length === 0) continue;
         matchedPaths.push(path);
         unmatched.delete(path);
         const matchingSubs = narrowerMatches.length ? narrowerMatches : map.subFeatures.filter((sub) => !sub.ownedPaths);

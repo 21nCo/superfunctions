@@ -100,7 +100,7 @@ export async function loadFeatureMaps(repoRoot: string, { root = "docs/features"
     maps.push(parsed.map);
     for (const [index, sub] of parsed.map.subFeatures.entries()) {
       for (const [kind, proof] of Object.entries(sub.paths)) {
-        if (!proof || !("flow" in proof)) continue;
+        if (proof?.flow === undefined) continue;
         const flow = await checkoutFile(repo, path.join(repo, proof.flow));
         if (flow === undefined) {
           failures.push({

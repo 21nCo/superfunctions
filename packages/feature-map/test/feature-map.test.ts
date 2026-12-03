@@ -141,6 +141,14 @@ describe("feature impact", () => {
     expect(parseSubjectId(subjectId("files", "upload", kind))).toEqual({ featureId: "files", subFeatureId: "upload", kind });
   });
 
+  it("limits sub-feature ownership to paths owned by the feature", () => {
+    const map = { ...files, ownedPaths: ["src/files"], subFeatures: [files.subFeatures[1]!] };
+    expect(featuresForPaths([map], ["src/files/upload1.ts"])).toEqual({
+      features: [],
+      unmapped: ["src/files/upload1.ts"],
+    });
+  });
+
   it.each(["files/upload", "files/upload#misc", "/files/upload#success", "files/upload#custom:", "files/upload/#success"])(
     "rejects malformed subject ID %j", (id) => expect(parseSubjectId(id)).toBeUndefined(),
   );
