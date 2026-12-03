@@ -45,7 +45,7 @@
     "@filefn/client": "0.4.0",
     "@filefn/processing": "0.4.2",
     "@filefn/server": "0.8.0",
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.0",
     "@superfunctions/storage-r2": "0.3.0",
     "authfn": "0.11.0"
   }
