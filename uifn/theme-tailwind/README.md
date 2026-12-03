@@ -18,6 +18,10 @@ If your Tailwind 4 stylesheet uses `prefix(tw)`, pass the same prefix to the
 preset with `createTailwindPreset({ themeSelectors: [], prefix: 'tw' })` so
 the layout defaults match classes such as `tw:uifn-button--sm`.
 
+In Tailwind 3, configure the prefix on the preset to safelist the matching
+prefixed class names. For example, use `createTailwindPreset({ prefix: 'tw-' })`
+when the prefixed classes are outside the content scan.
+
 ## Button sizes
 
 Use `uifn-button--sm`, `uifn-button--md`, or `uifn-button--lg` to apply the

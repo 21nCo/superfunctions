@@ -212,9 +212,23 @@ describe('theme-tailwind integration', () => {
     expect(layers.components).toContain('padding-block: calc(var(--tw-spacing) * 7)');
   });
 
-  it('TV-STYLE-005 negative rejects dynamic class fragments', () => {
-    expect(() => assertSafeTailwindClassFragments(['hover:${computedClass}'])).toThrowError(
-      UIFnTailwindError
-    );
+  it.skipIf(usesV4Compiler).each(['tw-', 'computed-'])(
+    'safelists static classes with the %s prefix outside scanned content',
+    async (prefix) => {
+      const preset = createTailwindPreset({ prefix });
+      const output = await compile('@tailwind utilities;', [], { presets: [preset] });
+      const selectors: string[] = [];
+      output.walkRules((rule) => { selectors.push(rule.selector); });
+      expect(selectors).toEqual(expect.arrayContaining([
+        `.${prefix}uifn-button`,
+        `.${prefix}uifn-button--primary`,
+        `.${prefix}uifn-button--sm`,
+        `.${prefix}uifn-hover--tint`,
+      ]));
+    },
+  );
+
+  it.each(['hover:${computedClass}', '[object Object]'])('rejects the unsafe recipe fragment %s', (fragment) => {
+    expect(() => assertSafeTailwindClassFragments([fragment])).toThrowError(UIFnTailwindError);
   });
 });

@@ -172,7 +172,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
         colors: createSemanticColorMap(),
       },
     },
-    safelist,
+    safelist: safelist.map((name) => `${options.prefix ?? ''}${name}`),
     plugins: [
       createUtilitiesPlugin('uifn-recipes', {
         '.uifn-surface': {
