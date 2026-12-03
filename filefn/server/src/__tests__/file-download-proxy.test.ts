@@ -23,7 +23,6 @@ describe('Proxy Download', () => {
     db: mockDb as any,
     storage: mockStorage as any,
     events: {} as any,
-    listCursorKey: 'test-list-cursor-key-not-a-real-secret',
     authorizer: mockAuthorizer as any,
   });
 

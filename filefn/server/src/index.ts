@@ -76,27 +76,17 @@ export interface FileFnConfig {
   observability?: ObservabilityInput<FileFnObservationEvent>;
   authorizer?: Authorizer;
   /**
-   * With a custom `authorizer`, the most files one list request (`GET /`)
-   * hands to `authorizer.canRead` (default 500); looking up the file a legacy
-   * file-ID cursor names counts as one. When the limit is reached before the page is
-   * full, the response holds the files found so far and a `nextCursor` to
-   * continue from. Without a custom authorizer the store selects the readable
-   * files itself; at this many rows that the store matched but FileFn's read
-   * rules don't (a store whose comparison is looser, such as a
-   * case-insensitive collation), the page ends.
+   * Rejected-row budget for a built-in list request (`GET /`, default 500).
+   * Counts rows the database matched that FileFn rejects, including files
+   * whose grants were revoked. A page can end early at this limit.
    */
   listScanLimit?: number;
   /**
-   * A secret of at least 32 bytes (a string counts its UTF-8 bytes) that seals
-   * list cursors. When a list page ends on a row the caller can't list, its
-   * `nextCursor` carries that row's position encrypted and authenticated with
-   * AES-256-GCM for this caller, so it reveals nothing about the row and only
-   * this server (with this key) can resume from it. Required with a custom
-   * `authorizer`: `createFileFn` throws without it. Without a custom
-   * authorizer it is optional; such a cursor is only issued on a store whose
-   * comparison is looser than FileFn's, and without a key it names the row's
-   * position in clear. Changing the key makes outstanding sealed cursors list
-   * from the start.
+   * Optional secret of at least 32 bytes (UTF-8 for strings). Built-in list
+   * pages can resume after a rejected row using an AES-256-GCM cursor bound
+   * to the caller's principal and tenant. Without a key, such a page can
+   * resume only from its last listed file. Rotating the key invalidates
+   * outstanding sealed cursors.
    */
   listCursorKey?: ListCursorKey;
   /**

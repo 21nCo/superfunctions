@@ -43,8 +43,8 @@ interface FileFn extends FileProvider {
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
 | `authorizer` | `Authorizer` | default | Permission resolution. |
-| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request asks it about (with the built-in rules, the most store rows it skips); a page cut short returns a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listCursorKey` | `string \| Uint8Array` | — | Secret (at least 32 bytes) sealing list cursors that end on a file the caller can't read. Required with a custom `authorizer`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -145,7 +145,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   fileName: "report.pdf",
   mimeType: "application/pdf",
   size: 48213,                               // must equal the object's stored size
-  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt (years 0000-9999)
+  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt
   metadata: { source: "s3" },                // optional
   fileId: "file_01hxyz...",                  // optional; client file ID grammar
   policy: "nucleus-durable-default",         // optional; see below
@@ -161,15 +161,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   creates the same version ID, so a second import returns the existing file with
   `created: false`, without a HEAD, even when its other fields differ or a later
   upload has added versions. Use the returned `file.fileId`: it is the first
-  importer's, which may not be the `fileId` you passed. `createdAt` is checked
-  first: one outside years 0000-9999 is refused with `400 FILEFN_INVALID_REQUEST`
-  even when the object is already imported. A file imported earlier with such a
-  `createdAt` has no in-place fix. Don't delete it to import it again: deleting a
-  file deletes its stored object, the only copy, and the import then fails with
-  `FILEFN_IMPORT_OBJECT_NOT_FOUND`. To fix its list order without losing the
-  bytes, copy the object to a new storage key with your storage provider's tools,
-  import the copy with a `createdAt` in range (a new file with its own file ID and
-  no grants), and only then delete the old file.
+  importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
   Of two imports racing on one object, the first version insert creates the file
@@ -252,10 +244,8 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer, listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY! });
+const fileFn = createFileFn({ db, storage, authorizer });
 ```
-
-A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent. A custom authorizer needs a `listCursorKey` (at least 32 bytes, kept secret): a cursor that ends on a file the caller can't read is sealed with it, so it reveals nothing about that file. `createFileFn` throws without one.
 
 ## Authoring a custom QuotaProvider
 

@@ -1,8 +1,7 @@
 /**
  * Sealed list continuations (FILE-99). When a list request stops on a row the
- * caller can't list (a custom authorizer denied it, or the store matched it
- * but FileFn's read rules don't), the next request must resume after that row
- * without the cursor naming it. The continuation carries the row's keyset
+ * caller can't list, the next request can resume after that row without the
+ * cursor naming it. The continuation carries the row's keyset
  * position `(updatedAt, fileId)` encrypted and authenticated with AES-256-GCM
  * under a key derived from the host's `listCursorKey`, bound to the caller's
  * tenant and principal. Web Crypto only, so it runs on Node and Workers.
@@ -93,8 +92,9 @@ export function createListCursorSealer(key: ListCursorKey): ListCursorSealer {
 
     async open(cursor, binding) {
       if (!isSealedListCursor(cursor) || cursor.length > MAX_SEALED_LENGTH) return null;
-      const bytes = Buffer.from(cursor.slice(SEALED_PREFIX.length), 'base64url');
-      if (bytes.byteLength <= IV_BYTES + TAG_BYTES) return null;
+      const encoded = cursor.slice(SEALED_PREFIX.length);
+      const bytes = Buffer.from(encoded, 'base64url');
+      if (bytes.byteLength <= IV_BYTES + TAG_BYTES || bytes.toString('base64url') !== encoded) return null;
       try {
         const plaintext = await webCrypto().subtle.decrypt(
           { name: 'AES-GCM', iv: bytes.subarray(0, IV_BYTES), additionalData: encoder.encode(binding) },

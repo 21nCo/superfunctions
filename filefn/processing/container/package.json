@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@filefn/processing": "0.4.3",
+    "@filefn/processing": "0.4.2",
     "@filefn/server": "0.8.0",
     "@superfunctions/db": "0.2.0",
     "@superfunctions/storage-r2": "0.3.0",

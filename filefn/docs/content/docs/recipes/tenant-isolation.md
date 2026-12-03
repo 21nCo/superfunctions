@@ -86,7 +86,7 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, quota, authorizer, listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY! });
+const fileFn = createFileFn({ db, storage, quota, authorizer });
 ```
 
 The cross-tenant `false` short-circuits — even if the file's `ownerId` matches `principalId` (it shouldn't), the explicit tenant check denies.

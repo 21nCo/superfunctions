@@ -8,8 +8,8 @@
  * The hook is a method that reads `ctx` through `this`, and it counts each
  * `waitUntil` registration so the test can assert lifetime extension directly.
  * A second mount at /expiring issues sessions that expire at once, which the
- * cron test cleans up. A third at /sealed-list has a custom authorizer, so its
- * list cursors after denied rows are sealed with Web Crypto (FILE-99).
+ * cron test cleans up. The /sealed-list mount exercises built-in list
+ * continuations when a store matches a tenant ID case-insensitively.
  */
 import { Hono } from 'hono';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
@@ -105,28 +105,41 @@ app.all('/stat-unavailable/*', async (c) => {
   });
   return (await fileFn.router.handle(c.req.raw)) ?? c.notFound();
 });
-let sealedListSeeded = false;
+const sealedDatabase = memoryAdapter();
+const findSealedFiles: typeof sealedDatabase.findMany = (params) => sealedDatabase.findMany({
+  ...params,
+  // Simulate a store whose tenant equality is looser than the built-in rule.
+  where: params.model !== 'files' ? params.where : params.where?.map((clause) =>
+    clause.field === 'tenantId' && clause.operator === 'eq' && clause.value === 'smoke_tenant'
+      ? { ...clause, operator: 'in', value: ['smoke_tenant', 'SMOKE_TENANT'] }
+      : clause),
+});
+const looseDatabase = new Proxy(sealedDatabase, {
+  get(target, property, receiver) {
+    return property === 'findMany' ? findSealedFiles : Reflect.get(target, property, receiver);
+  },
+});
+function publicListFile(fileId: string, tenantId: string, updatedAt: string) {
+  return {
+    fileId, tenantId, ownerId: 'smoke_owner', visibility: 'public', policy: 'note',
+    mimeType: 'text/plain', size: 1, name: `${fileId}.txt`, metadata: {}, currentVersionId: `ver_${fileId}`,
+    createdAt: updatedAt, updatedAt,
+  };
+}
+let sealedListSeeded: Promise<unknown> | undefined;
 app.all('/sealed-list/*', async (c) => {
-  if (!sealedListSeeded) {
-    sealedListSeeded = true;
-    const file = (fileId: string, updatedAt: string) => ({
-      fileId, ownerId: 'smoke_owner', tenantId: 'smoke_tenant', visibility: 'private', policy: 'note',
-      mimeType: 'text/plain', size: 1, name: `${fileId}.txt`, metadata: {}, currentVersionId: `ver_${fileId}`,
-      createdAt: updatedAt, updatedAt,
-    });
-    await database.createMany({
-      model: 'files',
-      namespace: 'sealed',
-      data: [file('file_denied', '2026-03-20T00:00:02.000Z'), file('file_allowed', '2026-03-20T00:00:01.000Z')],
-    });
-  }
-  const fileFn = fileFnFor(c.executionCtx, { basePath: '/sealed-list' }, {
+  sealedListSeeded ??= sealedDatabase.createMany({
+    model: 'files',
     namespace: 'sealed',
-    authorizer: {
-      async canRead(file) { return file.fileId === 'file_allowed'; },
-      async canWrite() { return false; },
-      async canDelete() { return false; },
-    },
+    data: [
+      publicListFile('file_denied', 'SMOKE_TENANT', '2026-03-20T00:00:02.000Z'),
+      publicListFile('file_allowed', 'smoke_tenant', '2026-03-20T00:00:01.000Z'),
+    ],
+  });
+  await sealedListSeeded;
+  const fileFn = fileFnFor(c.executionCtx, { basePath: '/sealed-list' }, {
+    database: looseDatabase,
+    namespace: 'sealed',
     listScanLimit: 1,
     listCursorKey: 'test-list-cursor-key-not-a-real-secret',
   });

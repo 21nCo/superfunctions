@@ -2718,8 +2718,9 @@ auth: {
 
 Every unauthenticated caller is the same principal, `anonymous`, so FileFn treats an anonymous upload as owned by nobody:
 
-- an unauthenticated caller can upload, but owns nothing: it has no owner's access to what was uploaded (a `public` upload stays readable by anyone with its URL, and is listed only to callers of its tenant, or to callers without a tenant when it has none, as [Listing](/docs/core-concepts/visibility#listing) describes; under the default authorizer, a private one is readable by ID only through a read grant made to the principal `anonymous`, and is never listed to a guest), it cannot replace or delete it (the default authorizer decides writes and deletes by ownership; only a configured `authorizer` can allow more), and it can never create, list or revoke share links or grants, even with a `canShare` grant;
-- the file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
+- An unauthenticated caller can upload. A public upload is readable by URL and appears in built-in lists for its tenant scope. A private upload can be read by ID through a grant to `anonymous` and is excluded from built-in guest lists.
+- Ownership controls replacement and deletion under the default authorizer. A configured `authorizer` can allow those operations. Unauthenticated callers cannot create, list or revoke share links or grants, even with a `canShare` grant.
+- The file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
 
 Use anonymous mode for public drop-offs. For uploads people should manage afterwards, configure `auth.resolveSession`.
 
@@ -3112,51 +3113,27 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 - `private` — only the owner (or a principal with a matching grant) can download.
 - `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
 
-Visibility also decides what `GET /` lists; see [Listing](#listing) below.
-
-## Public
-
-Public files have download URLs that don't require authentication. The actual transport depends on the storage adapter:
-
-- S3 / GCS / Azure / R2 with public buckets — the download URL is the bucket URL (or a CDN URL on top).
-- Adapters with private buckets — the URL is a long-lived signed URL.
-- Local / proxy — the URL hits filefn's `/proxy/files/:fileId/download`, which streams from storage.
-
-`public` does not skip the policy check on upload. A 5 GB file uploaded under `public-image` still has to fit `maxSizeBytes`.
-
-## Private
-
-Private files require:
-
-- a session cookie / bearer token that resolves to the file's `ownerId`
-- or a matching grant (when grants are enabled)
-- or a valid share-link token
-
-`/:fileId/download` returns `FILEFN_FORBIDDEN` for any other caller.
-
-## Shared
-
-`shared` enforces the same rules as `private`. The label exists for clients that want to surface "this file is shareable" in their UI without re-deriving it from grants. The kernel does not branch on `shared` differently from `private`.
-
-## Listing
-
-`GET /` lists files newest first by `updatedAt`, then by file ID in the order the database sorts that column, and pages with `nextCursor`. SQLite, D1, the memory adapter and a Postgres `C` collation sort file IDs in code-unit order (`file_B` before `file_a`); a Postgres locale collation such as `en_US` sorts `file_a` first. With the built-in read rules (no custom `authorizer`), it lists:
+Visibility also decides what `GET /` with the built-in read rules lists files in descending order of `updatedAt` and ascending order of file ID, using the database's collation. SQLite, D1, the memory adapter and a Postgres `C` collation put `file_B` before `file_a`. A Postgres locale collation such as `en_US` puts `file_a` first. The built-in rules list:
 
 - public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
 - the caller's own files in their tenant (a guest owns nothing);
 - files named by the caller's unexpired read grants, including tenant grants.
 
-A caller without a tenant matches files without one. A guest (no principal, or the shared `anonymous` principal) lists only public files: those of its tenant, or those without a tenant when it has none. Shared files and grants, including grants to `anonymous` or to the guest's tenant, are not listed to a guest; they stay readable by ID as before. A public file of another tenant stays downloadable by its URL but is not listed. The database query applies these rules, so a request reads about one page of rows per rule plus the caller's grants, however large the store is, including when many files share one `updatedAt` (as a bulk import with one `createdAt` leaves them). Grants are read 90 file IDs per query; each such query first reads two rows and reads more only as its files enter the page, so a caller with many grants costs about two rows per 90 grants per request. The query pages by `(updatedAt, fileId)`. When files of different rules share one `updatedAt`, FileFn reads those file IDs back in the database's order in one query (per 90 such files, file IDs only), so paging reaches every file once under any collation. The same read shows which of them are still there: if one was deleted in the meantime, FileFn drops it and reads that rule on before choosing. A file listed only because of a grant is listed once FileFn reads, after reading the file's row, that the grant still exists (two queries per 90 such files: grants to the caller, grants to its tenant). So a grant to a file that was deleted and created again under the same ID, by another owner, doesn't list the new file. Such a row is skipped like the rows below; it counts toward `listScanLimit` only with a `listCursorKey`, so no cursor names it in clear. If the store's comparison is looser than FileFn's (a case-insensitive collation, say), rows it matches that the rules don't are skipped; at the `listScanLimit`-th such row a request ends the page and returns a `nextCursor` that resumes after that row. With a `listCursorKey` that cursor is sealed (see below); without one it names that row's `updatedAt` and file ID in clear, which only such a store can produce.
+A caller without a tenant matches files without one. A guest (no principal or the shared `anonymous` principal) lists only public files in that tenant scope. Shared files and files granted to a guest remain readable by ID under the read rules. A public file in another tenant remains downloadable by its URL.
 
-`getSchema()` (schema version 2) declares indexes for these reads (`<namespace>_files_list_idx`, `<namespace>_files_tenant_list_idx` and `<namespace>_files_owner_list_idx`). On SQLite, D1 and Postgres each read walks one of them in order, so the database doesn't sort. MySQL is the exception: the generated schema indexes text columns by a prefix, which can't serve the order, so MySQL sorts the matching rows. To add them to an existing database, run `superfunctions generate` and apply the migration it writes, which creates the three indexes.
+FileFn queries about one page of rows per built-in rule. It queries grant candidates in chunks of up to 90 file IDs and loads more rows as needed. It checks grants again after reading the file rows, so a revoked grant cannot by itself put a file in the page. It merges rows in database order, asking the database to order tied heads or heads with different timestamp forms when needed.
 
-With a custom `authorizer`, FileFn asks `authorizer.canRead` (and the caller's grants) about each file in list order, at most `listScanLimit` files per request (default 500). A file the authorizer denies is listed through a grant once a grant read after its row confirms the grant still exists, as above; otherwise it counts as a denied file. When it reaches the limit before the page is full, the response holds the files found so far and a `nextCursor`: keep paging until `nextCursor` is absent, even after a short or empty page. Every request resumes by the `(updatedAt, fileId)` position, so it reads at most about `listScanLimit` plus a page of rows, however many files share one `updatedAt`, and deleting files between pages never makes a later page skip one. Looking up the file a bare file-ID cursor names counts as one of those files, whether or not it exists or the caller can read it. When that lookup uses the whole limit, the page is empty and its `nextCursor` names that file when the caller can read it, or otherwise starts the list from the beginning without naming any file.
+If the store matches a row that FileFn's exact rules reject, or a grant is revoked, FileFn skips the row. At `listScanLimit` rejected rows (default 500), the page ends early. With a `listCursorKey`, FileFn returns a cursor that resumes after the rejected row even if that row has since been deleted. Without a key, a short page can continue from its last listed file. An empty page without a key ends pagination because it has no authorized position to return.
 
-A custom `authorizer` requires a `listCursorKey` (at least 32 bytes; `createFileFn` throws without it). When the last file a request scanned is one the caller can read, the cursor names it as usual. When it is one the caller can't read, the cursor carries that file's position encrypted and authenticated with AES-256-GCM (Web Crypto, a key derived from `listCursorKey`) and bound to the caller's tenant and principal. Such a cursor starts with `lc1.`, reveals nothing about the file, and resumes only for the same caller on a server with the same key; anyone else, a changed cursor, or a server with another key lists from the start. Keep the key secret and the same on every instance that serves one list; rotating it makes outstanding sealed cursors list from the start.
+Set `listCursorKey` to a secret of at least 32 bytes on each instance serving the same list. A sealed cursor starts with `lc1.` and uses AES-256-GCM to protect the position and bind it to the caller's principal and tenant. A modified cursor, a different caller, or a rotated key causes listing to start over. Follow `nextCursor` even after a short or empty page.
 
-FileFn lists in the order the database sorts the stored `updatedAt` and file ID columns. The UTC ISO form the TypeScript server writes (`2026-03-20T12:00:00.123Z`) sorts by time under any collation. A row written in another valid form, such as the Python server's `2026-03-20T12:00:00.123456+00:00` or `2026-03-20T12:00:00+00:00`, sorts among rows of the same second as the database's collation orders those strings (byte order puts `+` before `.`, ICU and UCA collations the reverse), so it can list just before or after rows from the same moment. Every page resumes after the stored values of the row it ended on, in the database's order, so paging still reaches each file once.
+`getSchema()` version 2 adds indexes for these reads (`<namespace>_files_tenant_list_idx` and `<namespace>_files_owner_list_idx`). To add the indexes to an existing database, run `superfunctions generate` and apply the migration. The SQLite, D1 and Postgres indexes serve the keyset order. MySQL's generated text-prefix indexes can require a sort of matching rows.
 
-Cursors from earlier versions, including a bare file ID, still work. A cursor that names a file ID or `updatedAt` with a control character, a file ID longer than 256 characters, or (as a bare file ID) no file with exactly that ID lists from the start, as an unknown cursor always has.
+Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologically. The database collation determines the relative order of other stored timestamp forms, including Python's `2026-03-20T12:00:00.123456+00:00` and `2026-03-20T12:00:00+00:00`. A continuation uses the stored values, so it advances in the same order as the query.
+
+A custom `authorizer` uses the existing listing path. It evaluates the files and the caller's grants before sorting and paging.
+
+Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
 
 ## How visibility resolves at request time
 
@@ -3671,8 +3648,6 @@ const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
 const fileFn = createFileFn({
   db, storage,
   authorizer,
-  // A configured authorizer needs a secret to seal list cursors.
-  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
 });
 ```
 
@@ -7595,7 +7570,7 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, quota, authorizer, listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY! });
+const fileFn = createFileFn({ db, storage, quota, authorizer });
 ```
 
 The cross-tenant `false` short-circuits — even if the file's `ownerId` matches `principalId` (it shouldn't), the explicit tenant check denies.
@@ -8309,7 +8284,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
-- `GET /` (list files) on the TypeScript server does bounded work per request. With the built-in read rules the database query selects the caller's listable files one page at a time instead of reading every file row. It lists public (and, with a tenant, shared) files of the caller's tenant, the caller's own files in their tenant, and files named by their read grants. **Behaviour change:** a public file of another tenant, or a caller's own file in another tenant, is no longer listed (it stays readable by ID); a guest (no principal, or `anonymous`) lists only public files of its tenant, or without a tenant when it has none, and no shared or granted files. With a custom `authorizer`, a request asks it about at most `listScanLimit` files (new option, default 500) and may return a short page with a `nextCursor`; keep paging until `nextCursor` is absent. Looking up a legacy file-ID cursor counts as one of those files. **Breaking (`@filefn/server` and `filefn` 0.8.0):** a custom `authorizer` (including `createDefaultAuthorizer` passed as `authorizer`) now requires the new `listCursorKey` option, a secret of at least 32 bytes, and `createFileFn` throws without it. To upgrade, set `listCursorKey` to a secret of at least 32 bytes, the same on every instance, before moving to 0.8.0. A cursor that ends on a file the caller can't read carries that file's position sealed with AES-256-GCM for the caller (it starts with `lc1.`), so it reveals nothing about the file. Files sharing one `updatedAt` are now ordered by file ID as the database sorts that column (code-unit order on SQLite, D1 and Postgres `C`, so `file_B` before `file_a`) instead of `localeCompare`; generated lowercase IDs keep their order. `getSchema()` moves to schema version 2 and adds three `files` indexes for the list reads; run `superfunctions generate` and apply the migration to add them. The cursor format is unchanged and older cursors still work. `importObject` now refuses a `createdAt` outside `0000-01-01T00:00:00.000Z`..`9999-12-31T23:59:59.999Z` with `FILEFN_INVALID_REQUEST` (field `createdAt`), because lists order by the `updatedAt` text and only four-digit years sort chronologically; a file imported earlier with such a `createdAt` keeps its stored `updatedAt` and lists out of chronological order. Importing it again with the same `createdAt` is now refused like a new import, because `createdAt` is checked before the existing file is looked up; there is no in-place fix, and deleting the file first would also delete its stored object, the only copy. To fix its order without losing the bytes, copy the object to a new storage key with your storage provider's tools, import the copy with a `createdAt` in range (a new file with its own file ID and no grants), and only then delete the old file. When files share one `updatedAt`, FileFn reads them back in the database's order, in the same read that shows they are all still there, before choosing which lists first. It lists a file through a grant only once a grant read after that file's row confirms the grant. The sealed cursor uses `node:crypto`'s Web Crypto on Node 18, where there is no global `crypto`. `@filefn/server` and `filefn` 0.8.0.
+- Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. Schema version 2 adds two list indexes. Run `superfunctions generate` and apply the migration. `@filefn/server` and `filefn` 0.8.0.
 - **Breaking (Python `filefn` 0.3.0):** the Python package needs Python 3.11 or later and Pillow 13.0.0 or later, the first Pillow release without known image decoder advisories. Python processing refuses a source over `max_file_bytes` (50 MiB by default) while reading it, an image over 100,000,000 pixels from its header, and a PDF over `PdfPreviewConfig.maxPages` (100 by default), or one whose page count needs more work than the bounded preflight allows, before rasterizing it. An encrypted PDF reaches that opener only when FileFn has checked that it uses the `/Standard` security handler with supported crypt filters for both its streams and its strings and opens with an empty user password (revisions 2 to 5 with the standard library; revision 6, AES-256, only with the optional `filefn[pdf]` extra, which installs `cryptography` and also checks a revision 5 or 6 file's `/Perms`). Every other encrypted PDF gets a placeholder preview and is never opened. The opener's own work to count such a PDF's pages is bounded by the opener, not by FileFn; the source size cap, the page ceiling before any page loads and the pixel ceiling still apply. A job's artifacts are held in memory until every processor has run; together their data may hold at most `max_artifact_bytes` (alias `maxArtifactBytes`, 200 MiB by default), and a job over it is refused the same way. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores no artifact from any processor of the job, and is terminal: `run_processing` lists it under `rejections` with `retryable` false and emits `processing.failed`. Artifact `metadata` a processor returns must now be plain JSON (a `dict` with string keys, `list` or `tuple`, `str`, `int`, finite `float`, `bool` or `None`), nested at most 32 levels, with at most 10,000 values, 1,048,576 characters and `int`s of at most 4,300 digits; before, it was stored as given. Other metadata, such as a `datetime`, `Decimal`, `set` or `bytes` value, fails that processor alone: it is listed under `errors` and none of its artifacts is stored. Like any other processor failure it leaves the job retryable only when nothing refused the input: a refusal by any processor or by the source read still makes the job terminal. Convert such values in the processor (for example a `datetime` to an ISO 8601 string).
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
@@ -8420,8 +8395,8 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
-| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request (`GET /`) asks it about; with the built-in rules, the most rows the database matched but the rules drop that one request skips before ending the page. A page that reaches the limit first returns what it found and a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listCursorKey` | `string \| Uint8Array` | — | A secret of at least 32 bytes that seals a list `nextCursor` ending on a file the caller can't read (AES-256-GCM, bound to the caller). **Required with a custom `authorizer`**: `createFileFn` throws without it. Optional with the built-in rules. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Default authorizer reads `filefn_file_permissions` and respects ownership.
 
@@ -8490,7 +8465,6 @@ const fileFn = createFileFn({
 
   quota: storageQuotaProvider,
   authorizer: composeAuthorizers([orgAdminCanRead, createDefaultAuthorizer({ db, namespace: "filefn" })]),
-  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with a custom authorizer
   observability: { logger: pinoLogger },
   stores: { atomicKv: redisAtomicStore },
 
@@ -9585,8 +9559,8 @@ interface FileFn extends FileProvider {
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
 | `authorizer` | `Authorizer` | default | Permission resolution. |
-| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request asks it about (with the built-in rules, the most store rows it skips); a page cut short returns a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listCursorKey` | `string \| Uint8Array` | — | Secret (at least 32 bytes) sealing list cursors that end on a file the caller can't read. Required with a custom `authorizer`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -9687,7 +9661,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   fileName: "report.pdf",
   mimeType: "application/pdf",
   size: 48213,                               // must equal the object's stored size
-  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt (years 0000-9999)
+  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt
   metadata: { source: "s3" },                // optional
   fileId: "file_01hxyz...",                  // optional; client file ID grammar
   policy: "nucleus-durable-default",         // optional; see below
@@ -9703,15 +9677,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   creates the same version ID, so a second import returns the existing file with
   `created: false`, without a HEAD, even when its other fields differ or a later
   upload has added versions. Use the returned `file.fileId`: it is the first
-  importer's, which may not be the `fileId` you passed. `createdAt` is checked
-  first: one outside years 0000-9999 is refused with `400 FILEFN_INVALID_REQUEST`
-  even when the object is already imported. A file imported earlier with such a
-  `createdAt` has no in-place fix. Don't delete it to import it again: deleting a
-  file deletes its stored object, the only copy, and the import then fails with
-  `FILEFN_IMPORT_OBJECT_NOT_FOUND`. To fix its list order without losing the
-  bytes, copy the object to a new storage key with your storage provider's tools,
-  import the copy with a `createdAt` in range (a new file with its own file ID and
-  no grants), and only then delete the old file.
+  importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
   Of two imports racing on one object, the first version insert creates the file
@@ -9794,10 +9760,8 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer, listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY! });
+const fileFn = createFileFn({ db, storage, authorizer });
 ```
-
-A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent. A custom authorizer needs a `listCursorKey` (at least 32 bytes, kept secret): a cursor that ends on a file the caller can't read is sealed with it, so it reveals nothing about that file. `createFileFn` throws without one.
 
 ## Authoring a custom QuotaProvider
 

@@ -277,7 +277,6 @@ async function createApp(options: { processors?: Processor[]; artifactsOnR2?: bo
   const fileFn: FileFn = createFileFn({
     database,
     storage,
-    listCursorKey: 'test-list-cursor-key-not-a-real-secret',
     authorizer: options.authorizer?.(database) ?? createDefaultAuthorizer({ db: database }),
     policies: [photoPolicy as any],
     processing: {

@@ -59,7 +59,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
         },
       },
       // A host authorizer that can withdraw read access, e.g. a legal hold.
-      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) {
           return !denyReads.value && file.ownerId === ctx.principalId;
@@ -274,7 +273,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       namespace: 'read_path_guest',
       policies: [{ name: 'any', visibility: 'public' }],
       auth: { required: false, resolveSession: async () => null },
-      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) {
           seen.push(ctx.principalId);
@@ -330,7 +328,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       policies: [{ name: 'private', visibility: 'private' }],
       auth: { required: false, resolveSession: async () => null },
       // A host authorizer that treats a missing principal as a trusted server call.
-      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) { return !ctx.principalId || file.ownerId === ctx.principalId; },
         async canWrite(file, ctx) { return file.ownerId === ctx.principalId; },
@@ -408,7 +405,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       namespace: 'read_path_guest_pdf',
       policies: [{ name: 'any', visibility: 'private' }],
       // A host authorizer that lets anyone read.
-      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: { async canRead() { return true; }, async canWrite() { return true; }, async canDelete() { return true; } },
     });
     const owner = { principalId: 'owner' };

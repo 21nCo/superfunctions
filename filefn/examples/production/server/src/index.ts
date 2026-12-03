@@ -289,11 +289,7 @@ async function bootstrap() {
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS filefn_files_tenant_idx ON filefn_files(tenant_id)`,
   );
-  // List reads for `GET /`, matching getSchema(): the whole store (custom
-  // authorizer) and each built-in read rule, by (updated_at, file_id).
-  await db.execute(
-    sql`CREATE INDEX IF NOT EXISTS filefn_files_list_idx ON filefn_files(updated_at, file_id)`,
-  );
+  // Built-in list reads for `GET /`, matching getSchema().
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files(tenant_id, visibility, updated_at, file_id)`,
   );

@@ -34,8 +34,8 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
-| `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request (`GET /`) asks it about; with the built-in rules, the most rows the database matched but the rules drop that one request skips before ending the page. A page that reaches the limit first returns what it found and a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listCursorKey` | `string \| Uint8Array` | — | A secret of at least 32 bytes that seals a list `nextCursor` ending on a file the caller can't read (AES-256-GCM, bound to the caller). **Required with a custom `authorizer`**: `createFileFn` throws without it. Optional with the built-in rules. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Default authorizer reads `filefn_file_permissions` and respects ownership.
 
@@ -104,7 +104,6 @@ const fileFn = createFileFn({
 
   quota: storageQuotaProvider,
   authorizer: composeAuthorizers([orgAdminCanRead, createDefaultAuthorizer({ db, namespace: "filefn" })]),
-  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with a custom authorizer
   observability: { logger: pinoLogger },
   stores: { atomicKv: redisAtomicStore },
 
