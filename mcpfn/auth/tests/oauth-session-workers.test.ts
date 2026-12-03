@@ -3016,15 +3016,68 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
   it.each([
     ["string", (form: string): BodyInit => form],
     ["byte", (form: string): BodyInit => new TextEncoder().encode(form)],
+    ["blob", (form: string): BodyInit => new Blob([form], { type: "application/x-www-form-urlencoded" })],
+    ["stream", (form: string): BodyInit => new Blob([form]).stream()],
   ] as const)("refuses a refresh with a serialized %s form unsent, as it carries no continuation marker", async (_kind, encode) => {
     const session = await authorized();
     const send = vi.fn<FetchLike>();
     const provider = worker(session());
     await provider.tokens();
     const body = encode(new URLSearchParams({ grant_type: "refresh_token", refresh_token: "test-refresh-one" }).toString());
-    await expect(provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", body }))
+    const headers = { "content-type": "application/x-www-form-urlencoded" };
+    await expect(provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", headers, body, duplex: "half" } as RequestInit))
       .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("refuses a rebuilt retry of a follow that is still in flight, without sending it", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: "next" } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    const release = server.hold();
+    const followed = fetchWithinOrigin(fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    await server.firstArrival;
+    await expect(fetchFn("https://login.example.com/next", { ...refreshRequest("test-refresh-one"), redirect: "manual" }))
+      .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
+    release();
+    expect((await followed).status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, "https://login.example.com/next"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("lets a new refresh use a redirect's target once the redirect settles, even with a receipt left unfollowed", async () => {
+    const session = await authorized();
+    const server = authorizationServer({ rotate: false });
+    const hops: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) !== TOKEN_URL) return server.fetchFn(url, init);
+      await gate;
+      return new Response(null, { status: 307, headers: { location: "next" } });
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    const followed = fetchWithinOrigin(fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    const left = fetchFn(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    await vi.waitFor(() => expect(hops).toHaveLength(1));
+    open();
+    expect((await left).status).toBe(307);
+    await expect((await followed).json()).resolves.toMatchObject({ access_token: "test-access-r2" });
+    await provider.tokens();
+    const later = await fetchWithinOrigin(fetchFn)("https://login.example.com/next", refreshRequest("test-refresh-one"));
+    await expect(later.json()).resolves.toMatchObject({ access_token: "test-access-r3" });
+    expect(hops).toEqual([TOKEN_URL, "https://login.example.com/next", "https://login.example.com/next"]);
   });
 
   it("keeps an adapter's in-place header edit for the SDK's next redirect hop", async () => {

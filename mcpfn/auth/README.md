@@ -251,12 +251,13 @@ through the same fetch; otherwise it fails with
 recognised by the SDK's form object: a fetch wrapper between the SDK and
 `coordinateFetch()` must pass that `URLSearchParams` body through (a header it
 edits in place reaches the next hop); on a compare-and-set store, a refresh
-whose form is serialized (a string or bytes) is refused unsent with
+whose form is serialized (a string, bytes, a URL-encoded `Blob`, or a stream
+declared as a URL-encoded form) is refused unsent with
 `MCPFN_OAUTH_REFRESH_SUPERSEDED`. Any other follow, including a reused
 refresh `RequestInit`, fails with the same error, and so does any refresh of
-that refresh token sent to a redirect target whose follow is still
-outstanding: a rebuilt follow and a new refresh there look the same, so
-neither is sent. A stale follow may receive the current tokens.
+that refresh token sent to the target of a redirect that has not settled
+(sent on and answered): a rebuilt follow and a new refresh there look the
+same, so neither is sent. A stale follow may receive the current tokens.
 After any redirect, including one
 the fetch followed, only a stored rotation releases the claim. While a claim
 is kept, an `invalid_client` or `unauthorized_client` answer is reported to

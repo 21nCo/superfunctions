@@ -317,10 +317,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Refresh request inits that received a redirect: a request re-sending one is never sent on. */
   private readonly redirectedInits = new WeakSet<RequestInit>();
   /**
-   * Continuations not yet consumed, by refresh token. While one is
-   * outstanding, a refresh of that token to its target that carries no
-   * continuation (a follow whose form was rebuilt, or a new refresh sent
-   * there) cannot be told from that follow, so it is refused unsent.
+   * Continuations by refresh token, until their redirect settles. Until
+   * then, a refresh of that token to a target that carries no continuation
+   * (a follow whose form was rebuilt, or a new refresh sent there) cannot be
+   * told from that redirect's follow, so it is refused unsent.
    */
   private readonly pendingFollows = new Map<string, Set<RedirectBinding>>();
   /**
@@ -429,7 +429,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
           (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
       // A serialized refresh form carries no continuation marker and no token version.
-      if (!grant && this.versioned && serializedRefresh(init)) {
+      if (!grant && this.versioned && await serializedRefresh(init)) {
         throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
       }
       if (!grant) return send(url, init);
@@ -465,8 +465,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const refreshForm = body as URLSearchParams;
         const sentTo = urlOf(url);
-        const pending = this.pendingFollows.get(grant.refreshToken) ?? [];
-        if (!redirected && [...pending].some(({ expected }) => expected === sentTo?.href)) throw redirectNotShared();
+        if (!redirected && sentTo && this.followPending(grant.refreshToken, sentTo.href)) throw redirectNotShared();
         const manual = init!.redirect === "manual";
         result = redirected
           ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm)
@@ -507,17 +506,28 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (binding) this.trackBinding(state.bindings, binding, true);
   }
 
-  /** Adds a continuation (or removes a consumed one) both on its form and among its token's pending follows. */
+  /**
+   * Adds a continuation to its form and its token's pending follows, or
+   * consumes it from its form; it stays pending until its redirect settles.
+   */
   private trackBinding(bindings: RedirectBinding[], binding: RedirectBinding, pending: boolean): void {
-    const { refreshToken } = binding.redirect;
-    const follows = this.pendingFollows.get(refreshToken) ?? new Set<RedirectBinding>();
-    if (pending) {
-      bindings.unshift(binding);
-      remember(this.pendingFollows, refreshToken, follows.add(binding));
-    } else {
+    if (!pending) {
       bindings.splice(bindings.indexOf(binding), 1);
-      follows.delete(binding);
+      return;
     }
+    bindings.unshift(binding);
+    const { refreshToken } = binding.redirect;
+    remember(this.pendingFollows, refreshToken, (this.pendingFollows.get(refreshToken) ?? new Set()).add(binding));
+  }
+
+  /** Whether a redirect of this refresh token to `target` may still be followed: it has not settled. */
+  private followPending(refreshToken: string, target: string): boolean {
+    const follows = this.pendingFollows.get(refreshToken);
+    for (const binding of follows ?? []) {
+      if (binding.redirect.settled) follows!.delete(binding);
+      else if (binding.expected === target) return true;
+    }
+    return false;
   }
 
   /**
@@ -2209,15 +2219,25 @@ function sameRequest(sent: RedirectRequest, request: RedirectRequest, sameObject
   return true;
 }
 
-/** Whether a POST carries a refresh grant in a serialized form rather than the SDK's URLSearchParams. */
-function serializedRefresh(init: RequestInit | undefined): boolean {
+/**
+ * Whether a POST may carry a refresh grant in a form other than the SDK's
+ * URLSearchParams. A stream declared as a URL-encoded form cannot be read
+ * without consuming it, so it counts as one unread.
+ */
+async function serializedRefresh(init: RequestInit | undefined): Promise<boolean> {
   const body = init?.body;
-  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body instanceof URLSearchParams) return false;
+  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body == null || body instanceof URLSearchParams) return false;
   if (body instanceof FormData) return body.get("grant_type") === "refresh_token";
-  const text = typeof body === "string"
-    ? body
-    : ArrayBuffer.isView(body) || body instanceof ArrayBuffer ? new TextDecoder().decode(body) : undefined;
-  return text !== undefined && new URLSearchParams(text).get("grant_type") === "refresh_token";
+  const urlEncoded = (type: string | null) => /application\/x-www-form-urlencoded/i.test(type ?? "");
+  const declared = urlEncoded(new Headers(init.headers).get("content-type"));
+  let text: string;
+  if (typeof body === "string") text = body;
+  else if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) text = new TextDecoder().decode(body);
+  else if (body instanceof Blob) {
+    if (!declared && !urlEncoded(body.type)) return false;
+    text = await body.text();
+  } else return declared;
+  return new URLSearchParams(text).get("grant_type") === "refresh_token";
 }
 
 function uncoordinatedRefresh(what: string): Error & { code: string } {
