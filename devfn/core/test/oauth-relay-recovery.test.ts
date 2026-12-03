@@ -30,7 +30,7 @@ async function exitedProcess(): Promise<{ pid: number; birthSignature: string }>
   return { pid: child.pid!, birthSignature: birthSignature ?? "gone" };
 }
 
-it("keeps the OAuth relay route while its recorded process runs and recovers it, alone, once that process is gone", async () => {
+it("keeps the live relay route and recovers it after its process and lock holder exit", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-relay-recovery-"));
   const stateDir = path.join(root, "state");
   const toolsDir = path.join(root, "tools");
@@ -55,6 +55,10 @@ it("keeps the OAuth relay route while its recorded process runs and recovers it,
     const dead = await exitedProcess();
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [relayRoute(dead)] }));
     await writeFile(path.join(stateDir, "oauth-relay", "service.json"), service(dead));
+    // The orphan probe must wait past the stale window for a fresh dead holder.
+    const lock = path.join(stateDir, "oauth-relay", "service.lock");
+    await mkdir(lock);
+    await writeFile(path.join(lock, "owner.json"), JSON.stringify({ token: "test-holder", ...dead, createdAt: new Date().toISOString() }));
     expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([OAUTH_RELAY_OWNER_ID]);
     expect(await routedOwners()).toEqual([]);
   } finally {
@@ -87,7 +91,9 @@ it("skips a relay whose command holds its lock, and ends a dead relay's claim af
     const holder = withFileLock(path.join(stateDir, "oauth-relay", "service.lock"), async () => { held(); await new Promise<void>((resolve) => { release = resolve; }); });
     await holding;
     try {
+      const started = performance.now();
       expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual(["dead"]);
+      expect(performance.now() - started).toBeLessThan(4_500);
     } finally { release(); await holder; }
     expect(await routedOwners()).toEqual([OAUTH_RELAY_OWNER_ID]);
     // A route transition already dropped the dead relay's route; gc still ends its claim and record.
