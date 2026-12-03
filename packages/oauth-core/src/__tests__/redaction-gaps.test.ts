@@ -1274,7 +1274,7 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     const nested = `next=https://h.test;code=test-left${AT}test-right`;
     const route = `/cb?${authority}#/r?/x?${nested}#/s/token`;
     const publicField = "statusCode=500";
-    for (const value of [LINK, `"${LINK}"`]) {
+    for (const value of [LINK, `"${LINK}"`, `%22${LINK} view=${LINK}%22`]) {
       const text = String(redactOAuthValue(`see ${route} = ${value} ${publicField}`));
       expect(text).not.toMatch(/test-(left|right|link-token)/);
       expect(text).toMatch(/ = "?\[REDACTED\]"? statusCode=500$/);
@@ -1649,6 +1649,8 @@ describe("linear-time redaction", () => {
       // A route's trailing key read past its end, and an authorization payload
       // or a quoted scheme read once per route or URL.
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = x `.repeat(Math.floor(ONE_MB / 41))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = %22x%22 `.repeat(Math.floor(ONE_MB / 47))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = %22x `.repeat(Math.floor(ONE_MB / 44))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/authorization = Digest x\n`.repeat(Math.floor(ONE_MB / 59))}`,
       `see ${'https://h.test/#%74oken=%22"authorization = Basic x\n'.repeat(Math.floor(ONE_MB / 51))}`,
       `see https://h.test/authorization =${"\t".repeat(ONE_MB)}x`,

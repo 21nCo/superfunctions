@@ -1087,9 +1087,16 @@ function stripEmbeddedUserinfo(
       // The route transformation can consume a final key whose separator is
       // past the cut (`/s/token = v`). Read its continuation from the original
       // text first. A route that ends in `key=` holds that key's own value.
-      const trailing = /[=:]/.test(value[routeEnd - 1])
+      let trailing = /[=:]/.test(value[routeEnd - 1])
         ? undefined
         : findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
+      // This runs before the quote pass, so an encoded quote (`%22a b%22`)
+      // that opens the value is read here as that pass reads it.
+      const opening = trailing === undefined ? undefined : findQuoteOpening(value, trailing.start, depth);
+      if (trailing !== undefined && opening !== undefined && opening.quote.length === 3) {
+        const quoted = quotedCredentialEnd(value, opening, depth, "text", false);
+        if (quoted !== undefined && quoted > trailing.end) trailing = { ...trailing, end: quoted };
+      }
       inKeptRoute = true;
       try {
         tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
