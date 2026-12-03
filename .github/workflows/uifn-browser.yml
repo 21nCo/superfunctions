@@ -1,6 +1,6 @@
 name: uifn browser tests
 
-# Adapter unit suites and the per-primitive bundle-size check, plus @uifn/dom's Playwright
+# Tailwind compiler compatibility, adapter unit suites and the per-primitive bundle-size check, plus @uifn/dom's Playwright
 # suite (including browser/adapters scenarios) in Chromium, Firefox, and WebKit. Mobile
 # projects are not run here.
 on:
@@ -33,6 +33,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  tailwind:
+    name: uifn Tailwind ${{ matrix.tailwind }}
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        tailwind: ["3.0.0", "3.4.19", "4.2.2"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install test dependencies and isolated Tailwind compiler
+        env:
+          TAILWIND_VERSION: ${{ matrix.tailwind }}
+        run: |
+          npm ci --ignore-scripts --workspace @uifn/theme-tailwind
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/uifn-tailwind" "tailwindcss@$TAILWIND_VERSION"
+
+      - name: Verify the button size utilities compile
+        env:
+          UIFN_TAILWIND_FIXTURE: ${{ runner.temp }}/uifn-tailwind
+        run: npm test --workspace @uifn/theme-tailwind -- --maxWorkers=2 --minWorkers=1
+
   adapters:
     name: uifn adapter tests
     if: github.repository == '21nCo/superfunctions'
