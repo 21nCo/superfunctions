@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NotFoundError } from '@superfunctions/db';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createPlugFnDatabaseAdapter } from '../src/storage/adapters/database.js';
+import { AdapterRuntimeStorage } from '../src/storage/runtime-storage.js';
 import { WorkflowStatus, type Workflow } from '../src/types/workflow.js';
 
 describe('database workflow storage', () => {
@@ -110,17 +112,35 @@ describe('database workflow storage', () => {
     ).resolves.toBeNull();
   });
 
-  it('propagates database outages while updating a claimed webhook delivery', async () => {
-    const update = vi.fn(async () => {
-      throw new Error('database unavailable');
-    });
-    const adapter = createPlugFnDatabaseAdapter({
-      database: { id: 'postgres', update } as any,
-    });
+  it.each([
+    ['claimed webhook update', (database: ReturnType<typeof memoryAdapter>) =>
+      createPlugFnDatabaseAdapter({ database })
+        .updateClaimedWebhookDelivery('delivery_1', 'claim_1', { status: 'success' }), 0],
+    ['claimed sync update', (database: ReturnType<typeof memoryAdapter>) =>
+      createPlugFnDatabaseAdapter({ database })
+        .updateClaimedSyncJob('sync_1', 'claim_1', { fetchedCount: 1 }), 0],
+    ['claimed sync checkpoint', (database: ReturnType<typeof memoryAdapter>) =>
+      new AdapterRuntimeStorage(database)
+        .checkpointClaimedSyncJob('sync_1', 'claim_1', { fetchedCount: 1 }), 2],
+  ] as const)('%s recognizes adapter error codes across package copies', async (_name, run, expectedTransactions) => {
+    const database = memoryAdapter();
+    const foreignNotFound = Object.assign(new Error('claim no longer exists'), { code: 'ADAPTER_NOT_FOUND' });
+    const outage = new Error('database unavailable');
+    const update = vi.fn<() => Promise<never>>()
+      .mockRejectedValueOnce(foreignNotFound)
+      .mockRejectedValueOnce(outage);
+    vi.spyOn(database, 'update').mockImplementation(update);
+    const transact = database.transaction.bind(database);
+    const transaction = vi.spyOn(database, 'transaction').mockImplementation(callback =>
+      transact(async trx => {
+        vi.spyOn(trx, 'update').mockImplementation(update);
+        return callback(trx);
+      }));
 
-    await expect(
-      adapter.updateClaimedWebhookDelivery('delivery_1', 'claim_1', { status: 'success' })
-    ).rejects.toThrow('database unavailable');
+    await expect(run(database)).resolves.toBeNull();
+    await expect(run(database)).rejects.toBe(outage);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(transaction).toHaveBeenCalledTimes(expectedTransactions);
   });
 });
 
