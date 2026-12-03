@@ -69,6 +69,28 @@ describe('appearance', () => {
     expect(appearance.getSnapshot()).toBe(dark);
   });
 
+  it('disposes each subscription independently when they share a callback', () => {
+    const dark = media();
+    const appearance = createAppearance({
+      environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : media() },
+    });
+    const listener = vi.fn();
+    const first = appearance.subscribe(listener);
+    const second = appearance.subscribe(listener);
+    dark.set(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+    first();
+    dark.set(false);
+    expect(listener).toHaveBeenCalledTimes(3);
+    second();
+    appearance.subscribe(listener);
+    first();
+    second();
+    dark.set(true);
+    expect(listener).toHaveBeenCalledTimes(4);
+    appearance.destroy();
+  });
+
   it('uses a complete legacy media-listener pair when the modern pair is incomplete', () => {
     const query = {
       matches: false,

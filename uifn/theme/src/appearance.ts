@@ -239,7 +239,8 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
       while (snapshot !== lastNotifiedSnapshot) {
         const next = snapshot;
         lastNotifiedSnapshot = next;
-        for (const listener of listeners) {
+        for (const listener of [...listeners]) {
+          if (!listeners.has(listener)) continue;
           try {
             listener(next);
           } catch (error) {
@@ -258,8 +259,9 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     getSnapshot,
     subscribe(listener) {
       if (destroyed) throw new Error('UIFN_APPEARANCE_DESTROYED');
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      const subscription = (next: ResolvedAppearance) => listener(next);
+      listeners.add(subscription);
+      return () => { listeners.delete(subscription); };
     },
     destroy() {
       if (destroyed) return;
