@@ -2,6 +2,7 @@ export * from './provider';
 export * from './mount';
 export * from './brand';
 export * from './preferences';
+export * from './appearance';
 export * from './foundations';
 
 export const themePackage = {

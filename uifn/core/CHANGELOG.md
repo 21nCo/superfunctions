@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Keep the core version aligned with the UIfn CLI and front-door package.
+
 ## 0.0.5
 
 - Align the core version with the bare package and registry CLI.
