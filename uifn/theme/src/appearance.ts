@@ -212,15 +212,15 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   function resolve({ resolvedMode, forcedColors, reducedMotion }: ReturnType<typeof media.getSnapshot>): ResolvedAppearance {
     const themeId = scheme[resolvedMode];
     const pair = preparedThemes.get(themeId)!;
-    const prefersMore = forcedColors || value.contrast === 'more';
-    const paired = prefersMore ? pair.more : undefined;
+    const requestedMore = value.contrast === 'more';
+    const paired = forcedColors || requestedMore ? pair.more : undefined;
     const { theme, vars } = paired ?? pair.standard;
     const contrast = paired || theme.mode === 'high-contrast-light' || theme.mode === 'high-contrast-dark' ? 'more' : 'standard';
     const contrastFallback: AppearanceFallback = { axis: 'contrast', requested: 'more', resolved: 'standard' };
     return Object.freeze({
       ...value, scheme, shape, typeface, contrast, resolvedMode, themeId, theme, forcedColors, reducedMotion,
       vars: Object.freeze({ ...vars, ...overrides }),
-      fallbacks: prefersMore && contrast === 'standard'
+      fallbacks: requestedMore && contrast === 'standard'
         ? Object.freeze([...reportedFallbacks, Object.freeze(contrastFallback)])
         : reportedFallbacks,
     });

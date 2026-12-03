@@ -230,6 +230,20 @@ describe('appearance', () => {
     });
   });
 
+  it('keeps system forced colors separate from a requested contrast fallback', () => {
+    const forced = media();
+    forced.set(true);
+    const appearance = createAppearance({
+      scheme: { light: 'custom' },
+      themes: { custom: { theme: FIRST_PARTY_THEMES['uifn-light'] } },
+      environment: { matchMedia: (query) => query.includes('forced-colors') ? forced : media() },
+    });
+    expect(appearance.value.contrast).toBe('standard');
+    expect(appearance.getSnapshot()).toMatchObject({
+      contrast: 'standard', forcedColors: true, fallbacks: [],
+    });
+  });
+
   it('owns the published theme and keeps its variables consistent with its tokens', () => {
     const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
     const { theme: published, vars } = createAppearance({
