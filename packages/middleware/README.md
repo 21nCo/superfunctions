@@ -34,7 +34,8 @@ Redis adapter sets the TTL after incrementing. A failure between those commands
 can leave a key without a TTL, so cover those keys in your expiry maintenance.
 
 Epoch-aligned windows start at multiples of the window duration since the Unix
-epoch. Use synchronized clocks across limiter instances. Each `check` increments
+epoch. Durations round to the nearest millisecond, with a minimum of 1 ms.
+Use synchronized clocks across limiter instances. Each `check` increments
 the counter for its arrival window once, including attempts over quota. The
 counter is retained for at least one window or one second after that window
 ends, whichever is longer. Checks that finish beyond that retention period

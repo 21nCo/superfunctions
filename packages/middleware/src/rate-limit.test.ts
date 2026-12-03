@@ -518,6 +518,22 @@ describe('rate-limit', () => {
       expect((await limiter.check(normal)).allowed).toBe(true);
     });
 
+    it('shares a counter across equivalent millisecond and second durations', async () => {
+      const limiter = createRateLimiter({
+        ...config, windowMs: 1001, now: () => 999, atomicStore: createMemoryAtomicKVStore(),
+      });
+      const input = { key: 'equivalent-window' };
+      await expect(limiter.check(input)).resolves.toMatchObject({
+        allowed: true, resetAt: new Date(1001).toISOString(),
+      });
+      const override = { ...input, windowSeconds: 1.001 };
+      await expect(limiter.check(override)).resolves.toMatchObject({
+        allowed: false, resetAt: new Date(1001).toISOString(),
+      });
+      await limiter.reset(input.key, override.windowSeconds);
+      expect((await limiter.check(input)).allowed).toBe(true);
+    });
+
     it('checks each distinct key once and skips commits when preflight blocks', async () => {
       const atomicStore = createMemoryAtomicKVStore();
       const incr = vi.spyOn(atomicStore, 'incr');

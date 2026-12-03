@@ -213,10 +213,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
   function epochWindow(key: string, currentTime: number, durationMs: number) {
     validateWindow(durationMs);
-    const epoch = Math.floor(currentTime / durationMs);
+    const duration = Math.max(1, Math.round(durationMs));
+    const epoch = Math.floor(currentTime / duration);
     return {
-      key: `${key}:epoch:${durationMs}:${epoch}`,
-      end: (epoch + 1) * durationMs,
+      key: `${key}:epoch:${duration}:${epoch}`,
+      end: (epoch + 1) * duration,
+      duration,
     };
   }
 
@@ -230,7 +232,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const window = epochWindow(key, currentTime, effectiveWindowMs);
     validateLimit(effectiveLimit);
     const resetAt = new Date(window.end).toISOString();
-    const retainUntil = window.end + Math.max(effectiveWindowMs, 1000);
+    const retainUntil = window.end + Math.max(window.duration, 1000);
     // Leave room for backends that round their current time down to whole seconds.
     const ttlSeconds = Math.ceil((retainUntil - currentTime) / 1000) + 1;
     const store = atomic!;
