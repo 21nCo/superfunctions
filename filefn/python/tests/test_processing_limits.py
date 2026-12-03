@@ -3574,16 +3574,19 @@ async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
     service = _service(storage, processors + [MetadataProcessor()], max_file_bytes=10)
     # FILE-105: a refusal recorded in a worker thread wakes the job at once, so
     # the job may render it before that thread runs again. The thread is held
-    # right after it records until the job returned, on every run.
+    # right after it records until the job returned, on every run. It is marked
+    # before it records, since recording may let the job finish first.
     held = threading.Event()
     released = threading.Event()
     if when == "late-thread":
         record = RefusalRecorder.record
 
         def record_then_hold(recorder: RefusalRecorder, refusal: ProcessingLimitError) -> None:
-            record(recorder, refusal)
-            if threading.current_thread() is not threading.main_thread():
+            in_worker = threading.current_thread() is not threading.main_thread()
+            if in_worker:
                 held.set()
+            record(recorder, refusal)
+            if in_worker:
                 released.wait(5)
 
         monkeypatch.setattr(RefusalRecorder, "record", record_then_hold)
