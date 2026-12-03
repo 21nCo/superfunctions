@@ -2546,8 +2546,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const session = await authorized();
     const store = session();
     const hops: string[] = [];
-    const chain: FetchLike = async (url) => {
+    const chain: FetchLike = async (url, init) => {
       hops.push(String(url));
+      const body = init!.body as URLSearchParams;
+      await Promise.resolve();
+      if (url === TOKEN_URL) body.set("scope", "test-scope");
+      expect(body.get("scope")).toBe("test-scope");
       return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops.length}` } });
     };
     const provider = worker(store, { refreshClaimTtlMs: 200 });
@@ -2897,7 +2901,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it.each(["after", "before"] as const)("never sends a delayed SDK follow when replacement happens %s the redirect", async (when) => {
+  it.each(["after", "before", "after with a rebuilt form"] as const)("never sends a delayed SDK follow on replacement (%s)", async (when) => {
     const session = await authorized();
     const store = session();
     const hops: string[] = [];
@@ -2922,10 +2926,15 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
         : json(400, { error: "invalid_grant" });
     };
     const coordinated = provider.coordinateFetch(moved);
+    let redirectedInit: RequestInit | undefined;
     const sdkFetch = fetchWithinOrigin(async (url, init) => {
+      if (redirectedInit && when === "after with a rebuilt form") {
+        init = Object.assign(redirectedInit, { body: new URLSearchParams(init!.body as URLSearchParams) });
+      }
       const response = await coordinated(url, init);
       if (response.status === 307) {
-        if (when === "after") await replace();
+        redirectedInit = init;
+        if (when !== "before") await replace();
         else store.claimTokenRefresh = vi.fn().mockRejectedValue(new Error("test-unexpected-new-claim"));
       } else if (response.status >= 400) {
         await sdkReaction(provider, response);
@@ -2994,29 +3003,25 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it.each(["headers", "form"] as const)("compares a joiner's %s with the dispatched hop", async (field) => {
+  it.each(["headers", "form", "fetch options"] as const)("compares a joiner's %s with the dispatched hop", async (field) => {
     const session = await authorized();
     const server = authorizationServer();
     const target = `${TOKEN_URL}-v2`;
-    const moved: FetchLike = async (url, init) => String(url) === TOKEN_URL
-      ? new Response(null, { status: 307, headers: { location: target } })
-      : server.fetchFn(url, init);
+    const hops: string[] = [];
     const provider = worker(session());
     await provider.tokens();
-    const fetchFn = provider.coordinateFetch(moved);
-    const init = () => ({ ...refreshRequest("test-refresh-one"), redirect: "manual" as const, headers: new Headers() });
-    const first = init();
-    const second = init();
-    const receipts = await Promise.all([fetchFn(TOKEN_URL, first), fetchFn(TOKEN_URL, second)]);
+    const fetchFn = provider.coordinateFetch(redirectToTokenEndpoint(server.fetchFn, hops));
+    const cf = field === "fetch options" ? { resolveOverride: "first.example" } : undefined;
+    const init = { ...refreshRequest("test-refresh-one"), redirect: "manual" as const, headers: new Headers(), cf };
+    const receipts = await Promise.all([fetchFn(TOKEN_URL, { ...init }), fetchFn(TOKEN_URL, { ...init })]);
     expect(receipts.map((response) => response.status)).toEqual([307, 307]);
     const release = server.hold();
-    const sent = fetchFn(target, { ...first });
+    const sent = fetchFn(target, { ...init });
     await server.firstArrival;
-    for (const request of [first, second]) {
-      if (field === "headers") request.headers.set("x-test", "changed");
-      else (request.body as URLSearchParams).set("test-parameter", "changed");
-    }
-    const joined = fetchFn(target, { ...second });
+    if (field === "headers") init.headers.set("x-test", "changed");
+    if (field === "form") (init.body as URLSearchParams).set("test-parameter", "changed");
+    if (cf) cf.resolveOverride = "second.example";
+    const joined = fetchFn(target, { ...init });
     release();
     await Promise.all([
       expect(sent).resolves.toMatchObject({ status: 200 }),

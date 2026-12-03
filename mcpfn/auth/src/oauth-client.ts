@@ -212,6 +212,8 @@ interface HandedOutRefreshToken {
 interface RedirectedRefresh {
   /** The URL whose request received it: a request is sent on only within its origin. */
   from: URL;
+  refreshToken: string;
+  sentForm?: string;
   /** The redirects followed once this one is. */
   followed: number;
   base: HandedOutRefreshToken;
@@ -240,7 +242,6 @@ interface RedirectedRefresh {
  */
 interface RedirectBinding {
   expected: string;
-  form: string;
   send: FetchLike;
   redirect: RedirectedRefresh;
 }
@@ -418,7 +419,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       const grant = tokenGrantOf(init);
       const body = init?.body;
       const redirected = body instanceof URLSearchParams ? this.redirectedRequests.get(body) : undefined;
-      if (redirected === null || (redirected && grant?.type !== "refresh_token")) throw redirectNotShared();
+      if ((init && this.redirectedInits.has(init)) || redirected === null ||
+          (redirected && grant?.type !== "refresh_token")) throw redirectNotShared();
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
@@ -451,15 +453,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         presented = grant.refreshToken;
         // The SDK built the request with the session's registration. It goes out as built.
         const refreshForm = body as URLSearchParams;
-        const form = refreshForm.toString();
         const sentTo = urlOf(url);
         const manual = init!.redirect === "manual";
         result = redirected
-          ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, form)
+          ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm.toString())
           : await this.sendRefresh(grant.refreshToken, send, url, init!);
         if (this.versioned && result.snapshot.status >= 300 && result.snapshot.status < 400) {
           this.redirectedInits.add(init!);
-          this.rememberRedirect(refreshForm, form, send, manual ? sentTo : undefined, result);
+          this.rememberRedirect(refreshForm, send, manual ? sentTo : undefined, result);
         }
       }
       this.recordResult(result, presented);
@@ -467,7 +468,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     };
   }
 
-  private rememberRedirect(body: URLSearchParams, form: string, send: FetchLike, from: URL | undefined, result: CoordinatedResult): void {
+  private rememberRedirect(body: URLSearchParams, send: FetchLike, from: URL | undefined, result: CoordinatedResult): void {
     const redirect = result.redirect;
     const prior = this.redirectedRequests.get(body);
     // A form reused across versions before the first redirect is ambiguous.
@@ -481,7 +482,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!redirect || !from) return;
     const target = sdkRedirectTarget(result.snapshot, from);
     if (target && withinOrigin(redirect.from, target)) {
-      state.bindings.unshift({ expected: target.href, form, send, redirect });
+      state.bindings.unshift({ expected: target.href, send, redirect });
     }
   }
 
@@ -505,15 +506,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       stop: () => detach(started),
     };
     const signal = control.controller.signal;
+    let sentForm: string | undefined;
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
-      return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, signal }), signal), signal), signal);
+      const request = { ...init, signal };
+      const response = await untilAborted(cancelLate(send(url, request), signal), signal);
+      // The wrapped fetch may decorate the form before returning the redirect.
+      if (this.versioned && request.body instanceof URLSearchParams) sentForm = request.body.toString();
+      return snapshotOf(response, signal);
     };
-    const started = run(signal, sendOnce);
+    const started = run(signal, sendOnce).then((result) => {
+      if (result.redirect && sentForm !== undefined) result.redirect.sentForm = sentForm;
+      return result;
+    });
     this.flightControls.set(started, control);
     void started.catch(() => undefined).finally(() => clearTimeout(control.timer));
     return started;
@@ -566,10 +575,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     init: RequestInit,
     form: string,
   ): Promise<CoordinatedResult> {
-    if (init.redirect !== "manual" || this.redirectedInits.has(init)) throw redirectNotShared();
+    if (init.redirect !== "manual") throw redirectNotShared();
     const version = this.handedOut.get(refreshToken)?.version;
-    const index = bindings.findIndex(({ expected, send: receiver, form: received, redirect }) =>
-      !redirect.settled && expected === url && receiver === send && received === form &&
+    const index = bindings.findIndex(({ expected, send: receiver, redirect }) =>
+      !redirect.settled && expected === url && receiver === send &&
+      redirect.refreshToken === refreshToken && redirect.sentForm === form &&
       (version === undefined || redirect.base.version === version),
     );
     if (index === -1) throw redirectNotShared();
@@ -1265,7 +1275,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sentOn = from && followed < SDK_MAX_REDIRECTS && sdkRedirectTarget(snapshot, from) !== undefined;
     return {
       snapshot: withoutClearingError(snapshot),
-      ...(sentOn ? { redirect: { from, followed: followed + 1, base, claim: lease.claim() } } : {}),
+      ...(sentOn ? { redirect: { from, followed: followed + 1, base, claim: lease.claim(), refreshToken } } : {}),
     };
   }
 
@@ -2140,10 +2150,13 @@ function redirectNotShared(): Error & { code: string } {
 /** Whether two captured requests have the same form, normalized headers and fetch options. */
 function sameRequest(sent: RedirectRequest, request: RedirectRequest): boolean {
   if (sent.body !== request.body || JSON.stringify(sent.headers) !== JSON.stringify(request.headers)) return false;
-  const options = new Set([...Object.keys(sent), ...Object.keys(request)]);
+  const options = new Set([...Reflect.ownKeys(sent), ...Reflect.ownKeys(request)]);
   for (const option of options) {
     if (option === "body" || option === "headers") continue;
-    if ((sent as Record<string, unknown>)[option] !== (request as Record<string, unknown>)[option]) return false;
+    const value = (sent as Record<PropertyKey, unknown>)[option];
+    // Fetch extensions can carry mutable or opaque options, such as a dispatcher.
+    if (value !== null && (typeof value === "object" || typeof value === "function")) return false;
+    if (!Object.is(value, (request as Record<PropertyKey, unknown>)[option])) return false;
   }
   return true;
 }
