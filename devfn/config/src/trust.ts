@@ -25,7 +25,7 @@ async function readTrust(filePath: string): Promise<TrustState> {
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-interface TrustLockTicket { token: string; pid: number; birthSignature?: string; createdAt: string; number?: number }
+interface TrustLockTicket { token: string; pid?: number; birthSignature?: string; createdAt: string; number?: number }
 
 async function readTicket(filePath: string): Promise<TrustLockTicket | undefined> {
   try { return JSON.parse(await readFile(filePath, "utf8")) as TrustLockTicket; }
@@ -38,20 +38,23 @@ async function readTicket(filePath: string): Promise<TrustLockTicket | undefined
 /**
  * A ticket recording its holder's PID is stale once that holder is verified
  * dead (exited, or its PID reused) and the ticket is older than a floor
- * against clock skew, well within a waiter's deadline, so a command killed
- * while holding the trust lock never fails the next one. A live or
- * unverifiable holder keeps its ticket however old it is. A ticket without a
- * PID, or one that cannot be read, has no holder to verify and is stale only
- * after the window earlier releases also use.
+ * against clock skew, within a waiter's deadline. A live or unverifiable
+ * holder keeps its ticket however old it is. A ticket without a PID, or one
+ * that cannot be read, has no holder to verify and is stale only after the
+ * window earlier releases also use.
  */
 export const TRUST_LOCK_TIMING = { deadlineMs: 10_000, deadHolderStaleMs: 5_000, holderlessStaleMs: 300_000 } as const;
 
 async function staleTicket(filePath: string, ticket: TrustLockTicket | undefined): Promise<boolean> {
   const createdAt = ticket?.createdAt ? Date.parse(ticket.createdAt) : await stat(filePath).then((value) => value.mtimeMs).catch(() => Date.now());
-  const staleMs = ticket?.pid ? TRUST_LOCK_TIMING.deadHolderStaleMs : TRUST_LOCK_TIMING.holderlessStaleMs;
+  const pid = ticket?.pid;
+  const staleMs = pid === undefined ? TRUST_LOCK_TIMING.holderlessStaleMs : TRUST_LOCK_TIMING.deadHolderStaleMs;
   if (!Number.isFinite(createdAt) || Date.now() - createdAt <= staleMs) return false;
-  if (!ticket?.pid) return true;
-  const owner = await processIdentityStatus(ticket.pid, ticket.birthSignature, ticket.createdAt);
+  if (pid === undefined) return true;
+  if (!Number.isInteger(pid) || pid < 1 || pid > 2_147_483_647) return false;
+  const signature = ticket?.birthSignature;
+  if (signature !== undefined && typeof signature !== "string") return false;
+  const owner = await processIdentityStatus(pid, signature, ticket?.createdAt);
   return owner === "exited" || owner === "identity-mismatch";
 }
 

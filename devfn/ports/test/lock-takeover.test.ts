@@ -89,7 +89,7 @@ const invalidRecords: [string, () => string][] = [
   ["null", () => "null"],
   ["a string", () => JSON.stringify("x")],
   ["a record without a PID", () => JSON.stringify({ token: "x", createdAt: anHourAgo() })],
-  ...([0, -1, 1.5, "123"] as const).map((pid): [string, () => string] => [`PID ${JSON.stringify(pid)}`, () => JSON.stringify({ token: "x", pid, createdAt: anHourAgo() })]),
+  ...([0, -1, 1.5, 2_147_483_648, "123"] as const).map((pid): [string, () => string] => [`PID ${JSON.stringify(pid)}`, () => JSON.stringify({ token: "x", pid, createdAt: anHourAgo() })]),
   ["an empty token", () => JSON.stringify({ token: "", pid: deadPid(), createdAt: anHourAgo() })],
   ["a numeric token", () => JSON.stringify({ token: 1, pid: deadPid(), createdAt: anHourAgo() })],
   ["a record without a time", () => JSON.stringify({ token: "x", pid: deadPid() })],

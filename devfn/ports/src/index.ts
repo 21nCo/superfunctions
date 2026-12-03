@@ -1,5 +1,5 @@
 export { allocateEphemeralPort, bindProbe, connectionRefused, isPortAvailable, parseDockerListeners, parseWindowsNetstatListeners, scanListenerState, scanListeners, type BindProbe } from "./listeners.js";
-export { withFileLock, withRoutingLock, type LockHolderState } from "./lock.js";
+export { withFileLock, withRoutingLock } from "./lock.js";
 export { canonicalBirthSignature, isProcessId, parsePersistedProxyRoutes, type PersistedProxyRoute } from "./proxy-state.js";
 export { parseProxyOwner, proxyOwnerStatus, type ProxyOwner } from "./proxy-owner.js";
 export { renderPolicyInventory, resolvePolicy } from "./policy.js";

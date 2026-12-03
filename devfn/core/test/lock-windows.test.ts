@@ -3,8 +3,6 @@ import path from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
-import type { TaskSpec } from "@devfn/config";
-
 import { TRUST_LOCK_TIMING } from "../../config/src/trust.js";
 import { scopeLockTimeout } from "../src/tasks.js";
 
@@ -18,9 +16,16 @@ const sourceFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes:
 
 const program = ts.createProgram(PACKAGES.flatMap((name) => sourceFiles(path.join(devfn, name, "src"))), {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true,
+  // Resolve workspace imports to source so cross-package callers share the
+  // declarations being inspected, even when their built .d.ts files exist.
+  paths: {
+    "@devfn/proxy/*": [path.join(devfn, "proxy", "src", "*", "index.ts")],
+    "@devfn/*": [path.join(devfn, "*", "src", "index.ts")],
+  },
 });
 const checker = program.getTypeChecker();
 const ownSources = program.getSourceFiles().filter((file) => PACKAGES.some((name) => file.fileName.startsWith(path.join(devfn, name, "src") + path.sep)));
+const lockSource = program.getSourceFile(path.join(devfn, "ports", "src", "lock.ts"))!;
 
 type Value = number | { [key: string]: Value };
 
@@ -60,7 +65,7 @@ const where = (node: ts.Node) => {
 
 // The smallest value a caller-dependent expression can take.
 const floors: Record<string, () => number> = {
-  scopeLockTimeout: () => scopeLockTimeout({ command: "true", timeoutMs: 0, retries: 0 } as unknown as TaskSpec),
+  scopeLockTimeout: () => scopeLockTimeout({ timeoutMs: 0, retries: 0 }),
 };
 
 function evaluate(node: ts.Expression): Value {
@@ -98,13 +103,12 @@ function evaluate(node: ts.Expression): Value {
 
 /** The defaults withFileLock applies, read from its own source. */
 function lockDefault(name: string): number {
-  const lock = ownSources.find((file) => file.fileName === path.join(devfn, "ports", "src", "lock.ts"))!;
   let value: number | undefined;
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && node.name.getText() === name && node.initializer) value = evaluate(node.initializer) as number;
     ts.forEachChild(node, visit);
   };
-  visit(lock);
+  visit(lockSource);
   if (value === undefined) throw new Error(`No ${name} in lock.ts.`);
   return value;
 }
@@ -112,10 +116,13 @@ function lockDefault(name: string): number {
 it("recovers a verified-dead holder of every lock in ports, proxy and core before that lock's wait timeout", () => {
   const defaults = { timeoutMs: lockDefault("DEFAULT_LOCK_TIMEOUT_MS"), staleMs: lockDefault("DEAD_HOLDER_LOCK_STALE_MS") };
   expect(defaults).toEqual({ timeoutMs: 10_000, staleMs: 5_000 });
+  const lockDeclaration = lockSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "withFileLock");
+  const lockSymbol = lockDeclaration?.name && resolved(lockDeclaration.name);
+  expect(lockSymbol).toBeDefined();
   const sites: Array<{ at: string; timeoutMs: number; staleMs: number }> = [];
   for (const file of ownSources) {
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "withFileLock") {
+      if (ts.isCallExpression(node) && resolved(node.expression) === lockSymbol) {
         const options = node.arguments[2] ? evaluate(node.arguments[2]) as { timeoutMs?: number; staleMs?: number } : {};
         sites.push({ at: where(node), timeoutMs: options.timeoutMs ?? defaults.timeoutMs, staleMs: options.staleMs ?? defaults.staleMs });
       }

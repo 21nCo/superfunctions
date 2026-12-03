@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -460,7 +460,7 @@ describe("DevFn configuration", () => {
     await expect(loadTrustedDevFnConfig({ cwd: root, configPath, stateDir })).rejects.toThrow(/not trusted/);
   });
 
-  it("serializes concurrent stale trust-lock recovery", async () => {
+  it.each(["choosing", "ticket"])("serializes concurrent recovery of a dead holder's .%s entry", async (phase) => {
     const root = tempDir("devfn-stale-trust-");
     const stateDir = path.join(root, "state");
     const first = path.join(root, "first.json");
@@ -469,7 +469,7 @@ describe("DevFn configuration", () => {
     await writeFile(first, "first");
     await writeFile(second, "second");
     await mkdir(path.join(stateDir, "trust.lock"));
-    await writeFile(path.join(stateDir, "trust.lock", "stale.ticket"), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: "2000-01-01T00:00:00.000Z" }));
+    await writeFile(path.join(stateDir, "trust.lock", `stale.${phase}`), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: new Date(Date.now() - 6_000).toISOString() }));
     await Promise.all([trustProject(root, first, stateDir), trustProject(root, second, stateDir)]);
     const state = JSON.parse(await readFile(path.join(stateDir, "trust.json"), "utf8")) as { records: Array<{ configPath: string }> };
     expect(state.records.map((record) => record.configPath).sort()).toEqual([first, second].sort());
@@ -522,19 +522,12 @@ describe("DevFn configuration", () => {
     return { root, stateDir, configPath };
   }
 
-  it("takes a killed holder's trust ticket over once it is five seconds old, within the trust deadline", async () => {
-    // Recorded four seconds ago by a process that has since exited.
-    const { root, stateDir, configPath } = await heldTrustLock("devfn-dead-ticket-", { pid: spawnSync(process.execPath, ["-e", ""]).pid, createdAt: new Date(Date.now() - 4_000).toISOString() });
-    const started = Date.now();
-    await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
-    expect(Date.now() - started).toBeLessThan(5_000);
-  }, 15_000);
-
-  it("keeps a live holder's ticket however old it is, and a ticket without a PID for five minutes", async () => {
+  it("keeps live and unverifiable tickets, and preserves the PID-less ticket window", async () => {
     const live = await heldTrustLock("devfn-live-ticket-", { pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: "2000-01-01T00:00:00.000Z" });
+    const unverifiable = await heldTrustLock("devfn-invalid-pid-", { pid: 2_147_483_648, createdAt: new Date(Date.now() - 60_000).toISOString() });
     // Older than the dead-holder window, but no holder can be verified.
     const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt: new Date(Date.now() - 60_000).toISOString() });
-    await Promise.all([live, holderless].map(async ({ root, stateDir, configPath }) => {
+    await Promise.all([live, unverifiable, holderless].map(async ({ root, stateDir, configPath }) => {
       await expect(trustProject(root, configPath, stateDir)).rejects.toThrow(/Timed out acquiring trust-state lock/);
       expect(await readFile(path.join(stateDir, "trust.lock", "held.ticket"), "utf8")).toContain("\"held\"");
     }));

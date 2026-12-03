@@ -1,20 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
 
 import { withFileLock } from "../src/index.js";
+import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
+const tempDir = temporaryDirectories(afterEach);
 let dir: string;
 let lockPath: string;
-beforeEach(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), "devfn-lock-recovery-"));
+beforeEach(() => {
+  dir = tempDir("devfn-lock-recovery-");
   lockPath = path.join(dir, "registry.json.lock");
 });
-afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 /** A PID whose process has exited and been reaped. */
 const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;

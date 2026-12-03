@@ -5,13 +5,12 @@ import path from "node:path";
 
 import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
 
+import { isProcessId } from "./proxy-state.js";
 import { PortRegistryError } from "./types.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const heldRoutingLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 
-// A verified-dead holder is recovered after the default window, so a command
-// killed while routing never holds up another for long.
 const ROUTING_LOCK_TIMEOUT_MS = 180_000;
 
 /** Serialize lease and route mutations, including a replacement's teardown. */
@@ -34,15 +33,13 @@ const OWNERLESS_LOCK_STALE_MS = 300_000;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 /**
  * A recorded holder verified dead (exited, or its PID reused) is taken over
- * once its record is this old, well within every waiter's timeout, so a
- * command killed while holding a lock never blocks the next one. The window
- * is a floor against clock skew between the record and the check, not a
- * liveness guess: a live or unverifiable holder is never taken over.
+ * once its record reaches this age, within DevFn's lock wait budgets. The
+ * window allows for clock skew. A live or unverifiable holder keeps the lock.
  */
 const DEAD_HOLDER_LOCK_STALE_MS = 5_000;
 
 /** What a lock timeout reports about the holder it waited for. */
-export type LockHolderState = "live" | "unverified" | "dead";
+type LockHolderState = "live" | "unverified" | "dead";
 
 type LockOwner = { token: string; pid: number; birthSignature?: string; createdAt: string };
 
@@ -55,7 +52,7 @@ function parseOwnerRecord(text: string): LockOwner | undefined {
   try { value = JSON.parse(text); } catch { return undefined; }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { token, pid, birthSignature, createdAt } = value as Record<string, unknown>;
-  if (typeof token !== "string" || token === "" || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  if (typeof token !== "string" || token === "" || !isProcessId(pid)) return undefined;
   if (typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt))) return undefined;
   if (birthSignature !== undefined && typeof birthSignature !== "string") return undefined;
   return { token, pid, birthSignature, createdAt };
@@ -127,8 +124,7 @@ async function publishOwner(lockPath: string, token: string, ownerRecord: string
 }
 
 async function ownerDead(owner: LockOwner): Promise<boolean> {
-  const status = await processIdentityStatus(owner.pid, owner.birthSignature, owner.createdAt);
-  return status === "exited" || status === "identity-mismatch";
+  return await holderStateOf(owner) === "dead";
 }
 
 /**
