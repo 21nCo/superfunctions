@@ -716,12 +716,15 @@ export async function backfillAuthFnCredentialPlacements(
   return result;
 }
 
-/** The cell's configured placement index, or null (also when it is misconfigured). */
-function cellIndexOf(config: AuthFnRuntimeConfig): AuthFnCredentialPlacementIndex | null {
+/**
+ * The cell's configured placement index, null when it has not opted in, and
+ * undefined when its settings cannot be resolved (so no target is its index).
+ */
+function cellIndexOf(config: AuthFnRuntimeConfig): AuthFnCredentialPlacementIndex | null | undefined {
   try {
     return resolveAuthFnCredentialPlacement(config)?.index ?? null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 

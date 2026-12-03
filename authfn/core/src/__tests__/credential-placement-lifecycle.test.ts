@@ -795,10 +795,14 @@ describe('AuthFn API key credential placements', () => {
     const bobKey = await createApiKey(us.config, { userId: bob.id, name: 'orphaned' }, { now });
     await us.config.database.deleteMany({ model: 'users', where: [{ field: 'id', operator: 'eq', value: bob.id }], namespace: 'authfn' });
 
-    // A backfill into another index retires the key there only: the cell's index still routes it, so its row stays.
+    // A backfill into another index retires the key there only: the cell's index still routes it, so its row stays,
+    // also when the backfill's config cannot resolve the cell's placement.
     const other = createInMemoryAuthFnCredentialPlacementIndex({ now });
-    expect(await backfillAuthFnCredentialPlacements(us.config, { placement: { index: other, identityKeyForUserId: idOf }, now }))
+    const unresolvable = { ...us.config, environment: authFnMultiRegionEnvironment({ credentialPlacement: { index: harness.index } as never }) };
+    expect(await backfillAuthFnCredentialPlacements(unresolvable, { placement: { index: other, identityKeyForUserId: idOf }, now }))
       .toEqual({ indexed: 0, unchanged: 0, retired: 1, conflicts: 0, removed: 0, skipped: {} });
+    expect(await backfillAuthFnCredentialPlacements(us.config, { placement: { index: other, identityKeyForUserId: idOf }, now }))
+      .toMatchObject({ retired: 0, removed: 0 });
     expect(await harness.index.resolve(bobKey.record.secretHash)).toMatchObject({ identityKey: idOf(bob.id) });
     expect(await us.config.database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toHaveLength(1);
 

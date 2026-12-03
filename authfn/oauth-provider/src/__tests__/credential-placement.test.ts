@@ -889,6 +889,30 @@ describe('OAuth provider credential placements', () => {
     for (const token of [tokens.access_token, tokens.refresh_token]) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
   }, 20_000);
 
+  it('retires the chunk a disconnect could read while later inventory reads stall', async () => {
+    const { index, us, runtimeConfig } = await createCells();
+    // 151 grants of one app: the first chunk reads at once, the other three never settle.
+    const issued: Array<Awaited<ReturnType<typeof us.obtainTokens>>> = [];
+    for (let grant = 0; grant < 151; grant += 1) issued.push(await us.obtainTokens());
+    const grants = await us.database.findMany<{ id: string }>({ model: 'oauth_provider_grants', where: [], namespace: 'authfn' });
+    const firstChunk = new Set(grants.slice(0, 50).map((grant) => grant.id));
+    const findMany = us.database.findMany.bind(us.database);
+    let reads = 0;
+    us.database.findMany = ((args: Parameters<typeof findMany>[0]) => {
+      const inventory = args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId' && clause.operator === 'in');
+      if (inventory && ++reads > 1) return new Promise<never>(() => undefined);
+      return findMany(args);
+    }) as typeof us.database.findMany;
+
+    await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grants[0].id, { now: us.now })))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    for (const tokens of issued) {
+      const record = await findToken({ database: us.database, namespace: 'authfn' }, tokens.access_token);
+      if (!record || !firstChunk.has(record.grantId)) continue;
+      expect(await index.resolve(hashAuthFnCredential(tokens.access_token))).toBeNull();
+    }
+  }, 60_000);
+
   it('paces one retirement queue across every inventory chunk of a disconnect, current tokens first', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const started: string[] = [];

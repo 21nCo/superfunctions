@@ -405,7 +405,7 @@ const GRANT_INVENTORY_CHUNK = 50;
  * Reads the grants' tokens a chunk of grants at a time, starting the next
  * read once the previous one has settled or `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`
  * has passed, into one retirement queue for the whole operation. Once every
- * read has settled or had its time, the queue starts one retirement at a
+ * read has settled, or as soon as one outlasts its time, the queue starts one retirement at a
  * time, the next once the previous has settled or that time has passed, so a
  * stalled index gets at most one new call per attempt time: current and
  * `presented` tokens of every chunk first, then rotated ones, and the tokens
@@ -471,7 +471,14 @@ async function retireGrantTokensInTurn(
       namespace: namespace(store)
     })).then((tokens) => { enqueue(tokens); return true; }, () => false);
     reads.push(read);
+    let settled = false;
+    void read.then(() => { settled = true; });
     await settledOrAfter(read, AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS); // NOSONAR S9382: one chunk read at a time bounds storage load
+    // A read that outlasts its time starts the queue, so stalled reads cannot hold back what was read.
+    if (!settled) {
+      started = true;
+      startDrain();
+    }
   }
   started = true;
   startDrain();
