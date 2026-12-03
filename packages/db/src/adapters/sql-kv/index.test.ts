@@ -311,6 +311,7 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
       });
     };
 
+    // Synchronize the CAS reads. The epoch checks need no read before their writes.
     const legacy = await Promise.allSettled(check('first-hit'));
     const legacyErrors = legacy.filter((result) => result.status === 'rejected');
     expect(legacyErrors.map(({ reason }) => reason.message))

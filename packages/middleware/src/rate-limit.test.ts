@@ -435,6 +435,52 @@ describe('rate-limit', () => {
         .toThrow('RATE_LIMIT_EPOCH_REQUIRES_FIXED_WINDOW');
     });
 
+    it('uses separate default namespaces for first-hit and epoch counters', async () => {
+      const atomicStore = createMemoryAtomicKVStore();
+      const firstHit = createRateLimiter({ ...config, atomicStore, fixedWindowAlignment: 'first-hit' });
+      const epoch = createRateLimiter({ ...config, atomicStore });
+      const key = 'account:epoch:60000:0';
+      expect((await firstHit.check({ key })).allowed).toBe(true);
+      expect((await epoch.check({ key: 'account' })).allowed).toBe(true);
+      expect((await firstHit.check({ key })).allowed).toBe(false);
+    });
+
+    it.each([
+      { completionTime: 1001, count: 2 },
+      { completionTime: 3001, count: 1 },
+    ])('keeps a short-window denial when the store completes at $completionTime', async ({ completionTime, count }) => {
+      let time = 999;
+      const atomicStore = createMemoryAtomicKVStore(() => Math.floor(time / 1000) * 1000);
+      const limiter = createRateLimiter({ ...config, atomicStore, windowMs: 100, now: () => time });
+      const input = { key: 'short-window' };
+      expect((await limiter.check(input)).allowed).toBe(true);
+
+      const increment = atomicStore.incr;
+      const incr = vi.spyOn(atomicStore, 'incr').mockImplementationOnce((operation) => {
+        time = completionTime;
+        return increment(operation);
+      });
+      await expect(limiter.check(input)).resolves.toMatchObject({
+        allowed: false, remaining: 0, resetAt: new Date(1000).toISOString(),
+      });
+      await expect(incr.mock.results[0].value).resolves.toEqual({ value: count });
+    });
+
+    it('uses the arrival window for checks waiting on another local check', async () => {
+      let time = 999;
+      const atomicStore = createMemoryAtomicKVStore(() => time);
+      const limiter = createRateLimiter({ ...config, atomicStore, windowMs: 1000, now: () => time });
+      const increment = atomicStore.incr;
+      vi.spyOn(atomicStore, 'incr').mockImplementationOnce((operation) => {
+        time = 1000;
+        return increment(operation);
+      });
+      const input = { key: 'queued' };
+      const results = await Promise.all([limiter.check(input), limiter.check(input)]);
+      expect(results.map(({ allowed }) => allowed)).toEqual([true, false]);
+      expect((await limiter.check(input)).allowed).toBe(true);
+    });
+
     it('uses separate counters for duration overrides and can reset each counter', async () => {
       const limiter = createRateLimiter({ ...config, atomicStore: createMemoryAtomicKVStore() });
       const normal = { key: 'tenant' };
@@ -461,6 +507,9 @@ describe('rate-limit', () => {
       const blocked = await limiter.checkMany({ keys: ['provider', 'other'] });
       expect(blocked.blockedKeys).toEqual(['provider']);
       expect(blocked.remainingByKey.get('other')).toBe(1);
+
+      vi.spyOn(atomicStore, 'get').mockResolvedValueOnce('invalid-counter');
+      await expect(limiter.checkMany({ keys: ['other'] })).rejects.toThrow('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
       expect(incr).toHaveBeenCalledTimes(2);
     });
   });

@@ -165,10 +165,11 @@ function validateLimit(limit: number): void {
 
 export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   const now = config.now ?? Date.now;
+  const epochAligned = config.fixedWindowAlignment === 'epoch';
   const {
     windowMs,
     maxRequests,
-    keyPrefix = 'ratelimit:',
+    keyPrefix = epochAligned ? 'ratelimit-epoch:' : 'ratelimit:',
     persistence = createInMemoryKVStore(now),
     atomicStore,
     algorithm = 'fixed-window',
@@ -176,7 +177,6 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component = 'rate-limit',
   } = config;
 
-  const epochAligned = config.fixedWindowAlignment === 'epoch';
   if (epochAligned) {
     if (algorithm !== 'fixed-window') {
       throw new Error('RATE_LIMIT_EPOCH_REQUIRES_FIXED_WINDOW');
@@ -225,14 +225,21 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const window = epochWindow(key, currentTime, effectiveWindowMs);
     validateLimit(effectiveLimit);
     const resetAt = new Date(window.end).toISOString();
-    // Keep the old counter through the following window for in-flight checks.
-    const ttlSeconds = Math.ceil((window.end - currentTime + effectiveWindowMs) / 1000);
+    const retainUntil = window.end + Math.max(effectiveWindowMs, 1000);
+    // Leave room for backends that round their current time down to whole seconds.
+    const ttlSeconds = Math.ceil((retainUntil - currentTime) / 1000) + 1;
+    const store = atomic!;
     const count = commit
-      ? (await atomic!.incr({ key: window.key, ttlSeconds })).value
-      : Number(await atomic!.get(window.key));
+      ? (await store.incr({ key: window.key, ttlSeconds })).value
+      : Number((await store.get(window.key)) ?? '0');
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
+    }
+    // An unusually late increment could have recreated an expired counter.
+    const withinRetention = now() < retainUntil;
     return {
-      allowed: (commit ? count - 1 : count) < effectiveLimit,
-      remaining: Math.max(0, effectiveLimit - count),
+      allowed: withinRetention && (commit ? count - 1 : count) < effectiveLimit,
+      remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
       resetAt,
       total: effectiveLimit,
     };

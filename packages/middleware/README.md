@@ -22,11 +22,21 @@ The example uses the SQL adapter from `@superfunctions/db` 0.4.0. Pass a query
 function for your driver and initialize the store with `SQL_ATOMIC_KV_DDL.postgres`.
 Existing stores with `incr` from DB 0.3.4 also support epoch alignment.
 
+Before enabling epoch alignment on Postgres or SQLite, arrange periodic removal
+of expired `sf_kv` rows. The SQL adapter treats expired rows as absent and
+leaves them on disk. Epoch mode generates a separate row per active key per
+window. Native SQL store expiry maintenance is tracked in [SFNS-346](https://linear.app/21n/issue/SFNS-346/sfns-adoption-audit-gaps-hardening-follow-up).
+
 Epoch-aligned windows start at multiples of the window duration since the Unix
 epoch. Use synchronized clocks across limiter instances. Each `check` increments
 the counter for its arrival window once, including attempts over quota. The
-counter's TTL allows in-flight checks to finish across the next boundary.
-Use a distinct `keyPrefix` when first-hit and epoch-aligned limiters share a store.
+counter is retained for at least one window or one second after that window
+ends, whichever is longer. Checks that finish beyond that retention period
+are denied.
+
+Epoch-aligned keys default to `ratelimit-epoch:`. First-hit and other modes
+default to `ratelimit:`. If you supply custom prefixes for different modes
+sharing a store, choose prefixes where neither starts with the other.
 
 `checkMany` reads each key before committing. If any key has exhausted its quota,
 it skips all increments. If a key reaches quota after preflight, earlier
