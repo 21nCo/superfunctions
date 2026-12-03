@@ -1,6 +1,6 @@
 {
   "name": "uifn",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "uifn: import \"uifn\" for @uifn/core, npx uifn for the @uifn/registry source installer",
   "type": "module",
   "exports": {
@@ -27,10 +27,10 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@uifn/core": "0.0.5"
+    "@uifn/core": "0.0.6"
   },
   "devDependencies": {
-    "@uifn/registry": "0.0.5"
+    "@uifn/registry": "0.0.6"
   },
   "license": "MIT",
   "repository": {

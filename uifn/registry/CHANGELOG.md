@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Update the signed registry catalog to match its UIfn dependency pins.
+
 ## 0.0.5
 
 - Align preset and source-install dependencies with the packages carrying the token group metadata fix.
