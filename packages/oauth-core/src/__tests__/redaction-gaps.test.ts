@@ -1257,6 +1257,54 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue(`see next=https://h.test&code=test-left${AT}test-right#/test-tail statusCode=500`))
       .toBe("see next=https://#[REDACTED] statusCode=500");
   });
+
+  it("keeps one level of text hash route; a route inside it is masked as a continued value", () => {
+    const authority = `next=https://h.test&code=test-left${AT}test-right`;
+    expect(redactOAuthValue(`see /cb?${authority}#/r?next=https://u${AT}h/&view=ok statusCode=500`))
+      .toBe("see /cb?next=https://#/r?next=https://h/&view=ok statusCode=500");
+    const nested = `see /cb?${authority}#/r?/x?next=https://h.test;code=test-left${AT}test-right#/s?view=ok&code=test-tail statusCode=500`;
+    expect(redactOAuthValue(nested)).toBe("see /cb?next=https://#/r?/x?next=https://#[REDACTED]&code=[REDACTED] statusCode=500");
+  });
+
+  it("keeps a closing quote's own spelling, so a key glued to it keeps its boundary", () => {
+    expect(redactOAuthValue(`note %74oken=%22"token=${LINK} https://example.test/`))
+      .toBe('note %74oken=%22[REDACTED]"token=[REDACTED] https://example.test/');
+    expect(redactOAuthValue(`note %74oken=%27'token=${LINK} https://example.test/`))
+      .toBe("note %74oken=%27[REDACTED]'token=[REDACTED] https://example.test/");
+    for (const [open, close] of [["%22", '"'], ["%27", "'"]]) {
+      const pair = `%74oken=${open}${close}token=${LINK}`;
+      for (const value of [`/cb?${pair}&view=ok`, `/cb#/r?${pair}&view=ok`, `https://app.test/cb?${pair}&view=ok`, new URL(`https://app.test/cb?${pair}&view=ok`)]) {
+        const redacted = String(redactOAuthValue(value));
+        expect(redacted).not.toContain(LINK);
+        expect(redacted).toMatch(/[?&]view=ok$/);
+      }
+    }
+    // A quote of the other kind does not close it: the value runs to the line end.
+    for (const [open, close] of [["%22", "%27"], ['"', "%22"], ["'", "%27"]]) {
+      const pair = `%74oken=${open}${close}token=${LINK}`;
+      for (const value of [`note ${pair} https://example.test/`, `/cb?${pair}&view=ok`, `https://app.test/cb?${pair}&view=ok`, new URL(`https://app.test/cb?${pair}&view=ok`)]) {
+        expect(String(redactOAuthValue(value))).not.toContain(LINK);
+      }
+    }
+  });
+});
+
+describe("one final-layer key rule for userinfo and parameters", () => {
+  const twice = (value: string) => encodeURIComponent(encodeURIComponent(value));
+  const inner = (key: string, value: string) => `https://h.test/x?next=https://h.test&${key}=${value}&view=ok`;
+
+  it("reads an encoded key at the last decode layer as a credential in the userinfo pass too", () => {
+    for (const base of ["https://app.test/cb", "/cb"]) {
+      const encoded = String(redactOAuthValue(`${base}?redirect=${twice(inner("%63ode", `test-left${AT}test-right`))}`));
+      expect(encoded).not.toMatch(/test-left|test-right/);
+      expect(encoded).toContain("%2526view%253Dok");
+      // The same as a plain key: no value byte is left as the host.
+      expect(encoded).toBe(redactOAuthValue(`${base}?redirect=${twice(inner("code", `test-left${AT}test-right`))}`));
+      // Without userinfo the parameter pass masks that key in place.
+      expect(redactOAuthValue(`${base}?redirect=${twice(inner("%63ode", "test-left"))}`))
+        .toContain("%2526%252563ode%253D%255BREDACTED%255D%2526view%253Dok");
+    }
+  });
 });
 
 describe("malformed input", () => {
@@ -1462,6 +1510,20 @@ describe("linear-time redaction", () => {
     }
     // Each shape has its own bound; the group's total needs more than the
     // default test timeout on a loaded runner.
+  }, 30_000);
+
+  it(`redacts 1 MB of repeated and nested kept hash routes within ${BOUND_MS} ms`, () => {
+    // A kept route re-entered the embedded authority scan, which rescanned
+    // from the start (a shared regex position) or recursed once per route.
+    for (const value of [
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?next=https://u${AT}h/ `.repeat(Math.floor(ONE_MB / 50))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?x=${AT} `.repeat(Math.floor(ONE_MB / 39))}`,
+      `see ${`/x?/y?next=https://h;code=a${AT}b#/r?`.repeat(Math.floor(ONE_MB / 33))}`,
+      `see /x?${`/y?next=https://h;code=a${AT}b#/r?`.repeat(Math.floor(ONE_MB / 30))}`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
   }, 30_000);
 
   it(`redacts 1 MB of embedded URLs without credentials within ${BOUND_MS} ms`, () => {

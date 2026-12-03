@@ -31,6 +31,10 @@ const EMBEDDED_URL = /(^|[^a-z0-9+.-])([a-z0-9+.-]+:\/{1,2}[^\s<>"']+)/gi;
 // A scheme run and its slashes, tried once per run as in EMBEDDED_URL.
 const SCHEME_RUN = /(^|[^a-z0-9+.-])([a-z0-9+.-]+):[/\\]+/gi;
 const SCHEME_START = /(?:^|[+.-])[a-z]/i;
+// Whether a kept text hash route is being redacted. A route inside it is not
+// kept again but masked as a continued value, so nested routes never recurse
+// past one level and the redaction stays linear.
+let inKeptRoute = false;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
 const AUTHORIZATION_KEY = /^(?:proxy[-_])?authorization$/i;
@@ -974,8 +978,10 @@ function stripEmbeddedUserinfo(
   let scanned = 0;
   let stripped = "";
   let cursor = 0;
-  SCHEME_RUN.lastIndex = 0;
-  for (let match = SCHEME_RUN.exec(value); match !== null; match = SCHEME_RUN.exec(value)) {
+  // Each call owns its matcher: the kept hash route below redacts text that
+  // can call this function again, which must not move this scan's position.
+  const schemeRun = new RegExp(SCHEME_RUN.source, SCHEME_RUN.flags);
+  for (let match = schemeRun.exec(value); match !== null; match = schemeRun.exec(value)) {
     const run = match[2];
     const schemeOffset = findSchemeStart(`${run}:`);
     if (schemeOffset === -1) continue;
@@ -1015,7 +1021,7 @@ function stripEmbeddedUserinfo(
     let tail = "";
     const credential = mode === "text" && removal.valueStarts.length > 0;
     if (
-      credential && value[end] === "#" && /^!?\//.test(value.slice(end + 1, end + 3)) &&
+      credential && !inKeptRoute && value[end] === "#" && /^!?\//.test(value.slice(end + 1, end + 3)) &&
       isRelativeUrlReference(value.slice(lastBreak + 1, schemeStart))
     ) {
       // In text, a hash route (`#/r?…`, `#!/r?…`) of an enclosing relative
@@ -1023,7 +1029,12 @@ function stripEmbeddedUserinfo(
       // parameters and is redacted as that reference's fragment would be.
       let routeEnd = end + 1;
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
-      tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
+      inKeptRoute = true;
+      try {
+        tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
+      } finally {
+        inKeptRoute = false;
+      }
       end = routeEnd;
     } else if (credential && /[\s#]/.test(value.charAt(end))) {
       // Text reads a value on past whitespace or any other `#`, which end the
@@ -1106,7 +1117,7 @@ function findUserinfoEnd(
       // A parameter-shaped run inside a quoted credential belongs to it.
       const key = readParameterKey(value, index + 1, delimiters);
       if (key === undefined) continue;
-      readingStart = isCredentialParameterKey(key, depth < MAX_DECODE_LAYERS) ? index + key.length + 2 : -1;
+      readingStart = isCredentialParameterKey(key) ? index + key.length + 2 : -1;
       const opening = readingStart === -1 ? undefined : findQuoteOpening(value, readingStart, depth);
       readingQuoteEnd = opening === undefined ? -1 : quotedCredentialEnd(value, opening, depth, mode, inFragment) ?? value.length;
     }
@@ -1192,10 +1203,25 @@ function maskQuotedCredentials(
   let cursor = 0;
   const quotes = new QuotedCredentials(value, depth, mode);
   for (let span = quotes.next(); span !== undefined; span = quotes.next()) {
-    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${span.quote}`;
+    // The closing quote keeps its own spelling (`%22…"`), so a key glued to
+    // it (`"token=`) keeps the boundary the assignment scan reads.
+    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${closingQuote(value, span)}`;
     cursor = span.end;
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * The bytes of the quote that closes `span`, in either spelling of its kind,
+ * or the opening spelling when the value ends unclosed or in glued text.
+ */
+function closingQuote(value: string, span: QuotedCredential): string {
+  const kind = span.quote === '"' || span.quote.toLowerCase() === "%22" ? ['"', "%22"] : ["'", "%27"];
+  const contentStart = span.quoteIndex + span.quote.length;
+  const close = kind.find((quote) =>
+    span.end - quote.length >= contentStart &&
+    value.slice(span.end - quote.length, span.end).toLowerCase() === quote);
+  return close === undefined ? span.quote : value.slice(span.end - close.length, span.end);
 }
 
 /** A quoted credential value: its opening quote and where its value ends. */
@@ -1472,12 +1498,12 @@ function isParameterSecretKey(rawKey: string): boolean {
  * (`status+state` holds `state`) or the whole key, decoded within the budget
  * (`%74oken`).
  */
-function isCredentialParameterKey(rawKey: string, decode = true): boolean {
+function isCredentialParameterKey(rawKey: string): boolean {
   let runStart = rawKey.length;
   while (runStart > 0 && /[a-z0-9_-]/i.test(rawKey[runStart - 1])) runStart -= 1;
   return isAssignmentSecretKey(rawKey.slice(runStart)) ||
     isAssignmentSecretKey(rawKey) ||
-    (decode && isSecretKey(decodeFormComponent(rawKey)));
+    isSecretKey(decodeFormComponent(rawKey));
 }
 
 /** Every `&`-separated part of the fragment is empty or a `key=value` pair. */
