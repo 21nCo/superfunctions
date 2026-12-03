@@ -19,9 +19,11 @@ export class UIFnTailwindError extends Error {
 
 export interface TailwindPresetOptions {
   themeSelectors?: string[];
+  prefix?: string;
 }
 
 export interface TailwindPresetOutput {
+  prefix?: string;
   theme: {
     extend: {
       colors: Record<string, string>;
@@ -87,15 +89,6 @@ function classAttributeScopes(selector: string): string[] {
   return scopes.nodes.map((scope) => scope.toString().trim());
 }
 
-function tailwind4SizeClass(name: string): string {
-  // CSS-defined prefixes aren't exposed by the v4 plugin config API.
-  // Match the end of a class token for the namespaced form.
-  const namespaced = `:${name}`;
-  return `:is([class~="${name}"], [class$="${namespaced}"], ${
-    [' ', '\\9 ', '\\A ', '\\C ', '\\D '].map((space) => `[class*="${namespaced}${space}"]`).join(', ')
-  })`;
-}
-
 function createUtilitiesPlugin(
   name: string,
   utilities: Record<string, Record<string, string>>,
@@ -112,11 +105,12 @@ function createUtilitiesPlugin(
       // Keep class-based scopes independent of Tailwind's content candidates.
       const scopes = typeof important === 'string' && important ? classAttributeScopes(important) : [];
       const configuredPrefix = config?.('prefix');
-      const prefix = typeof configuredPrefix === 'string' ? configuredPrefix : '';
+      const prefix = typeof configuredPrefix === 'string' && configuredPrefix
+        ? (corePlugins ? configuredPrefix : `${configuredPrefix.replace(/-$/, '')}:`)
+        : '';
       // Attribute selectors match markup without becoming @apply candidates.
       const selectors = buttonSizeClasses.map((name) => {
-        const sizeClass = corePlugins ? `[class~=${JSON.stringify(prefix + name)}]` : tailwind4SizeClass(name);
-        const host = sizeClass + BUTTON_SIZE_SCOPE;
+        const host = `[class~=${JSON.stringify(prefix + name)}]${BUTTON_SIZE_SCOPE}`;
         const scopedHosts = scopes.length ? scopes.map((scope) => `${scope} ${host}`).join(', ') : host;
         return `:where(${scopedHosts})`;
       });
@@ -172,6 +166,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
   assertSafeTailwindClassFragments([...safelist, button.className]);
 
   return {
+    ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
     theme: {
       extend: {
         colors: createSemanticColorMap(),

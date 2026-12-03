@@ -14,6 +14,10 @@ For Tailwind 4, use `createTailwindPreset({ themeSelectors: [] })`. Tailwind 4
 requires class selectors in `addUtilities`, and the default theme selectors
 are attribute selectors.
 
+If your Tailwind 4 stylesheet uses `prefix(tw)`, pass the same prefix to the
+preset with `createTailwindPreset({ themeSelectors: [], prefix: 'tw' })` so
+the layout defaults match classes such as `tw:uifn-button--sm`.
+
 ## Button sizes
 
 Use `uifn-button--sm`, `uifn-button--md`, or `uifn-button--lg` to apply the

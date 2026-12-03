@@ -102,7 +102,7 @@ describe('theme-tailwind integration', () => {
 
       const layout: Record<string, string> = {};
       output.walkRules((rule) => {
-        if (!rule.selector.includes(`[class~="${candidate}"]${usesV4Compiler ? ',' : sizeScope}`)) return;
+        if (rule.selector !== `:where([class~="${candidate}"]${sizeScope})`) return;
         if (usesV4Compiler && (rule.parent?.type !== 'atrule' || rule.parent.params !== 'base')) return;
         rule.walkDecls((decl) => { layout[decl.prop] = decl.value; });
       });
@@ -196,14 +196,17 @@ describe('theme-tailwind integration', () => {
   it.skipIf(!usesV4Compiler)('keeps Tailwind 4 markup defaults below authored component padding', async () => {
     const output = await compile(
       '@import "tailwindcss/index.css" prefix(tw); @layer components { .save { @apply tw:px-6 tw:py-7; } }',
-      ['tw:uifn-button--sm'],
+      ['tw:uifn-button--sm', 'tw:md:uifn-button--lg'],
+      { presets: [createTailwindPreset({ themeSelectors: [], prefix: 'tw' })] },
     );
     const layers: Record<string, string> = {};
     output.walkAtRules('layer', (rule) => {
       layers[rule.params] = (layers[rule.params] ?? '') + rule.toString();
     });
     expect(output.toString()).toContain('@layer theme, base, components, utilities');
-    expect(layers.base).toContain('[class$=":uifn-button--sm"]');
+    expect(layers.base).toContain('[class~="tw:uifn-button--sm"]');
+    expect(layers.base).not.toContain('tw:md:uifn-button--lg');
+    expect(layers.utilities).toContain('.tw\\:md\\:uifn-button--lg');
     expect(layers.base).toContain(`padding-inline: ${inlinePadding}`);
     expect(layers.components).toContain('padding-inline: calc(var(--tw-spacing) * 6)');
     expect(layers.components).toContain('padding-block: calc(var(--tw-spacing) * 7)');
