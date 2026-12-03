@@ -39,9 +39,11 @@ const baseProof: Proof = subFeature.paths.success;
 const customProof: Proof = subFeature.paths["custom:retry"];
 `);
   const require = createRequire(import.meta.url);
-  execFileSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "--strict", "--noEmit", "--module", "NodeNext", "typed.ts",
-  ], { cwd: temporary, stdio: "inherit" });
+  for (const resolution of [["--module", "NodeNext"], ["--moduleResolution", "node10"]]) {
+    execFileSync(process.execPath, [
+      require.resolve("typescript/bin/tsc"), "--strict", "--noEmit", ...resolution, "typed.ts",
+    ], { cwd: temporary, stdio: "inherit" });
+  }
   await build({
     stdin: { contents: main, loader: "js", resolveDir: temporary },
     bundle: true,
