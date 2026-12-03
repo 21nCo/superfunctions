@@ -67,6 +67,16 @@ it("treats a holder whose identity cannot be verified as live", async () => {
   expect(JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"))).toMatchObject({ token: "holder" });
 }, 10_000);
 
+it.each([
+  { budget: "overall", options: { timeoutMs: Number.NaN } },
+  { budget: "busy", options: { timeoutMs: 6_000, busyTimeoutMs: Number.NaN } },
+])("times out behind a live holder when the $budget budget is NaN", async ({ options }) => {
+  await heldBy({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: ago(0) });
+  await expect(withFileLock(lockPath, async () => "taken", { ...options, signal: AbortSignal.timeout(2_500) })).rejects.toMatchObject({
+    code: "DEVFN_REGISTRY_LOCK_TIMEOUT", details: { lock: "registry.json.lock", holderPid: process.pid, holderState: "live" },
+  });
+});
+
 it("reports a dead holder whose record is still inside the window as dead", async () => {
   const pid = deadPid();
   await heldBy({ pid, createdAt: ago(0) });

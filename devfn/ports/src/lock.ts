@@ -77,13 +77,15 @@ export async function withFileLock<T>(lockPath: string, action: () => Promise<T>
   busyTimeoutMs?: number;
   signal?: AbortSignal;
 } = {}): Promise<T> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  // A NaN budget permits the first acquisition attempt and no waiting.
+  const timeoutMs = Number(options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS) || 0;
+  const busyTimeoutMs = Number(options.busyTimeoutMs ?? timeoutMs) || 0;
   const staleMs = options.staleMs ?? DEAD_HOLDER_LOCK_STALE_MS;
   const token = randomUUID();
   const ownerRecord = JSON.stringify({ token, pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: new Date().toISOString() });
   const started = Date.now();
   const deadline = started + timeoutMs;
-  const busyDeadline = Math.min(deadline, started + (options.busyTimeoutMs ?? timeoutMs));
+  const busyDeadline = started + Math.min(timeoutMs, busyTimeoutMs);
   let previousOwner: string | undefined;
   let blockingTaker: LockHolder | undefined;
   for (;;) {
