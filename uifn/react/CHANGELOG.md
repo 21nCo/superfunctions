@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
 ## 0.0.5 - 2026-11-30
 
 - Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.

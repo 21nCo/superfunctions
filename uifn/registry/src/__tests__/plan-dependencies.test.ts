@@ -6,14 +6,18 @@ import { REQUIRED_FRAMEWORKS } from '../schema';
 
 describe('source dependency inference', () => {
   it.each(REQUIRED_FRAMEWORKS)('includes direct recipe imports for %s templates', (framework) => {
-    const manifest = REGISTRY_CATALOG_PAYLOAD.artifacts[0];
-    const dependencies = inferFrameworkDependencies(manifest, framework);
-
-    expect(dependencies).toContainEqual({
+    const recipesPackage = JSON.parse(readFileSync(new URL('../../../recipes/package.json', import.meta.url), 'utf8'));
+    const recipesDependency = {
       name: '@uifn/recipes',
-      version: '0.0.1',
+      version: recipesPackage.version,
       relationship: 'runtime',
-    });
+    };
+    const manifest = structuredClone(REGISTRY_CATALOG_PAYLOAD.artifacts[0]);
+    expect(inferFrameworkDependencies(manifest, framework)).toContainEqual(recipesDependency);
+
+    const target = manifest.frameworks[framework];
+    target.dependencies = target.dependencies.filter(({ name }) => name !== '@uifn/recipes');
+    expect(inferFrameworkDependencies(manifest, framework)).toContainEqual(recipesDependency);
   });
 
   it.each(REQUIRED_FRAMEWORKS)('pins %s source installs and styled packages to the current adapter version', (framework) => {

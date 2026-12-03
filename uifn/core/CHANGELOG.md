@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Align the core version with the bare package and registry CLI.
+
 ## 0.0.4 - 2026-11-30
 
 - Version-only release, in step with `@uifn/registry` 0.0.4 and the new `uifn` front-door package. No code changes.

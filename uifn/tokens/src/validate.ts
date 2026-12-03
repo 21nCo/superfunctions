@@ -5,10 +5,11 @@ import {
   REQUIRED_PUBLIC_TOKEN_PATHS,
   UIFnTokenError,
   flattenTokens,
+  isDesignToken,
   publicTokenName,
   type DesignToken,
   type DesignTokenTheme,
-  type TokenTree,
+  type DesignTokenThemeInput,
   type TokenType,
   type TokenValidationResult,
 } from './schema';
@@ -143,19 +144,11 @@ function assertTokenValueType(path: string[], token: DesignToken): void {
   }
 }
 
-function assertTokenShape(tokens: TokenTree): void {
-  flattenTokens(tokens).forEach(({ path, token }) => {
-    if (!token.$type || token.$value === undefined || token.$value === null) {
-      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
-        path: path.join('.'),
-      });
-    }
-  });
-}
-
 const TOKEN_REFERENCE = /^\{([^}]+)\}$/;
 
-export function resolveTokenReferences(theme: DesignTokenTheme): { theme: DesignTokenTheme; resolvedReferences: number } {
+export function resolveTokenReferences(theme: DesignTokenTheme): { theme: DesignTokenTheme; resolvedReferences: number };
+export function resolveTokenReferences(theme: DesignTokenThemeInput): { theme: DesignTokenThemeInput; resolvedReferences: number };
+export function resolveTokenReferences(theme: DesignTokenThemeInput): { theme: DesignTokenThemeInput; resolvedReferences: number } {
   const flattened = flattenTokens(theme.tokens);
   const byPath = new Map(flattened.map(({ path, token }) => [path.join('.'), token]));
   const cache = new Map<string, string | number>();
@@ -183,12 +176,24 @@ export function resolveTokenReferences(theme: DesignTokenTheme): { theme: Design
     return value;
   };
 
-  const resolved = structuredClone(theme);
-  flattenTokens(resolved.tokens).forEach(({ path, token }) => { token.$value = resolve(path.join('.'), []); });
+  // The first walk has checked the groups. Copy token leaves and their
+  // containing groups without traversing or cloning opaque group metadata.
+  function cloneGroup(group: Record<string, unknown>, parentPath: string[]): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(group).map(([key, value]) => {
+      if (key.startsWith('$')) return [key, value];
+      const path = [...parentPath, key];
+      if (!isDesignToken(value)) return [key, cloneGroup(value as Record<string, unknown>, path)];
+      const token = structuredClone(value);
+      token.$value = resolve(path.join('.'), []);
+      return [key, token];
+    }));
+  }
+
+  const resolved = { ...theme, tokens: cloneGroup(theme.tokens, []) };
   return { theme: resolved, resolvedReferences };
 }
 
-export function validateMotionAlternatives(theme: DesignTokenTheme): number {
+export function validateMotionAlternatives(theme: DesignTokenThemeInput): number {
   let count = 0;
   flattenTokens(theme.tokens).forEach(({ path, token }) => {
     if (path[0] !== 'motion' || path[1] !== 'duration') return;
@@ -211,9 +216,16 @@ export function assertSemanticStylesUseTokens(styles: Record<string, string | nu
   }
 }
 
-export function validateTokenTheme(theme: DesignTokenTheme): TokenValidationResult {
-  assertTokenShape(theme.tokens);
+export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidationResult {
   const flattened = flattenTokens(theme.tokens);
+
+  flattened.forEach(({ path, token }) => {
+    if (!token.$type || token.$value === undefined || token.$value === null) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
+        path: path.join('.'),
+      });
+    }
+  });
 
   flattened.forEach(({ path, token }) => {
     assertAllowedPublicPath(path);
