@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/registry 0.0.6, @uifn/theme 0.0.3.
+
+## 0.0.6
+
+- Update runtime dependencies to `@uifn/theme` 0.0.2 and `@uifn/registry` 0.0.5.
+
+## 0.0.5 - 2026-12-01
+
+- The compatibility panel imports `buildRegistry` from the `@uifn/registry` package it depends on instead of bundling registry source, so the release build no longer needs registry's own dependencies. 0.0.4 was never published: its release build failed on that bundle. No other changes.
+
+## 0.0.4 - 2026-11-30
+
+- Depends on `@uifn/registry` 0.0.4. It bundles `@uifn/registry` 0.0.4, whose `uifn` command adds `--version` and refuses to run when the `uifn` front door expects another version, and regenerated the story inventory and workbench stories for its new catalog hash. No other changes.
+
 ## 0.0.3
 
 - Depends on `@uifn/registry` 0.0.3, and regenerated the story inventory and workbench stories for its new catalog hash. No other changes.

@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.0.6
+
+- Keep the front-door package aligned with UIfn core and the registry CLI.
+
+## 0.0.5
+
+- Align the front door with the updated core and registry CLI.

@@ -34,6 +34,11 @@ export interface DesignTokenTheme {
   tokens: TokenTree;
 }
 
+/** Theme input that can carry group metadata alongside token leaves. */
+export type DesignTokenThemeInput = Omit<DesignTokenTheme, 'tokens'> & {
+  tokens: Record<string, unknown>;
+};
+
 export interface TokenValidationResult {
   ok: true;
   publicNames: string[];
@@ -141,27 +146,51 @@ export const PUBLIC_TOKEN_TYPES = new Set<TokenType>([
   'cubicBezier',
 ]);
 
+function isTokenObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPublicTokenLeafPath(path: string[]): boolean {
+  const [group, section, leaf] = path;
+  if (!Object.hasOwn(PUBLIC_TOKEN_GROUPS, group)) return false;
+  const branches: Readonly<Record<string, readonly string[]>> = PUBLIC_TOKEN_GROUPS[group as keyof typeof PUBLIC_TOKEN_GROUPS];
+  if (branches.value) return path.length === 2 && branches.value.includes(section);
+  return path.length === 3 && Object.hasOwn(branches, section) && branches[section].includes(leaf);
+}
+
 export function isDesignToken(value: unknown): value is DesignToken {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      '$type' in value &&
-      '$value' in value
-  );
+  return isTokenObject(value) && '$type' in value && '$value' in value;
 }
 
 export function flattenTokens(
-  tokens: TokenTree,
+  tokens: Record<string, unknown>,
   prefix: string[] = []
 ): Array<{ path: string[]; token: DesignToken }> {
-  return Object.entries(tokens).flatMap(([key, value]) => {
-    const nextPath = [...prefix, key];
-    if (isDesignToken(value)) {
-      return [{ path: nextPath, token: value }];
+  const flattened: Array<{ path: string[]; token: DesignToken }> = [];
+  function visitGroup(group: unknown, path: string[]): void {
+    if (!isTokenObject(group)) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Expected a token or token group.', {
+        path: path.join('.'),
+      });
     }
 
-    return flattenTokens(value as TokenTree, nextPath);
-  });
+    for (const [key, value] of Object.entries(group)) {
+      if (key.startsWith('$')) continue;
+      const nextPath = [...path, key];
+      if (isDesignToken(value)) {
+        flattened.push({ path: nextPath, token: value });
+      } else if (isTokenObject(value) && ('$value' in value || isPublicTokenLeafPath(nextPath))) {
+        throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
+          path: nextPath.join('.'),
+        });
+      } else {
+        visitGroup(value, nextPath);
+      }
+    }
+  }
+
+  visitGroup(tokens, prefix);
+  return flattened;
 }
 
 export function publicTokenName(path: string[]): string {

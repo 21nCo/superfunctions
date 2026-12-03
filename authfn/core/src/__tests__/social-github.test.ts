@@ -1,73 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies, createGithubFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { createUser, markUserEmailVerified } from '../core/users.js';
 
-function createGithubFetcher(options?: { failTokenExchange?: boolean; rateLimited?: boolean }) {
-  return async (url: string) => {
-    if (url === 'https://github.com/login/oauth/access_token') {
-      if (options?.rateLimited) {
-        return createResponse({
-          status: 429,
-          body: JSON.stringify({
-            error: 'slow_down',
-            error_description: 'provider is rate limited'
-          })
-        });
-      }
-
-      if (options?.failTokenExchange) {
-        return createResponse({
-          status: 500,
-          body: JSON.stringify({
-            error: 'server_error',
-            error_description: 'github-client-secret should stay hidden'
-          })
-        });
-      }
-
-      return createResponse({
-        status: 200,
-        body: JSON.stringify({
-          access_token: 'github-access-token',
-          token_type: 'Bearer',
-          scope: 'read:user user:email'
-        })
-      });
-    }
-
-    if (url === 'https://api.github.com/user') {
-      return createResponse({
-        status: 200,
-        body: JSON.stringify({
-          id: 4242,
-          login: 'ada',
-          name: 'Ada Lovelace'
-        })
-      });
-    }
-
-    if (url === 'https://api.github.com/user/emails') {
-      return createResponse({
-        status: 200,
-        body: JSON.stringify([
-          {
-            email: 'ada@example.com',
-            verified: true,
-            primary: true
-          }
-        ])
-      });
-    }
-
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-}
-
 describe('authfn github social oauth', () => {
-  it('links to an existing verified local user by email and can return JSON completion', async () => {
+  it('links to an existing verified local user and returns the handoff in JSON', async () => {
     const config: AuthFnRuntimeConfig = {
       database: memoryAdapter({ debug: false }),
       namespace: 'authfn',
@@ -99,7 +39,8 @@ describe('authfn github social oauth', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           provider: 'github',
-          callbackMode: 'json'
+          callbackMode: 'json',
+          handoffMode: 'session-token'
         })
       })
     );
@@ -109,11 +50,12 @@ describe('authfn github social oauth', () => {
     const callback = await auth.router.handle(
       new Request(
         `https://account.example.com/auth/social/callback/github?code=github_code&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
+        { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
       )
     );
     expect(callback.status).toBe(200);
-    expect(callback.headers.getSetCookie()).toHaveLength(2);
+    expect(callback.headers.get('location')).toBeNull();
+    expect(callback.headers.getSetCookie()).toHaveLength(3);
     expect(await callback.json()).toEqual({
       ok: true,
       data: {
@@ -122,7 +64,8 @@ describe('authfn github social oauth', () => {
         session: expect.objectContaining({
           primaryEmail: 'ada@example.com',
           methods: ['oauth-github']
-        })
+        }),
+        handoff: expect.objectContaining({ type: 'session-token', token: expect.stringMatching(/^st_/) })
       },
       requestId: expect.any(String)
     });
@@ -174,7 +117,7 @@ describe('authfn github social oauth', () => {
     const callback = await auth.router.handle(
       new Request(
         `https://account.example.com/auth/social/callback/github?code=github_code&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
+        { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
       )
     );
     expect(callback.status).toBe(500);
@@ -219,7 +162,7 @@ describe('authfn github social oauth', () => {
     const callback = await auth.router.handle(
       new Request(
         `https://account.example.com/auth/social/callback/github?code=github_code&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
+        { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
       )
     );
     expect(callback.status).toBe(429);
@@ -263,7 +206,7 @@ describe('authfn github social oauth', () => {
     const callback = await auth.router.handle(
       new Request(
         `https://account.example.com/auth/social/callback/github?code=github_code&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
+        { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
       )
     );
     expect(callback.status).toBe(303);
@@ -277,21 +220,3 @@ describe('authfn github social oauth', () => {
     expect(redirectTarget.searchParams.get('token')).toBeNull();
   });
 });
-
-function createResponse(input: { status: number; body: string; contentType?: string }) {
-  return {
-    ok: input.status >= 200 && input.status < 300,
-    status: input.status,
-    headers: {
-      get(name: string) {
-        if (name.toLowerCase() === 'content-type') {
-          return input.contentType ?? 'application/json';
-        }
-        return null;
-      }
-    },
-    async text() {
-      return input.body;
-    }
-  };
-}

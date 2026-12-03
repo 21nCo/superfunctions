@@ -19,6 +19,10 @@ describe('stable source delivery lane', () => {
       JSON.parse(readFileSync(new URL(`../../../${framework}/package.json`, import.meta.url), 'utf8')).version,
     ]),
   ) as Record<(typeof REQUIRED_FRAMEWORKS)[number], string>;
+  const sharedVersions = Object.fromEntries(['components', 'recipes'].map((pkg) => [
+    `@uifn/${pkg}`,
+    JSON.parse(readFileSync(new URL(`../../../${pkg}/package.json`, import.meta.url), 'utf8')).version,
+  ]));
 
   it('contains only the current canonical components', () => {
     const registry = buildRegistry();
@@ -39,7 +43,7 @@ describe('stable source delivery lane', () => {
       expect(entry.files.every((file) => existsSync(path.join(rootDir, file.path)) && file.installedSha256 === file.outputSha256)).toBe(true);
       const manifest = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
       expect(manifest.dependencies).toMatchObject({
-        '@uifn/recipes': '0.0.1',
+        ...sharedVersions,
         [`@uifn/${framework}`]: adapterVersions[framework],
       });
     });

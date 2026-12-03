@@ -460,7 +460,7 @@ describe("DevFn configuration", () => {
     await expect(loadTrustedDevFnConfig({ cwd: root, configPath, stateDir })).rejects.toThrow(/not trusted/);
   });
 
-  it("serializes concurrent stale trust-lock recovery", async () => {
+  it.each(["choosing", "ticket"])("serializes concurrent recovery of a dead holder's .%s entry", async (phase) => {
     const root = tempDir("devfn-stale-trust-");
     const stateDir = path.join(root, "state");
     const first = path.join(root, "first.json");
@@ -469,7 +469,7 @@ describe("DevFn configuration", () => {
     await writeFile(first, "first");
     await writeFile(second, "second");
     await mkdir(path.join(stateDir, "trust.lock"));
-    await writeFile(path.join(stateDir, "trust.lock", "stale.ticket"), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: "2000-01-01T00:00:00.000Z" }));
+    await writeFile(path.join(stateDir, "trust.lock", `stale.${phase}`), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: new Date(Date.now() - 6_000).toISOString() }));
     await Promise.all([trustProject(root, first, stateDir), trustProject(root, second, stateDir)]);
     const state = JSON.parse(await readFile(path.join(stateDir, "trust.json"), "utf8")) as { records: Array<{ configPath: string }> };
     expect(state.records.map((record) => record.configPath).sort()).toEqual([first, second].sort());
@@ -510,4 +510,34 @@ describe("DevFn configuration", () => {
     await writeFile(configPath, "reused");
     await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
   });
+
+  /** A trust lock holding one ticket from another command, and a manifest to trust. */
+  async function heldTrustLock(prefix: string, ticket: Record<string, unknown>) {
+    const root = tempDir(prefix);
+    const stateDir = path.join(root, "state");
+    const configPath = path.join(root, "devfn.config.json");
+    await mkdir(path.join(stateDir, "trust.lock"), { recursive: true });
+    await writeFile(path.join(stateDir, "trust.lock", "held.ticket"), JSON.stringify({ token: "held", number: 1, ...ticket }));
+    await writeFile(configPath, prefix);
+    return { root, stateDir, configPath };
+  }
+
+  it("keeps live and unverifiable tickets, and preserves the window for tickets without a valid PID", async () => {
+    const live = await heldTrustLock("devfn-live-ticket-", { pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: "2000-01-01T00:00:00.000Z" });
+    const unverifiable = await heldTrustLock("devfn-unverified-ticket-", { pid: process.pid, createdAt: "2000-01-01T00:00:00.000Z" });
+    // Older than the dead-holder window, but no holder can be verified.
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    const invalid = await heldTrustLock("devfn-invalid-pid-", { pid: 2_147_483_648, createdAt });
+    const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt });
+    await Promise.all([live, unverifiable, invalid, holderless].map(async ({ root, stateDir, configPath }) => {
+      await expect(trustProject(root, configPath, stateDir)).rejects.toThrow(/Timed out acquiring trust-state lock/);
+      expect(await readFile(path.join(stateDir, "trust.lock", "held.ticket"), "utf8")).toContain("\"held\"");
+    }));
+  }, 30_000);
+
+  it.each([null, 0, 1.5, 2_147_483_648])("retires a five-minute-old trust ticket with invalid PID %s", async (pid) => {
+    const { root, stateDir, configPath } = await heldTrustLock("devfn-invalid-pid-", { pid, createdAt: new Date(Date.now() - 301_000).toISOString() });
+    await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
+    await expect(access(path.join(stateDir, "trust.lock", "held.ticket"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
 });

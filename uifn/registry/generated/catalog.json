@@ -10,7 +10,7 @@
   ],
   "artifactCount": 69,
   "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-  "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+  "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
   "sourcePolicy": "clean-room",
   "licensePolicy": [
     "MIT"
@@ -33,7 +33,7 @@
       "lockKey": "component:accordion",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -54,17 +54,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -153,17 +153,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -193,17 +193,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -220,7 +220,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -240,7 +240,7 @@
       "lockKey": "component:alert-dialog",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -261,17 +261,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -405,17 +405,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -445,17 +445,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -472,7 +472,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -492,7 +492,7 @@
       "lockKey": "component:angle-slider",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -513,17 +513,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -603,17 +603,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -643,17 +643,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -670,7 +670,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -690,7 +690,7 @@
       "lockKey": "component:autocomplete",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -711,17 +711,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -837,17 +837,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -877,17 +877,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -904,7 +904,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -924,7 +924,7 @@
       "lockKey": "component:avatar",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -945,17 +945,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1017,17 +1017,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1057,17 +1057,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -1084,7 +1084,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -1104,7 +1104,7 @@
       "lockKey": "component:button",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1125,17 +1125,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1206,17 +1206,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1246,17 +1246,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -1273,7 +1273,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -1293,7 +1293,7 @@
       "lockKey": "component:carousel",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1314,17 +1314,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1431,17 +1431,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1471,17 +1471,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -1498,7 +1498,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -1518,7 +1518,7 @@
       "lockKey": "component:checkbox",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1539,17 +1539,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1629,17 +1629,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1669,17 +1669,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -1696,7 +1696,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -1716,7 +1716,7 @@
       "lockKey": "component:checkbox-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1737,17 +1737,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1845,17 +1845,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -1885,17 +1885,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -1912,7 +1912,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -1932,7 +1932,7 @@
       "lockKey": "component:clipboard",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1953,17 +1953,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2025,17 +2025,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2065,17 +2065,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -2092,7 +2092,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -2112,7 +2112,7 @@
       "lockKey": "component:collapsible",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2133,17 +2133,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2205,17 +2205,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2245,17 +2245,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -2272,7 +2272,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -2292,7 +2292,7 @@
       "lockKey": "component:color-picker",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2313,17 +2313,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2466,17 +2466,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2506,17 +2506,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -2533,7 +2533,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -2553,7 +2553,7 @@
       "lockKey": "component:combobox",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2574,17 +2574,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2727,17 +2727,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2767,17 +2767,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -2794,7 +2794,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -2814,7 +2814,7 @@
       "lockKey": "component:context-menu",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2835,17 +2835,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -2979,17 +2979,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3019,17 +3019,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -3046,7 +3046,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -3066,7 +3066,7 @@
       "lockKey": "component:date-input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3087,17 +3087,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3177,17 +3177,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3217,17 +3217,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -3244,7 +3244,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -3264,7 +3264,7 @@
       "lockKey": "component:date-picker",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3285,17 +3285,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3465,17 +3465,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3505,17 +3505,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -3532,7 +3532,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -3552,7 +3552,7 @@
       "lockKey": "component:dialog",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3573,17 +3573,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3699,17 +3699,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3739,17 +3739,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -3766,7 +3766,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -3786,7 +3786,7 @@
       "lockKey": "component:drawer",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3807,17 +3807,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3942,17 +3942,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -3982,17 +3982,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -4009,7 +4009,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -4029,7 +4029,7 @@
       "lockKey": "component:editable",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4050,17 +4050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4176,17 +4176,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4216,17 +4216,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -4243,7 +4243,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -4263,7 +4263,7 @@
       "lockKey": "component:field",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4284,17 +4284,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4383,17 +4383,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4423,17 +4423,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -4450,7 +4450,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -4470,7 +4470,7 @@
       "lockKey": "component:fieldset",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4491,17 +4491,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4581,17 +4581,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4621,17 +4621,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -4648,7 +4648,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -4668,7 +4668,7 @@
       "lockKey": "component:file-upload",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4689,17 +4689,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4842,17 +4842,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -4882,17 +4882,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -4909,7 +4909,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -4929,7 +4929,7 @@
       "lockKey": "component:floating-panel",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4950,17 +4950,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5085,17 +5085,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5125,17 +5125,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -5152,7 +5152,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -5172,7 +5172,7 @@
       "lockKey": "component:form",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5193,17 +5193,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5265,17 +5265,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5305,17 +5305,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -5332,7 +5332,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -5352,7 +5352,7 @@
       "lockKey": "component:hover-card",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5373,17 +5373,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5463,17 +5463,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5503,17 +5503,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -5530,7 +5530,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -5550,7 +5550,7 @@
       "lockKey": "component:image-cropper",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5571,17 +5571,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5679,17 +5679,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5719,17 +5719,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -5746,7 +5746,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -5766,7 +5766,7 @@
       "lockKey": "component:input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5787,17 +5787,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5841,17 +5841,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -5881,17 +5881,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -5908,7 +5908,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -5928,7 +5928,7 @@
       "lockKey": "component:listbox",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5949,17 +5949,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6066,17 +6066,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6106,17 +6106,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -6133,7 +6133,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -6153,7 +6153,7 @@
       "lockKey": "component:marquee",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6174,17 +6174,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6255,17 +6255,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6295,17 +6295,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -6322,7 +6322,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -6342,7 +6342,7 @@
       "lockKey": "component:menu",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6363,17 +6363,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6507,17 +6507,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6547,17 +6547,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -6574,7 +6574,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -6594,7 +6594,7 @@
       "lockKey": "component:menubar",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6615,17 +6615,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6723,17 +6723,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6763,17 +6763,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -6790,7 +6790,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -6810,7 +6810,7 @@
       "lockKey": "component:meter",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6831,17 +6831,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6921,17 +6921,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -6961,17 +6961,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -6988,7 +6988,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -7008,7 +7008,7 @@
       "lockKey": "component:navigation-menu",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7029,17 +7029,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7146,17 +7146,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7186,17 +7186,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -7213,7 +7213,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -7233,7 +7233,7 @@
       "lockKey": "component:number-input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7254,17 +7254,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7380,17 +7380,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7420,17 +7420,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -7447,7 +7447,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -7467,7 +7467,7 @@
       "lockKey": "component:pagination",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7488,17 +7488,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7596,17 +7596,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7636,17 +7636,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -7663,7 +7663,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -7683,7 +7683,7 @@
       "lockKey": "component:password-input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7704,17 +7704,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7803,17 +7803,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -7843,17 +7843,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -7870,7 +7870,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -7890,7 +7890,7 @@
       "lockKey": "component:pin-input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7911,17 +7911,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8010,17 +8010,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8050,17 +8050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -8077,7 +8077,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -8097,7 +8097,7 @@
       "lockKey": "component:popover",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8118,17 +8118,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8244,17 +8244,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8284,17 +8284,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -8311,7 +8311,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -8331,7 +8331,7 @@
       "lockKey": "component:progress",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8352,17 +8352,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8451,17 +8451,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8491,17 +8491,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -8518,7 +8518,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -8538,7 +8538,7 @@
       "lockKey": "component:qr-code",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8559,17 +8559,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8631,17 +8631,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8671,17 +8671,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -8698,7 +8698,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -8718,7 +8718,7 @@
       "lockKey": "component:radio-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8739,17 +8739,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8847,17 +8847,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -8887,17 +8887,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -8914,7 +8914,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -8934,7 +8934,7 @@
       "lockKey": "component:rating-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8955,17 +8955,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9063,17 +9063,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9103,17 +9103,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -9130,7 +9130,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -9150,7 +9150,7 @@
       "lockKey": "component:scroll-area",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9171,17 +9171,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9270,17 +9270,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9310,17 +9310,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -9337,7 +9337,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -9357,7 +9357,7 @@
       "lockKey": "component:segment-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9378,17 +9378,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9477,17 +9477,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9517,17 +9517,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -9544,7 +9544,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -9564,7 +9564,7 @@
       "lockKey": "component:select",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9585,17 +9585,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9756,17 +9756,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9796,17 +9796,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -9823,7 +9823,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -9843,7 +9843,7 @@
       "lockKey": "component:separator",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9864,17 +9864,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9918,17 +9918,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -9958,17 +9958,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -9985,7 +9985,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -10005,7 +10005,7 @@
       "lockKey": "component:signature-pad",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10026,17 +10026,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10134,17 +10134,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10174,17 +10174,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -10201,7 +10201,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -10221,7 +10221,7 @@
       "lockKey": "component:slider",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10242,17 +10242,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10359,17 +10359,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10399,17 +10399,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -10426,7 +10426,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -10446,7 +10446,7 @@
       "lockKey": "component:splitter",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10467,17 +10467,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10548,17 +10548,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10588,17 +10588,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -10615,7 +10615,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -10635,7 +10635,7 @@
       "lockKey": "component:steps",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10656,17 +10656,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10773,17 +10773,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10813,17 +10813,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -10840,7 +10840,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -10860,7 +10860,7 @@
       "lockKey": "component:switch",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10881,17 +10881,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -10971,17 +10971,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11011,17 +11011,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -11038,7 +11038,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -11058,7 +11058,7 @@
       "lockKey": "component:tabs",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11079,17 +11079,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11169,17 +11169,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11209,17 +11209,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -11236,7 +11236,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -11256,7 +11256,7 @@
       "lockKey": "component:tags-input",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11277,17 +11277,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11412,17 +11412,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11452,17 +11452,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -11479,7 +11479,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -11499,7 +11499,7 @@
       "lockKey": "component:timer",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11520,17 +11520,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11619,17 +11619,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11659,17 +11659,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -11686,7 +11686,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -11706,7 +11706,7 @@
       "lockKey": "component:toast",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11727,17 +11727,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11826,17 +11826,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11866,17 +11866,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -11893,7 +11893,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -11913,7 +11913,7 @@
       "lockKey": "component:toggle",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11934,17 +11934,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -11988,17 +11988,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12028,17 +12028,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -12055,7 +12055,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -12075,7 +12075,7 @@
       "lockKey": "component:toggle-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12096,17 +12096,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12159,17 +12159,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12199,17 +12199,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -12226,7 +12226,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -12246,7 +12246,7 @@
       "lockKey": "component:toolbar",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12267,17 +12267,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12357,17 +12357,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12397,17 +12397,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -12424,7 +12424,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -12444,7 +12444,7 @@
       "lockKey": "component:tooltip",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12465,17 +12465,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12555,17 +12555,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12595,17 +12595,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -12622,7 +12622,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -12642,7 +12642,7 @@
       "lockKey": "component:tour",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12663,17 +12663,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12825,17 +12825,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -12865,17 +12865,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -12892,7 +12892,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -12912,7 +12912,7 @@
       "lockKey": "component:tree-view",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12933,17 +12933,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13050,17 +13050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13090,17 +13090,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -13117,7 +13117,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -13137,7 +13137,7 @@
       "lockKey": "component:badge",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13158,17 +13158,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13212,17 +13212,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13252,17 +13252,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -13279,7 +13279,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -13299,7 +13299,7 @@
       "lockKey": "component:breadcrumb",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13320,17 +13320,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13428,17 +13428,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13468,17 +13468,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -13495,7 +13495,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -13515,7 +13515,7 @@
       "lockKey": "component:card",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13536,17 +13536,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13644,17 +13644,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13684,17 +13684,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -13711,7 +13711,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -13731,7 +13731,7 @@
       "lockKey": "component:command",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13752,17 +13752,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13914,17 +13914,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -13954,17 +13954,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -13981,7 +13981,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -14001,7 +14001,7 @@
       "lockKey": "component:input-group",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14022,17 +14022,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14130,17 +14130,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14170,17 +14170,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -14197,7 +14197,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -14217,7 +14217,7 @@
       "lockKey": "component:skeleton",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14238,17 +14238,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14292,17 +14292,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14332,17 +14332,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -14359,7 +14359,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -14379,7 +14379,7 @@
       "lockKey": "component:table",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14400,17 +14400,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14526,17 +14526,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14566,17 +14566,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -14593,7 +14593,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     },
     {
@@ -14613,7 +14613,7 @@
       "lockKey": "component:textarea",
       "artifactDependencies": [],
       "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-      "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14",
+      "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14634,17 +14634,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14688,17 +14688,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.4",
+              "version": "0.0.7",
               "relationship": "runtime"
             },
             {
@@ -14728,17 +14728,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.1",
+              "version": "0.0.3",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.2",
+              "version": "0.0.5",
               "relationship": "runtime"
             },
             {
@@ -14755,9 +14755,9 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15",
-        "generatorSha256": "d932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14"
+        "generatorSha256": "103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e"
       }
     }
   ],
-  "catalogSha256": "6670320bd4ab7ea2fc033712a58120a018243f74cb39583d6a62fad31429f63e"
+  "catalogSha256": "1442c7c570f847b2419702dc296cfe548bee0e0dcd62e571aa4c4492b901e506"
 }

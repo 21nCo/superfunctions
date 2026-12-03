@@ -72,6 +72,17 @@ export interface BillFnClient {
     mode?: import('@billfn/core').BillFnRefundMode;
     amount?: number;
     reason?: string;
+    /**
+     * A key of 1 to 200 printable ASCII characters, scoped to the billing account. Set it on the original request.
+     * Include the intended `providerChargeId` when available so a retry with no stored refund can't pick a newer
+     * charge after renewal. If the outcome is unknown, retry the same request with its original key. BillFn
+     * returns any refund already recorded for the key without sending another. Check `data.refund.status`
+     * on an `ok: true` response. If the original request had no key, verify its outcome before trying again.
+     * `details.retryWithNewIdempotencyKey: true` reports an unsent attempt. To try again, confirm the intended target,
+     * include its `providerChargeId` when available, and use a new key. A prior full refund that stays pending
+     * because the failure could not be saved can still block the new attempt.
+     */
+    idempotencyKey?: string;
   }): Promise<BillFnRefundChargeResponse | BillFnClientErrorEnvelope>;
   syncSubscription(input: {
     subject?: import('@billfn/core').BillableSubject;

@@ -1,12 +1,15 @@
 {
   "name": "@uifn/registry",
-  "version": "0.0.3",
+  "version": "0.0.6",
   "description": "Registry manifests, compiler, and CLI for uifn source installation",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "bin": {
     "uifn": "dist/bin.mjs"
+  },
+  "frontDoorCli": {
+    "checksExpectedVersion": true
   },
   "exports": {
     ".": {
@@ -23,8 +26,8 @@
   "scripts": {
     "generate": "node ../../scripts/generate-uifn-registry.mjs --write && node ../../scripts/generate-uifn-fixture.mjs --write",
     "generate:check": "node ../../scripts/generate-uifn-registry.mjs --check && node ../../scripts/generate-uifn-fixture.mjs",
-    "build": "tsup src/index.ts --format esm,cjs --dts && tsup src/bin.ts --format esm,cjs && tsup src/preset/index.ts --format esm,cjs --dts --out-dir dist/preset",
-    "dev": "tsup src/index.ts src/bin.ts src/preset/index.ts --format esm,cjs --dts --watch",
+    "build": "tsup src/index.ts --format esm,cjs --dts && tsup src/bin.ts --format esm && tsup src/preset/index.ts --format esm,cjs --dts --out-dir dist/preset",
+    "dev": "tsup src/index.ts src/preset/index.ts --format esm,cjs --dts --watch src --onSuccess \"tsup src/bin.ts --format esm\"",
     "test": "vitest run --config vitest.config.ts",
     "test:stable": "vitest run --config vitest.config.ts src/__tests__/stable-lane.test.ts",
     "lint": "tsc --noEmit -p tsconfig.json",

@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/db",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Shared database adapter system for building useful backend libraries",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,6 +33,10 @@
     "./adapters/redis": {
       "types": "./dist/adapters/redis/index.d.ts",
       "default": "./dist/adapters/redis/index.js"
+    },
+    "./adapters/sql-kv": {
+      "types": "./dist/adapters/sql-kv/index.d.ts",
+      "default": "./dist/adapters/sql-kv/index.js"
     },
     "./adapters/dynamodb": {
       "types": "./dist/adapters/dynamodb/index.d.ts",

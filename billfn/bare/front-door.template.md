@@ -9,8 +9,12 @@ so your product can ask a simpler question: what is this account allowed to do r
 ## Install
 
 ```bash
-npm install billfn @billfn/provider-dodo @superfunctions/db
+npm install billfn@0.9.1 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
 ```
+
+BillFn also accepts DB `0.4.x`. If you use `@superfunctions/queue@0.2.0` for
+reconciliation, install `@superfunctions/db@^0.3.1` as a direct dependency.
+Add it when upgrading if npm previously installed DB automatically.
 
 `import ... from "billfn"` gives `@billfn/core` at the same version. Add a provider adapter (`@billfn/provider-dodo`,
 `@billfn/provider-apple`) and, for the browser, `@billfn/client` or `@billfn/svelte`.

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.
+
+## 0.0.4
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
+## 0.0.3 - 2026-11-30
+
+- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. Declares `@types/node` as a development dependency, which the test that uses Node APIs references, so the release build can type-check it with only this package's dependencies installed. No other changes.
+
 ## 0.0.2 - 2026-11-03
 
 - Imports `@uifn/core` types from the subpath that owns them instead of the root entry. With `verbatimModuleSyntax`, the old type-only import compiled to `import {} from '@uifn/core'`, which loaded every primitive.

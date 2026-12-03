@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.6
+
+- Update the signed registry catalog to match its UIfn dependency pins.
+
+## 0.0.5
+
+- Align preset and source-install dependencies with the packages carrying the token group metadata fix.
+- The source catalog pins components and recipes at 0.0.2, React and Svelte adapters at 0.0.6, and the Solid adapter at 0.0.4. Update any older pins for these dependencies in `package.json` before running `uifn update`.
+
+## 0.0.4
+
+- `uifn --version` (also `-v` and `uifn version`) prints the package version.
+- When the `uifn` front-door package starts this CLI, it names the exact version it expects in `BARE_EXPECTED_CLI`. If that names `@uifn/registry` at another version, `uifn` prints the mismatch and the `npx` command to run instead, and exits 1.
+- The bin ships as ESM only (`dist/bin.mjs`, as before); the unused CommonJS bin build is dropped.
+- Regenerated the source catalog so each component records `@uifn/react` 0.0.5, `@uifn/svelte` 0.0.5 and `@uifn/solid` 0.0.3 as its runtime adapter, and `uifn init` presets pin those adapters and `@uifn/components-{react,svelte,solid}` 0.0.3. The catalog signature is produced again by the release-signing workflow for the new catalog bytes.
+- A project installed with 0.0.3 pins `@uifn/react` 0.0.4, `@uifn/svelte` 0.0.4 or `@uifn/solid` 0.0.2 (and `@uifn/components-*` 0.0.2), versions that were never published. `uifn update` on such a project reports `UIFN_REGISTRY_DEPENDENCY_CONFLICT`, as for any pin that differs from the catalog: set those pins to the versions above in `package.json`, then run `uifn update`.
+
 ## 0.0.3
 
 - Regenerated the source catalog so each component records `@uifn/react` 0.0.4, `@uifn/svelte` 0.0.4 and `@uifn/solid` 0.0.2 as its runtime adapter. The catalog signature is produced again by the release-signing workflow for the new catalog bytes.

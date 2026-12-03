@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.0.5
+
+- Update the exact workspace dependencies to `@uifn/recipes` 0.0.3 and `@uifn/theme` 0.0.3.
+
+## 0.0.4
+
+- Apply token-backed sizing to standalone and unstyled buttons with a size
+  class in markup. Authored Tailwind padding utilities override the defaults.
+
+## 0.0.3
+
+- Update the tokens, recipes, and theme runtime dependencies to 0.0.2.
+
+## 0.0.2
+
+- Expose theme-backed block size and padding custom properties on the small,
+  medium and large button utilities. Apps can consume these values in their CSS.

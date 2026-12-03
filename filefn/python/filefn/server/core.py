@@ -2,6 +2,8 @@ from typing import Any, Dict, List, Literal, Optional, cast
 
 from pydantic import BaseModel, Field
 
+from ..processing.limits import DEFAULT_MAX_ARTIFACT_BYTES, DEFAULT_MAX_SOURCE_BYTES
+from .downloads import ProxyDownloadResponse
 from .events import create_event_emitter
 from .policies import Policy, create_policy_registry
 from .schema import FileFnSchemaOptions, get_schema
@@ -60,6 +62,12 @@ class ProcessingConfig(BaseModel):
     enabled: bool = True
     processors: List[Any] = Field(default_factory=list)
     flow_fn: Optional[Any] = Field(default=None, alias="flowFn")
+    # The most bytes a processing source may have (see ProcessingServiceConfig).
+    max_file_bytes: int = Field(default=DEFAULT_MAX_SOURCE_BYTES, alias="maxFileBytes", strict=True, ge=1)
+    # The most artifact bytes one job may hold (see ProcessingServiceConfig).
+    max_artifact_bytes: int = Field(
+        default=DEFAULT_MAX_ARTIFACT_BYTES, alias="maxArtifactBytes", strict=True, ge=1
+    )
 
     class Config:
         populate_by_name = True
@@ -197,6 +205,28 @@ class FileFn:
             is_authenticated=input.get("isAuthenticated", False),
         )
 
+    async def get_file_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/files/{fileId}[/versions/{versionId}]/download``.
+
+        Reads under the same rules as get_file; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.file_service.get_proxy_download_response(input["fileId"], input.get("versionId"), ctx)
+        return cast(ProxyDownloadResponse, result)
+
+    async def get_share_link_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/share-links/{token}/download``.
+
+        Applies the share link's checks and counts one download; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.shares_service.get_proxy_download_response_via_share_link(
+            input["token"],
+            ctx,
+            is_authenticated=input.get("isAuthenticated", False),
+        )
+        return cast(ProxyDownloadResponse, result)
+
     async def revoke_share_link(self, input: Dict[str, Any], ctx: Any) -> None:
         await self.shares_service.revoke_share_link(input["fileId"], input["token"], ctx)
 
@@ -267,6 +297,8 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
             flow_fn=processing_config.flow_fn,
             namespace=namespace,
             enabled=processing_config.enabled,
+            max_file_bytes=processing_config.max_file_bytes,
+            max_artifact_bytes=processing_config.max_artifact_bytes,
             # Artifact reads use the same host authorizer and grants as file reads.
             can_read_file=file_service.can_read_file,
         )

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/components 0.0.3, @uifn/recipes 0.0.3, @uifn/solid 0.0.5.
+
+## 0.0.4
+
+- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2 and `@uifn/solid` 0.0.4.
+
+## 0.0.3 - 2026-11-30
+
+- Depends on `@uifn/solid` 0.0.3. Declares `@types/node` as a development dependency, so the release build can type-check `src/index.test.tsx`, which uses Node APIs, with only this package's dependencies installed. No other changes.
+
 ## 0.0.2 - 2026-11-03
 
 - Depends on `@uifn/solid` 0.0.2. No other changes.

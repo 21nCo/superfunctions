@@ -58,9 +58,6 @@
       }
     },
     "@uifn/storybook": {
-      "inputs": {
-        "uifn/registry/src": "src/panel/compatibility.ts imports it relatively, so tsup bundles it into dist."
-      },
       "excluded": {
         "generated/story-inventory.json": "Not in files and not bundled; src/validate-stories.ts reads it from a repository checkout at run time."
       }

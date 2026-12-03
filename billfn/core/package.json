@@ -1,6 +1,6 @@
 {
   "name": "@billfn/core",
-  "version": "0.8.1",
+  "version": "0.9.1",
   "description": "Core billfn contracts, persistence, router, and entitlements",
   "type": "module",
   "main": "./dist/index.js",
@@ -57,7 +57,7 @@
     "wrangler": "4.49.0"
   },
   "peerDependencies": {
-    "@superfunctions/db": "^0.2.0 || ^0.3.0",
+    "@superfunctions/db": "^0.2.0 || ^0.3.0 || ^0.4.0",
     "@superfunctions/queue": "^0.2.0"
   },
   "peerDependenciesMeta": {

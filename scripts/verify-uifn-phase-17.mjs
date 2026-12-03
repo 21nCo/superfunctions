@@ -22,6 +22,8 @@ if (evidenceRoot) mkdirSync(evidenceRoot, { recursive: true });
 const commands = [
   [node, ['scripts/generate-uifn-phase-17.mjs', '--check']],
   [node, ['scripts/generate-uifn-phase-17.mjs', '--check']],
+  // Storybook imports the @uifn/registry package, whose workspace link resolves to its built dist.
+  [npm, ['--workspace', '@uifn/registry', 'run', 'build']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'typecheck']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'test']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'build']],

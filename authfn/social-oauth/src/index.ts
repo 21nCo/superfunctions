@@ -178,16 +178,20 @@ interface ResolvedProviderSettings {
   profileResolver?: AuthFnSocialProfileResolver;
 }
 
-const MAX_SOCIAL_HANDOFF_CODE_TTL_SECONDS = 3600;
+const MAX_SOCIAL_HANDOFF_CODE_TTL_SECONDS = 300;
 
 export function authFnSocialOAuthPlugin(
   config: SocialOAuthPluginConfig = {}
 ): AuthFnPlugin<'socialOAuth', SocialOAuthPluginRuntimeConfig, true> {
+  if (config.allowWebSessionTokenHandoff) {
+    throw new AuthFnConfigError('Web session-token redirects were removed. See "Migrating to 0.3" in the Social OAuth docs.', {
+      option: 'allowWebSessionTokenHandoff'
+    });
+  }
   const options: SocialOAuthPluginConfig = {
     schema: config.schema,
     defaultHandoffMode: config.defaultHandoffMode,
-    bindBrowserState: config.bindBrowserState,
-    allowWebSessionTokenHandoff: config.allowWebSessionTokenHandoff,
+    bindBrowserState: config.bindBrowserState ?? true,
     requireHandoffChallenge: config.requireHandoffChallenge,
     handoffCodeTtlSeconds: config.handoffCodeTtlSeconds
   };
@@ -223,7 +227,6 @@ function createSocialRoutes(
   const config: ResolvedSocialOAuthPluginConfig = {
     defaultHandoffMode: schemaConfig.defaultHandoffMode,
     bindBrowserState: schemaConfig.bindBrowserState,
-    allowWebSessionTokenHandoff: schemaConfig.allowWebSessionTokenHandoff,
     requireHandoffChallenge: schemaConfig.requireHandoffChallenge,
     handoffCodeTtlSeconds: schemaConfig.handoffCodeTtlSeconds,
     providers: runtimeConfig?.providers ?? {},
@@ -625,9 +628,10 @@ function createSocialRoutes(
           // The hook may have changed the target, so it is checked again with
           // the policies /social/start applied, before the flow is reported
           // complete. A refused code never leaves the server.
-          assertAllowedReturnTarget(providerSettings, completion.redirectTo as string | undefined, 'redirect');
+          const finalTarget = completion.redirectTo as string | undefined;
+          assertAllowedReturnTarget(providerSettings, finalTarget, 'redirect');
           assertAllowedHandoff(config, {
-            returnTo: completion.redirectTo as string | undefined,
+            returnTo: finalTarget,
             callbackMode: 'redirect',
             handoffMode: 'session-token',
             handoffChallenge
@@ -635,7 +639,7 @@ function createSocialRoutes(
           // Built from the values just checked, before anything else is
           // awaited, so later changes to the completion object do not apply.
           const handoffLocation = appendHandoffCodeToReturnTarget(
-            completion.redirectTo as string,
+            finalTarget!,
             handoffCode,
             runtime.regionId
           );
@@ -686,22 +690,24 @@ function createSocialRoutes(
           completion as unknown as Record<string, unknown>
         );
         let redirectLocation: string | undefined;
-        if (completion.callbackMode === 'redirect') {
+        const { callbackMode, handoffMode, redirectTo } = completion;
+        if (callbackMode === 'redirect') {
           // The hook may have changed the target, so the allowlist and the
           // handoff policy are checked again before the flow is reported
           // complete. A refused session's token and cookies never leave the
           // server. The location is built from the checked values before
           // anything else is awaited.
-          assertAllowedReturnTarget(providerSettings, completion.redirectTo, 'redirect');
+          assertAllowedReturnTarget(providerSettings, redirectTo, 'redirect');
           assertAllowedHandoff(config, {
-            returnTo: completion.redirectTo,
-            callbackMode: completion.callbackMode,
-            handoffMode: completion.handoffMode,
-            handoffChallenge
+            returnTo: redirectTo,
+            callbackMode,
+            handoffMode,
+            handoffChallenge,
+            issuingSession: true
           });
-          redirectLocation = completion.handoffMode === 'session-token'
-            ? appendSessionHandoffToReturnTarget(completion.redirectTo!, issued)
-            : serializeReturnTarget(completion.redirectTo!);
+          redirectLocation = handoffMode === 'session-token'
+            ? appendNativeSessionHandoffToReturnTarget(redirectTo!, issued)
+            : serializeReturnTarget(redirectTo!);
         }
 
         await emitAuthEvent(ctx.config, {
@@ -2081,7 +2087,7 @@ function buildSessionHandoffPayload(
   };
 }
 
-function appendSessionHandoffToReturnTarget(
+function appendNativeSessionHandoffToReturnTarget(
   returnTo: string,
   issued: Awaited<ReturnType<typeof issueSession>>
 ): string {
@@ -2660,9 +2666,8 @@ function readHandoffChallenge(value: unknown): string | undefined {
 }
 
 /**
- * Applies the server-side handoff policy: session tokens are only delivered to
- * web URLs when explicitly allowed, and native handoffs can be required to use
- * the code-and-verifier exchange.
+ * Web redirects require a code-and-verifier exchange for session handoff.
+ * Hosts can require the same exchange for native redirects.
  */
 function assertAllowedHandoff(
   config: ResolvedSocialOAuthPluginConfig,
@@ -2671,17 +2676,17 @@ function assertAllowedHandoff(
     callbackMode: 'redirect' | 'json';
     handoffMode: AuthFnSocialHandoffMode;
     handoffChallenge: string | undefined;
+    issuingSession?: true;
   }
 ): void {
   if (input.handoffMode !== 'session-token' || input.callbackMode !== 'redirect') {
     return;
   }
-  if (config.allowWebSessionTokenHandoff === false && isWebReturnTarget(input.returnTo)) {
-    throw new AuthFnValidationError('Session-token handoff is only available for native return targets', {
-      field: 'handoffMode'
-    });
-  }
-  if (config.requireHandoffChallenge && !input.handoffChallenge) {
+  // A hook can change a session response into a web redirect even if the
+  // original response mode did not mint a code (for example, JSON).
+  const webHandoffUnavailable = isWebReturnTarget(input.returnTo)
+    && (input.issuingSession || !input.handoffChallenge);
+  if (webHandoffUnavailable || (config.requireHandoffChallenge && !input.handoffChallenge)) {
     throw new AuthFnValidationError('Session-token handoff requires handoffChallenge', {
       field: 'handoffChallenge'
     });
@@ -2694,7 +2699,7 @@ function isWebReturnTarget(returnTo: string | undefined): boolean {
   }
   try {
     const protocol = new URL(returnTo).protocol.toLowerCase();
-    return protocol === 'http:' || protocol === 'https:';
+    return isWebScheme(protocol);
   } catch {
     // A relative target is a page on the web.
     return isSameOriginPath(returnTo);
@@ -2915,7 +2920,7 @@ async function createSocialHandoffCode(
 }
 
 /**
- * Sends the one-time code to the native return target. The code travels in the
+ * Sends the one-time code to the return target. The code travels in the
  * `token` fragment parameter so existing native shells forward it unchanged;
  * `handoff=code` tells the client to exchange it with its verifier.
  */
