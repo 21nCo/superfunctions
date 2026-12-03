@@ -37,7 +37,9 @@ const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 let inKeptRoute = false;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
-const AUTHORIZATION_KEY = /^(?:proxy[-_])?authorization$/i;
+// An authorization key run as AUTHORIZATION_CREDENTIAL_LINE reads it, so a
+// prefixed header (`x-authorization`, `1-authorization`) is one too.
+const AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization$/i;
 // HTTP authentication schemes whose credentials follow the scheme name.
 const AUTHORIZATION_SCHEME =
   /^(?:basic|bearer|digest|dpop|gnap|hoba|mutual|negotiate|ntlm|oauth|privatetoken|scram-sha-1|scram-sha-256|vapid|concealed|aws4-hmac-sha256|hawk|mac|token)$/i;

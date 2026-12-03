@@ -1319,6 +1319,13 @@ describe("one parameter segmentation for quoted values and embedded authorities"
         expect(redactOAuthValue(folded))
           .toBe(`see https://app.test/${separator}${fold}[REDACTED]${lineBreak}statusCode=500`);
       }
+      // A prefixed header key is an authorization key, as on its own line.
+      for (const prefixed of [`x-${key}`, `1-${key}`]) {
+        for (const separator of ["=", " = "]) {
+          const value = `see https://app.test/#${prefixed}${separator}${scheme} username=${LINK}\nstatusCode=500`;
+          expect(String(redactOAuthValue(value))).toMatch(/^see https:\/\/app\.test\/(?: =)? \[REDACTED\]\nstatusCode=500$/);
+        }
+      }
     }
   });
 
