@@ -13,6 +13,7 @@ const markerReads = vi.hoisted(() => [] as string[]);
 const hooks = vi.hoisted(() => ({
   snapshotLink: undefined as NodeJS.ErrnoException | undefined,
   onMarkerRead: undefined as ((name: string) => void) | undefined,
+  beforeOwnerRead: undefined as (() => Promise<void> | void) | undefined,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -24,6 +25,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return await actual.link(...args);
     },
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (path.basename(String(args[0])) === "owner.json") await hooks.beforeOwnerRead?.();
       if (String(args[0]).includes(".takeover.")) {
         const name = path.basename(String(args[0]));
         markerReads.push(name);
@@ -70,20 +72,24 @@ async function killedTakers(prefix: string, count: number): Promise<void> {
 const ownerRecord = async () => await readFile(path.join(lockPath, "owner.json"), "utf8");
 
 async function expectTakeoverTimeout(markerName: string, holderPid: number | null, holderState: "live" | "unverified"): Promise<void> {
-  // Expire the wait while it observes the blocker. Host scheduling can
-  // otherwise consume a small wait budget before it reaches that marker.
+  await expectLockTimeout(holderPid, holderState, (expire) => {
+    hooks.onMarkerRead = (name) => { if (name === markerName) expire(); };
+  });
+}
+
+async function expectLockTimeout(holderPid: number | null, holderState: "live" | "unverified", arrangeDeadline: (expire: () => void) => void): Promise<void> {
+  // Expire at a filesystem observation instead of relying on host scheduling.
   const timeoutMs = 10_000;
-  const now = Date.now;
-  const clock = vi.spyOn(Date, "now");
-  hooks.onMarkerRead = (name) => {
-    if (name === markerName) clock.mockImplementation(() => now() + timeoutMs);
-  };
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   try {
+    arrangeDeadline(() => { clock.mockReturnValue(start + timeoutMs); });
     await expect(withFileLock(lockPath, async () => "taken", { staleMs: 1, timeoutMs })).rejects.toMatchObject({
       code: "DEVFN_REGISTRY_LOCK_TIMEOUT",
       details: { lock: path.basename(lockPath), holderPid, holderState },
     });
   } finally {
+    hooks.beforeOwnerRead = undefined;
     hooks.onMarkerRead = undefined;
     clock.mockRestore();
   }
@@ -94,6 +100,32 @@ it.each([15, 16, 17, 40])("recovers a dead holder's lock after %i takers of it w
   await killedTakers(prefix, killed);
   await expect(withFileLock(lockPath, async () => await readdir(lockPath), { staleMs: 1, timeoutMs: 10_000 })).resolves.toEqual(["owner.json"]);
   expect(await readdir(dir)).toEqual([]);
+}, 20_000);
+
+it.each([
+  ["before identifying a blocker", false, false],
+  ["after observing a blocker for the same owner record", true, false],
+  ["after the owner record changed", true, true],
+] as const)("reports the holder when the marker walk reaches the deadline %s", async (_, observedBlocker, changedOwner) => {
+  const prefix = await deadHolderLock();
+  await killedTakers(prefix, 1);
+  const live = JSON.stringify({ token: "live", pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: new Date().toISOString() });
+  await writeFile(path.join(lockPath, `${prefix}1`), live);
+  const successor = JSON.stringify({ token: "successor", pid: deadPid(), createdAt: anHourAgo() });
+  const reportBlocker = observedBlocker && !changedOwner;
+  await expectLockTimeout(reportBlocker ? process.pid : null, reportBlocker ? "live" : "unverified", (expire) => {
+    if (observedBlocker) {
+      let polls = 0;
+      hooks.beforeOwnerRead = async () => {
+        if (++polls !== 2) return;
+        if (changedOwner) await writeFile(path.join(lockPath, "owner.json"), successor);
+        expire();
+      };
+    } else {
+      hooks.onMarkerRead = (name) => { if (name === `${prefix}0`) expire(); };
+    }
+  });
+  expect(markerReads).toEqual(observedBlocker ? [`${prefix}0`, `${prefix}1`] : [`${prefix}0`]);
 }, 20_000);
 
 it.each([0, 20])("never takes a dead holder's lock over while a live taker holds its marker at generation %i", async (generation) => {
