@@ -856,6 +856,63 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
   });
 });
 
+describe('listFiles over updatedAt values stored in another form (FILE-99)', () => {
+  // The Python server writes `isoformat()` (`+00:00`, microseconds) to the
+  // same files model. Such rows sort by their stored string; a cursor resumes
+  // from its row's own string, so paging never reads that row again.
+  // Desc by string: '.123Z' > '.123456+00:00' > '.123+00:00' > '.000Z' > '+00:00'.
+  const rows = [
+    { fileId: 'file_new', updatedAt: '2026-03-20T00:01:41.000Z' },
+    { fileId: 'file_canon', updatedAt: '2026-03-20T00:01:40.123Z' },
+    { fileId: 'file_micro_a', updatedAt: '2026-03-20T00:01:40.123456+00:00' },
+    { fileId: 'file_micro_b', updatedAt: '2026-03-20T00:01:40.123456+00:00' },
+    { fileId: 'file_offset', updatedAt: '2026-03-20T00:01:40.123+00:00' },
+    { fileId: 'file_canon_zero', updatedAt: '2026-03-20T00:01:40.000Z' },
+    { fileId: 'file_nofrac', updatedAt: '2026-03-20T00:01:40+00:00' },
+    { fileId: 'file_old', updatedAt: '2026-03-20T00:01:39.999Z' },
+  ];
+  const order = rows.map((row) => row.fileId);
+  const readable = new Set(['file_new', 'file_micro_b', 'file_nofrac', 'file_old']);
+  const authorizer: Authorizer = {
+    async canRead(file) { return readable.has(file.fileId); },
+    async canWrite() { return false; },
+    async canDelete() { return false; },
+  };
+
+  async function mixedStore() {
+    const { db } = countingDb();
+    await seed(db, rows.map((row) => fileRow({ ...row, ownerId: 'user_alice' })));
+    return db;
+  }
+
+  it.each([
+    { path: 'the built-in rules', options: {}, expected: order, limit: 1 },
+    { path: 'the built-in rules', options: {}, expected: order, limit: 3 },
+    { path: 'a deny-most authorizer', options: { authorizer, listScanLimit: 2 }, expected: order.filter((id) => readable.has(id)), limit: 1 },
+    { path: 'a deny-most authorizer', options: { authorizer, listScanLimit: 2 }, expected: order.filter((id) => readable.has(id)), limit: 20 },
+  ])('pages through every row once under $path (limit $limit)', async ({ options, expected, limit }) => {
+    const files = service(await mixedStore(), options);
+
+    const pages = await listAllPages((ctx, page) => files.listFiles(ctx, page), alice, limit, 50);
+
+    expect(pages.flat()).toEqual(expected);
+  });
+
+  it.each([
+    { path: 'the built-in rules', options: {}, after: 'file_micro_a', expected: order.slice(3) },
+    { path: 'a custom authorizer', options: { authorizer }, after: 'file_micro_b', expected: ['file_nofrac', 'file_old'] },
+  ])('resumes strictly after $after from its tuple or legacy cursor under $path', async ({ options, after, expected }) => {
+    const files = service(await mixedStore(), options);
+    const { updatedAt } = rows.find((row) => row.fileId === after)!;
+    const tuple = Buffer.from(JSON.stringify({ updatedAt, fileId: after })).toString('base64url');
+
+    for (const cursor of [tuple, after]) {
+      const page = await files.listFiles(alice, { cursor, limit: 20 });
+      expect(page.files.map((file) => file.fileId)).toEqual(expected);
+    }
+  });
+});
+
 describe('sealed list cursors (FILE-99)', () => {
   const denyAll: Authorizer = {
     async canRead(file) { return file.fileId.startsWith('file_ok'); },

@@ -120,11 +120,12 @@ interface CursorTuple {
   fileId: string;
 }
 
-/** A list cursor (after `(updatedAt, fileId)` in list order) with the `updatedAt` bound the store query starts from. */
-interface ListCursor extends CursorTuple {
-  /** `updatedAt` as a UTC ISO string, the form FileFn stores, for the store's comparison. */
-  bound: string;
-}
+/**
+ * A list cursor: the position `(updatedAt, fileId)` a page resumes after. Its
+ * `updatedAt` is the stored string of the row it names, as written, and the
+ * store query starts from that string (see `compareUpdatedAt`).
+ */
+type ListCursor = CursorTuple;
 
 /** Rows `listFiles` hands a custom authorizer per call unless `listScanLimit` says otherwise. */
 export const DEFAULT_LIST_SCAN_LIMIT = 500;
@@ -191,6 +192,11 @@ function createDefaultAuthorizer(): Authorizer {
  * itself (the uniform UTC ISO form it writes sorts the same under any
  * collation) and leaves file IDs to the store, whose collation may differ from
  * code-unit order (Postgres at a locale collation, a case-insensitive one).
+ * A row stored in another valid form (the Python server's `isoformat()`, such
+ * as `…00.123456+00:00`) sorts by its string among the others. Every read
+ * resumes from the stored string of the row a page ended on, never from a
+ * rewritten form of it, so paging moves strictly past that row whatever its
+ * form and reaches each row once.
  */
 function compareUpdatedAt(a: string, b: string): number {
   if (a === b) return 0;
@@ -206,11 +212,15 @@ function positionOf(file: FileRecord): CursorTuple {
   return { updatedAt: file.updatedAt, fileId: file.fileId };
 }
 
-/** The cursor at `position`, or null when its `updatedAt` is not a date. */
+/**
+ * The cursor at `position`, or null when its `updatedAt` is not a date. The
+ * `updatedAt` is kept as given: rewriting it (to `toISOString()`, say) would
+ * resume from another string than the row's own and, for a row stored in
+ * another form, read that row again.
+ */
 function toListCursor(position: CursorTuple): ListCursor | null {
-  const ts = Date.parse(position.updatedAt);
-  if (!Number.isFinite(ts)) return null;
-  return { ...position, bound: new Date(ts).toISOString() };
+  if (!Number.isFinite(Date.parse(position.updatedAt))) return null;
+  return { updatedAt: position.updatedAt, fileId: position.fileId };
 }
 
 /**
@@ -303,7 +313,7 @@ function listStream(where: WhereClause[], cursor: ListCursor | null): ListStream
   return {
     where,
     buffer: [],
-    position: cursor ? { updatedAt: cursor.bound, fileId: cursor.fileId } : null,
+    position: cursor ? { updatedAt: cursor.updatedAt, fileId: cursor.fileId } : null,
     inGroup: cursor !== null,
     done: false,
   };
