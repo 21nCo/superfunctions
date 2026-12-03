@@ -65,7 +65,7 @@
   },
   "superfunctions": {
     "initFunction": "authfn",
-    "schemaVersion": 3,
+    "schemaVersion": 4,
     "libraryNames": [
       "authfn"
     ]
