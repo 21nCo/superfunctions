@@ -15,6 +15,7 @@ export interface DatabaseColumn {
   maxLength?: number | null;
   extra?: string | null;
   generationExpression?: string | null;
+  domainName?: string | null;
   isGenerated?: boolean;
   isVisible?: boolean;
   characterSet?: string | null;
@@ -30,6 +31,7 @@ export interface DatabaseColumn {
 
 export interface DatabaseTable {
   name: string;
+  hasMarkerConstraint?: boolean;
   schema?: string;
   /** MySQL key-budget facts: ENGINE, ROW_FORMAT, @@innodb_page_size and VERSION(). */
   engine?: string | null;
@@ -99,6 +101,7 @@ export async function introspectPostgres(
         c.is_nullable,
         c.column_default,
         c.generation_expression,
+        c.domain_name,
         CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
         CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
       FROM information_schema.columns c
@@ -158,6 +161,7 @@ export async function introspectPostgres(
         isNullable: c.is_nullable === 'YES',
         defaultValue: c.column_default,
         generationExpression: c.generation_expression,
+        domainName: c.domain_name,
         isPrimaryKey: c.is_primary_key,
         isUnique: c.is_unique,
       })),
@@ -190,6 +194,37 @@ function mysqlQuery(db: any): MySqlQuery {
     return (sql, params) => promisePool.query(sql, params);
   }
   return (sql, params) => db.query(sql, params);
+}
+
+function hasColumnCheck(sql: string, columnName: string): boolean {
+  // Match balanced CHECK expressions without interpreting literals or comments as identifiers.
+  const tokens = (sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\p{L}\p{N}_$]+|[()]/gu) ?? [])
+    .filter((token) => !token.startsWith('--') && !token.startsWith('/*'));
+  let depth = 0;
+  for (const [index, token] of tokens.entries()) {
+    if (depth > 0) {
+      if (token === '(') depth++;
+      else if (token === ')') depth--;
+      else if (token.replace(/^["`\[]|["`\]]$/g, '').toLowerCase() === columnName) return true;
+    } else if (token === '(' && tokens[index - 1]?.toLowerCase() === 'check') {
+      depth = 1;
+    }
+  }
+  return false;
+}
+
+export async function mysqlColumnHasCheck(db: any, table: string, column: string): Promise<boolean> {
+  const query = mysqlQuery(db);
+  const forTable = `tc.TABLE_SCHEMA = DATABASE() AND BINARY tc.TABLE_NAME = BINARY ? AND tc.CONSTRAINT_TYPE = 'CHECK'`;
+  // Older MySQL servers do not expose CHECK_CONSTRAINTS.
+  const [checks] = await query(`SELECT 1 FROM information_schema.TABLE_CONSTRAINTS tc WHERE ${forTable} LIMIT 1`, [table]);
+  if (checks.length === 0) return false;
+  const [rows] = await query(`SELECT cc.CHECK_CLAUSE AS clause FROM information_schema.TABLE_CONSTRAINTS tc
+    LEFT JOIN information_schema.CHECK_CONSTRAINTS cc
+      ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+    WHERE ${forTable}`, [table]);
+  return rows.length === 0 || rows.some(({ clause }) => typeof clause !== 'string' ||
+    clause.toLowerCase().match(/[\p{L}\p{N}_$]+/gu)?.includes(column));
 }
 
 /** The connection's default database (`SELECT DATABASE()`), which introspection reads. */
@@ -383,7 +418,7 @@ export async function introspectSQLite(
 ): Promise<DatabaseTable[]> {
   // Query tables
   const tablesQuery = `
-    SELECT name as table_name
+    SELECT name as table_name, sql
     FROM sqlite_master 
     WHERE type = 'table' 
       AND name NOT LIKE 'sqlite_%'
@@ -397,7 +432,7 @@ export async function introspectSQLite(
 
   const result: DatabaseTable[] = [];
 
-  for (const { table_name } of tables) {
+  for (const { table_name, sql } of tables) {
     // Query columns using PRAGMA
     const columns = includeHiddenColumn
       ? await db.all('SELECT * FROM pragma_table_xinfo(?) WHERE hidden = 0 OR lower(name) = ?',
@@ -426,6 +461,11 @@ export async function introspectSQLite(
 
     result.push({
       name: table_name,
+      hasMarkerConstraint: includeHiddenColumn && columns.some((c: any) => c.name.toLowerCase() === includeHiddenColumn)
+        ? typeof sql !== 'string' || hasColumnCheck(sql, includeHiddenColumn) ||
+          (await db.all('SELECT 1 FROM pragma_foreign_key_list(?) WHERE lower("from") = ?',
+            [table_name, includeHiddenColumn])).length > 0
+        : undefined,
       columns: columns.map((c: any) => ({
         dialect: 'sqlite' as const,
         tableName: table_name,

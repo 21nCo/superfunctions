@@ -24,6 +24,7 @@ import {
 import {
   introspectPostgres,
   introspectMySQL,
+  mysqlColumnHasCheck,
   mysqlConnectionDatabase,
   introspectSQLite,
   type DatabaseTable,
@@ -41,6 +42,8 @@ interface LibrarySchema {
 }
 
 const AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH = 767;
+const OAUTH_MARKER_COLUMN = 'placement_retired_index_id';
+const OAUTH_TOKEN_MODEL = 'oauth_provider_tokens';
 const AUTHFN_LEGACY_USER_REFERENCE_COLUMNS = new Set([
   'users.id',
   'sessions.user_id',
@@ -130,8 +133,8 @@ export function createPendingMigration(input: {
   if (currentVersion >= library.version) return null;
 
   const isAuthFn = library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn');
-  const tableName = resolvePhysicalTableName(library.namespace, 'oauth_provider_tokens');
-  const columnName = 'placement_retired_index_id';
+  const tableName = resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL);
+  const columnName = OAUTH_MARKER_COLUMN;
   const foldCase = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   const foldTable = dialect === 'sqlite' || (dialect === 'mysql' && input.mysqlTableNamesIgnoreCase);
   const tokenTable = isAuthFn && currentVersion < 4 && library.version >= 4
@@ -163,7 +166,13 @@ export function createPendingMigration(input: {
     ? /text|clob|char/i.test(marker.dataType) && !/int/i.test(marker.dataType)
     : /^(character varying|varchar|text|mediumtext|longtext)$/i.test(marker.dataType) &&
       (marker.maxLength == null || marker.maxLength >= 255));
-  if (tokenTable && (!marker?.isNullable || marker.generationExpression || marker.isGenerated || !storesIndexId)) {
+  const nullDefault = marker?.defaultValue == null || (dialect !== 'mysql' &&
+    /^(?:\(\s*)*NULL(?:\s*::\s*(?:text|character varying|varchar)(?:\(\d+\))?)?(?:\s*\))*$/i.test(marker.defaultValue.trim()));
+  const blocksMarker = tokenTable?.hasMarkerConstraint || marker?.isPrimaryKey || marker?.isUnique ||
+    tokenTable?.indexes.some((index) => index.isUnique && index.columns.some((column) => column?.toLowerCase() === columnName)) ||
+    tokenTable?.constraints.some((constraint) => constraint.columns.some((column) => column.toLowerCase() === columnName));
+  if (tokenTable && (!marker?.isNullable || marker.generationExpression || marker.isGenerated ||
+      marker.domainName || !storesIndexId || !nullDefault || blocksMarker)) {
     // Static plugin discovery can omit the table that needs the new column.
     const addsMarker = !marker && tableDiffs.some((diff) =>
       diff.tableName === tableName && diff.action === 'alter' && diff.missingColumns?.includes(columnName),
@@ -171,8 +180,8 @@ export function createPendingMigration(input: {
     if (!addsMarker) {
       throw new Error(
         `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
-        `${tableName}.${columnName} ${marker ? 'must be nullable and writable' : 'is missing and the migration would not add it'}. ` +
-        'Run superfunctions generate-schema --force with the OAuth provider configured and apply a migration that makes the column a nullable, writable string of at least 255 characters before retrying.',
+        `${tableName}.${columnName} ${marker ? 'must be nullable and writable with a NULL default' : 'is missing and the migration would not add it'}. ` +
+        'Apply the OAuth provider schema with a nullable, writable string column of at least 255 characters, a NULL default and no restrictions on placement index IDs before retrying.',
       );
     }
   }
@@ -210,7 +219,7 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
         ? rawConn.$queryRawUnsafe(sql, ...params)
         : rawConn.prepare(sql).all(...params),
     };
-    return introspectSQLite(db, undefined, 'placement_retired_index_id');
+    return introspectSQLite(db, undefined, OAUTH_MARKER_COLUMN);
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -225,19 +234,24 @@ async function mysqlTableNamesIgnoreCase(connection: AdapterConnection): Promise
 }
 
 async function postgresOAuthTokenTables(connection: AdapterConnection, tables: DatabaseTable[], namespace: string) {
-  const name = resolvePhysicalTableName(namespace, 'oauth_provider_tokens');
+  const name = resolvePhysicalTableName(namespace, OAUTH_TOKEN_MODEL);
   const db = getRawConnection(connection);
   // The generated SQL uses an unqualified table name and follows search_path.
   const { rows: [relation] } = await db.query(`
-    SELECT n.nspname AS schema FROM pg_catalog.pg_class c
+    SELECT n.nspname AS schema, EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_constraint co
+        ON (co.conrelid = a.attrelid AND a.attnum = ANY(co.conkey))
+        OR (co.confrelid = a.attrelid AND a.attnum = ANY(co.confkey))
+      WHERE a.attrelid = c.oid AND a.attname = $2
+    ) AS "hasMarkerConstraint" FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident($1))`, [name]);
+    WHERE c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident($1))`, [name, OAUTH_MARKER_COLUMN]);
   const otherTables = tables.filter((table) => table.name !== name);
   if (!relation) return otherTables;
   const candidates = relation.schema === 'public' ? tables : await introspectPostgres(db, relation.schema, name);
   const tokenTable = candidates.find((table) => table.name === name);
   if (!tokenTable) throw new Error(`Cannot inspect the resolved AuthFn OAuth token table '${relation.schema}.${name}'.`);
-  return [...otherTables, tokenTable];
+  return [...otherTables, { ...tokenTable, hasMarkerConstraint: relation.hasMarkerConstraint }];
 }
 
 export async function generateMigrations(
@@ -463,7 +477,15 @@ export async function generateMigrations(
       let tables = currentTables;
       if (lib.libraryName === 'authfn' && currentVersion < 4 && lib.version >= 4) {
         if (connection.dialect === 'postgres') tables = await postgresOAuthTokenTables(connection, tables, lib.namespace);
-        if (connection.dialect === 'mysql') foldMySqlTables ??= await mysqlTableNamesIgnoreCase(connection);
+        if (connection.dialect === 'mysql') {
+          foldMySqlTables ??= await mysqlTableNamesIgnoreCase(connection);
+          const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
+          const tokenTable = tables.find((table) => (foldMySqlTables ? table.name.toLowerCase() : table.name) === name);
+          if (tokenTable?.columns.some((column) => column.columnName.toLowerCase() === OAUTH_MARKER_COLUMN)) {
+            const hasMarkerConstraint = await mysqlColumnHasCheck(getRawConnection(connection), tokenTable.name, OAUTH_MARKER_COLUMN);
+            tables = tables.map((table) => table === tokenTable ? { ...table, hasMarkerConstraint } : table);
+          }
+        }
       }
       const pending = createPendingMigration({
         adapterType,

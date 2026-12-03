@@ -404,11 +404,13 @@ describe('generate-migration AuthFn v4 command', () => {
     { state: 'added with an upper-case name', table: tokenTable, marker: markerColumn.toUpperCase() },
     { state: 'NOT NULL', table: tokenTable, marker: markerColumn, definition: 'TEXT NOT NULL' },
     { state: 'a STRICT integer', table: tokenTable, marker: markerColumn, definition: 'INTEGER' },
+    { state: 'restricted by a CHECK', table: tokenTable, marker: markerColumn, definition: `TEXT CHECK /* marker length */ ((length("${markerColumn.toUpperCase()}") < 12))`, repair: true },
+    { state: 'given a non-null default', table: tokenTable, marker: markerColumn, definition: "TEXT DEFAULT 'test-placement-index'", repair: true },
     ...['VIRTUAL', 'STORED'].map((kind) => ({ state: `a ${kind} generated column`, table: tokenTable, marker: markerColumn, definition: `TEXT AS (id) ${kind}` })),
     { state: 'missing on the table shadowing public', table: tokenTable, shadow: true },
     { state: 'present on the table shadowing public', table: tokenTable, shadow: true, marker: markerColumn },
     { state: 'unneeded because the provider is absent' },
-  ])('handles the OAuth marker when it is $state', async ({ table, marker, definition, shadow }) => {
+  ])('handles the OAuth marker when it is $state', async ({ table, marker, definition, shadow, repair }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-v4-migration-'));
     const database = new DatabaseSync(':memory:');
     const namespace = 'tenant_auth';
@@ -419,12 +421,16 @@ describe('generate-migration AuthFn v4 command', () => {
 
     try {
       database.exec(`
-        CREATE TABLE _superfunctions_schema_versions (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL);
-        INSERT INTO _superfunctions_schema_versions VALUES ('tenant_auth', 3);
+        CREATE TABLE _superfunctions_schema_versions (
+          namespace TEXT PRIMARY KEY, version INTEGER NOT NULL, updated_at TEXT
+        );
+        INSERT INTO _superfunctions_schema_versions (namespace, version) VALUES ('tenant_auth', 3);
       `);
       if (table) {
         const markerSql = marker ? `, ${marker} ${definition ?? 'TEXT'}` : '';
-        database.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY${markerSql}) STRICT`);
+        database.exec(`CREATE TABLE ${table} (
+          id TEXT PRIMARY KEY CHECK (length(id) > 0 AND id <> '${markerColumn}')${markerSql}
+        ) STRICT`);
       }
       const readVersion = (name: string) => database.prepare(
         'SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?',
@@ -437,7 +443,7 @@ describe('generate-migration AuthFn v4 command', () => {
       fs.writeFileSync(config, JSON.stringify({ adapter: { type: 'drizzle' }, libraries: [source], migrationsDir }));
       const postgres = { query: async (sql: string, params: string[]) => {
         if (sql.includes('to_regclass')) {
-          expect(params).toEqual([tokenTable]);
+          expect(params).toEqual([tokenTable, markerColumn]);
           return { rows: [{ schema: 'tenant' }] };
         }
         if (sql.includes('information_schema.tables')) return { rows: [{ table_name: tokenTable }] };
@@ -445,15 +451,16 @@ describe('generate-migration AuthFn v4 command', () => {
         return { rows: sql.includes('information_schema.columns') && hasMarker
           ? [{ column_name: markerColumn, data_type: 'text', is_nullable: 'YES' }] : [] };
       } };
-      vi.mocked(createAdapterFromConfig).mockResolvedValueOnce({
-        dialect: shadow ? 'postgres' : 'sqlite',
+      const connection = {
+        dialect: shadow ? 'postgres' as const : 'sqlite' as const,
         adapter: {
           initialize: async () => {},
           getSchemaVersion: async (name: string) => readVersion(name),
         } as Awaited<ReturnType<typeof createAdapterFromConfig>>['adapter'],
         rawConnection: shadow ? postgres : database,
         close,
-      });
+      };
+      vi.mocked(createAdapterFromConfig).mockResolvedValueOnce(connection);
 
       if (table && (!marker || definition)) {
         await expect(generateMigrations(config, 'authfn')).rejects.toThrow(
@@ -470,6 +477,22 @@ describe('generate-migration AuthFn v4 command', () => {
       }
       expect(readVersion(namespace)).toBe(3);
       expect(close).toHaveBeenCalledOnce();
+      if (repair) {
+        database.exec(`ALTER TABLE ${table} DROP COLUMN ${markerColumn};
+          ALTER TABLE ${table} ADD COLUMN ${markerColumn} TEXT DEFAULT (NULL)`);
+        vi.mocked(createAdapterFromConfig).mockResolvedValueOnce(connection);
+        await generateMigrations(config, 'authfn');
+        database.exec(fs.readFileSync(path.join(migrationsDir, fs.readdirSync(migrationsDir)[0]!), 'utf8'));
+        expect(readVersion(namespace)).toBe(4);
+        expect(() => database.exec(`INSERT INTO ${table} (id) VALUES ('')`)).toThrow(/CHECK constraint/);
+        database.exec(`INSERT INTO ${table} (id) VALUES ('test-token')`);
+        const markerValue = () => database.prepare(`SELECT ${markerColumn} FROM ${table}`).get()?.[markerColumn];
+        expect(markerValue()).toBeNull();
+        const indexId = 'i'.repeat(255);
+        database.prepare(`UPDATE ${table} SET ${markerColumn} = ?`).run(indexId);
+        expect(markerValue()).toBe(indexId);
+        expect(close).toHaveBeenCalledTimes(2);
+      }
     } finally {
       database.close();
       fs.rmSync(directory, { recursive: true, force: true });
