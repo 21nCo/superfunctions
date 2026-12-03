@@ -14,8 +14,10 @@
 // when it descends from the file's worker or the run's own process. All of these are unique
 // to the run, so the guard never signals a process it cannot attribute to this run.
 //
-// Ownership requires run-specific evidence. A detached process keeps its run marker
-// through reparenting, and the run's private temp paths also identify it.
+// The run's check also looks for processes it cannot attribute: ones started during the run
+// that run from, or name, a path in the worktree, and were orphaned (re-parented to init) as
+// a detached wrapper is once whatever started it exits. They fail the run and are listed, but
+// are never signalled.
 //
 // Node built-ins only: DevFn packages also install and test on their own, without the
 // workspace's node_modules.
@@ -23,13 +25,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { installProcessMarkers, withoutProcessMarkers, RUN_MARKER, FILE_MARKER } = createRequire(import.meta.url)("./process-markers.cjs");
-export { RUN_MARKER, FILE_MARKER };
+export const RUN_MARKER = "SFN_TEST_LEAK_GUARD_RUN";
+export const FILE_MARKER = "SFN_TEST_LEAK_GUARD_FILE";
 export const ROOT_VARIABLE = "SFN_TEST_LEAK_GUARD_ROOT";
 /** The temp folder the outermost guarded run started with, where machine-wide test locks live (shared-locks.mjs). */
 export const ORIGINAL_TEMP_VARIABLE = "SFN_TEST_LEAK_GUARD_ORIGINAL_TMPDIR";
@@ -39,18 +40,22 @@ const TEMP_VARIABLES = ["TMPDIR", "TMP", "TEMP"];
 // bytes on macOS, whose temp folder already takes about 50.
 const ROOT_PREFIX = "devfn-tests-";
 const FILE_PREFIX = "f-";
-// Files the guard keeps in the run's root: the directories its tests registered with
-// guardDirectory, the machine-wide locks its tests named (shared-locks.mjs) and the test files'
-// own folders.
+// Files the guard keeps in the run's root: the run's own record, which a sibling run reads to
+// leave this run's processes alone, the directories its tests registered with guardDirectory,
+// the machine-wide locks its tests named (shared-locks.mjs) and the test files' own folders.
+const RUN_RECORD = ".leak-guard-run.json";
 const DIRECTORY_RECORD = ".leak-guard-directories";
 const LOCK_RECORD = ".leak-guard-locks";
 const FOLDER_RECORD = ".leak-guard-folders";
-const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD].includes(name);
+const isGuardRecord = (name) => [RUN_RECORD, DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD].includes(name);
 // Entries a tool creates in TMPDIR for its own reuse rather than for a test: Node's compile
 // cache and tsx's per-user cache, which the tsx loader that runs TypeScript fixtures names
 // exactly so. Any other entry, such as a test's own mkdtemp("tsx-") folder, is a leftover.
 const TOOL_CACHES = ["node-compile-cache", `tsx-${process.geteuid?.() ?? os.userInfo().username}`];
 const isToolCache = (name) => TOOL_CACHES.includes(name);
+// Processes an orphan is re-parented to: launchd or init, or a Linux subreaper such as `systemd --user`.
+const isReaper = (entry) => entry.pid <= 1 || /^(?:\S*\/)?(?:launchd|init|systemd|tini|dumb-init|docker-init)(?:\s|$)/.test(entry.command);
+
 /**
  * Links the tool caches of the original temp folder into a new temp folder, so tools started
  * with TMPDIR pointing there keep reusing them. Removing the folder removes only the links.
@@ -86,7 +91,7 @@ function run(command, args, timeout = 15_000, env = toolEnv()) {
   // is running then. A listing cut short that way would read as nothing left, so the tool runs
   // again. A tool that times out reports an error instead and is not run again.
   for (let attempt = 1; ; attempt += 1) {
-    const result = withoutProcessMarkers(() => spawnSync(command, args, { encoding: "utf8", env, timeout, maxBuffer: 64 * 1024 * 1024 }));
+    const result = spawnSync(command, args, { encoding: "utf8", env, timeout, maxBuffer: 64 * 1024 * 1024 });
     if (result.error) return undefined;
     if (!result.signal || attempt === 3) return result;
   }
@@ -419,7 +424,9 @@ function separatedValues(text, environment) {
  * In such a listing, a value that stops at a separator may go on past it: `node <root>/.. sibling/x`
  * may name `<root>/..` or `<root>/.. sibling/x`, and `node <root> copy/x` `<root>` or `<root> copy/x`.
  * So the value is read up to the separator and up to each later separator before the next `/`
- * (continuations), and it names a path under `root` when any of those readings does.
+ * (continuations), and it names a path under `root` when any of those readings does. It is `cut`
+ * when another of them does not: then `besides` holds the readings outside `root`, any of which
+ * may be what the process names, and `within` those under `root` other than `root` itself.
  */
 function namedPaths(text, root, { separated = false, environment = false } = {}) {
   if (separated) {
@@ -443,9 +450,12 @@ function namedPaths(text, root, { separated = false, environment = false } = {})
     const url = /file:(?:\/\/)?$/i.exec(prefix)?.[0] ?? "";
     const readable = (reading) => (url ? `${url}${reading.replaceAll(/\s/g, encodeURIComponent)}` : reading);
     const readings = [text.slice(at, end), ...(end < text.length ? continuations(text, at, end) : [])]
-      .map((reading) => classifyValue(readable(reading), root));
-    const under = readings.find(({ kind }) => kind !== "none");
-    if (under) paths.push({ path: under.path, ambiguous: true });
+      .map((reading) => ({ reading, ...classifyValue(readable(reading), root) }));
+    const under = readings.filter(({ kind }) => kind !== "none");
+    if (under.length === 0) continue;
+    const besides = readings.filter(({ kind }) => kind === "none").map(({ reading }) => reading);
+    const within = under.map(({ path: named }) => named).filter((named) => named !== root);
+    paths.push({ path: under[0].path, ambiguous: true, cut: besides.length > 0, besides, within });
   }
   return paths;
 }
@@ -470,27 +480,45 @@ export function pathsNamedUnder(text, root, options) {
   return namedPaths(text, root, options).map(({ path: named }) => named);
 }
 
-/** How a process names a path under the given roots in its arguments, environment or cwd. */
-function namesPathUnder(entry, roots) {
+/**
+ * How a process names a path under the given roots in its command, environment or working
+ * directory: "exact", "ambiguous" when it names one only in a value classifyValue cannot read for
+ * certain or in a space-joined listing, "cut" when each such value may also be read as a path
+ * outside the roots, or undefined. `accept(path, root, named)` can reject a named path, such as
+ * one inside a nested checkout.
+ */
+function namesPathUnder(entry, roots, accept = () => true) {
   let found;
   for (const root of roots) {
     const cwd = entry.cwd === undefined ? NONE : classifyValue(entry.cwd, root);
-    if (cwd.kind === "exact") return "exact";
-    if (cwd.kind === "ambiguous") found = "ambiguous";
+    if (cwd.kind === "exact" && accept(cwd.path, root)) return "exact";
+    if (cwd.kind === "ambiguous" && accept(cwd.path, root)) found = "ambiguous";
     const named = [
       ...namedPaths(entry.argv ?? entry.command, root, { separated: entry.separated }),
       ...namedPaths(entry.environment, root, { separated: entry.separated, environment: true }),
-    ];
+    ].filter((named) => accept(named.path, root, named));
     if (named.some(({ ambiguous }) => !ambiguous)) return "exact";
-    if (named.length > 0) found = "ambiguous";
+    if (named.some(({ cut }) => !cut)) found = "ambiguous";
+    else if (named.length > 0) found ??= "cut";
   }
   return found;
 }
 
-function hasMarker(entry, marker) {
-  // Linux preserves variable boundaries. macOS ps separates the environment with whitespace;
-  // match a whole assignment so a longer name or value cannot be mistaken for the marker.
-  return entry.environment.split(entry.separated ? "\0" : /\s+/).includes(marker);
+/**
+ * Whether `candidate`, a path under `root`, lies in another checkout nested in it, such as a
+ * worktree under the main checkout's `.worktrees`: a directory between them holds a `.git` entry.
+ */
+export function inNestedCheckout(candidate, root, cache = new Map()) {
+  const nested = [];
+  let answer = false;
+  // `candidate` is a path classifyValue spelled from `root`, so going up from it reaches `root`.
+  for (let directory = candidate; directory !== root && directory !== path.dirname(directory); directory = path.dirname(directory)) {
+    if (cache.has(directory)) { answer = cache.get(directory); break; }
+    nested.push(directory);
+    if (existsSync(path.join(directory, ".git"))) { answer = true; break; }
+  }
+  for (const directory of nested) cache.set(directory, answer);
+  return answer;
 }
 
 /**
@@ -508,7 +536,7 @@ export function attributeProcesses(processes, { marker, roots, parent, excluded 
   const ambiguous = [];
   for (const entry of processes) {
     if (entry.pid === process.pid || ancestors.has(entry.pid) || excluded(entry)) continue;
-    const named = (marker !== undefined && hasMarker(entry, marker)) || descendants.has(entry.pid) ? "exact" : namesPathUnder(entry, roots);
+    const named = (marker !== undefined && entry.environment.includes(marker)) || descendants.has(entry.pid) ? "exact" : namesPathUnder(entry, roots);
     if (named === "exact" || (named !== undefined && vouch(entry))) owned.push(entry);
     else if (named !== undefined) ambiguous.push(entry);
   }
@@ -534,7 +562,7 @@ export async function stopProcessesUnder(directories, sinceMs = 0) {
     const listed = listProcesses(sinceMs);
     if (!listed) return listed;
     const descendants = descendantsOf(process.pid, listed);
-    return ownedProcesses(listed, { roots, vouch: (entry) => descendants.has(entry.pid) || markers.some((marker) => hasMarker(entry, marker)) });
+    return ownedProcesses(listed, { roots, vouch: (entry) => descendants.has(entry.pid) || markers.some((marker) => entry.environment.includes(marker)) });
   };
   const owned = find();
   if (owned === undefined && SUPPORTED) throw new Error(FAILED_NOTE);
@@ -998,11 +1026,15 @@ const listed = (items, describe, noun) => [
   ...(items.length > MAX_LISTED ? [`  …and ${items.length - MAX_LISTED} more ${noun}`] : []),
 ];
 
-/** The report of a scope's leftovers; ambiguous processes are listed without signalling them. */
-function report(subject, processes, entries, notes, { ambiguous = [] } = {}) {
+/** The report of a scope's leftovers; `orphans` and `ambiguous` are processes the guard did not stop. */
+function report(subject, processes, entries, notes, { worktree, orphans = [], ambiguous = [] } = {}) {
   const lines = [`DevFn test leak guard: ${subject} left these behind.`,
     ...listed(processes, describeProcess, "processes"),
     ...listed(entries, (entry) => `temp entry ${entry}`, "temp entries")];
+  if (orphans.length > 0) {
+    lines.push(`These processes started during the run, run from or name a path in the worktree ${worktree}, and were orphaned. The guard cannot tell they are this run's, so it has not stopped them:`,
+      ...listed(orphans, describeProcess, "processes"));
+  }
   if (ambiguous.length > 0) {
     lines.push("These processes name one of the run's temp folders only where the process listing cannot show where that value ends, so it may name another path. The guard cannot tell they are this run's, so it has not stopped them:",
       ...listed(ambiguous, describeProcess, "processes"));
@@ -1025,6 +1057,17 @@ function newToken() {
 // Vitest retitles them "node (vitest 1)" and so on, which is what ps then shows.
 const isRunnerChild = (entry) => entry.ppid === process.pid &&
   (/^node \(vitest(?: \d+)?\)/.test(entry.command) || /[\\/](?:vitest|tinypool|esbuild)[\\/]|[\\/]esbuild(?:\s|$)/.test(entry.command));
+
+/**
+ * What one listing holds of a run: the processes it owns, those it cannot tell are its own
+ * (ambiguous) and its worktree orphans. Both the run's check and its exit cleanup take all three
+ * from the same listing, so a process one class excludes is always in another.
+ */
+function classifyRun(listing, scope, { worktree, startedAt, root }) {
+  const { owned, ambiguous } = attributeProcesses(listing, scope);
+  const attributed = new Set([...owned, ...ambiguous].map((entry) => entry.pid));
+  return { owned, ambiguous, orphans: worktree ? worktreeOrphans(listing, { worktree, startedAt, attributed, root }) : [] };
+}
 
 function composeContainers(roots) {
   if (process.env.DEVFN_REAL_COMPOSE !== "1") return [];
@@ -1049,9 +1092,8 @@ export async function setup(project) {
   linkToolCaches(root, process.env[ORIGINAL_TEMP_VARIABLE]);
   const marker = `${RUN_MARKER}=${newToken()}`;
   const [name, value] = marker.split("=");
+  writeFileSync(path.join(root, RUN_RECORD), JSON.stringify({ pid: process.pid, marker }));
   process.env[name] = value;
-  delete process.env[FILE_MARKER]; // A nested run starts with its own scope.
-  installProcessMarkers();
   process.env[ROOT_VARIABLE] = root;
   process.env[MAIN_PID_VARIABLE] = String(process.pid);
   setTempDirectory(root);
@@ -1060,6 +1102,7 @@ export async function setup(project) {
   const roots = () => [...rootAliases, ...runDirectories().flatMap(pathAliases)];
   // The run's own pool workers and Vite's esbuild are excluded, but not what tests started from them.
   const scope = () => ({ marker, roots: roots(), parent: process.pid, excluded: isRunnerChild });
+  const worktree = findWorktree(process.cwd());
 
   // Shared by the exit cleanup and the teardown. The exit cleanup stays armed until the teardown
   // has finished, so a run interrupted during the teardown (turbo cancelling a package while it
@@ -1078,14 +1121,15 @@ export async function setup(project) {
     const attempt = (step) => { try { return step(); } catch { return undefined; } };
     const directories = attempt(runDirectories) ?? [];
     const allRoots = [...rootAliases, ...directories.flatMap(pathAliases)];
-    // The run is ending, so its own pool workers, which a hung test may keep alive, go too.
-    // Ambiguous processes come from the latest successful listing.
+    // The run is ending, so its own pool workers, which a hung test may keep alive, go too. What it
+    // only reports, ambiguous processes and worktree orphans, comes from the latest listing, or
+    // from the last one that succeeded when a later one fails.
     // A run interrupted during its teardown starts from what the teardown last listed.
     const classify = keepingLast(() => {
       const listing = listProcesses(startedAt);
-      return listing && attributeProcesses(listing, { marker, roots: allRoots, parent: process.pid });
+      return listing && classifyRun(listing, { marker, roots: allRoots, parent: process.pid }, { worktree, startedAt, root });
     }, () => state.listed);
-    let classified = { owned: [], ambiguous: [] };
+    let classified = { owned: [], ambiguous: [], orphans: [] };
     const find = () => attempt(() => {
       classified = classify() ?? classified;
       return classified.owned;
@@ -1120,15 +1164,15 @@ export async function setup(project) {
     const leaked = new Map(state.found.processes);
     for (const entry of [...owned.values(), ...unstopped]) if (!isRunnerChild(entry)) leaked.set(keyOf(entry), entry);
     const entries = [...new Set([...state.found.entries, ...leftovers]), ...locks.map(describeLock), ...unremoved.map((directory) => `${directory}, which could not be removed`)];
-    const { ambiguous } = classified;
+    const { ambiguous, orphans } = classified;
     const notes = classify.stale ? [STALE_NOTE] : classify.failed ? [FAILED_NOTE] : [];
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
-    if (leaked.size === 0 && entries.length === 0 && ambiguous.length === 0 && notes.length === 0) return;
+    if (leaked.size === 0 && entries.length === 0 && ambiguous.length === 0 && orphans.length === 0 && notes.length === 0) return;
     // The run fails even when it is exiting with success, such as through process.exit(0) or
     // Vitest's exit once a teardown outlasts its teardownTimeout.
     if (!process.exitCode) process.exitCode = 1;
     // The process is exiting, so only a synchronous write reaches a piped stderr.
-    attempt(() => writeSync(2, `${report("This interrupted test run", [...leaked.values()], entries, notes, { ambiguous })}\n`));
+    attempt(() => writeSync(2, `${report("This interrupted test run", [...leaked.values()], entries, notes, { worktree, orphans, ambiguous })}\n`));
   };
   const onSignal = (signal) => {
     onExit();
@@ -1166,19 +1210,19 @@ export async function setup(project) {
     const classify = keepingLast(() => {
       const listing = listProcesses(startedAt);
       if (!listing) return undefined;
-      const classified = attributeProcesses(listing, scope());
+      const classified = classifyRun(listing, scope(), { worktree, startedAt, root });
       found(classified.owned);
       state.listed = classified;
       return classified;
     });
     const listed = classify();
     if (!listed && !SUPPORTED) notes.push(`Processes were not checked: the guard cannot list processes on ${process.platform}.`);
-    const none = { owned: [], ambiguous: [] };
+    const none = { owned: [], ambiguous: [], orphans: [] };
     // Every process the run left, those the guard only reports too, gets the same while to exit.
     const settled = listed ? await settle(classify, RUN_GRACE_MS, listed) : none;
     // Everything stopped, including what a stopping process started, is reported.
     const { owned, unstopped, reported } = await stopAndReport(classify, settled, state.held);
-    const { ambiguous } = reported ?? none;
+    const { ambiguous, orphans } = reported ?? none;
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (classify.stale) notes.push(STALE_NOTE);
     if (classify.failed) notes.push(FAILED_NOTE);
@@ -1200,10 +1244,10 @@ export async function setup(project) {
     // A root the guard cannot remove stays in the temp folder, so it fails the run like any other leftover.
     const rootRemoved = removeTree(root);
     if (!rootRemoved) entries.push(`${root}, the run's temp root, which could not be removed`);
-    if (owned.length > 0 || entries.length > 0 || unstopped.length > 0 || ambiguous.length > 0 || classify.stale || classify.failed) {
+    if (owned.length > 0 || entries.length > 0 || unstopped.length > 0 || orphans.length > 0 || ambiguous.length > 0 || classify.stale || classify.failed) {
       // Failing here ends Vitest's close before it removes its own folder, so remove it now.
       if (runnerTemp) removeTree(runnerTemp);
-      throw new Error(report(`This test run (temp root ${root})`, owned, entries, notes, { ambiguous }));
+      throw new Error(report(`This test run (temp root ${root})`, owned, entries, notes, { worktree, orphans, ambiguous }));
     }
     if (notes.length > 0) process.stderr.write(`${notes.join("\n")}\n`);
   }
@@ -1466,6 +1510,74 @@ function removeAbandonedLocks(root, { graceMs, ending } = {}) {
     removed.push(lock);
   }
   return removed;
+}
+
+/** The nearest directory at or above `start` that holds a `.git` entry, or undefined. */
+function findWorktree(start) {
+  for (let directory = path.resolve(start); ; directory = path.dirname(directory)) {
+    if (existsSync(path.join(directory, ".git"))) return directory;
+    if (path.dirname(directory) === directory) return undefined;
+  }
+}
+
+/**
+ * Other guarded runs that are still going and share this run's temp folder, such as the sibling
+ * packages turbo runs alongside this one: the paths and marker that make a process theirs.
+ */
+function liveSiblingRuns(root) {
+  const parent = path.dirname(root);
+  let names;
+  try { names = readdirSync(parent); } catch { return []; }
+  return names.filter((name) => name.startsWith(ROOT_PREFIX) && path.join(parent, name) !== root).flatMap((name) => {
+    const sibling = path.join(parent, name);
+    try {
+      const { pid, marker } = JSON.parse(readFileSync(path.join(sibling, RUN_RECORD), "utf8"));
+      if (!Number.isSafeInteger(pid) || typeof marker !== "string" || !alive(pid)) return [];
+      return [{ marker, roots: [sibling, ...registeredDirectories(sibling)].flatMap(pathAliases) }];
+    } catch { return []; }
+  });
+}
+
+/**
+ * Processes the run cannot attribute but must report: started since the run began, running from
+ * or naming a path in the worktree (one in a macOS listing too, even the worktree itself cut short
+ * at a separator, unless an entry beside it continues the name there, as `<worktree> copy/x` with
+ * `<worktree> copy` existing), and orphaned, that is re-parented to init or a subreaper
+ * along a chain of processes that also started during the run. A process whose chain reaches this
+ * run's process or one of its ancestors, such as a sibling task under the same turbo, or a
+ * process that was already running, such as an editor, is someone else's. So is one that a live
+ * sibling guarded run attributes to itself, or one in `attributed`, the processes the run owns or
+ * reports as ambiguous from the same listing.
+ */
+function worktreeOrphans(processes, { worktree, startedAt, attributed, root }) {
+  const window = Math.ceil((Date.now() - startedAt) / 1000);
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  const ancestors = ancestorsOf(process.pid, processes);
+  const recent = (entry) => entry.elapsed !== undefined && entry.elapsed <= window;
+  const orphaned = (entry) => {
+    const seen = new Set();
+    for (let current = entry; !seen.has(current.pid);) {
+      seen.add(current.pid);
+      if (current.ppid <= 1) return true;
+      const parent = byPid.get(current.ppid);
+      // A subreaper such as `systemd --user` may be this run's ancestor too.
+      if (parent && isReaper(parent)) return true;
+      if (!parent || current.ppid === process.pid || ancestors.has(current.ppid) || !recent(parent)) return false;
+      current = parent;
+    }
+    return false;
+  };
+  const siblings = liveSiblingRuns(root);
+  const worktreeRoots = pathAliases(worktree);
+  const checkouts = new Map();
+  // A cut match names a path outside the worktree, such as the sibling `<worktree> copy` beside
+  // it, only when such a path exists and no path in the worktree that it may name, other than
+  // the worktree itself, does; otherwise it may name the worktree.
+  const inThisWorktree = (named, worktreeRoot, match) => !inNestedCheckout(named, worktreeRoot, checkouts) &&
+    !(match?.cut && match.besides.some((beside) => existsSync(beside)) && !match.within.some((inside) => existsSync(inside)));
+  return processes.filter((entry) => entry.pid !== process.pid && !ancestors.has(entry.pid) && !attributed.has(entry.pid) && recent(entry) &&
+    namesPathUnder(entry, worktreeRoots, inThisWorktree) !== undefined && !/\bturbo(?:\.exe)?\b.*\bdaemon\b/.test(entry.command) &&
+    !siblings.some((sibling) => entry.environment.includes(sibling.marker) || namesPathUnder(entry, sibling.roots)) && orphaned(entry));
 }
 
 const guardedDirectories = () => [...(globalThis[GUARDED_DIRECTORIES] ?? [])];

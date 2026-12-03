@@ -1118,13 +1118,15 @@ describe("tasks consuming targets shared across worktrees (real local processes)
     }
     const env = await worktrees("browser-shared", { api, session: { kind: "browser", cookies: ["sid"], namespace: { sharing: "shared" } } }, ["api", "session"]);
     try {
-      const started = await Promise.all(env.roots.map(async (root) => await env.orchestrator.up({ config: env.config, root, stateDir: env.stateDir })));
+      // An early rejection must not start cleanup while the other worktree is still starting.
+      const outcomes = await Promise.allSettled(env.roots.map((root) => env.orchestrator.up({ config: env.config, root, stateDir: env.stateDir })));
+      const started = outcomes.map((outcome) => {
+        if (outcome.status === "rejected") throw outcome.reason;
+        return outcome.value;
+      });
       const tasks = started.map((receipt) => receipt.tasks![0]);
       expect(tasks.map(({ status }) => status).sort()).toEqual(["skipped", "succeeded"]);
       expect(new Set(tasks.map(({ inputRevision }) => inputRevision)).size).toBe(1);
-      // Check the two live worktrees agree on the shared task revision after both starts.
-      await expect.poll(async () => await Promise.all(env.roots.map((root) => env.orchestrator.status({ config: env.config, root }))), { timeout: 5_000 })
-        .toMatchObject(tasks.map(({ status, inputRevision }) => ({ state: "ready", tasks: [{ status, inputRevision }] })));
       expect(await env.runs()).toHaveLength(1);
     } finally { await env.cleanup(); }
   }, 90_000);

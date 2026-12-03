@@ -585,12 +585,19 @@ wait();
     command: [process.execPath, wrapper, path.join(stateDir, pidFile), ...RELAY_COMMAND] });
 
   // stop forces the member that ignored SIGTERM before it releases anything.
-  const first = await start("member-1");
+  await start("member-1");
+  const first = (await readRelayService(stateDir))!;
   const member = Number(await readFile(path.join(stateDir, "member-1"), "utf8"));
-  cleanup.push(async () => { try { process.kill(member, "SIGKILL"); } catch { /* stopped */ } });
+  const memberBirth = await processBirthSignature(member);
+  expect(memberBirth).toBeDefined();
+  cleanup.push(async () => {
+    if (await processIdentityStatus(member, memberBirth) === "running") {
+      try { process.kill(member, "SIGKILL"); } catch { /* stopped */ }
+    }
+  });
   expect(await stopOAuthRelay(stateDir, proxy)).toEqual({ stopped: true, routeRemoved: true });
-  await expect.poll(() => processGroupStatus(first.pid!), { timeout: 5_000 }).toBe("exited");
-  await expect.poll(() => processIdentityStatus(member), { timeout: 5_000 }).toBe("exited");
+  expect(await processGroupStatus(first.pid, first.birthSignature)).toBe("exited");
+  expect(await processIdentityStatus(member, memberBirth)).toBe("exited");
   expect(await claims()).toEqual(["stopped"]);
   expect(await readRelayService(stateDir)).toBeUndefined();
 

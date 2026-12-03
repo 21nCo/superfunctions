@@ -67,7 +67,7 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
       .resolves.toEqual({ location: `${callbackUrl}?code=c0de&state=st_live_xxxxxxxxxxxxxxxxxxxxxxxx` });
     await client.authorize({ state: "st_down_xxxxxxxxxxxxxxxxxxxxxxxx", callbackUrl });
     await orchestrator.down({ config, root, stateDir });
-    await expect.poll(ownerRoutes, { timeout: 5_000 }).toEqual([]);
+    expect(await ownerRoutes()).toEqual([]);
     await expect(consumeOAuthRelayCallback(env.DEVFN_STATE_DIR!, callback("st_down_xxxxxxxxxxxxxxxxxxxxxxxx"))).rejects.toMatchObject({ reason: "route-stopped" });
     await expect(client.authorize({ state: "st_after_xxxxxxxxxxxxxxxxxxxxxxx", callbackUrl })).rejects.toMatchObject({ reason: "target-invalid" });
   } finally {

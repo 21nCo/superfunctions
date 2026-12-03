@@ -8,7 +8,7 @@ package installed and tested on its own still loads them from the repository che
 
 `leak-guard.mjs` keeps a test run from leaving processes or temp directories behind.
 A DevFn wrapper detaches into its own session, so stopping the test runner's process
-group does not stop it. The guard attributes processes to the run before stopping them.
+group does not stop it; the guard finds what a run started by where it runs instead.
 
 Each package's `vitest.config.ts` loads it as `globalSetup`, and `test/leak-guard.setup.ts`
 calls `guardTestFile` as a setup file.
@@ -32,11 +32,19 @@ calls `guardTestFile` as a setup file.
 - When the run ends it does the same for the whole run (and, with
   `DEVFN_REAL_COMPOSE=1`, for Compose containers whose project directory is in the run's
   temp root), and fails the run.
-- The test runner marks child processes at launch, including launches with a filtered
-  environment. A Node preload passes the markers on when a child starts another process.
-  A detached process remains attributable after its parent exits. Processes in a shared
-  checkout without evidence tying them to the run are ignored.
-  One function, `classifyValue`, decides whether a
+- The run's check also fails on, and lists, processes it cannot attribute to itself: those
+  that started during the run, run from or name a path in the worktree, and were orphaned
+  (re-parented to init), as a detached wrapper is once the command that started it exits.
+  It never signals them. A process still under this run's or a sibling turbo task's process
+  tree, one that was already running (an editor, say), and one that a sibling guarded run
+  still going attributes to itself are not listed. Nor is one whose path is only in a
+  checkout nested in the worktree (such as `.worktrees/<task>` under the main checkout) or
+  in a sibling directory whose name merely starts with the worktree's (`repo-dev-42` beside
+  `repo`), nor, in a macOS listing, one whose value, cut short at a space, quote or `:`, may
+  name a path outside the worktree that exists (`repo copy/x` or `repo copy --flag` with
+  `repo copy` existing) while no path inside it that the value may name, other than the
+  worktree itself, does; any other such match, `repo --flag` or `repo/.. sibling/x` with
+  `repo/.. sibling` existing say, is listed. One function, `classifyValue`, decides whether a
   value names a path under a root, for every check: a command, environment or working
   directory names a path under a root only through a complete path value equal to the root
   or starting with `root/`. A `file:` URL is read as Node reads it, percent-decoding included,
@@ -64,8 +72,8 @@ calls `guardTestFile` as a setup file.
 - When the run is interrupted (Ctrl-C, or turbo cancelling the task after a sibling
   failed), it stops what the run started, including processes running from directories
   registered with `guardDirectory`, and removes those directories and the temp root as the
-  process exits. It uses the same attribution as the run's check, including ambiguous
-  matches to private paths that it can only report, and
+  process exits. It lists everything the run's check would, worktree orphans and processes
+  it can only report included, from the same classification of one process listing, and
   fails the run even when it exits with success. This stays armed until the run's teardown
   has finished, so a run interrupted while the teardown waits for leftovers still cleans up
   and reports them.
@@ -169,9 +177,9 @@ it("starts a runtime", async () => {
 });
 ```
 
-`devfn/testing/test/leak-guard.test.ts` runs small guarded projects that leak on purpose.
-It checks that the guard reports and cleans up attributed leaks, leaves unmarked worktree
-orphans alone, and reports ambiguous matches to private paths without signalling them.
+`devfn/testing/test/leak-guard.test.ts` runs small guarded projects that leak on purpose
+and checks that each run fails, names what was left, and leaves nothing behind (except an
+unattributable worktree orphan, which it lists and the test then stops itself).
 
 Each guarded package's `turbo.json` adds this folder to its `test` inputs, so a change here
 reruns the packages' tests instead of replaying cached results.
