@@ -43,7 +43,7 @@
     "@superfunctions/files": "0.1.1",
     "@superfunctions/db": "0.4.0",
     "@superfunctions/http": "0.2.0",
-    "@superfunctions/middleware": "0.3.2",
+    "@superfunctions/middleware": "0.4.0",
     "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
