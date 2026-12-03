@@ -3,10 +3,11 @@ import { ConstraintViolationError } from '../adapter/errors.js';
 import { drizzleAdapter } from './drizzle/index.js';
 import { runPostgresTransaction } from './postgres-transaction.js';
 
-// Match the public shape of a wrapper from another copy of Drizzle.
-class DrizzleQueryError extends Error {
-  readonly query = 'INSERT INTO reservations';
-  readonly params = ['test-reservation'];
+// Match the query wrapper even when a separate bundle renames its class.
+class BundledQueryFailure extends Error {
+  constructor(readonly query: string, readonly params: string[], cause: unknown) {
+    super(`Failed query: ${query}\nparams: ${params}`, { cause });
+  }
 }
 
 function uniqueViolation(field: 'constraint' | 'constraint_name') {
@@ -26,7 +27,7 @@ it('preserves the node-postgres SQLSTATE in the native cause', async () => {
 
 it('recognizes a postgres-js conflict wrapped by a different Drizzle copy', async () => {
   const cause = uniqueViolation('constraint_name');
-  const wrapped = new DrizzleQueryError('insert failed', { cause });
+  const wrapped = new BundledQueryFailure('INSERT INTO reservations', ['test-reservation'], cause);
   const adapter = drizzleAdapter({
     dialect: 'postgres',
     db: { transaction: () => Promise.reject(wrapped) },

@@ -65,10 +65,12 @@ function loadDrizzleOps(): typeof import('drizzle-orm') {
 }
 
 function unwrapQueryError(error: unknown): unknown {
-  // Driver and adapter workspaces can load different copies of Drizzle.
-  if (error instanceof Error && error.constructor.name === 'DrizzleQueryError'
+  // DrizzleQueryError can come from a different or minified copy of Drizzle.
+  if (error instanceof Error
     && 'query' in error && typeof error.query === 'string'
-    && 'params' in error && Array.isArray(error.params)) {
+    && 'params' in error && Array.isArray(error.params)
+    && typeof error.message === 'string'
+    && error.message.startsWith(`Failed query: ${error.query}\nparams: `)) {
     return error.cause;
   }
   return error;
