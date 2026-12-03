@@ -13,6 +13,8 @@ export interface RateLimitConfig {
   persistence?: Adapter | KVStoreAdapter;
   atomicStore?: AtomicKVStoreAdapter;
   algorithm?: RateLimitAlgorithm;
+  /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
+  fixedWindowAlignment?: 'first-hit' | 'epoch';
   now?: () => number;
   observability?: ObservabilityInput;
   component?: string;
@@ -51,7 +53,7 @@ export interface RateLimitManyResult {
 export interface RateLimiter {
   check(input: CheckLimitInput): Promise<RateLimitResult>;
   checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult>;
-  reset(key: string): Promise<void>;
+  reset(key: string, windowSeconds?: number): Promise<void>;
 }
 
 interface KVSetInput {
@@ -149,6 +151,18 @@ function parseState<T>(data: string | null): T | null {
   }
 }
 
+function validateWindow(windowMs: number): void {
+  if (!Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new Error('RATE_LIMIT_WINDOW_INVALID');
+  }
+}
+
+function validateLimit(limit: number): void {
+  if (!Number.isFinite(limit) || limit < 0) {
+    throw new Error('RATE_LIMIT_LIMIT_INVALID');
+  }
+}
+
 export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   const now = config.now ?? Date.now;
   const {
@@ -162,10 +176,18 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component = 'rate-limit',
   } = config;
 
-  const observability = normalizeObservability(observabilityInput)?.child({ component });
-  if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
+  const epochAligned = config.fixedWindowAlignment === 'epoch';
+  if (epochAligned) {
+    if (algorithm !== 'fixed-window') {
+      throw new Error('RATE_LIMIT_EPOCH_REQUIRES_FIXED_WINDOW');
+    }
+    if (typeof atomicStore?.incr !== 'function') {
+      throw new Error('RATE_LIMIT_ATOMIC_INCR_REQUIRED');
+    }
+  } else if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
     throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
   }
+  const observability = normalizeObservability(observabilityInput)?.child({ component });
   const atomic = atomicStore
     ? instrumentKVStore(atomicStore, {
         observability,
@@ -179,6 +201,42 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component: `${component}.cache`,
   });
   const keyLocks = new Map<string, Promise<void>>();
+
+  function windowDuration(windowSeconds?: number): number {
+    return windowSeconds === undefined ? windowMs : windowSeconds * 1000;
+  }
+
+  function epochWindow(key: string, currentTime: number, durationMs: number) {
+    validateWindow(durationMs);
+    const epoch = Math.floor(currentTime / durationMs);
+    return {
+      key: `${key}:epoch:${durationMs}:${epoch}`,
+      end: (epoch + 1) * durationMs,
+    };
+  }
+
+  async function evaluateEpochKey(
+    key: string,
+    currentTime: number,
+    effectiveWindowMs: number,
+    effectiveLimit: number,
+    commit: boolean,
+  ): Promise<RateLimitResult> {
+    const window = epochWindow(key, currentTime, effectiveWindowMs);
+    validateLimit(effectiveLimit);
+    const resetAt = new Date(window.end).toISOString();
+    // Keep the old counter through the following window for in-flight checks.
+    const ttlSeconds = Math.ceil((window.end - currentTime + effectiveWindowMs) / 1000);
+    const count = commit
+      ? (await atomic!.incr({ key: window.key, ttlSeconds })).value
+      : Number(await atomic!.get(window.key));
+    return {
+      allowed: (commit ? count - 1 : count) < effectiveLimit,
+      remaining: Math.max(0, effectiveLimit - count),
+      resetAt,
+      total: effectiveLimit,
+    };
+  }
 
   async function withKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
     const prior = keyLocks.get(key) ?? Promise.resolve();
@@ -243,12 +301,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     nextState?: unknown;
     ttlMs?: number;
   } {
-    if (!Number.isFinite(effectiveWindowMs) || effectiveWindowMs <= 0) {
-      throw new Error('RATE_LIMIT_WINDOW_INVALID');
-    }
-    if (!Number.isFinite(effectiveLimit) || effectiveLimit < 0) {
-      throw new Error('RATE_LIMIT_LIMIT_INVALID');
-    }
+    validateWindow(effectiveWindowMs);
+    validateLimit(effectiveLimit);
 
     if (algorithm === 'sliding-window') {
       const state = parseState<SlidingWindowState>(rawState) ?? { timestamps: [] };
@@ -415,23 +469,21 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     throw new Error('RATE_LIMIT_ATOMIC_CONTENTION');
   }
 
-  const evaluateConfiguredKey = atomic ? evaluateAtomicKey : evaluateKey;
+  const evaluateConfiguredKey = epochAligned ? evaluateEpochKey : atomic ? evaluateAtomicKey : evaluateKey;
 
   return {
     async check(input: CheckLimitInput): Promise<RateLimitResult> {
       const key = `${keyPrefix}${input.key}`;
+      const receivedAt = epochAligned ? now() : undefined;
       return withKeyLock(key, async () => {
-        const effectiveWindowMs =
-          (input.windowSeconds !== undefined ? input.windowSeconds * 1000 : undefined) ?? windowMs;
         const effectiveLimit = input.limit ?? maxRequests;
-        return evaluateConfiguredKey(key, now(), effectiveWindowMs, effectiveLimit, true);
+        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true);
       });
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
       const uniqueKeys = [...new Set(input.keys)];
-      const effectiveWindowMs =
-        (input.windowSeconds !== undefined ? input.windowSeconds * 1000 : undefined) ?? windowMs;
+      const effectiveWindowMs = windowDuration(input.windowSeconds);
       const effectiveLimit = input.limit ?? maxRequests;
       const limits = uniqueKeys.map((key) => input.limitsByKey && Object.prototype.hasOwnProperty.call(input.limitsByKey, key) ? input.limitsByKey[key] ?? effectiveLimit : effectiveLimit);
       const namespacedKeys = uniqueKeys.map((key) => `${keyPrefix}${key}`);
@@ -446,8 +498,9 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         };
       }
 
+      const receivedAt = epochAligned ? now() : undefined;
       return withKeyLocks(namespacedKeys, async () => {
-        const currentTime = now();
+        const currentTime = receivedAt ?? now();
         const preflight = await Promise.all(
           namespacedKeys.map((key, index) =>
             evaluateConfiguredKey(key, currentTime, effectiveWindowMs, limits[index], false)
@@ -521,10 +574,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       });
     },
 
-    async reset(key: string): Promise<void> {
+    async reset(key: string, windowSeconds?: number): Promise<void> {
       const namespacedKey = `${keyPrefix}${key}`;
+      const storageKey = epochAligned
+        ? epochWindow(namespacedKey, now(), windowDuration(windowSeconds)).key
+        : namespacedKey;
       await withKeyLock(namespacedKey, async () => {
-        await (atomic ?? kv).delete(namespacedKey);
+        await (atomic ?? kv).delete(storageKey);
       });
     },
   };

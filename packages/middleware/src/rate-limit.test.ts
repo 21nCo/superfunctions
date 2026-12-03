@@ -404,6 +404,67 @@ describe('rate-limit', () => {
     });
   });
 
+  describe('epoch-aligned fixed windows', () => {
+    const config = {
+      fixedWindowAlignment: 'epoch' as const,
+      windowMs: 60_000,
+      maxRequests: 1,
+      now: () => 45_000,
+    };
+
+    it('uses exactly one increment per single-key check without CAS', async () => {
+      const atomicStore = { ...createMemoryAtomicKVStore(), compareAndSet: undefined };
+      const incr = vi.spyOn(atomicStore, 'incr');
+      const get = vi.spyOn(atomicStore, 'get');
+      const limiter = createRateLimiter({ ...config, atomicStore });
+
+      await expect(limiter.check({ key: 'shared' })).resolves.toEqual({
+        allowed: true, remaining: 0, total: 1, resetAt: new Date(60_000).toISOString(),
+      });
+      await expect(limiter.check({ key: 'shared' })).resolves.toMatchObject({ allowed: false });
+      expect(incr).toHaveBeenCalledTimes(2);
+      expect(get).not.toHaveBeenCalled();
+      const failure = new Error('store unavailable');
+      incr.mockRejectedValueOnce(failure);
+      await expect(limiter.check({ key: 'shared' })).rejects.toBe(failure);
+    });
+
+    it('requires an increment-capable store and the fixed-window algorithm', () => {
+      expect(() => createRateLimiter(config)).toThrow('RATE_LIMIT_ATOMIC_INCR_REQUIRED');
+      expect(() => createRateLimiter({ ...config, algorithm: 'sliding-window' }))
+        .toThrow('RATE_LIMIT_EPOCH_REQUIRES_FIXED_WINDOW');
+    });
+
+    it('uses separate counters for duration overrides and can reset each counter', async () => {
+      const limiter = createRateLimiter({ ...config, atomicStore: createMemoryAtomicKVStore() });
+      const normal = { key: 'tenant' };
+      const override = { ...normal, windowSeconds: 90 };
+      expect((await limiter.check(normal)).allowed).toBe(true);
+      expect((await limiter.check(override)).allowed).toBe(true);
+      expect((await limiter.check(override)).allowed).toBe(false);
+
+      await limiter.reset(override.key, override.windowSeconds);
+      expect((await limiter.check(normal)).allowed).toBe(false);
+      expect((await limiter.check(override)).allowed).toBe(true);
+      await limiter.reset(normal.key);
+      expect((await limiter.check(normal)).allowed).toBe(true);
+    });
+
+    it('checks each distinct key once and skips commits when preflight blocks', async () => {
+      const atomicStore = createMemoryAtomicKVStore();
+      const incr = vi.spyOn(atomicStore, 'incr');
+      const limiter = createRateLimiter({ ...config, atomicStore });
+
+      const first = await limiter.checkMany({ keys: ['provider', 'tenant', 'provider'] });
+      expect(first.allowed).toBe(true);
+      expect(first.remainingByKey).toEqual(new Map([['provider', 0], ['tenant', 0]]));
+      const blocked = await limiter.checkMany({ keys: ['provider', 'other'] });
+      expect(blocked.blockedKeys).toEqual(['provider']);
+      expect(blocked.remainingByKey.get('other')).toBe(1);
+      expect(incr).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('createInMemoryKVStore', () => {
     let store: KVStoreAdapter;
 
