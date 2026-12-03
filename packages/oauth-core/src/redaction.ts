@@ -1090,10 +1090,12 @@ function stripEmbeddedUserinfo(
       let trailing = /[=:]/.test(value[routeEnd - 1])
         ? undefined
         : findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
-      // This runs before the quote pass, so an encoded quote (`%22a b%22`)
-      // that opens the value is read here as that pass reads it.
-      const opening = trailing === undefined ? undefined : findQuoteOpening(value, trailing.start, depth);
-      if (trailing !== undefined && opening !== undefined && opening.quote.length === 3) {
+      // This runs before the quote pass, so a quoted value (`"a b"`, `%22a b%22`,
+      // or a chain `"a&code="b c"`) is read here as that pass reads it.
+      const opening = trailing === undefined
+        ? undefined
+        : findQuoteOpening(value, trailing.start + trailing.whitespace.length, depth);
+      if (trailing !== undefined && opening !== undefined) {
         const quoted = quotedCredentialEnd(value, opening, depth, "text", false);
         if (quoted !== undefined && quoted > trailing.end) trailing = { ...trailing, end: quoted };
       }

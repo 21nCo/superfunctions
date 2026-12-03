@@ -1274,11 +1274,14 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     const nested = `next=https://h.test;code=test-left${AT}test-right`;
     const route = `/cb?${authority}#/r?/x?${nested}#/s/token`;
     const publicField = "statusCode=500";
-    for (const value of [LINK, `"${LINK}"`, `%22${LINK} view=${LINK}%22`]) {
+    for (const value of [LINK, `"${LINK}"`, `%22${LINK} view=${LINK}%22`, `"a&oauthCode="b view=${LINK}"`]) {
       const text = String(redactOAuthValue(`see ${route} = ${value} ${publicField}`));
       expect(text).not.toMatch(/test-(left|right|link-token)/);
       expect(text).toMatch(/ = "?\[REDACTED\]"? statusCode=500$/);
     }
+    const folded = String(redactOAuthValue(`see ${route} =\r\n\t"a&oauthCode="b view=${LINK}" ${publicField}`));
+    expect(folded).not.toContain(LINK);
+    expect(folded).toMatch(/ statusCode=500$/);
     const absolute = `https://app.test${route} = ${LINK} ${publicField}`;
     expect(redactOAuthValue(`see ${absolute}`)).toBe("see https://app.test/cb?next=https:// = [REDACTED] statusCode=500");
     expect(redactOAuthValue(new URL(absolute))).toBe("https://app.test/cb?next=https://");
