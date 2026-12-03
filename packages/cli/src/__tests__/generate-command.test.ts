@@ -402,8 +402,11 @@ describe('generate-migration AuthFn v4 command', () => {
     { state: 'missing on an upper-case table', table: tokenTable.toUpperCase() },
     { state: 'added', table: tokenTable, marker: markerColumn },
     { state: 'added with an upper-case name', table: tokenTable, marker: markerColumn.toUpperCase() },
+    { state: 'NOT NULL', table: tokenTable, marker: markerColumn, notNull: true },
+    { state: 'missing on the table shadowing public', table: tokenTable, shadow: true },
+    { state: 'present on the table shadowing public', table: tokenTable, shadow: true, marker: markerColumn },
     { state: 'unneeded because the provider is absent' },
-  ])('handles the OAuth marker when it is $state', async ({ table, marker }) => {
+  ])('handles the OAuth marker when it is $state', async ({ table, marker, notNull, shadow }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-v4-migration-'));
     const database = new DatabaseSync(':memory:');
     const namespace = 'tenant_auth';
@@ -421,7 +424,7 @@ describe('generate-migration AuthFn v4 command', () => {
         database.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY)`);
       }
       if (marker) {
-        database.exec(`ALTER TABLE ${table} ADD COLUMN ${marker} TEXT`);
+        database.exec(`ALTER TABLE ${table} ADD COLUMN ${marker} TEXT${notNull ? ' NOT NULL' : ''}`);
       }
       const readVersion = (name: string) => database.prepare(
         'SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?',
@@ -432,17 +435,27 @@ describe('generate-migration AuthFn v4 command', () => {
         authfn({ namespace: '${namespace}', plugins: [${table ? 'authFnOAuthProviderPlugin()' : ''}] });
       `);
       fs.writeFileSync(config, JSON.stringify({ adapter: { type: 'drizzle' }, libraries: [source], migrationsDir }));
+      const postgres = { query: async (sql: string, params: string[]) => {
+        if (sql.includes('to_regclass')) {
+          expect(params).toEqual([tokenTable]);
+          return { rows: [{ schema: 'tenant' }] };
+        }
+        if (sql.includes('information_schema.tables')) return { rows: [{ table_name: tokenTable }] };
+        const hasMarker = params[0] === 'public' ? !marker : Boolean(marker);
+        return { rows: sql.includes('information_schema.columns') && hasMarker
+          ? [{ column_name: markerColumn, data_type: 'text', is_nullable: 'YES' }] : [] };
+      } };
       vi.mocked(createAdapterFromConfig).mockResolvedValueOnce({
-        dialect: 'sqlite',
+        dialect: shadow ? 'postgres' : 'sqlite',
         adapter: {
           initialize: async () => {},
           getSchemaVersion: async (name: string) => readVersion(name),
         } as Awaited<ReturnType<typeof createAdapterFromConfig>>['adapter'],
-        rawConnection: database,
+        rawConnection: shadow ? postgres : database,
         close,
       });
 
-      if (table && !marker) {
+      if (table && (!marker || notNull)) {
         await expect(generateMigrations(config, 'authfn')).rejects.toThrow(
           /tenant_auth_oauth_provider_tokens\.placement_retired_index_id.*generate-schema --force/,
         );

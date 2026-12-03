@@ -97,6 +97,7 @@ export async function introspectPostgres(
         c.character_maximum_length,
         c.is_nullable,
         c.column_default,
+        c.generation_expression,
         CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
         CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
       FROM information_schema.columns c
@@ -155,6 +156,7 @@ export async function introspectPostgres(
           : Number(c.character_maximum_length),
         isNullable: c.is_nullable === 'YES',
         defaultValue: c.column_default,
+        generationExpression: c.generation_expression,
         isPrimaryKey: c.is_primary_key,
         isUnique: c.is_unique,
       })),

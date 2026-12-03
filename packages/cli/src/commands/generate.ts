@@ -159,16 +159,16 @@ export function createPendingMigration(input: {
       : undefined,
   });
 
-  if (tokenTable && !marker) {
+  if (tokenTable && (!marker?.isNullable || marker.generationExpression)) {
     // Static plugin discovery can omit the table that needs the new column.
-    const addsMarker = tableDiffs.some((diff) =>
+    const addsMarker = !marker && tableDiffs.some((diff) =>
       diff.tableName === tableName && diff.action === 'alter' && diff.missingColumns?.includes(columnName),
     );
     if (!addsMarker) {
       throw new Error(
         `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
-        `${tableName}.${columnName} is missing and the migration would not add it. ` +
-        'Run superfunctions generate-schema --force with the OAuth provider configured and apply the column migration before retrying.',
+        `${tableName}.${columnName} ${marker ? 'must be nullable and writable' : 'is missing and the migration would not add it'}. ` +
+        'Run superfunctions generate-schema --force with the OAuth provider configured and apply a migration that makes the column nullable and writable before retrying.',
       );
     }
   }
@@ -218,6 +218,22 @@ async function mysqlTableNamesIgnoreCase(connection: AdapterConnection): Promise
     ? await raw.$queryRawUnsafe(sql)
     : (await (typeof raw.promise === 'function' ? raw.promise() : raw).query(sql))[0];
   return Number(rows[0]?.case_mode) > 0;
+}
+
+async function postgresOAuthTokenTables(connection: AdapterConnection, tables: DatabaseTable[], namespace: string) {
+  const name = resolvePhysicalTableName(namespace, 'oauth_provider_tokens');
+  const db = getRawConnection(connection);
+  // The generated SQL uses an unqualified table name and follows search_path.
+  const { rows: [relation] } = await db.query(`
+    SELECT n.nspname AS schema FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident($1))`, [name]);
+  const otherTables = tables.filter((table) => table.name !== name);
+  if (!relation) return otherTables;
+  const candidates = relation.schema === 'public' ? tables : await introspectPostgres(db, relation.schema, name);
+  const tokenTable = candidates.find((table) => table.name === name);
+  if (!tokenTable) throw new Error(`Cannot inspect the resolved AuthFn OAuth token table '${relation.schema}.${name}'.`);
+  return [...otherTables, tokenTable];
 }
 
 export async function generateMigrations(
@@ -440,15 +456,17 @@ export async function generateMigrations(
         continue;
       }
 
-      if (connection.dialect === 'mysql' && lib.libraryName === 'authfn' && currentVersion < 4 && lib.version >= 4) {
-        foldMySqlTables ??= await mysqlTableNamesIgnoreCase(connection);
+      let tables = currentTables;
+      if (lib.libraryName === 'authfn' && currentVersion < 4 && lib.version >= 4) {
+        if (connection.dialect === 'postgres') tables = await postgresOAuthTokenTables(connection, tables, lib.namespace);
+        if (connection.dialect === 'mysql') foldMySqlTables ??= await mysqlTableNamesIgnoreCase(connection);
       }
       const pending = createPendingMigration({
         adapterType,
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
-        currentTables,
+        currentTables: tables,
         mysqlTableNamesIgnoreCase: foldMySqlTables,
       });
       if (pending === null) {
