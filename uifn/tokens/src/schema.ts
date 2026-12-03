@@ -34,6 +34,11 @@ export interface DesignTokenTheme {
   tokens: TokenTree;
 }
 
+/** Theme input that can carry group metadata alongside token leaves. */
+export type DesignTokenThemeInput = Omit<DesignTokenTheme, 'tokens'> & {
+  tokens: Record<string, unknown>;
+};
+
 export interface TokenValidationResult {
   ok: true;
   publicNames: string[];
@@ -149,7 +154,7 @@ function isPublicTokenLeafPath(path: string[]): boolean {
   const [group, section, leaf] = path;
   if (!Object.hasOwn(PUBLIC_TOKEN_GROUPS, group)) return false;
   const branches: Readonly<Record<string, readonly string[]>> = PUBLIC_TOKEN_GROUPS[group as keyof typeof PUBLIC_TOKEN_GROUPS];
-  if (path.length === 2) return branches.value?.includes(section) ?? false;
+  if (branches.value) return path.length === 2 && branches.value.includes(section);
   return path.length === 3 && Object.hasOwn(branches, section) && branches[section].includes(leaf);
 }
 
@@ -158,7 +163,7 @@ export function isDesignToken(value: unknown): value is DesignToken {
 }
 
 export function flattenTokens(
-  tokens: TokenTree,
+  tokens: Record<string, unknown>,
   prefix: string[] = []
 ): Array<{ path: string[]; token: DesignToken }> {
   const flattened: Array<{ path: string[]; token: DesignToken }> = [];

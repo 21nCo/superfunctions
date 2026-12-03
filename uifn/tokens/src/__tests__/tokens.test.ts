@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, validateContrastPair } from '../oklch';
-import { flattenTokens, UIFnTokenError, type DesignTokenTheme } from '../schema';
+import { flattenTokens, UIFnTokenError, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
 import { assertSemanticStylesUseTokens, validateTokenTheme } from '../validate';
 
 function completeTheme(): DesignTokenTheme {
@@ -89,16 +89,27 @@ describe('semantic token validation', () => {
     const flattened = flattenTokens(theme.tokens);
     const validated = validateTokenTheme(theme);
 
-    Object.assign(theme.tokens, { $description: 'Example theme' });
-    Object.assign(theme.tokens.color, {
-      $type: 'color',
-      $description: 'Semantic colors',
-      $extensions: { $type: 'number', $value: 1 },
-      unused: { $type: 'color' },
-    });
+    const withMetadata: DesignTokenThemeInput = {
+      ...theme,
+      tokens: {
+        ...theme.tokens,
+        $description: 'Example theme',
+        color: {
+          ...theme.tokens.color,
+          $type: 'color',
+          $description: 'Semantic colors',
+          $extensions: { $type: 'number', $value: 1 },
+          unused: { $type: 'color' },
+        },
+        radius: {
+          ...theme.tokens.radius,
+          value: { md: { $type: 'dimension' } },
+        },
+      },
+    };
 
-    expect(flattenTokens(theme.tokens)).toEqual(flattened);
-    expect(validateTokenTheme(theme)).toEqual(validated);
+    expect(flattenTokens(withMetadata.tokens)).toEqual(flattened);
+    expect(validateTokenTheme(withMetadata)).toEqual(validated);
   });
 
   it.each([

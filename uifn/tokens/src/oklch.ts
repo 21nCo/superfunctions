@@ -1,4 +1,4 @@
-import { UIFnTokenError, type DesignToken, type DesignTokenTheme, flattenTokens } from './schema';
+import { UIFnTokenError, type DesignToken, type DesignTokenThemeInput, flattenTokens } from './schema';
 
 export interface OklchColor {
   l: number;
@@ -245,7 +245,7 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
   });
 }
 
-export function validateThemeContrast(theme: DesignTokenTheme): { ok: true; checkedPairs: number } {
+export function validateThemeContrast(theme: DesignTokenThemeInput): { ok: true; checkedPairs: number } {
   const byPath = new Map(flattenTokens(theme.tokens).map(({ path, token }) => [path.join('.'), token]));
   const pairs = themeContrastPairs(byPath);
 
