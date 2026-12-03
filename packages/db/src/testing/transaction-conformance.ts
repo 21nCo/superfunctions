@@ -97,7 +97,9 @@ export function runTransactionConformance(
         try {
           await reserve(trx, 'second-owner');
         } catch (cause) {
-          callbackError = new Error('Reservation is already taken', { cause });
+          callbackError = Object.defineProperty(new Error('Reservation is already taken'), 'cause', {
+            value: cause, writable: true, configurable: true,
+          });
           throw callbackError;
         }
       });
