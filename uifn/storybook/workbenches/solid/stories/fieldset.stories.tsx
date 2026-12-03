@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Fieldset",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"fieldset","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"35c4bece452b1702e6643fdbc2d8d8f9f1291729a5a7bda4666610b381cefa73","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"fieldset","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"176a3042a9a7d8f122dab49c74b5f719bb8697bd5603627d1394f199d2445a61","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

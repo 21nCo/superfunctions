@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5
+
+- Align preset and source-install dependencies with the packages carrying the token group metadata fix.
+- The source catalog pins components and recipes at 0.0.2, React and Svelte adapters at 0.0.6, and the Solid adapter at 0.0.4. Update any older pins for these dependencies in `package.json` before running `uifn update`.
+
 ## 0.0.4
 
 - `uifn --version` (also `-v` and `uifn version`) prints the package version.

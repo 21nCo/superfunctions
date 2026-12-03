@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, validateContrastPair } from '../oklch';
-import { UIFnTokenError, type DesignTokenTheme } from '../schema';
-import { assertSemanticStylesUseTokens, validateTokenTheme } from '../validate';
+import { flattenTokens, UIFnTokenError, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
+import { assertSemanticStylesUseTokens, resolveTokenReferences, validateTokenTheme } from '../validate';
 
 function completeTheme(): DesignTokenTheme {
   return {
@@ -84,6 +84,58 @@ function cloneTheme(theme: DesignTokenTheme): DesignTokenTheme {
 }
 
 describe('semantic token validation', () => {
+  it('skips metadata at the root and within token groups', () => {
+    const theme = completeTheme();
+    const flattened = flattenTokens(theme.tokens);
+    const validated = validateTokenTheme(theme);
+    const extensions = { $type: 'number', $value: 1, describe: () => 'Example metadata' };
+
+    const withMetadata: DesignTokenThemeInput = {
+      ...theme,
+      tokens: {
+        ...theme.tokens,
+        $description: 'Example theme',
+        color: {
+          ...theme.tokens.color,
+          $type: 'color',
+          $description: 'Semantic colors',
+          $extensions: extensions,
+          unused: { $type: 'color' },
+        },
+        radius: {
+          ...theme.tokens.radius,
+          value: { md: { $type: 'dimension' } },
+        },
+      },
+    };
+
+    expect(flattenTokens(withMetadata.tokens)).toEqual(flattened);
+    expect(validateTokenTheme(withMetadata)).toEqual(validated);
+    const resolved = resolveTokenReferences(withMetadata);
+    expect(resolved.theme.tokens.color).toMatchObject({ $extensions: extensions });
+  });
+
+  it.each([
+    ['string', 'invalid', '#fff', 'color.invalid'],
+    ['array', 'invalid', [], 'color.invalid'],
+    ['number', 'invalid', 0, 'color.invalid'],
+    ['null', 'invalid', null, 'color.invalid'],
+    ['token missing $type', 'invalid', { $value: '#fff' }, 'color.invalid'],
+    ['optional token missing $value', 'custom', { solid: { $type: 'color' } }, 'color.custom.solid'],
+    ['optional token with only metadata', 'custom', { solid: { $description: 'Brand color' } }, 'color.custom.solid'],
+  ] as const)('reports the path of a malformed leaf (%s)', (_, key, value, path) => {
+    const theme = completeTheme();
+    Object.assign(theme.tokens.color, { [key]: value });
+    const expected = expect.objectContaining({
+      name: 'UIFnTokenError',
+      code: 'UIFN_TOKEN_PUBLIC_NAME_INVALID',
+      details: { path },
+    });
+
+    expect(() => flattenTokens(theme.tokens)).toThrowError(expected);
+    expect(() => validateTokenTheme(theme)).toThrowError(expected);
+  });
+
   it('TV-STYLE-001 validates semantic public token names', () => {
     const theme = completeTheme();
     const result = validateTokenTheme(theme);
@@ -194,12 +246,19 @@ describe('semantic token validation', () => {
 
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {
     const theme = cloneTheme(completeTheme());
-    (theme.tokens.color as Record<string, Record<string, Record<string, unknown>>>).surface.raised = {
+    const surface = (theme.tokens.color as Record<string, Record<string, Record<string, unknown>>>).surface;
+    const reference = '{color.surface.canvas}';
+    surface.raised = {
       $type: 'color',
-      $value: '{color.surface.canvas}',
+      $value: reference,
       $extensions: { uifn: { fallbackValue: 'oklch(98% 0.01 250)' } },
     };
     expect(validateTokenTheme(theme).resolvedReferences).toBe(1);
+    const { theme: resolved } = resolveTokenReferences(theme);
+    const raised = flattenTokens(resolved.tokens).find(({ path }) => path.join('.') === 'color.surface.raised')?.token;
+    expect(raised?.$value).toBe(surface.canvas.$value);
+    expect(surface.raised.$value).toBe(reference);
+    expect(raised).not.toBe(surface.raised);
   });
 
   it('TV-STYLE-001-N rejects missing references, fallbacks, cycles, motion alternatives, and semantic color literals', () => {
