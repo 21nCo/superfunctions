@@ -159,7 +159,11 @@ export function createPendingMigration(input: {
       : undefined,
   });
 
-  if (tokenTable && (!marker?.isNullable || marker.generationExpression)) {
+  const storesIndexId = marker && (dialect === 'sqlite'
+    ? /text|clob|char/i.test(marker.dataType) && !/int/i.test(marker.dataType)
+    : /^(character varying|varchar|text|mediumtext|longtext)$/i.test(marker.dataType) &&
+      (marker.maxLength == null || marker.maxLength >= 255));
+  if (tokenTable && (!marker?.isNullable || marker.generationExpression || marker.isGenerated || !storesIndexId)) {
     // Static plugin discovery can omit the table that needs the new column.
     const addsMarker = !marker && tableDiffs.some((diff) =>
       diff.tableName === tableName && diff.action === 'alter' && diff.missingColumns?.includes(columnName),
@@ -168,7 +172,7 @@ export function createPendingMigration(input: {
       throw new Error(
         `Cannot advance AuthFn schema '${library.namespace}' to v${library.version}: ` +
         `${tableName}.${columnName} ${marker ? 'must be nullable and writable' : 'is missing and the migration would not add it'}. ` +
-        'Run superfunctions generate-schema --force with the OAuth provider configured and apply a migration that makes the column nullable and writable before retrying.',
+        'Run superfunctions generate-schema --force with the OAuth provider configured and apply a migration that makes the column a nullable, writable string of at least 255 characters before retrying.',
       );
     }
   }
@@ -201,12 +205,12 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    if (typeof rawConn.all === 'function') return introspectSQLite(rawConn);
-    return introspectSQLite({
+    const db = typeof rawConn.all === 'function' ? rawConn : {
       all: (sql: string, params: unknown[] = []) => typeof rawConn.$queryRawUnsafe === 'function'
         ? rawConn.$queryRawUnsafe(sql, ...params)
         : rawConn.prepare(sql).all(...params),
-    });
+    };
+    return introspectSQLite(db, undefined, 'placement_retired_index_id');
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }

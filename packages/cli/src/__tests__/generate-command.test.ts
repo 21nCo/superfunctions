@@ -402,11 +402,13 @@ describe('generate-migration AuthFn v4 command', () => {
     { state: 'missing on an upper-case table', table: tokenTable.toUpperCase() },
     { state: 'added', table: tokenTable, marker: markerColumn },
     { state: 'added with an upper-case name', table: tokenTable, marker: markerColumn.toUpperCase() },
-    { state: 'NOT NULL', table: tokenTable, marker: markerColumn, notNull: true },
+    { state: 'NOT NULL', table: tokenTable, marker: markerColumn, definition: 'TEXT NOT NULL' },
+    { state: 'a STRICT integer', table: tokenTable, marker: markerColumn, definition: 'INTEGER' },
+    ...['VIRTUAL', 'STORED'].map((kind) => ({ state: `a ${kind} generated column`, table: tokenTable, marker: markerColumn, definition: `TEXT AS (id) ${kind}` })),
     { state: 'missing on the table shadowing public', table: tokenTable, shadow: true },
     { state: 'present on the table shadowing public', table: tokenTable, shadow: true, marker: markerColumn },
     { state: 'unneeded because the provider is absent' },
-  ])('handles the OAuth marker when it is $state', async ({ table, marker, notNull, shadow }) => {
+  ])('handles the OAuth marker when it is $state', async ({ table, marker, definition, shadow }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-v4-migration-'));
     const database = new DatabaseSync(':memory:');
     const namespace = 'tenant_auth';
@@ -421,10 +423,8 @@ describe('generate-migration AuthFn v4 command', () => {
         INSERT INTO _superfunctions_schema_versions VALUES ('tenant_auth', 3);
       `);
       if (table) {
-        database.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY)`);
-      }
-      if (marker) {
-        database.exec(`ALTER TABLE ${table} ADD COLUMN ${marker} TEXT${notNull ? ' NOT NULL' : ''}`);
+        const markerSql = marker ? `, ${marker} ${definition ?? 'TEXT'}` : '';
+        database.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY${markerSql}) STRICT`);
       }
       const readVersion = (name: string) => database.prepare(
         'SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?',
@@ -455,9 +455,9 @@ describe('generate-migration AuthFn v4 command', () => {
         close,
       });
 
-      if (table && (!marker || notNull)) {
+      if (table && (!marker || definition)) {
         await expect(generateMigrations(config, 'authfn')).rejects.toThrow(
-          /tenant_auth_oauth_provider_tokens\.placement_retired_index_id.*generate-schema --force/,
+          `tenant_auth_oauth_provider_tokens.placement_retired_index_id ${definition ? 'must be nullable and writable' : 'is missing'}`,
         );
         expect(fs.existsSync(migrationsDir)).toBe(false);
       } else {

@@ -15,6 +15,7 @@ export interface DatabaseColumn {
   maxLength?: number | null;
   extra?: string | null;
   generationExpression?: string | null;
+  isGenerated?: boolean;
   isVisible?: boolean;
   characterSet?: string | null;
   /** MySQL bytes per character of `characterSet` (CHARACTER_SETS.MAXLEN). */
@@ -377,7 +378,8 @@ export async function introspectMySQL(
  */
 export async function introspectSQLite(
   db: any,
-  tablePrefix?: string
+  tablePrefix?: string,
+  includeHiddenColumn?: string,
 ): Promise<DatabaseTable[]> {
   // Query tables
   const tablesQuery = `
@@ -397,7 +399,10 @@ export async function introspectSQLite(
 
   for (const { table_name } of tables) {
     // Query columns using PRAGMA
-    const columns = await db.all(`PRAGMA table_info(${table_name})`);
+    const columns = includeHiddenColumn
+      ? await db.all('SELECT * FROM pragma_table_xinfo(?) WHERE hidden = 0 OR lower(name) = ?',
+        [table_name, includeHiddenColumn])
+      : await db.all(`PRAGMA table_info(${table_name})`);
 
     // Query indexes
     const indexesQuery = await db.all(
@@ -427,6 +432,7 @@ export async function introspectSQLite(
         columnName: c.name,
         dataType: c.type,
         isNullable: c.notnull === 0,
+        ...(c.hidden > 1 ? { isGenerated: true } : {}),
         defaultValue: c.dflt_value,
         isPrimaryKey: c.pk === 1,
         isUnique: false,
