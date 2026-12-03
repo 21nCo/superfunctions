@@ -51,6 +51,7 @@ export interface AdapterErrorOptions {
 export class AdapterError extends Error {
   public override readonly name: string = 'AdapterError';
   public readonly timestamp: Date;
+  declare cause?: unknown;
 
   constructor(
     public readonly code: AdapterErrorCode,
@@ -58,6 +59,12 @@ export class AdapterError extends Error {
     public readonly options?: AdapterErrorOptions
   ) {
     super(message);
+    const cause = options?.cause;
+    if (cause !== undefined) {
+      Object.defineProperty(this, 'cause', {
+        value: cause, writable: true, configurable: true,
+      });
+    }
     this.timestamp = new Date();
 
     // Maintain proper stack trace for where error was thrown (V8 only)
@@ -112,8 +119,9 @@ export class ConnectionError extends AdapterError {
 export class ConstraintViolationError extends AdapterError {
   public override readonly name = 'ConstraintViolationError';
   
-  constructor(message: string, public readonly constraint: string) {
+  constructor(message: string, public readonly constraint: string, cause?: unknown) {
     super(AdapterErrorCode.CONSTRAINT_VIOLATION, message, {
+      cause,
       context: { constraint },
       retryable: false,
     });
@@ -163,13 +171,22 @@ export class QueryFailedError extends AdapterError {
  * Transaction failed error - may be retryable
  */
 export class TransactionError extends AdapterError {
-  public override readonly name = 'TransactionError';
+  public override readonly name: string = 'TransactionError';
   
   constructor(message: string, options?: AdapterErrorOptions) {
     super(AdapterErrorCode.TRANSACTION_FAILED, message, {
       ...options,
       retryable: options?.retryable ?? true,
     });
+  }
+}
+
+/** PostgreSQL could not serialize the transaction. Retry the entire callback. */
+export class SerializationFailureError extends TransactionError {
+  public override readonly name: string = 'SerializationFailureError';
+
+  constructor(cause: unknown) {
+    super('PostgreSQL could not serialize the transaction', { cause });
   }
 }
 

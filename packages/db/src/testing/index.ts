@@ -13,6 +13,10 @@ export type { AdapterTestConfig } from './contract-tests.js';
 // Row-level namespace contract tests
 export { runRowLevelNamespaceContractTests } from './namespace-contract-tests.js';
 
+// Transaction conformance
+export { runTransactionConformance } from './transaction-conformance.js';
+export type { TransactionConformanceModels } from './transaction-conformance.js';
+
 // Mock adapter
 export { MockAdapter, createMockAdapter } from './mocks.js';
 export type { MockCall } from './mocks.js';

@@ -224,6 +224,7 @@
     "superfunctions-envelope": "public",
     "superfunctions-errors": "public",
     "superfunctions-evidence": "public",
+    "superfunctions-feature-map": "public",
     "superfunctions-files": "public",
     "superfunctions-http": "public",
     "superfunctions-http-express": "public",
