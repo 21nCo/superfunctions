@@ -1,0 +1,19 @@
+AGENTS.md
+  s_b7d51a7bbfd199::t_7f1d82ccd2bb71 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e79da7d240548bb59a089a2f06637845e27f2eb",
+  "prompts": {},
+  "sessions": {
+    "s_b7d51a7bbfd199": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a234fd-8cf0-7060-b614-7c6763e85730",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+uifn/react/src/internal/compound.tsx
+  s_d45135e2d9b97b::t_137769b499e55c 348
+uifn/core/src/__tests__/phase-09-selection-input.test.ts
+  s_d45135e2d9b97b::t_f998b2d849c003 203
+  s_d45135e2d9b97b::t_c3b7134ee2b5b2 202,204-240
+uifn/react/src/__tests__/phase-09-input-events.test.tsx
+  s_d45135e2d9b97b::t_027105da8f407a 2,6,9-26
+uifn/core/src/primitives/selection-control.ts
+  s_d45135e2d9b97b::t_ca5d5f9fe0841f 374,391-398,410-411,631,746
+uifn/core/src/controller.ts
+  s_d45135e2d9b97b::t_9c8fd792fa42cf 402-404,410
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a61f1d06e3329bf4ea4b88343ffa6560977155e",
+  "prompts": {},
+  "sessions": {
+    "s_d45135e2d9b97b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d55-6643-7281-9a9c-c2c3fb41339a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

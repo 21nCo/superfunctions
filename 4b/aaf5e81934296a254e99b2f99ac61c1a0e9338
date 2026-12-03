@@ -1,0 +1,19 @@
+.github/workflows/datafn-postgres.yml
+  s_d6c5e9b8978844::t_757ec5b8a8f9c6 105-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4baaf5e81934296a254e99b2f99ac61c1a0e9338",
+  "prompts": {},
+  "sessions": {
+    "s_d6c5e9b8978844": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cf-1e8a-70b0-889c-b23e26c60da8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+datafn/server/README.md
+  s_7fec80a6d3c6ae::t_a1f1355c7cb716 878-881
+datafn/server/__tests__/workerd/d1.test.ts
+  s_7fec80a6d3c6ae::t_322f87f8b34f79 141-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af2cd726ed61342db04a65062a511d6fdf9a5e88",
+  "prompts": {},
+  "sessions": {
+    "s_7fec80a6d3c6ae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5801c31-a374-4636-9485-8ddf64159e0e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

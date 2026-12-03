@@ -1,0 +1,21 @@
+mcpfn/core/tests/http-session-security.test.ts
+  s_45aca8d732c821::t_6651ddf2646ea7 309-313,324-331,337-342
+mcpfn/core/src/server.ts
+  s_45aca8d732c821::t_424a0da39ee7b5 1776,1784,1786-1787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "52d429314d2026062cc5cdc9d89c6d97224ed4ec",
+  "prompts": {},
+  "sessions": {
+    "s_45aca8d732c821": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2372f-5742-7162-965b-8d0ae38fd406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

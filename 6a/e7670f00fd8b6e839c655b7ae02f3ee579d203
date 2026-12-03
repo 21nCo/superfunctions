@@ -1,0 +1,19 @@
+filefn/python/filefn/server/processing/service.py
+  s_0976ef51fc0297::t_1f18d9aaf9a1cf 455-457,460,468-469,480-481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ae7670f00fd8b6e839c655b7ae02f3ee579d203",
+  "prompts": {},
+  "sessions": {
+    "s_0976ef51fc0297": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_0976ef51fc0297",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
