@@ -434,11 +434,11 @@ export class OPFSStore {
     const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
     const metaFileHandle = await uploadDir.getFileHandle('metadata.json');
     const metaFile = await metaFileHandle.getFile();
-    const parsed: unknown = JSON.parse(await metaFile.text());
+    const parsed = JSON.parse(await metaFile.text());
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       throw new TypeError(`Pending upload metadata for ${uploadSessionId} is not a JSON object`);
     }
-    const { metadataVersion, ...metadata } = parsed as Record<string, any>;
+    const { metadataVersion, ...metadata } = parsed;
     const stored = { fileId: metadata.fileId, metadataVersion };
     return {
       ...metadata,
