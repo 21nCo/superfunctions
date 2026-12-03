@@ -2618,9 +2618,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await provider.tokens();
     const manual = await provider.coordinateFetch(moved)(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
     expect(manual.status).toBe(307);
-    const independent = await provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    const independent = provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    await expect(independent).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     expect(hops).toEqual([TOKEN_URL]);
-    await expect(independent.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
   it("sends a later refresh that starts at a redirect's target again, never answering it with the redirected refresh's settled outcome", async () => {
@@ -2911,7 +2912,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it.each(["after", "before", "after with a rebuilt form"] as const)("never sends a delayed SDK follow on replacement (%s)", async (when) => {
+  it.each(["after", "before", "after with a rebuilt form", "after with a rebuilt request"] as const)("never sends a delayed SDK follow on replacement (%s)", async (when) => {
     const session = await authorized();
     const store = session();
     const hops: string[] = [];
@@ -2940,6 +2941,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const sdkFetch = fetchWithinOrigin(async (url, init) => {
       if (redirectedInit && when === "after with a rebuilt form") {
         init = Object.assign(redirectedInit, { body: new URLSearchParams(init!.body as URLSearchParams) });
+      } else if (when === "after with a rebuilt request") {
+        // An adapter that rebuilds every request leaves no continuation marker.
+        init = { ...init, headers: new Headers(init!.headers), body: new URLSearchParams(init!.body as URLSearchParams) };
       }
       const response = await coordinated(url, init);
       if (response.status === 307) {
@@ -2958,6 +2962,48 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       status: "rejected",
       reason: { code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" },
     });
+  });
+
+  it("refuses a new refresh sent to a URL its refresh token's redirect named, without sending it", async () => {
+    const session = await authorized();
+    const store = session();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url) => {
+      hops.push(String(url));
+      return new Response(null, { status: 307, headers: { location: "next" } });
+    };
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    expect((await fetchFn(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" })).status).toBe(307);
+    await expect(fetchFn("https://login.example.com/next", { ...refreshRequest("test-refresh-one"), redirect: "manual" }))
+      .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
+    expect(hops).toEqual([TOKEN_URL]);
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+  });
+
+  it("keeps an adapter's in-place header edit for the SDK's next redirect hop", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const routed: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: "middle" } });
+      if (String(url) === "https://login.example.com/middle") {
+        (init!.headers as Headers).set("x-test-route", "next");
+        return new Response(null, { status: 307, headers: { location: "next" } });
+      }
+      return new Headers(init!.headers).get("x-test-route") === "next"
+        ? server.fetchFn(url, init)
+        : json(401, { error: "invalid_client" });
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const request = { ...refreshRequest("test-refresh-one"), headers: new Headers(refreshRequest("test-refresh-one").headers) };
+    const response = await fetchWithinOrigin(provider.coordinateFetch(routed))(TOKEN_URL, request);
+    expect(response.status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, "https://login.example.com/middle", "https://login.example.com/next"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
   it("refuses to share a redirected refresh with a request whose options differ, so its grant goes out once", async () => {

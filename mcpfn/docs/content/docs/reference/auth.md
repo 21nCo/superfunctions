@@ -157,12 +157,18 @@ itself: a caller that sends with `redirect: "manual"` gets the 3xx back. When
 the SDK follows a same-origin 307 or 308 (within its own redirect limit), each
 request that received it is sent on once, in the new request the SDK builds,
 to the target resolved against that request's own URL and through its own
-fetch, under the same claim, only while its token version is still stored and
-the claim held. Another request sent on for the same redirect joins it only
-when it is the same request through the same fetch; otherwise it fails with
-`MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED` and nothing is sent. Any other
-follow without a matching continuation, including a reused refresh `RequestInit`,
-fails with the same error. A stale follow may receive the current tokens.
+fetch, under the same claim, only while its token version is still the one
+`tokens()` last returned and the claim is held. Another request sent on for
+the same redirect joins it only when it matches that request as sent on,
+through the same fetch; otherwise it fails with
+`MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED` and nothing is sent. A follow is
+recognised by the SDK's form object: a fetch wrapper between the SDK and
+`coordinateFetch()` must pass that `URLSearchParams` body through (a header it
+edits in place reaches the next hop). Any other follow, including a reused
+refresh `RequestInit`, fails with the same error, and so does any refresh of
+that refresh token sent to a redirect target whose follow is still
+outstanding: a rebuilt follow and a new refresh there look the same, so
+neither is sent. A stale follow may receive the current tokens.
 After any redirect, including one
 the fetch followed, only a stored rotation releases the claim. While a claim
 is kept, an `invalid_client` or `unauthorized_client` answer is reported to

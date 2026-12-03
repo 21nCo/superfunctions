@@ -317,6 +317,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Refresh request inits that received a redirect: a request re-sending one is never sent on. */
   private readonly redirectedInits = new WeakSet<RequestInit>();
   /**
+   * Continuations not yet consumed, by refresh token. While one is
+   * outstanding, a refresh of that token to its target that carries no
+   * continuation (a follow whose form was rebuilt, or a new refresh sent
+   * there) cannot be told from that follow, so it is refused unsent.
+   */
+  private readonly pendingFollows = new Map<string, Set<RedirectBinding>>();
+  /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
    * Each stays in `refreshFlights` until that save, so a later refresh of
@@ -454,6 +461,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const refreshForm = body as URLSearchParams;
         const sentTo = urlOf(url);
+        const pending = this.pendingFollows.get(grant.refreshToken) ?? [];
+        if (!redirected && [...pending].some(({ expected }) => expected === sentTo?.href)) throw redirectNotShared();
         const manual = init!.redirect === "manual";
         result = redirected
           ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm)
@@ -468,7 +477,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     };
   }
 
-  private rememberRedirect(body: URLSearchParams, send: FetchLike, from: URL | undefined, result: CoordinatedResult): void {
+  private rememberRedirect(
+    body: URLSearchParams,
+    send: FetchLike,
+    from: URL | undefined,
+    result: CoordinatedResult,
+  ): void {
     const redirect = result.redirect;
     const prior = this.redirectedRequests.get(body);
     // A form reused across versions before the first redirect is ambiguous.
@@ -483,7 +497,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const target = sdkRedirectTarget(result.snapshot, from);
     if (target && withinOrigin(redirect.from, target)) {
       // Each receiving caller carries its own form, which the adapter may have edited in place.
-      state.bindings.unshift({ expected: target.href, form: body.toString(), send, redirect });
+      this.trackBinding(state.bindings, { expected: target.href, form: body.toString(), send, redirect }, true);
+    }
+  }
+
+  /** Adds a continuation (or removes a consumed one) both on its form and among its token's pending follows. */
+  private trackBinding(bindings: RedirectBinding[], binding: RedirectBinding, pending: boolean): void {
+    const { refreshToken } = binding.redirect;
+    const follows = this.pendingFollows.get(refreshToken) ?? new Set<RedirectBinding>();
+    if (pending) {
+      bindings.unshift(binding);
+      remember(this.pendingFollows, refreshToken, follows.add(binding));
+    } else {
+      bindings.splice(bindings.indexOf(binding), 1);
+      follows.delete(binding);
     }
   }
 
@@ -499,7 +526,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     init: RequestInit,
     run: (signal: AbortSignal, sendOnce: () => Promise<TokenResponseSnapshot>) => Promise<CoordinatedResult>,
     detach: (flight: Promise<CoordinatedResult>) => void,
-    expectedForm?: string,
+    expected?: RedirectRequest,
   ): Promise<CoordinatedResult> {
     const control: RefreshFlightControl = {
       controller: new AbortController(),
@@ -512,7 +539,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
-      if (expectedForm !== undefined && body.toString() !== expectedForm) throw new RefreshNotSent(redirectNotShared());
+      // A request sent on goes out as captured, with the caller's own headers object.
+      if (expected && !sameRequest(expected, captureRequest(init), true)) throw new RefreshNotSent(redirectNotShared());
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
@@ -580,16 +608,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       (version === undefined || redirect.base.version === version),
     );
     if (index === -1) throw redirectNotShared();
-    const { signal, ...options } = init;
-    const request: RedirectRequest = { ...options, body: form, headers: [...new Headers(init.headers)] };
+    const signal = init.signal;
+    const request = captureRequest(init);
     const binding = bindings[index]!;
     const { redirect, expected } = binding;
     const hop = redirect.hop;
     if (hop && (hop.send !== send || hop.url !== expected || !sameRequest(hop.request, request))) {
       throw redirectNotShared();
     }
-    bindings.splice(index, 1);
-    const restoreBinding = () => { bindings.unshift(binding); };
+    this.trackBinding(bindings, binding, false);
+    const restoreBinding = () => this.trackBinding(bindings, binding, true);
     if (hop) {
       hop.restore.push(restoreBinding);
       return this.awaitFlight(hop.flight, signal ?? undefined);
@@ -600,13 +628,15 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       redirect.hop = undefined;
       for (const restoreBinding of restore) restoreBinding();
     };
+    // Sent with the caller's live headers, so an adapter's in-place edit
+    // reaches the SDK's next hop; joiners match the request as captured here.
     const started = this.startFlight(
       send,
       expected,
-      { ...request, body, headers: new Headers(request.headers) },
+      init,
       (signal, sendOnce) => this.continueRedirectedRefresh(refreshToken, redirect, signal, sendOnce, new URL(expected)),
       detach,
-      form,
+      request,
     );
     redirect.hop = { flight: started, send, url: expected, request, restore };
     const settle = () => {
@@ -2145,16 +2175,30 @@ function redirectNotShared(): Error & { code: string } {
   );
 }
 
-/** Whether two captured requests have the same form, normalized headers and fetch options. */
-function sameRequest(sent: RedirectRequest, request: RedirectRequest): boolean {
+/** An immutable copy of a refresh request: its form, normalized headers and other options but its signal. */
+function captureRequest(init: RequestInit): RedirectRequest {
+  const options: RequestInit = { ...init };
+  delete options.signal;
+  return { ...options, body: String(init.body), headers: [...new Headers(init.headers)] };
+}
+
+/**
+ * Whether two captured requests have the same form, normalized headers and
+ * fetch options. An object option matches only when `sameObjects` allows the
+ * very same object (a request checked against its own capture).
+ */
+function sameRequest(sent: RedirectRequest, request: RedirectRequest, sameObjects = false): boolean {
   if (sent.body !== request.body || JSON.stringify(sent.headers) !== JSON.stringify(request.headers)) return false;
   const options = new Set([...Reflect.ownKeys(sent), ...Reflect.ownKeys(request)]);
   for (const option of options) {
     if (option === "body" || option === "headers") continue;
     const value = (sent as Record<PropertyKey, unknown>)[option];
+    const other = (request as Record<PropertyKey, unknown>)[option];
     // Fetch extensions can carry mutable or opaque options, such as a dispatcher.
-    if (value !== null && (typeof value === "object" || typeof value === "function")) return false;
-    if (!Object.is(value, (request as Record<PropertyKey, unknown>)[option])) return false;
+    if (value !== null && (typeof value === "object" || typeof value === "function") && !(sameObjects && value === other)) {
+      return false;
+    }
+    if (!Object.is(value, other)) return false;
   }
   return true;
 }
