@@ -4746,6 +4746,8 @@ interface RefundLedgerEntry {
   amount?: number;
   status: BillFnRefund['status'];
   operationStatus: BillFnRefund['operationStatus'];
+  /** Dispatch status before settlement projection. Older entries may lack it. */
+  dispatchOperationStatus?: BillFnRefund['operationStatus'];
   /** When the refund was admitted for dispatch (or recorded as never sent). */
   sentAt: string;
   /** Whether the dispatch answered or failed. */
@@ -5248,6 +5250,7 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
+        dispatchOperationStatus: 'unknown',
         sentAt: toIsoString(deps.now()),
         ...(marked ? { marked: true } : {})
       };
@@ -5522,10 +5525,8 @@ async function recordRefundDispatchResult(
         delete entry.settlement;
       }
       entry.answered = true;
-      // A successful settlement establishes that the operation applied, even if the answer was sent earlier.
-      if (entry.settlement?.outcome !== 'succeeded') {
-        entry.operationStatus = operation.operationStatus;
-      }
+      entry.dispatchOperationStatus = operation.operationStatus;
+      entry.operationStatus = entry.settlement?.outcome === 'succeeded' ? 'applied' : operation.operationStatus;
       if (!entry.settlement) {
         entry.status = status;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
@@ -5748,9 +5749,9 @@ async function settleRefundFromEvent(
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
       entry.status = settlement.outcome;
-      if (settlement.outcome === 'succeeded') {
-        entry.operationStatus = 'applied';
-      }
+      entry.operationStatus = settlement.outcome === 'succeeded'
+        ? 'applied'
+        : entry.dispatchOperationStatus ?? entry.operationStatus;
       if (!entry.providerRefundId && settlement.providerRefundId) {
         entry.providerRefundId = settlement.providerRefundId;
       }

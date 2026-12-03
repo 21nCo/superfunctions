@@ -348,6 +348,45 @@ describe('refund idempotency keys', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['unknown', 'before'],
+    ['unknown', 'after'],
+    ['applied', 'before'],
+    ['applied', 'after']
+  ] as const)('keeps a %s dispatch status received %s a refund success superseded by a failure', async (operationStatus, when) => {
+    const env = await setup();
+    const answer = heldAnswer(env);
+    const input = { subject: SUBJECT, idempotencyKey: 'pending-refund' };
+    const sent = env.billfn.refundCharge(input);
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const [refund] = await env.refunds();
+    const providerRefundId = 'ref_superseded';
+    if (when === 'before') {
+      answer({ operationStatus, providerRefundId });
+      await sent;
+    }
+
+    await env.deliver([refundEvent(
+      'evt_refund_success', env.charge, { providerRefundId, outcome: 'succeeded', billfnRefundId: refund!.id },
+      '2026-11-30T10:00:00.000Z'
+    )]);
+    expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded', operationStatus: 'applied' });
+    await env.deliver([refundEvent(
+      'evt_refund_failure', env.charge, { providerRefundId, outcome: 'failed', billfnRefundId: refund!.id },
+      '2026-11-30T11:00:00.000Z'
+    )]);
+
+    if (when === 'after') {
+      answer({ operationStatus, providerRefundId });
+      const result = await sent;
+      expect(result.ok && result.data.refund).toMatchObject({ status: 'failed', operationStatus });
+    }
+
+    const retry = await env.billfn.refundCharge(input);
+    expect(retry.ok && retry.data.refund).toMatchObject({ id: refund!.id, status: 'failed', operationStatus });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('marks a refund failed when the provider refuses it before accepting, and its key answers that refund', async () => {
     const env = await setup();
     env.refundCharge.mockRejectedValueOnce(

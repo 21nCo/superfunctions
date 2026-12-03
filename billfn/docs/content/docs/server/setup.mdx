@@ -458,8 +458,9 @@ event was another refund's: the answer replaces its settlement. Settlements are 
 when BillFn read the event, and one the provider did not date never replaces a
 dated one. A `failed` settlement replaces a `succeeded` one only when both are
 dated and the failed one is strictly later, so neither a tie nor a missing
-time can release the charge for another refund. A
-redelivery, or an event the provider issued before the one that settled the
+time can release the charge for another refund. If failure supersedes success,
+the refund uses the dispatch's operation status when that status is recorded.
+A redelivery, or an event the provider issued before the one that settled the
 refund, changes nothing in the
 ledger, also when the two arrive at once; a redelivery still writes the
 settlement onto every refund row it named whose earlier write was lost. A refund that failed this way no longer holds the charge,
