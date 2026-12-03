@@ -274,6 +274,8 @@ await atomicStore.incr({ key: 'requests', ttlSeconds: 60 });
 ```
 
 Pass the same store to the rate limiter from `@superfunctions/middleware`.
+Use a middleware release whose DB peer dependency range includes
+`@superfunctions/db@0.4.x`.
 
 ```typescript
 import { createRateLimiter } from '@superfunctions/middleware';
