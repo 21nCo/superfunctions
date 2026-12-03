@@ -105,6 +105,35 @@ describe('appearance', () => {
     expect(query.removeListener).toHaveBeenCalledWith(query.addListener.mock.lastCall?.[0]);
   });
 
+  it('preserves modern-first change delivery for the existing preference controller', () => {
+    const query = {
+      matches: false,
+      addEventListener: vi.fn<['change', () => void], void>(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    };
+    const controller = createThemePreferenceController({ environment: { matchMedia: () => query } });
+    const listener = vi.fn();
+    controller.subscribe(listener);
+    const emit = query.addEventListener.mock.calls[0]![1];
+    query.matches = true;
+    emit();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ resolvedMode: 'dark' }));
+    expect(query.addListener).not.toHaveBeenCalled();
+    controller.destroy();
+    expect(query.removeListener).toHaveBeenCalledWith(emit);
+  });
+
+  it('detaches registered queries if a subsequent media registration fails', () => {
+    const dark = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    const failure = new Error('test-media-registration-failed');
+    const broken = { matches: false, addEventListener: () => { throw failure; } };
+    expect(() => createAppearance({
+      environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : broken },
+    })).toThrow(failure);
+    expect(dark.removeEventListener).toHaveBeenCalledWith('change', dark.addEventListener.mock.calls[0]![1]);
+  });
+
   it('preserves updates for preference queries that only provide registration', () => {
     const query = { matches: false, addEventListener: vi.fn<['change', () => void], void>() };
     const controller = createThemePreferenceController({ environment: { matchMedia: () => query } });
@@ -161,9 +190,12 @@ describe('appearance', () => {
     const appearance = createAppearance({
       environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : query.includes('forced-colors') ? forced : media() },
     });
-    appearance.subscribe(({ forcedColors }) => {
-      if (forcedColors) return;
+    let toggled = false;
+    appearance.subscribe(() => {
+      if (toggled) return;
+      toggled = true;
       forced.set(true);
+      forced.set(false);
       if (throws) throw error;
     });
     const themes: string[] = [];
@@ -172,7 +204,7 @@ describe('appearance', () => {
     const emit = dark.addEventListener.mock.calls[0]![1];
     if (throws) expect(emit).toThrow(error);
     else emit();
-    expect(themes).toEqual(['uifn-dark', 'uifn-high-contrast-dark']);
+    expect(themes).toEqual(['uifn-dark', 'uifn-high-contrast-dark', 'uifn-dark']);
   });
 
   it('uses the normal theme when its registry entry has no matching contrast variant', () => {
@@ -303,6 +335,16 @@ describe('appearance', () => {
     expect(appearance.value.typeface).toBe('removed-face');
     expect(createAppearance({ typeface: 'unknown' }).getSnapshot().fallbacks).toEqual([
       { axis: 'typeface', requested: 'unknown', resolved: null },
+    ]);
+  });
+
+  it('reports explicit null IDs from persisted appearance values', () => {
+    const options = { scheme: { light: null }, shape: null, typeface: null } as unknown as CreateAppearanceOptions;
+    const snapshot = createAppearance(options).getSnapshot();
+    expect(snapshot.fallbacks).toEqual([
+      { axis: 'scheme.light', requested: 'null', resolved: 'uifn-light' },
+      { axis: 'shape', requested: 'null', resolved: 'soft' },
+      { axis: 'typeface', requested: 'null', resolved: null },
     ]);
   });
 

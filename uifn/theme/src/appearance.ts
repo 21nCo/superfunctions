@@ -121,6 +121,10 @@ function choiceLabel(value: unknown): string {
   return value !== null && typeof value === 'object' ? Object.prototype.toString.call(value) : String(value);
 }
 
+function configuredId(input: string | undefined, fallback: string | undefined) {
+  return input === undefined ? fallback : input;
+}
+
 function freezeThemeTree(value: unknown): void {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
   Object.freeze(value);
@@ -151,10 +155,10 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     typeface: defaultId(typefaces, options.defaults?.typeface),
   };
   const requested = {
-    light: options.scheme?.light ?? defaults.light,
-    dark: options.scheme?.dark ?? defaults.dark,
-    shape: options.shape ?? defaults.shape,
-    typeface: options.typeface ?? defaults.typeface,
+    light: configuredId(options.scheme?.light, defaults.light),
+    dark: configuredId(options.scheme?.dark, defaults.dark),
+    shape: configuredId(options.shape, defaults.shape),
+    typeface: configuredId(options.typeface, defaults.typeface),
   };
   const value: AppearanceValue = Object.freeze({
     scheme: Object.freeze({
@@ -217,7 +221,8 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   }
   let currentMedia = media.getSnapshot(scheme.mode);
   let snapshot = resolve(currentMedia);
-  let lastNotifiedSnapshot = snapshot;
+  let lastQueuedSnapshot = snapshot;
+  const pending: ResolvedAppearance[] = [];
   let publishing = false;
   function getSnapshot() {
     if (destroyed) return snapshot;
@@ -231,14 +236,16 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   }
   const stop = media.subscribe(() => {
     if (destroyed) return;
-    getSnapshot();
+    const current = getSnapshot();
+    if (current === lastQueuedSnapshot) return;
+    lastQueuedSnapshot = current;
+    pending.push(current);
     if (publishing) return;
     const errors: unknown[] = [];
     publishing = true;
     try {
-      while (snapshot !== lastNotifiedSnapshot) {
-        const next = snapshot;
-        lastNotifiedSnapshot = next;
+      while (pending.length > 0) {
+        const next = pending.shift()!;
         for (const listener of [...listeners]) {
           if (!listeners.has(listener)) continue;
           try {
@@ -266,8 +273,9 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      stop();
+      pending.length = 0;
       listeners.clear();
+      stop();
     },
   };
 }

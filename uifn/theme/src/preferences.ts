@@ -42,7 +42,7 @@ export interface ThemePreferenceController {
 }
 
 export function createThemePreferenceController(options: CreateThemePreferenceOptions = {}): ThemePreferenceController {
-  const media = createPreferenceMedia(options.environment);
+  const media = createPreferenceMedia(options.environment, 'modern-first');
   let preference = options.preference ?? 'system';
   let density = options.density ?? 'comfortable';
   let direction = options.direction ?? 'ltr';
@@ -71,8 +71,8 @@ export function createThemePreferenceController(options: CreateThemePreferenceOp
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      stop();
       listeners.clear();
+      stop();
     },
   };
 }
