@@ -252,6 +252,52 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 `@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
 
 
+### Atomic SQL key-value store
+
+Use `createSqlAtomicKVStore` for shared counters, conditional writes, and
+`createRateLimiter({ atomicStore })` across multiple processes or Workers
+isolates. Apply the matching `SQL_ATOMIC_KV_DDL` in your database migration.
+Bind each statement's parameters with your driver and return its rows. The
+store uses the primary Postgres database for reads and writes.
+
+```typescript
+import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from '@superfunctions/db';
+
+await pool.query(SQL_ATOMIC_KV_DDL.postgres);
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'postgres',
+  query: async (sql, params) => (await pool.query(sql, params)).rows,
+});
+
+await atomicStore.incr({ key: 'requests', ttlSeconds: 60 });
+```
+
+With a D1 binding, apply `SQL_ATOMIC_KV_DDL.sqlite` in the D1 migration and use
+the SQLite dialect.
+
+```typescript
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'sqlite',
+  query: async (sql, params) => (await env.DB.prepare(sql).bind(...params).all()).results,
+});
+```
+
+For better-sqlite3, bind SQLite's numbered placeholders with an object whose
+keys are the one-based parameter positions. Use `statement.all(bindings)` for
+statements with result rows and `statement.run(bindings)` with an empty
+returned array for other statements.
+
+A successful write replaces the TTL. A positive `ttlSeconds` sets an expiry
+relative to the database clock. Omitting the TTL or using a nonpositive TTL
+makes the value persistent. Expired rows read as absent and the next creation
+or increment can reuse them. Keep all writes to `sf_kv` behind the adapter.
+The `cas_applied` column is internal and lets a conditional write return its
+outcome and the current value from the same SQL statement.
+
+`incr` starts an absent counter at zero. The amount, stored base-10 integer,
+and result must be JavaScript safe integers. Invalid counters and overflow
+raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
+
 ## JSON stored in text columns
 
 Function authors can declare `{ type: "json", jsonStorageType: "json-text" }`
