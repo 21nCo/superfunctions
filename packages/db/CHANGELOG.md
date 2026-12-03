@@ -12,5 +12,5 @@ PostgreSQL, Kysely and Drizzle transactions reject unique conflicts with
 failures. Kysely now honors explicit PostgreSQL transaction isolation.
 Use `updateMany` with a revision predicate for the affected-row count.
 
-Preserve error causes in PostgreSQL transaction adapters when compiling for
-ES2020.
+Preserve error causes in `AdapterError` and the transaction conformance helper
+for consumers compiling with ES2020.
