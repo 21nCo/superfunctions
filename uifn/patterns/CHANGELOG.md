@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-experimental.1
 
+- Update the runtime pin to `@uifn/components` 0.0.3.
 - Make package-local release packing run typecheck, model/story tests, and build.
 - Declare Node test types and resolve story fixtures relative to the package.
 

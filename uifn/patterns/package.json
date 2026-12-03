@@ -1,6 +1,6 @@
 {
   "name": "@uifn/patterns",
-  "version": "0.2.0-experimental.0",
+  "version": "0.2.0-experimental.1",
   "description": "Backend-agnostic product patterns for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
