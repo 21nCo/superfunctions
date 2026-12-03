@@ -119,6 +119,14 @@ function integrationModule(name: string): string {
 describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) => {
   let database: DatabaseFixture | undefined;
   const stores = () => database!.query.map((query) => createSqlAtomicKVStore({ dialect, query }));
+  const readExpiry = async (key: string) => {
+    const param = dialect === 'postgres' ? '$1' : '?1';
+    const [row] = await database!.query[0](
+      `SELECT CAST(expires_at AS TEXT) AS value FROM sf_kv WHERE key = ${param}`,
+      [key],
+    );
+    return row?.value ?? null;
+  };
 
   beforeAll(async () => {
     if (dialect === 'postgres' && !postgresUrl) return;
@@ -205,12 +213,11 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
     const key = 'expired';
     await first.set({ key, value: 'old', ttlSeconds: 60 });
     expect(await second.get(key)).toBe('old');
-    const selectExpiry = "SELECT CAST(expires_at AS TEXT) AS value FROM sf_kv WHERE key = 'expired'";
-    const [initialExpiry] = await database!.query[0](selectExpiry, []);
-    expect(Number(initialExpiry.value)).toBeGreaterThan(Date.now());
+    const initialExpiry = await readExpiry(key);
+    expect(Number(initialExpiry)).toBeGreaterThan(Date.now());
     expect(await second.compareAndSet({ key, expected: 'stale', value: 'rejected', ttlSeconds: 0 }))
       .toEqual({ updated: false, existing: 'old' });
-    expect(await database!.query[0](selectExpiry, [])).toEqual([initialExpiry]);
+    expect(await readExpiry(key)).toBe(initialExpiry);
     await database!.query[0]("UPDATE sf_kv SET expires_at = 0 WHERE key = 'expired'", []);
     expect(await second.get(key)).toBeNull();
     expect(await second.compareAndSet({ key, expected: 'old', value: 'rejected' }))
@@ -221,20 +228,22 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
     await database!.query[0]("UPDATE sf_kv SET expires_at = 0 WHERE key = 'expired'", []);
     expect(await second.incr({ key, by: -2, ttlSeconds: 60 })).toEqual({ value: -2 });
     expect(await first.get(key)).toBe('-2');
-    const [counterExpiry] = await database!.query[0](selectExpiry, []);
-    expect(Number(counterExpiry.value)).toBeGreaterThan(Date.now());
+    expect(Number(await readExpiry(key))).toBeGreaterThan(Date.now());
     expect(await second.compareAndSet({ key, expected: '-2', value: 'persistent' }))
       .toEqual({ updated: true });
-    expect(await database!.query[0](selectExpiry, [])).toEqual([{ value: null }]);
+    expect(await readExpiry(key)).toBeNull();
   });
 
   test('rejects non-integers and overflow without changing the row', async () => {
     const [first, second] = stores();
     const key = 'invalid-counter';
     for (const value of ['', '1.5', ' 1', '42foo', '1e2', '99999999999999999999999', String(Number.MAX_SAFE_INTEGER)]) {
-      await first.set({ key, value });
+      await first.set({ key, value, ttlSeconds: 120 });
+      const expiry = await readExpiry(key);
+      expect(expiry).not.toBeNull();
       await expect(second.incr({ key, ttlSeconds: 60 })).rejects.toBeInstanceOf(SqlAtomicKVIncrementError);
       expect(await first.get(key)).toBe(value);
+      expect(await readExpiry(key)).toBe(expiry);
     }
     await first.set({ key, value: '+0000000000000000000042' });
     expect(await second.incr({ key, by: -3 })).toEqual({ value: 39 });

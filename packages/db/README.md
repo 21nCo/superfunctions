@@ -254,11 +254,12 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 
 ### Atomic SQL key-value store
 
-Use `createSqlAtomicKVStore` for shared counters, conditional writes, and
-`createRateLimiter({ atomicStore })` across multiple processes or Workers
-isolates. Apply the matching `SQL_ATOMIC_KV_DDL` in your database migration.
-Bind each statement's parameters with your driver and return its rows. The
-store uses the primary Postgres database for reads and writes.
+Use `createSqlAtomicKVStore` for shared counters and conditional writes across
+multiple processes or Workers isolates. Apply the matching
+`SQL_ATOMIC_KV_DDL` in your database migration. The store uses the injected
+`query` callback for reads and writes. Bind the statement parameters with your
+driver and return its rows. For Postgres, route both reads and writes to the
+primary database.
 
 ```typescript
 import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from '@superfunctions/db';
@@ -270,6 +271,14 @@ const atomicStore = createSqlAtomicKVStore({
 });
 
 await atomicStore.incr({ key: 'requests', ttlSeconds: 60 });
+```
+
+Pass the same store to the rate limiter from `@superfunctions/middleware`.
+
+```typescript
+import { createRateLimiter } from '@superfunctions/middleware';
+
+const limiter = createRateLimiter({ atomicStore, maxRequests: 100, windowMs: 60_000 });
 ```
 
 With a D1 binding, apply `SQL_ATOMIC_KV_DDL.sqlite` in the D1 migration and use
