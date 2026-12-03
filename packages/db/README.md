@@ -288,9 +288,10 @@ statements with result rows and `statement.run(bindings)` with an empty
 returned array for other statements.
 
 A successful write replaces the TTL. A positive `ttlSeconds` sets an expiry
-relative to the database clock. Omitting the TTL or using a nonpositive TTL
+relative to the database statement's start time. Omitting the TTL or using a nonpositive TTL
 makes the value persistent. Expired rows read as absent and the next creation
-or increment can reuse them. Keep all writes to `sf_kv` behind the adapter.
+or increment can reuse them. Expired rows remain stored until they are
+overwritten or deleted. Keep all writes to `sf_kv` behind the adapter.
 The `cas_applied` column is internal and lets a conditional write return its
 outcome and the current value from the same SQL statement.
 

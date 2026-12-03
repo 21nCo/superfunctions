@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import BetterSqlite3 from 'better-sqlite3';
+import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSqlAtomicKVStore } from '../../index.js';
 import { SQL_ATOMIC_KV_DDL, SqlAtomicKVIncrementError, type SqlAtomicKVQuery } from './index.js';
@@ -12,33 +15,73 @@ interface DatabaseFixture {
   close: () => void | Promise<void>;
 }
 
-function sqliteFixture(): DatabaseFixture {
+type QueryRows = Awaited<ReturnType<SqlAtomicKVQuery>>;
+type QueryResult =
+  | { id: number; rows: QueryRows }
+  | { id: number; error: { message: string; code?: string } };
+
+async function sqliteConnection(worker: Worker): Promise<SqlAtomicKVQuery> {
+  await once(worker, 'message');
+
+  const pending = new Map<number, {
+    resolve: (rows: QueryRows) => void;
+    reject: (error: Error) => void;
+  }>();
+  let nextId = 0;
+  let workerFailure: Error | undefined;
+
+  function fail(error: Error) {
+    workerFailure = error;
+    for (const request of pending.values()) request.reject(error);
+    pending.clear();
+  }
+
+  worker.on('error', fail);
+  worker.on('exit', (code) => fail(new Error(`SQLite worker exited with code ${code}`)));
+  worker.on('message', (result: QueryResult) => {
+    const request = pending.get(result.id);
+    if (!request) return;
+    pending.delete(result.id);
+    if ('error' in result) {
+      request.reject(Object.assign(new Error(result.error.message), { code: result.error.code }));
+    } else {
+      request.resolve(result.rows);
+    }
+  });
+
+  return (sql, params) => new Promise((resolve, reject) => {
+    if (workerFailure) {
+      reject(workerFailure);
+      return;
+    }
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, sql, params });
+  });
+}
+
+async function sqliteFixture(): Promise<DatabaseFixture> {
   const directory = mkdtempSync(join(tmpdir(), 'sf-db-sql-kv-'));
   const path = join(directory, 'kv.sqlite');
-  const first = new BetterSqlite3(path);
-  const second = new BetterSqlite3(path);
-  const bind = (db: BetterSqlite3.Database): SqlAtomicKVQuery => async (sql, params) => {
-    const statement = db.prepare(sql);
-    const named = Object.fromEntries(params.map((value, index) => [index + 1, value]));
-    if (statement.reader) {
-      return statement.all(named) as Awaited<ReturnType<SqlAtomicKVQuery>>;
-    }
-    statement.run(named);
-    return [];
+  const open = () => new Worker(new URL('./sqlite-worker.mjs', import.meta.url), { workerData: path });
+  const workers = [open(), open()] as const;
+  const close = async () => {
+    await Promise.all(workers.map((worker) => worker.terminate()));
+    rmSync(directory, { recursive: true, force: true });
   };
-  return {
-    query: [bind(first), bind(second)],
-    close() {
-      first.close();
-      second.close();
-      rmSync(directory, { recursive: true, force: true });
-    },
-  };
+  try {
+    const query = await Promise.all([sqliteConnection(workers[0]), sqliteConnection(workers[1])]);
+    return { query, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 async function postgresFixture(connectionString: string): Promise<DatabaseFixture> {
-  // The Postgres CI job installs pg from the existing DataFn server workspace.
-  const { Pool } = await import('pg');
+  const { Pool }: typeof import('pg') = createRequire(import.meta.url)(
+    integrationModule('SUPERFUNCTIONS_SQL_KV_PG_MODULE'),
+  );
   const schema = `sf_db_sql_kv_${randomUUID().replaceAll('-', '')}`;
   const first = new Pool({ connectionString, max: 1, options: `-c search_path=${schema}` });
   const second = new Pool({ connectionString, max: 1, options: `-c search_path=${schema}` });
@@ -67,13 +110,19 @@ if (process.env.SUPERFUNCTIONS_SQL_KV_POSTGRES_REQUIRED === '1' && !postgresUrl)
   throw new Error('SUPERFUNCTIONS_SQL_KV_POSTGRES_URL is required for the Postgres conformance tests');
 }
 
+function integrationModule(name: string): string {
+  const filename = process.env[name];
+  if (!filename) throw new Error(`${name} must point to the integration workspace's installed module`);
+  return filename;
+}
+
 describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) => {
   let database: DatabaseFixture | undefined;
   const stores = () => database!.query.map((query) => createSqlAtomicKVStore({ dialect, query }));
 
   beforeAll(async () => {
     if (dialect === 'postgres' && !postgresUrl) return;
-    database = dialect === 'sqlite' ? sqliteFixture() : await postgresFixture(postgresUrl!);
+    database = dialect === 'sqlite' ? await sqliteFixture() : await postgresFixture(postgresUrl!);
     await database.query[0](SQL_ATOMIC_KV_DDL[dialect], []);
   });
 
@@ -115,6 +164,23 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
     expect(results).toEqual(claims.map((_, index) =>
       index === winner ? { inserted: true } : { inserted: false, existing: claims[winner] }));
     expect(await adapters[0].get(key)).toBe(claims[winner]);
+  });
+
+  it.skipIf(dialect !== 'sqlite')('can retry an increment after another connection releases the writer lock', async () => {
+    const [first, second] = stores();
+    const [lockHolder, contender] = database!.query;
+    const key = 'busy-counter';
+    await first.set({ key, value: '41' });
+    await contender('PRAGMA busy_timeout = 0', []);
+    await lockHolder('BEGIN IMMEDIATE', []);
+    try {
+      await expect(second.incr({ key })).rejects.toMatchObject({ code: 'SQLITE_BUSY' });
+    } finally {
+      await lockHolder('ROLLBACK', []);
+      await contender('PRAGMA busy_timeout = 5000', []);
+    }
+    expect(await second.incr({ key })).toEqual({ value: 42 });
+    expect(await first.get(key)).toBe('42');
   });
 
   test('compares the current exact string and can create only when expected is null', async () => {
@@ -177,8 +243,9 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
   });
 
   it.skipIf(!postgresUrl)('admits exactly 10 of 40 requests across two rate limiters', async () => {
-    // The integration job builds the consumer from the current repository.
-    const { createRateLimiter } = await import('@superfunctions/middleware/rate-limit');
+    const moduleUrl = pathToFileURL(integrationModule('SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE')).href;
+    const { createRateLimiter }: typeof import('@superfunctions/middleware/rate-limit') =
+      await import(/* @vite-ignore */ moduleUrl);
     const limiters = stores().map((atomicStore) =>
       createRateLimiter({ atomicStore, maxRequests: 10, windowMs: 60_000 }));
     const results = await Promise.all(Array.from({ length: 40 }, (_, index) =>

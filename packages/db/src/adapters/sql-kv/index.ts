@@ -3,7 +3,7 @@ import type { AtomicKVStoreAdapter } from '../../adapter/types.js';
 
 type SqlDialect = 'postgres' | 'sqlite';
 type SqlParameter = string | number | null;
-type SqlKVRow = { value?: string | null; updated?: number };
+type SqlKVRow = { value?: string | null; updated?: '0' | '1' };
 
 /** Executes one bound statement and returns its rows, or [] for statements without rows. */
 export type SqlAtomicKVQuery = (sql: string, params: SqlParameter[]) => Promise<readonly SqlKVRow[]>;
@@ -83,7 +83,7 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
       cas_applied = CASE WHEN ${alive} THEN 0 ELSE 1 END,
       value = CASE WHEN ${alive} THEN sf_kv.value ELSE excluded.value END,
       expires_at = CASE WHEN ${alive} THEN sf_kv.expires_at ELSE excluded.expires_at END
-    RETURNING cas_applied AS updated, value`;
+    RETURNING CAST(cas_applied AS TEXT) AS updated, value`;
 
   const matches = `${alive} AND sf_kv.value = ${param(4)}`;
   const replaceIfMatch = `UPDATE sf_kv SET
@@ -91,7 +91,7 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
     value = CASE WHEN ${matches} THEN ${param(2)} ELSE sf_kv.value END,
     expires_at = CASE WHEN ${matches} THEN ${ttl} ELSE sf_kv.expires_at END
     WHERE key = ${param(1)} AND ${alive}
-    RETURNING cas_applied AS updated, value`;
+    RETURNING CAST(cas_applied AS TEXT) AS updated, value`;
 
   // SQLite casts malformed text and saturates overflowing integers. Prove the
   // syntax and bound the significant digits before casting on either engine.
@@ -125,7 +125,7 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
     },
     async setIfAbsent({ key, value, ttlSeconds }) {
       const [row] = await query(insertIfAbsent, [key, value, ttlMilliseconds(ttlSeconds)]);
-      return row?.updated === 1
+      return row?.updated === '1'
         ? { inserted: true }
         : { inserted: false, existing: row?.value ?? undefined };
     },
@@ -134,7 +134,7 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
       const [row] = expected === null
         ? await query(insertIfAbsent, params)
         : await query(replaceIfMatch, [...params, expected]);
-      if (row?.updated === 1) return { updated: true };
+      if (row?.updated === '1') return { updated: true };
       return row?.value == null ? { updated: false } : { updated: false, existing: row.value };
     },
     async incr({ key, by = 1, ttlSeconds }) {
