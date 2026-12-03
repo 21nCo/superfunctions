@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/middleware",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Shared middleware utilities for Superfunctions",
   "type": "module",
   "main": "./dist/index.js",
@@ -34,7 +34,7 @@
   },
   "publishConfig": { "access": "public" },
   "peerDependencies": {
-    "@superfunctions/db": "^0.2.0 || ^0.3.0"
+    "@superfunctions/db": "^0.2.0 || ^0.3.0 || ^0.4.0"
   },
   "peerDependenciesMeta": {
     "@superfunctions/db": { "optional": true }
