@@ -21,6 +21,8 @@ const DEFAULT_BACKFILL_PAGE_SIZE = 200;
 export interface AuthFnResolvedCredentialPlacement {
   index: AuthFnCredentialPlacementIndex;
   identityKeyForUserId: (userId: string) => string | Promise<string>;
+  /** The index's stable identity (`credentialPlacement.indexId`), which retirement records name. */
+  indexId?: string;
 }
 
 /** A stored bearer credential, described by its hash; never the credential itself. */
@@ -68,15 +70,15 @@ export interface AuthFnCredentialPlacementSource {
   removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
   /**
    * Records that a revoked or rotated credential's hash is retired in the
-   * cell's configured index (this run retired it, or found it retired), so a
-   * later revocation through that index need not wait on it again (before
-   * the cell opts in, in the backfill's target, the index it will use). The
-   * record names no index: it is written and trusted only for the cell's
-   * configured index, never for a backfill into another index, and a
-   * revocation through any other index ignores it. Best effort: awaited at most
+   * index named `indexId` (this run retired it, or found it retired), so a
+   * later revocation through the cell's configured placement need not wait
+   * on it again while that placement's `indexId` is the same. Called only
+   * for the cell's configured index with its `indexId` (before the cell opts
+   * in, for the backfill's target with the target's `indexId`), never for a
+   * backfill into another index. Best effort: awaited at most
    * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure is ignored.
    */
-  recordRetired?(credential: AuthFnStoredCredentialState, now: Date): Promise<void>;
+  recordRetired?(credential: AuthFnStoredCredentialState, indexId: string): Promise<void>;
 }
 
 export interface AuthFnCredentialPlacementBackfillResult {
@@ -102,13 +104,14 @@ export interface AuthFnCredentialPlacementBackfillResult {
 const configuredPlacements = new WeakSet<AuthFnResolvedCredentialPlacement>();
 
 /**
- * Whether `placement` is the one a cell's configuration resolves to
- * (`resolveAuthFnCredentialPlacement`), rather than one built by hand, for
- * example for another index. Retirement records kept on stored rows name no
- * index, so they are written and trusted only through such a placement.
+ * The index identity that retirement records on stored rows are written with
+ * and trusted for through `placement`: the configured `indexId` of a
+ * placement a cell's configuration resolves to (`resolveAuthFnCredentialPlacement`),
+ * or null for one built by hand or configured without an `indexId`, through
+ * which records are neither written nor trusted.
  */
-export function isAuthFnConfiguredCredentialPlacement(placement: AuthFnResolvedCredentialPlacement): boolean {
-  return configuredPlacements.has(placement);
+export function authFnRetirementRecordIndexId(placement: AuthFnResolvedCredentialPlacement): string | null {
+  return configuredPlacements.has(placement) && placement.indexId ? placement.indexId : null;
 }
 
 /**
@@ -138,7 +141,11 @@ export function resolveAuthFnCredentialPlacement(
       'AuthFn credential placement requires identityKeyForUserId (or gateway routing identityKeyForUserId)'
     );
   }
-  const resolved = { index, identityKeyForUserId };
+  const indexId = placement.indexId;
+  if (indexId !== undefined && (typeof indexId !== 'string' || indexId.length === 0 || indexId.length > 255)) {
+    throw new AuthFnConfigError('AuthFn credential placement indexId must be a string of 1 to 255 characters');
+  }
+  const resolved: AuthFnResolvedCredentialPlacement = { index, identityKeyForUserId, indexId };
   configuredPlacements.add(resolved);
   return resolved;
 }
@@ -666,8 +673,10 @@ export async function backfillAuthFnCredentialPlacements(
   }
   // Retirement is recorded, and orphaned rows deleted, only for the cell's own index, the one its
   // revocations retire from; before the cell opts in, the backfill's target is the index it will use.
-  const cellIndex = options.placement ? cellIndexOf(config) : placement.index;
-  const recordsRetirement = cellIndex === null || cellIndex === placement.index;
+  // Records name that index's identity, so a cell that later configures another index ignores them.
+  const cell = options.placement ? cellPlacementOf(config) : placement;
+  const recordsRetirement = cell === null || cell?.index === placement.index;
+  const recordIndexId = recordsRetirement ? (cell ?? placement).indexId : undefined;
   const pageSize = options.pageSize ?? DEFAULT_BACKFILL_PAGE_SIZE;
   if (!Number.isInteger(pageSize) || pageSize < 1) {
     throw new AuthFnConfigError('AuthFn credential placement backfill pageSize must be a positive integer');
@@ -701,7 +710,7 @@ export async function backfillAuthFnCredentialPlacements(
       } else {
         result[outcome] += 1;
       }
-      if (recordsRetirement) await recordRetired(source, credential, outcome, clock()); // NOSONAR S9382: one row at a time
+      if (recordIndexId) await recordRetired(source, credential, outcome, recordIndexId); // NOSONAR S9382: one row at a time
       // Its hash no longer routes in the cell's index (an expired one routes nowhere): the row an account deletion kept can go.
       if (
         credential.status === 'orphaned'
@@ -717,12 +726,12 @@ export async function backfillAuthFnCredentialPlacements(
 }
 
 /**
- * The cell's configured placement index, null when it has not opted in, and
+ * The cell's configured placement, null when it has not opted in, and
  * undefined when its settings cannot be resolved (so no target is its index).
  */
-function cellIndexOf(config: AuthFnRuntimeConfig): AuthFnCredentialPlacementIndex | null | undefined {
+function cellPlacementOf(config: AuthFnRuntimeConfig): AuthFnResolvedCredentialPlacement | null | undefined {
   try {
-    return resolveAuthFnCredentialPlacement(config)?.index ?? null;
+    return resolveAuthFnCredentialPlacement(config);
   } catch {
     return undefined;
   }
@@ -738,13 +747,13 @@ async function recordRetired(
   source: AuthFnCredentialPlacementSource,
   credential: AuthFnStoredCredentialState,
   outcome: BackfillOutcome,
-  now: Date
+  indexId: string
 ): Promise<void> {
   const record = source.recordRetired?.bind(source);
   // For an owned credential of these statuses, `skipped` means the hash was already retired.
   if (!record || credential.userId === null || !['revoked', 'rotated'].includes(credential.status)) return;
   if (!['retired', 'skipped'].includes(outcome)) return;
-  await settleWithin(Promise.resolve().then(() => record(credential, now)), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
+  await settleWithin(Promise.resolve().then(() => record(credential, indexId)), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
 }
 
 /**

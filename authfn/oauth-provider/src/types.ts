@@ -226,6 +226,8 @@ export interface OAuthTokenRecord {
   /** A refresh token is rotated (spent) once it has been exchanged. */
   rotatedAt?: Date | null;
   revokedAt?: Date | null;
+  /** The `indexId` of the index that confirmed a rotated refresh token's retirement there. */
+  placementRetiredIndexId?: string | null;
   /** The code or refresh token exchanged for this token. */
   sourceId: string;
   /** The claim on `sourceId` that commits this token; valid only once stored there. */

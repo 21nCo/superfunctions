@@ -84,7 +84,7 @@ function cellConfig(
     scopes: { skills: ['read'] },
     plugins: index ? [authFnApiKeyPlugin(), multiRegionPlugin] : [authFnApiKeyPlugin()],
     pluginRuntime: { apiKey: { now } },
-    ...(index ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId } }) } : {})
+    ...(index ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId, indexId: 'test-index-a' } }) } : {})
   };
 }
 
@@ -411,15 +411,16 @@ describe('AuthFn API key credential placements', () => {
           yield { kind: 'oauth_refresh_token', credentialHash: hashAuthFnCredential('test-rotated-credential'), userId: ada.id, expiresAt, status: 'rotated' };
           yield { kind: 'api_key', credentialHash: legacy.record.secretHash, userId: ada.id, expiresAt: null, status: 'live' };
         },
-        recordRetired(credential) {
-          recorded.push(credential.kind);
+        recordRetired(credential, indexId) {
+          recorded.push(`${credential.kind}@${indexId}`);
           if (fault === 'throw') throw new Error('bookkeeping threw');
           return fault === 'reject' ? Promise.reject(new Error('bookkeeping failed')) : new Promise<never>(() => undefined);
         }
       };
       expect(await backfillAuthFnCredentialPlacements(us.config, { sources: [source], now: harness.clock.now }))
         .toEqual({ indexed: 1, unchanged: 0, retired: 1, conflicts: 0, removed: 0, skipped: {} });
-      expect(recorded).toEqual(['oauth_refresh_token']);
+      // Recorded for the identity of the cell's configured index, which revocations compare it with.
+      expect(recorded).toEqual(['oauth_refresh_token@test-index-a']);
       expect((await harness.call(legacy.secret)).status).toBe(200);
     },
     10_000
@@ -945,6 +946,12 @@ describe('AuthFn API key credential placements', () => {
       identityKeyForUserId: routingKey
     }));
     expect(fromRouting?.identityKeyForUserId).toBe(routingKey);
+    expect(resolveAuthFnCredentialPlacement(withEnvironment({ index, identityKeyForUserId: idOf, indexId: 'test-index-b' }))?.indexId)
+      .toBe('test-index-b');
+    for (const indexId of ['', 'x'.repeat(256), 7]) {
+      expect(() => resolveAuthFnCredentialPlacement(withEnvironment({ index, identityKeyForUserId: idOf, indexId })))
+        .toThrow('indexId must be a string');
+    }
     expect(() => resolveAuthFnCredentialPlacement(withEnvironment({ index })))
       .toThrow('requires identityKeyForUserId');
     expect(() => resolveAuthFnCredentialPlacement(withEnvironment({ index: {}, identityKeyForUserId: idOf })))

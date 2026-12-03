@@ -91,7 +91,7 @@ function createIndex(options: IndexFaults = {}) {
 /** Two OAuth provider cells behind the slice 1 gateway, sharing one credential placement index. */
 async function createCells(options: IndexFaults = {}) {
   const { index, clock } = createIndex(options);
-  const credentialPlacement = { index, identityKeyForUserId: idOf };
+  const credentialPlacement = { index, identityKeyForUserId: idOf, indexId: 'test-index-a' };
   const us = await setupProvider({ credentialPlacement, email: 'ada@example.com' });
   const eu = await setupProvider({ credentialPlacement, email: 'grace@example.com' });
   clock.now = us.now;
@@ -785,16 +785,19 @@ describe('OAuth provider credential placements', () => {
     await backfillAuthFnCredentialPlacements(cellConfig(us), { placement: { index: other, identityKeyForUserId: idOf }, now: us.now });
     for (const token of spent) {
       expect(await index.resolve(hashAuthFnCredential(token))).toMatchObject({ identityKey: idOf(us.user.id) });
-      expect((await findToken(runtimeConfig(us), token))?.revokedAt ?? null).toBeNull();
+      expect((await findToken(runtimeConfig(us), token))?.placementRetiredIndexId ?? null).toBeNull();
     }
     // The cell's own backfill retires the rest and records them, also one run before the cell opts in.
     await (backfill === 'opted-in'
       ? backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now })
       : backfillAuthFnCredentialPlacements(
         { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig,
-        { placement: { index, identityKeyForUserId: idOf }, now: us.now }
+        { placement: { index, identityKeyForUserId: idOf, indexId: 'test-index-a' }, now: us.now }
       ));
-    for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    for (const token of spent) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+      expect((await findToken(runtimeConfig(us), token))?.placementRetiredIndexId).toBe('test-index-a');
+    }
     retireLatencyMs.value = 100;
 
     const started = performance.now();
@@ -840,9 +843,15 @@ describe('OAuth provider credential placements', () => {
     60_000
   );
 
-  it.each(['revokeGrant', 'revokeOAuthGrant'] as const)(
-    'awaits rotated tokens through another index whatever a rotation recorded for the cell\'s index (%s)',
-    async (operation) => {
+  it.each([
+    ['revokeGrant', 'a hand-built placement'],
+    ['revokeOAuthGrant', 'a hand-built placement'],
+    ['revokeGrant', 'the cell switched to it with its own indexId'],
+    ['revokeOAuthGrant', 'the cell switched to it with its own indexId'],
+    ['revokeOAuthGrant', 'the cell switched to it without an indexId']
+  ] as const)(
+    'awaits rotated tokens through another index whatever a rotation recorded for the cell\'s index (%s, %s)',
+    async (operation, via) => {
       const { index, us, cellConfig, runtimeConfig } = await createCells();
       const failRetiresOf = new Set<string>();
       const other = createIndex({ failRetiresOf }).index;
@@ -854,7 +863,16 @@ describe('OAuth provider credential placements', () => {
       expect(await index.resolve(spentHash)).toBeNull();
       expect(await other.resolve(spentHash)).toMatchObject({ identityKey: idOf(us.user.id) });
       const grantId = (await findToken(runtimeConfig(us), current.access_token))!.grantId;
-      const throughOther = { ...runtimeConfig(us), credentialPlacement: { index: other, identityKeyForUserId: idOf } };
+      const throughOther = via === 'a hand-built placement'
+        ? { ...runtimeConfig(us), credentialPlacement: { index: other, identityKeyForUserId: idOf } }
+        : {
+          ...runtimeConfig(us),
+          environment: authFnMultiRegionEnvironment({
+            credentialPlacement: { index: other, identityKeyForUserId: idOf, ...(via.includes('own') ? { indexId: 'test-index-b' } : {}) }
+          })
+        };
+      // The rotation recorded its retirement for the cell's index A only.
+      expect((await findToken(runtimeConfig(us), spent.refresh_token))?.placementRetiredIndexId).toBe('test-index-a');
       const revoke = () => (operation === 'revokeGrant'
         ? revokeGrant(throughOther, grantId, 'revoked', us.now())
         : revokeOAuthGrant(throughOther, grantId, { now: us.now }));

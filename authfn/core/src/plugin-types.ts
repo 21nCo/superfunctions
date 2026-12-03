@@ -286,6 +286,14 @@ export interface AuthFnCredentialPlacementConfig {
    * the gateway's placement directory uses for that user.
    */
   identityKeyForUserId?: (userId: string) => string | Promise<string>;
+  /**
+   * A stable identity of `index`, at most 255 characters; give each index
+   * its own and change it whenever `index` changes. Stored rows record which
+   * index confirmed a rotated refresh token's retirement, and revocations
+   * trust that record only when it names this identity. Without it nothing
+   * is recorded, and revoking a grant waits for every unexpired rotated token.
+   */
+  indexId?: string;
 }
 
 export interface MultiRegionPluginConfig extends AuthFnBundledPluginConfig {
