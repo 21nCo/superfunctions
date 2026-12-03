@@ -116,6 +116,26 @@ function integrationModule(name: string): string {
   return filename;
 }
 
+async function loadRateLimiter(): Promise<typeof import('@superfunctions/middleware/rate-limit')> {
+  const moduleUrl = pathToFileURL(integrationModule('SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE')).href;
+  return import(/* @vite-ignore */ moduleUrl);
+}
+
+function synchronizeReadWaves(size: number) {
+  let expected = size;
+  let waiting: Array<() => void> = [];
+  return () => new Promise<void>((resolve) => {
+    waiting.push(resolve);
+    if (waiting.length === expected) {
+      const wave = waiting;
+      waiting = [];
+      // One CAS succeeds per wave, so one fewer reader reaches the next wave.
+      expected -= 1;
+      wave.forEach((release) => release());
+    }
+  });
+}
+
 describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) => {
   let database: DatabaseFixture | undefined;
   const stores = () => database!.query.map((query) => createSqlAtomicKVStore({ dialect, query }));
@@ -252,14 +272,90 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
   });
 
   it.skipIf(!postgresUrl)('admits exactly 10 of 40 requests across two rate limiters', async () => {
-    const moduleUrl = pathToFileURL(integrationModule('SUPERFUNCTIONS_SQL_KV_LIMITER_MODULE')).href;
-    const { createRateLimiter }: typeof import('@superfunctions/middleware/rate-limit') =
-      await import(/* @vite-ignore */ moduleUrl);
+    const { createRateLimiter } = await loadRateLimiter();
     const limiters = stores().map((atomicStore) =>
       createRateLimiter({ atomicStore, maxRequests: 10, windowMs: 60_000 }));
     const results = await Promise.all(Array.from({ length: 40 }, (_, index) =>
       limiters[index % 2].check({ key: 'shared-bucket' })));
     expect(results.filter(({ allowed }) => allowed)).toHaveLength(10);
     expect(results.filter(({ allowed }) => !allowed)).toHaveLength(30);
+  });
+
+  const postgresTest = it.skipIf(dialect !== 'postgres' || !postgresUrl);
+
+  postgresTest('admits 20 checks below quota with atomic increments under synchronized contention', async () => {
+    const { createRateLimiter } = await loadRateLimiter();
+    const instances = 20;
+    const maxRequests = 240;
+    const windowMs = 60_000;
+    const check = (fixedWindowAlignment: 'first-hit' | 'epoch') => {
+      const waitForReadWave = synchronizeReadWaves(instances);
+      return Array.from({ length: instances }, (_, index) => {
+        const query = database!.query[index % 2];
+        const store = createSqlAtomicKVStore({ dialect, query });
+        const limiter = createRateLimiter({
+          atomicStore: {
+            ...store,
+            async get(key) {
+              const value = await store.get(key);
+              await waitForReadWave();
+              return value;
+            },
+          },
+          fixedWindowAlignment,
+          maxRequests,
+          windowMs,
+          now: () => 1000,
+        });
+        return limiter.check({ key: 'contended-quota' });
+      });
+    };
+
+    // Synchronize the CAS reads. The epoch checks need no read before their writes.
+    const legacy = await Promise.allSettled(check('first-hit'));
+    const legacyErrors = legacy.filter((result) => result.status === 'rejected');
+    expect(legacyErrors.map(({ reason }) => reason.message))
+      .toEqual(Array.from({ length: 4 }, () => 'RATE_LIMIT_ATOMIC_CONTENTION'));
+
+    const results = await Promise.all(check('epoch'));
+    expect(results.every(({ allowed }) => allowed)).toBe(true);
+    expect(results.map(({ remaining }) => remaining).sort((a, b) => a - b))
+      .toEqual(Array.from({ length: instances }, (_, index) => maxRequests - instances + index));
+  });
+
+  postgresTest('shares an exact quota and keeps an in-flight check in its original epoch', async () => {
+    const { createRateLimiter } = await loadRateLimiter();
+    const windowMs = 60_000;
+    let time = windowMs - 1;
+    const key = 'epoch-boundary';
+    const limiters = Array.from({ length: 20 }, (_, index) => createRateLimiter({
+      atomicStore: createSqlAtomicKVStore({ dialect, query: database!.query[index % 2] }),
+      fixedWindowAlignment: 'epoch',
+      maxRequests: 5,
+      windowMs,
+      now: () => time,
+    }));
+    const results = await Promise.all(limiters.map((limiter) => limiter.check({ key })));
+    expect(results.filter(({ allowed }) => allowed)).toHaveLength(5);
+    expect(results.filter(({ allowed }) => !allowed)).toHaveLength(15);
+
+    const query: SqlAtomicKVQuery = (sql, params) => {
+      // Advance time at the store boundary before the increment is sent.
+      time = windowMs;
+      return database!.query[0](sql, params);
+    };
+    const crossing = createRateLimiter({
+      atomicStore: createSqlAtomicKVStore({ dialect, query }),
+      fixedWindowAlignment: 'epoch',
+      maxRequests: 5,
+      windowMs,
+      now: () => time,
+    });
+    await expect(crossing.check({ key })).resolves.toMatchObject({
+      allowed: false, remaining: 0, resetAt: new Date(windowMs).toISOString(),
+    });
+    await expect(limiters[0].check({ key })).resolves.toMatchObject({
+      allowed: true, remaining: 4, resetAt: new Date(windowMs * 2).toISOString(),
+    });
   });
 });
