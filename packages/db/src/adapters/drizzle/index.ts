@@ -66,7 +66,7 @@ function loadDrizzleOps(): typeof import('drizzle-orm') {
 
 function unwrapQueryError(error: unknown): unknown {
   // DrizzleQueryError can come from a different or minified copy of Drizzle.
-  if (error instanceof Error
+  if (typeof error === 'object' && error !== null
     && 'query' in error && typeof error.query === 'string'
     && 'params' in error && Array.isArray(error.params)
     && typeof error.message === 'string'

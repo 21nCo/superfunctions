@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { expect, it } from 'vitest';
 import { ConstraintViolationError } from '../adapter/errors.js';
 import { drizzleAdapter } from './drizzle/index.js';
@@ -25,9 +26,13 @@ it('preserves the node-postgres SQLSTATE in the native cause', async () => {
   await expect(result).rejects.toMatchObject({ constraint: 'test_reservation_unique', cause: driverError });
 });
 
-it('recognizes a postgres-js conflict wrapped by a different Drizzle copy', async () => {
+it.each(['local realm', 'foreign realm'])('recognizes a bundled Drizzle conflict in a %s', async (realm) => {
   const cause = uniqueViolation('constraint_name');
-  const wrapped = new BundledQueryFailure('INSERT INTO reservations', ['test-reservation'], cause);
+  const local = new BundledQueryFailure('INSERT INTO reservations', ['test-reservation'], cause);
+  const wrapped = realm === 'local realm' ? local : runInNewContext(
+    'Object.assign(new Error(message, { cause }), { query, params })',
+    { message: local.message, query: local.query, params: local.params, cause },
+  );
   const adapter = drizzleAdapter({
     dialect: 'postgres',
     db: { transaction: () => Promise.reject(wrapped) },
