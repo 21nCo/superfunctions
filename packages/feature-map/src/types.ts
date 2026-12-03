@@ -1,0 +1,43 @@
+export const pathKinds = ["success", "cancel", "error", "empty", "persistence"] as const;
+export type PathKind = typeof pathKinds[number] | `custom:${string}`;
+export type Proof = { flow: string } | { manual: string } | { notApplicable: string };
+
+export interface SubFeature {
+  id: string;
+  title: string;
+  reach: string;
+  ownedPaths?: string[];
+  paths: Record<PathKind, Proof>;
+}
+
+export interface FeatureMap {
+  schemaVersion: 1;
+  id: string;
+  title: string;
+  ownedPaths: string[];
+  entryPoints: string[];
+  invariants?: string[];
+  subFeatures: SubFeature[];
+}
+
+export type FailureCode =
+  | "FEATURE_MAP_PARSE"
+  | "FEATURE_MAP_MISSING_FIELD"
+  | "FEATURE_MAP_MALFORMED"
+  | "FEATURE_MAP_ID_MISMATCH"
+  | "FEATURE_MAP_DUPLICATE_ID"
+  | "FEATURE_MAP_PATH_KIND_MISSING"
+  | "FEATURE_MAP_PATH_KIND_UNKNOWN"
+  | "FEATURE_MAP_PROOF_INVALID"
+  | "FEATURE_MAP_GLOB_UNSUPPORTED"
+  | "FEATURE_MAP_FLOW_NOT_FOUND";
+
+export interface FeatureMapFailure {
+  code: FailureCode;
+  path?: string;
+  detail?: { kind?: string; file?: string; message?: string };
+}
+
+export type FeatureMapResult =
+  | { ok: true; map: FeatureMap; failures: [] }
+  | { ok: false; failures: FeatureMapFailure[] };
