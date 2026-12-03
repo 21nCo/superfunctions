@@ -51,13 +51,20 @@ export interface AdapterErrorOptions {
 export class AdapterError extends Error {
   public override readonly name: string = 'AdapterError';
   public readonly timestamp: Date;
+  declare cause?: unknown;
 
   constructor(
     public readonly code: AdapterErrorCode,
     message: string,
     public readonly options?: AdapterErrorOptions
   ) {
-    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    super(message);
+    const cause = options?.cause;
+    if (cause !== undefined) {
+      Object.defineProperty(this, 'cause', {
+        value: cause, writable: true, configurable: true,
+      });
+    }
     this.timestamp = new Date();
 
     // Maintain proper stack trace for where error was thrown (V8 only)
