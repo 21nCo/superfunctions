@@ -13,6 +13,17 @@ export type {
   KVStoreInstrumentationOptions,
 } from './observability.js';
 
+export {
+  createSqlAtomicKVStore,
+  SQL_ATOMIC_KV_DDL,
+  SqlAtomicKVIncrementError,
+} from './adapters/sql-kv/index.js';
+export type {
+  SqlAtomicKVQuery,
+  SqlAtomicKVStore,
+  SqlAtomicKVStoreOptions,
+} from './adapters/sql-kv/index.js';
+
 // Types
 export type {
   Adapter,
