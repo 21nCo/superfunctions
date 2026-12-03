@@ -108,16 +108,23 @@ test('an experimental target cannot resolve to a private workspace or any descen
   ]);
 });
 
-test('a broken release target path produces a graph failure', (t) => {
+test('broken release target paths produce graph failures while absent targets are allowed', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const experimental = graph.experimental[0];
-  const target = path.join(root, experimental.path);
-  mkdirSync(path.dirname(target), { recursive: true });
-  symlinkSync(target, target, 'junction');
-  assert.deepEqual(validateReleaseRows(graph, [...graph.stable, experimental], root), [
-    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: experimental.path },
-  ]);
+  const [loop, dangling] = graph.experimental;
+  const rows = [...graph.stable, loop, dangling];
+  const privatePath = graph.private[0].path;
+  mkdirSync(path.join(root, privatePath), { recursive: true });
+  assert.deepEqual(validateReleaseRows(graph, rows, root), []);
+
+  for (const [row, destination] of [[loop, loop.path], [dangling, `${privatePath}/missing`]]) {
+    const target = path.join(root, row.path);
+    mkdirSync(path.dirname(target), { recursive: true });
+    symlinkSync(path.join(root, destination), target, 'junction');
+  }
+  assert.deepEqual(validateReleaseRows(graph, rows, root), [loop, dangling].map(({ name, path }) => (
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
+  )));
 });
 
 test('Svelte import filtering accepts whitespace before a script end tag', () => {

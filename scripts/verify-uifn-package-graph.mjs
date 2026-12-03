@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -72,8 +72,14 @@ function workspaceIdentity(repoRoot, workspacePath) {
   try {
     return realpathSync.native(resolved);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return resolved;
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+  }
+  // A dangling symlink still occupies the path. Only absent paths get the fallback.
+  try {
+    lstatSync(resolved);
     return null;
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? resolved : null;
   }
 }
 
