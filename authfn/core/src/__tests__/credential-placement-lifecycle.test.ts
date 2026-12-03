@@ -787,6 +787,28 @@ describe('AuthFn API key credential placements', () => {
     }
   });
 
+  it('keeps a deleted owner\'s key row until the cell\'s own index no longer routes it', async () => {
+    const harness = createHarness();
+    const us = harness.cell('us-east-1');
+    const now = harness.clock.now;
+    const bob = await harness.placeUser('us-east-1', 'bob@example.com');
+    const bobKey = await createApiKey(us.config, { userId: bob.id, name: 'orphaned' }, { now });
+    await us.config.database.deleteMany({ model: 'users', where: [{ field: 'id', operator: 'eq', value: bob.id }], namespace: 'authfn' });
+
+    // A backfill into another index retires the key there only: the cell's index still routes it, so its row stays.
+    const other = createInMemoryAuthFnCredentialPlacementIndex({ now });
+    expect(await backfillAuthFnCredentialPlacements(us.config, { placement: { index: other, identityKeyForUserId: idOf }, now }))
+      .toEqual({ indexed: 0, unchanged: 0, retired: 1, conflicts: 0, removed: 0, skipped: {} });
+    expect(await harness.index.resolve(bobKey.record.secretHash)).toMatchObject({ identityKey: idOf(bob.id) });
+    expect(await us.config.database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toHaveLength(1);
+
+    // The cell's own backfill then retires it in the cell's index and deletes the row.
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now }))
+      .toEqual({ indexed: 0, unchanged: 0, retired: 1, conflicts: 0, removed: 1, skipped: {} });
+    expect(await harness.index.resolve(bobKey.record.secretHash)).toBeNull();
+    expect(await us.config.database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toEqual([]);
+  });
+
   it.each(['healthy', 'failing'] as const)(
     'retires a deleted account\'s keys under a resolver that loads the user (%s index during deletion)',
     async (state) => {

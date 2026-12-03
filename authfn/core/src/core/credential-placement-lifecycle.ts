@@ -60,15 +60,20 @@ export interface AuthFnCredentialPlacementSource {
   scan(options: { now: Date; pageSize: number }): AsyncIterable<AuthFnStoredCredentialState>;
   /**
    * Deletes the stored row of an `orphaned` credential once its hash no
-   * longer routes (retired, or expired), for rows an account deletion had to
-   * keep until then. Resolves whether a row was deleted.
+   * longer routes in the cell's configured index (retired there, or
+   * expired), for rows an account deletion had to keep until then. Not
+   * called for an unexpired credential by a backfill into another index:
+   * the cell's index may still route it. Resolves whether a row was deleted.
    */
   removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
   /**
    * Records that a revoked or rotated credential's hash is retired in the
    * cell's configured index (this run retired it, or found it retired), so a
-   * later revocation need not wait on it again (before the cell opts in, in
-   * the backfill's target). Not called for a backfill into another index. Best effort: awaited at most
+   * later revocation through that index need not wait on it again (before
+   * the cell opts in, in the backfill's target, the index it will use). The
+   * record names no index: it is written and trusted only for the cell's
+   * configured index, never for a backfill into another index, and a
+   * revocation through any other index ignores it. Best effort: awaited at most
    * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure is ignored.
    */
   recordRetired?(credential: AuthFnStoredCredentialState, now: Date): Promise<void>;
@@ -91,6 +96,19 @@ export interface AuthFnCredentialPlacementBackfillResult {
   removed: number;
   /** Credentials neither indexed nor retired, by status and kind. */
   skipped: Record<string, number>;
+}
+
+/** Placements `resolveAuthFnCredentialPlacement` read from a cell's own configuration. */
+const configuredPlacements = new WeakSet<AuthFnResolvedCredentialPlacement>();
+
+/**
+ * Whether `placement` is the one a cell's configuration resolves to
+ * (`resolveAuthFnCredentialPlacement`), rather than one built by hand, for
+ * example for another index. Retirement records kept on stored rows name no
+ * index, so they are written and trusted only through such a placement.
+ */
+export function isAuthFnConfiguredCredentialPlacement(placement: AuthFnResolvedCredentialPlacement): boolean {
+  return configuredPlacements.has(placement);
 }
 
 /**
@@ -120,7 +138,9 @@ export function resolveAuthFnCredentialPlacement(
       'AuthFn credential placement requires identityKeyForUserId (or gateway routing identityKeyForUserId)'
     );
   }
-  return { index, identityKeyForUserId };
+  const resolved = { index, identityKeyForUserId };
+  configuredPlacements.add(resolved);
+  return resolved;
 }
 
 /**
@@ -644,8 +664,8 @@ export async function backfillAuthFnCredentialPlacements(
   if (!placement) {
     throw new AuthFnConfigError('AuthFn credential placement backfill requires credentialPlacement');
   }
-  // Retirement is recorded on stored rows only for the cell's own index, the one its revocations
-  // retire from; before the cell opts in, the backfill's target is the index it will use.
+  // Retirement is recorded, and orphaned rows deleted, only for the cell's own index, the one its
+  // revocations retire from; before the cell opts in, the backfill's target is the index it will use.
   const cellIndex = options.placement ? cellIndexOf(config) : placement.index;
   const recordsRetirement = cellIndex === null || cellIndex === placement.index;
   const pageSize = options.pageSize ?? DEFAULT_BACKFILL_PAGE_SIZE;
@@ -682,11 +702,11 @@ export async function backfillAuthFnCredentialPlacements(
         result[outcome] += 1;
       }
       if (recordsRetirement) await recordRetired(source, credential, outcome, clock()); // NOSONAR S9382: one row at a time
-      // Its hash no longer routes: the row an account deletion kept can go.
+      // Its hash no longer routes in the cell's index (an expired one routes nowhere): the row an account deletion kept can go.
       if (
         credential.status === 'orphaned'
         && source.removeOrphaned
-        && ['retired', 'expired', 'skipped', 'unresolved'].includes(outcome)
+        && (outcome === 'expired' || (recordsRetirement && ['retired', 'skipped', 'unresolved'].includes(outcome)))
         && await source.removeOrphaned(credential) // NOSONAR S9382: one row at a time
       ) {
         result.removed += 1;

@@ -57,8 +57,8 @@ interface IndexFaults {
   beforePut?: { value: ((credentialHash: string) => Promise<void>) | null };
   /** `fail` rejects every retire; `hang` never settles one. */
   retires?: { value: 'ok' | 'fail' | 'hang' };
-  /** Called as each retire starts. */
-  onRetire?: { value: (() => void) | null };
+  /** Called as each retire starts, with its credential hash. */
+  onRetire?: { value: ((credentialHash: string) => void) | null };
   /** Delays each retire, as a healthy but distant index does. */
   retireLatencyMs?: { value: number };
   /** Rejects the retire of these credential hashes only. */
@@ -77,7 +77,7 @@ function createIndex(options: IndexFaults = {}) {
       return inner.put(input);
     },
     retire: async (input) => {
-      options.onRetire?.value?.();
+      options.onRetire?.value?.(input.credentialHash);
       const latency = options.retireLatencyMs?.value ?? 0;
       if (latency > 0) await new Promise((resolve) => setTimeout(resolve, latency));
       if (options.retires?.value === 'fail' || options.failRetiresOf?.has(input.credentialHash)) throw new Error('index connection reset');
@@ -839,6 +839,87 @@ describe('OAuth provider credential placements', () => {
     },
     60_000
   );
+
+  it.each(['revokeGrant', 'revokeOAuthGrant'] as const)(
+    'awaits rotated tokens through another index whatever a rotation recorded for the cell\'s index (%s)',
+    async (operation) => {
+      const { index, us, cellConfig, runtimeConfig } = await createCells();
+      const failRetiresOf = new Set<string>();
+      const other = createIndex({ failRetiresOf }).index;
+      const spent = await us.obtainTokens();
+      // Another index is backfilled while the token is live; the rotation then retires it in the cell's index only.
+      await backfillAuthFnCredentialPlacements(cellConfig(us), { placement: { index: other, identityKeyForUserId: idOf }, now: us.now });
+      const current = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
+      const spentHash = hashAuthFnCredential(spent.refresh_token);
+      expect(await index.resolve(spentHash)).toBeNull();
+      expect(await other.resolve(spentHash)).toMatchObject({ identityKey: idOf(us.user.id) });
+      const grantId = (await findToken(runtimeConfig(us), current.access_token))!.grantId;
+      const throughOther = { ...runtimeConfig(us), credentialPlacement: { index: other, identityKeyForUserId: idOf } };
+      const revoke = () => (operation === 'revokeGrant'
+        ? revokeGrant(throughOther, grantId, 'revoked', us.now())
+        : revokeOAuthGrant(throughOther, grantId, { now: us.now }));
+
+      // The other index refuses to retire the spent token: the revocation stands but is not confirmed.
+      failRetiresOf.add(spentHash);
+      await expect(withinRetirementDeadline(revoke)).rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+      expect(await other.resolve(spentHash)).not.toBeNull();
+      // Once it retires it, the retry succeeds and the other index routes none of the grant's tokens.
+      failRetiresOf.clear();
+      await revoke();
+      for (const token of [spent.refresh_token, current.access_token, current.refresh_token]) {
+        expect(await other.resolve(hashAuthFnCredential(token))).toBeNull();
+      }
+    },
+    20_000
+  );
+
+  it('retires the tokens of an inventory read that settles after its attempt time', async () => {
+    const { index, us, runtimeConfig } = await createCells();
+    const tokens = await us.obtainTokens();
+    const grantId = (await findToken(runtimeConfig(us), tokens.access_token))!.grantId;
+    const findMany = us.database.findMany.bind(us.database);
+    us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+      const inventory = args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId' && clause.operator === 'in');
+      if (inventory) await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return findMany(args);
+    }) as typeof us.database.findMany;
+
+    // The read outlasts its attempt time, so the queue starts empty; its tokens are still retired before success.
+    expect(await withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now }))).toBe(true);
+    for (const token of [tokens.access_token, tokens.refresh_token]) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+  }, 20_000);
+
+  it('paces one retirement queue across every inventory chunk of a disconnect, current tokens first', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const started: string[] = [];
+    const onRetire = { value: ((credentialHash: string) => { started.push(credentialHash); }) as ((credentialHash: string) => void) | null };
+    const { us, runtimeConfig } = await createCells({ retires, onRetire });
+    const issued: Array<Awaited<ReturnType<typeof us.obtainTokens>>> = [];
+    for (let grant = 0; grant < 101; grant += 1) issued.push(await us.obtainTokens());
+    // The first inventory chunk holds only rotated history: its grants keep just a spent refresh token each.
+    const grants = await us.database.findMany<{ id: string }>({ model: 'oauth_provider_grants', where: [], namespace: 'authfn' });
+    const firstChunk = grants.slice(0, 50).map((grant) => grant.id);
+    const inFirstChunk = { field: 'grantId', operator: 'in' as const, value: firstChunk };
+    await us.database.deleteMany({ model: 'oauth_provider_tokens', where: [inFirstChunk, { field: 'kind', operator: 'eq', value: 'access' }], namespace: 'authfn' });
+    await us.database.updateMany({ model: 'oauth_provider_tokens', where: [inFirstChunk], data: { rotatedAt: us.now() }, namespace: 'authfn' });
+    const currentHashes = new Set<string>();
+    for (const tokens of issued) {
+      const record = (await findToken(runtimeConfig(us), tokens.access_token));
+      if (record) for (const token of [tokens.access_token, tokens.refresh_token]) currentHashes.add(hashAuthFnCredential(token));
+    }
+    started.length = 0;
+    retires.value = 'hang';
+    let startedBy300ms = -1;
+    const sampler = setTimeout(() => { startedBy300ms = started.length; }, 300);
+
+    await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grants[0].id, { now: us.now })))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    clearTimeout(sampler);
+    // A hung index gets one new call per attempt time for the whole disconnect, starting with a current token.
+    expect(startedBy300ms).toBe(1);
+    expect(started.length).toBeLessThanOrEqual(4);
+    expect(currentHashes.has(started[0])).toBe(true);
+  }, 60_000);
 
   it.each(['healthy', 'failing'] as const)(
     'retires a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',
