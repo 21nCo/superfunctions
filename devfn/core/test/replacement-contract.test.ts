@@ -1,6 +1,8 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { get } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { expect, it } from "vitest";
 
 import { validateDevFnConfig } from "@devfn/config";
@@ -89,8 +91,13 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
   const stateDir = path.join(root, "state");
   const orchestrator = new DevFnOrchestrator();
   const config = fixture();
-  const responseBody = async (port: number) =>
-    await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1_000) }).then((response) => response.text());
+  // A replacement can reuse the port. Use a fresh socket so this assertion
+  // cannot pick up a pooled connection to the previous process.
+  const responseBody = (port: number) => new Promise<string>((resolve, reject) => {
+    get(`http://127.0.0.1:${port}/`, { agent: false, signal: AbortSignal.timeout(5_000) }, (response) => {
+      text(response).then(resolve, reject);
+    }).once("error", reject);
+  });
   try {
     await writeFile(path.join(root, "app.mjs"), server("process.argv[2] ?? 'legacy'"));
     const first = await orchestrator.up({ config, root, stateDir });
@@ -103,7 +110,7 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
     await rm(path.join(first.runtimeDir, "recovery.json"), { force: true });
     const restarted = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(restarted.invocationId).not.toBe(first.invocationId);
-    await expect.poll(() => responseBody(restarted.allocations[0].port), { timeout: 5_000 }).toBe("legacy");
+    expect(await responseBody(restarted.allocations[0].port)).toBe("legacy");
     const legacyAgain = { ...restarted } as Partial<typeof restarted>;
     delete legacyAgain.startupFingerprints;
     delete legacyAgain.portSpecFingerprints;
@@ -113,7 +120,7 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
     // Without a startup digest, v0.1 readiness ignores the changed command.
     await expect(orchestrator.up({ config: changed, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
     const replaced = await orchestrator.up({ config: changed, root, stateDir, replace: true });
-    await expect.poll(() => responseBody(replaced.allocations[0].port), { timeout: 5_000 }).toBe("changed");
+    expect(await responseBody(replaced.allocations[0].port)).toBe("changed");
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([replaced.invocationId]);
   } finally {
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
