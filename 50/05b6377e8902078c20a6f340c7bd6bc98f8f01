@@ -1,0 +1,19 @@
+filefn/client/src/offline/opfs-store.ts
+  s_1f597c1b633714::t_8c9eb69c4f91be 437,441
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5005b6377e8902078c20a6f340c7bd6bc98f8f01",
+  "prompts": {},
+  "sessions": {
+    "s_1f597c1b633714": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2748c283-3013-4961-8bec-0fe4b6f6043d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
