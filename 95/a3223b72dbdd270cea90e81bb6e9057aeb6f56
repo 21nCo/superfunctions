@@ -1,0 +1,21 @@
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_4fd4a38c631b87::t_65802109658a89 152-153,166-169
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_4fd4a38c631b87::t_f5d770d7650c6a 97-104,115-129,134,140-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95a3223b72dbdd270cea90e81bb6e9057aeb6f56",
+  "prompts": {},
+  "sessions": {
+    "s_4fd4a38c631b87": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8a02994f-4fe8-455c-a854-51531ee99de7",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
