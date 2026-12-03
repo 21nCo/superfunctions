@@ -1,0 +1,37 @@
+.github/workflows/datafn-postgres.yml
+  s_d6c5e9b8978844::t_b0e214c1b23699 104-107
+packages/db/README.md
+  s_d6c5e9b8978844::t_b0e214c1b23699 291,293-294
+packages/db/src/adapters/sql-kv/index.ts
+  s_d6c5e9b8978844::t_44f6b82daa6c9d 6,86,94,128,137
+packages/db/src/adapters/sql-kv/index.test.ts
+  s_d6c5e9b8978844::t_44f6b82daa6c9d 2,8,18-63,66-70,72-78,125,169-184
+  s_d6c5e9b8978844::t_b0e214c1b23699 3,6,82-84,113-118,246-248
+  s_bc8e1b6c4a5d13::t_928dbc2d46ec99 185
+packages/db/src/adapters/sql-kv/sqlite-worker.mjs
+  s_d6c5e9b8978844::t_44f6b82daa6c9d 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef6f645cd7662df868cf7c79d89d5dabf3c02a9e",
+  "prompts": {},
+  "sessions": {
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d6c5e9b8978844": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cf-1e8a-70b0-889c-b23e26c60da8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

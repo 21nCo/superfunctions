@@ -1,0 +1,18 @@
+package-lock.json
+  h_bdc5b81c173ee9 63731
+secfn/server/README.md
+  h_bdc5b81c173ee9 5
+secfn/server/package.json
+  h_bdc5b81c173ee9 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6abd90ba25f61ec1abed4d88c483df37dd6d3121",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

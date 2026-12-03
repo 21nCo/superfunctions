@@ -1,0 +1,21 @@
+scripts/generate-uifn-phase-16.mjs
+  s_535c7a0f3ea7cd::t_9fb1dcd96bf982 53-60,64
+scripts/sign-uifn-registry-kms.test.mjs
+  s_535c7a0f3ea7cd::t_0d259711d0ce93 544-547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98ca276e11644253305091d1a60003da9e5f5e76",
+  "prompts": {},
+  "sessions": {
+    "s_535c7a0f3ea7cd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23cb5-ac98-7f33-b3c2-50119181e60c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
