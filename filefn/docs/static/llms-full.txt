@@ -3115,11 +3115,11 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 
 ## Public
 
-Anyone with a public file's download URL can use it. The storage adapter determines how it serves the bytes.
+The storage adapter determines how it serves public files and whether the download URL requires a FileFn session.
 
-- S3, GCS, Azure or R2 with public buckets use the bucket URL or a CDN URL in front of it.
-- Adapters with private buckets use a signed URL.
-- Local and proxy adapters use `/proxy/files/:fileId/download`, which streams the bytes from storage.
+- S3, GCS, Azure or R2 with public buckets use a bucket or CDN URL, which needs no FileFn session.
+- Adapters with private buckets use a signed URL, which needs no FileFn session.
+- Local and proxy adapters stream the bytes from storage through `/proxy/files/:fileId/download`. This route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
 
 Upload policy checks still apply to public files. A 5 GB file uploaded under `public-image` must still fit `maxSizeBytes`.
 
@@ -3145,7 +3145,7 @@ When the host omits the `authorizer` option, `GET /` uses the built-in read rule
 - the caller's own files in their tenant (a guest owns nothing);
 - files named by the caller's unexpired read grants, including tenant grants.
 
-A caller without a tenant matches files without one. A guest (no principal or the shared `anonymous` principal) lists only public files in that tenant scope. Shared files and files granted to a guest remain readable by ID under the read rules. A public file in another tenant remains downloadable by its URL.
+A caller without a tenant matches files without one. A guest (no principal or the shared `anonymous` principal) lists only public files in that tenant scope. Shared files and files granted to a guest remain readable by ID under the read rules. A public file in another tenant remains downloadable by its URL. The proxy download route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
 
 FileFn queries about one page of rows per built-in rule. It queries grant candidates in chunks of up to 90 file IDs and loads more rows as needed. It checks grants again after reading the file rows, so a revoked grant cannot by itself put a file in the page. It merges rows in database order, asking the database to order tied heads or heads with different timestamp forms when needed.
 
