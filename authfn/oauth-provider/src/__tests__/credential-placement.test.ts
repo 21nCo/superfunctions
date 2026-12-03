@@ -1056,15 +1056,15 @@ describe('OAuth provider credential placements', () => {
     expect(column).not.toContain('notNull');
     expect(generated).toContain("'authfn_oauth_provider_tokens'");
 
-    // The token table as an earlier release created it, with its physical column names.
+    // The token table as an earlier release created it, with its physical column names, as a STRICT table.
     const model = createOAuthProviderSchema().find((table) => table.modelName === 'oauth_provider_tokens')!;
     const columns = Object.values(model.fields).map((field) => (field as { fieldName: string }).fieldName)
       .filter((name) => name !== 'placement_retired_index_id');
     const sqlite = new Database(':memory:');
-    sqlite.exec(`CREATE TABLE authfn_oauth_provider_tokens (${columns.join(', ')})`);
+    sqlite.exec(`CREATE TABLE authfn_oauth_provider_tokens (${columns.map((name) => `${name} ANY`).join(', ')}) STRICT`);
     sqlite.prepare('INSERT INTO authfn_oauth_provider_tokens (id, kind) VALUES (?, ?)').run('otk_legacy', 'refresh');
-    // The DDL the README, schema reference and changelog give.
-    sqlite.exec('ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;');
+    // The SQLite DDL the README, schema reference and changelog give.
+    sqlite.exec('ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;');
     const marker = () => sqlite.prepare('SELECT placement_retired_index_id AS marker FROM authfn_oauth_provider_tokens').get();
     expect(marker()).toEqual({ marker: null });
     sqlite.prepare('UPDATE authfn_oauth_provider_tokens SET placement_retired_index_id = ? WHERE id = ?').run('test-index-a', 'otk_legacy');
