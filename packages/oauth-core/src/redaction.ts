@@ -678,12 +678,14 @@ function credentialKeyRun(
   run: string,
   leadMarkers: readonly string[],
 ): string | undefined {
-  if (isAssignmentSecretKey(run)) return run;
   const escape = keyStart - 1;
-  // An empty marker leaves no trace, so every such quote may be one.
+  // An empty marker leaves no trace, so every such quote may be one. The key
+  // after the quote is read first (`proxy-authorization`, not
+  // `22proxy-authorization`), so the authorization rules see it.
   const led = text[escape] === "%" && /^2[27]/i.test(run) && leadMarkers.some((marker) =>
     escape >= marker.length && text.startsWith(marker, escape - marker.length));
-  return led && isAssignmentSecretKey(run.slice(2)) ? run.slice(2) : undefined;
+  if (led && isAssignmentSecretKey(run.slice(2))) return run.slice(2);
+  return isAssignmentSecretKey(run) ? run : undefined;
 }
 
 /**

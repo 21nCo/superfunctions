@@ -1330,8 +1330,10 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     // Both continuation scans past a removed fragment read the same key.
     expect(redactOAuthValue('see https://app.test/#%74oken=%22"token = test-tail statusCode=500'))
       .toBe("see https://app.test/ = [REDACTED] statusCode=500");
-    expect(redactOAuthValue('see https://app.test/#%74oken=%22"authorization=Digest username=test-tail'))
-      .toBe("see https://app.test/ [REDACTED]");
+    for (const key of ["authorization", "proxy-authorization"]) {
+      expect(redactOAuthValue(`see https://app.test/#%74oken=%22"${key}=Digest username=test-tail`))
+        .toBe("see https://app.test/ [REDACTED]");
+    }
     // The closing quote keeps the opening spelling, so an embedded URL in
     // text runs on past an apostrophe.
     expect(redactOAuthValue("see https://app.test/?state=%27it's?test-tail %27&next=https://h.test"))
