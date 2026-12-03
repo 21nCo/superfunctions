@@ -386,7 +386,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           };
           return await fn(inheritAdapterCodecs(child, txAdapter));
         }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
-        return dialect === 'postgres' ? runPostgresTransaction(execute) : execute();
+        return dialect === 'postgres'
+          ? runPostgresTransaction(execute, Reflect.get(drizzleOps, 'DrizzleQueryError'))
+          : execute();
       },
 
       async initialize(): Promise<void> { return; },

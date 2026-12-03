@@ -57,7 +57,7 @@ export class AdapterError extends Error {
     message: string,
     public readonly options?: AdapterErrorOptions
   ) {
-    super(message);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.timestamp = new Date();
 
     // Maintain proper stack trace for where error was thrown (V8 only)

@@ -24,7 +24,7 @@ export function runTransactionConformance(
   createAdapter: (models: TransactionConformanceModels) => Adapter | Promise<Adapter>,
   { serializable = true }: { serializable?: boolean } = {},
 ): void {
-  describe('transaction conformance', () => {
+  describe.sequential('transaction conformance', () => {
     let adapter: Adapter | undefined;
     let models: TransactionConformanceModels;
     let createdTables: string[];
@@ -39,7 +39,9 @@ export function runTransactionConformance(
         const sql = adapter.rawSql;
         await sql.execute(`CREATE TABLE ${models.records} (id text PRIMARY KEY, revision integer NOT NULL)`);
         createdTables.push(models.records);
-        await sql.execute(`CREATE TABLE ${models.reservations} (id text PRIMARY KEY, owner text NOT NULL)`);
+        await sql.execute(
+          `CREATE TABLE ${models.reservations} (id text PRIMARY KEY DEFERRABLE, owner text NOT NULL)`,
+        );
         createdTables.push(models.reservations);
       }
     });
@@ -80,15 +82,39 @@ export function runTransactionConformance(
     });
 
     it('reports the constraint for a duplicate reservation', async () => {
-      const reserve = (owner: string) => adapter!.transaction((trx) => trx.create({
+      const reserve = (trx: TransactionAdapter, owner: string) => trx.create({
         model: models.reservations, data: { id: 'test-reservation', owner },
-      }));
-      await reserve('first-owner');
-      const collision = reserve('second-owner');
+      });
+      await adapter!.transaction((trx) => reserve(trx, 'first-owner'));
+      const collision = adapter!.transaction((trx) => reserve(trx, 'second-owner'));
       await expect(collision).rejects.toBeInstanceOf(ConstraintViolationError);
       await expect(collision).rejects.toMatchObject({
         constraint: `${models.reservations}_pkey`,
       });
+
+      let callbackError: Error | undefined;
+      const wrapped = adapter!.transaction(async (trx) => {
+        try {
+          await reserve(trx, 'second-owner');
+        } catch (cause) {
+          callbackError = new Error('Reservation is already taken', { cause });
+          throw callbackError;
+        }
+      });
+      await expect(wrapped).rejects.toThrow('Reservation is already taken');
+      await expect(wrapped).rejects.toBe(callbackError);
+
+      if (adapter!.rawSql?.dialect === 'postgres') {
+        let insertSucceeded = false;
+        const deferred = adapter!.transaction(async (trx) => {
+          await trx.rawSql!.execute(`SET CONSTRAINTS ${models.reservations}_pkey DEFERRED`);
+          await reserve(trx, 'second-owner');
+          insertSucceeded = true;
+        });
+        await expect(deferred).rejects.toBeInstanceOf(ConstraintViolationError);
+        expect(insertSucceeded).toBe(true);
+      }
+
       expect(await adapter!.findMany({ model: models.reservations, where: [] })).toEqual([
         { id: 'test-reservation', owner: 'first-owner' },
       ]);
@@ -98,7 +124,7 @@ export function runTransactionConformance(
       await seedRevision();
       const failure = new Error('abort transaction');
       await expect(adapter!.transaction(async (trx) => {
-        await advance(trx, 1);
+        expect(await advance(trx, 1)).toBe(1);
         await trx.create({
           model: models.reservations,
           data: { id: 'test-reservation', owner: 'first-owner' },
@@ -126,6 +152,9 @@ export function runTransactionConformance(
 
         const write = (beforeWrite: () => void | Promise<void>) =>
           adapter!.transaction(async (trx) => {
+            expect(await trx.rawSql?.query('SHOW transaction_isolation')).toEqual([
+              { transaction_isolation: 'serializable' },
+            ]);
             const row = await readRevision(trx);
             expect(row).not.toBeNull();
             await beforeWrite();

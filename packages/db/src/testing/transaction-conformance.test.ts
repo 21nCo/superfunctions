@@ -1,7 +1,6 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { createRequire } from 'node:module';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { Kysely, PostgresDialect } from 'kysely';
-import { Pool } from 'pg';
 import { describe } from 'vitest';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
@@ -16,12 +15,17 @@ if (process.env.SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED === '1' && !connectionS
   throw new Error('SUPERFUNCTIONS_DB_TEST_POSTGRES_URL is required for transaction conformance');
 }
 
-const createPool = () => new Pool({
-  connectionString,
-  max: 2,
-  connectionTimeoutMillis: 5_000,
-  statement_timeout: 5_000,
-});
+function createPool() {
+  const pgModule = process.env.SUPERFUNCTIONS_DB_TEST_PG_MODULE;
+  if (!pgModule) throw new Error('SUPERFUNCTIONS_DB_TEST_PG_MODULE must point to the installed pg module');
+  const { Pool }: typeof import('pg') = createRequire(import.meta.url)(pgModule);
+  return new Pool({
+    connectionString,
+    max: 2,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 5_000,
+  });
+}
 
 describe.skipIf(!connectionString)('Kysely/Postgres', () => {
   runTransactionConformance(({ records, reservations }) => {
@@ -33,7 +37,8 @@ describe.skipIf(!connectionString)('Kysely/Postgres', () => {
 });
 
 describe.skipIf(!connectionString)('Drizzle/Postgres', () => {
-  runTransactionConformance(({ records, reservations }) => {
+  runTransactionConformance(async ({ records, reservations }) => {
+    const { drizzle } = await import('drizzle-orm/node-postgres');
     const pool = createPool();
     const db = drizzle(pool, { schema: {
       [records]: pgTable(records, {
