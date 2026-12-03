@@ -493,14 +493,15 @@ function findTrailingCredential(
   if (key === undefined) return undefined;
   const start = separator + 1;
   if (start < urlEnd) return undefined;
-  if (AUTHORIZATION_KEY.test(key)) {
-    const end = lineEnd(text, start);
-    let payload = start;
-    while (payload < end && isLinePadding(text[payload])) payload += 1;
-    return payload === end ? undefined : { start, end, whitespace: text.slice(start, payload), quote: "" };
-  }
   const credential = matchCredentialValue(text, start);
-  return credential === undefined ? undefined : { start, ...credential };
+  if (credential === undefined) return undefined;
+  // An unquoted authorization payload (`Digest username=… response=…`) runs
+  // to the end of its line, which can follow a folded break (`=\r\n\tBasic`).
+  if (AUTHORIZATION_KEY.test(key) && credential.quote === "") {
+    const end = Math.max(credential.end, lineEnd(text, start + credential.whitespace.length));
+    return { start, end, whitespace: credential.whitespace, quote: "" };
+  }
+  return { start, ...credential };
 }
 
 interface TrailingCredential {

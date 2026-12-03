@@ -1313,6 +1313,12 @@ describe("one parameter segmentation for quoted values and embedded authorities"
         }
         expect(redactOAuthValue(embedded)).toBe("https://app.test/");
       }
+      // A payload folded onto the next line after the separator.
+      for (const [separator, fold, lineBreak] of [[" =", "\r\n\t", "\r\n"], [" :", "\n ", "\n"]]) {
+        const folded = `see https://app.test/#${key}${separator}${fold}${scheme} username=${LINK}${lineBreak}statusCode=500`;
+        expect(redactOAuthValue(folded))
+          .toBe(`see https://app.test/${separator}${fold}[REDACTED]${lineBreak}statusCode=500`);
+      }
     }
   });
 
