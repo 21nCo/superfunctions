@@ -936,6 +936,11 @@ describe('OAuth provider credential placements', () => {
     const grantId = (await findToken(runtimeConfig(us), tokens.access_token))!.grantId;
     const store = { ...runtimeConfig(us), environment: authFnMultiRegionEnvironment({ credentialPlacement: unidentified }) };
     await expect(revokeOAuthGrant(store, grantId, { now: us.now })).rejects.toThrow('requires indexId');
+    await expect(revokeGrant(store, grantId, 'revoked', us.now())).rejects.toThrow('requires indexId');
+    // Rejected before any write: the grant is live and its tokens still work.
+    expect((await findGrant(runtimeConfig(us), grantId))?.revokedAt ?? null).toBeNull();
+    expect((await us.introspect(tokens.access_token)).body).toMatchObject({ active: true });
+    expect((await us.refresh(tokens.refresh_token)).status).toBe(200);
   });
 
   it('converges a grant revocation over a long unconfirmed rotation history: each retry skips what was recorded', async () => {

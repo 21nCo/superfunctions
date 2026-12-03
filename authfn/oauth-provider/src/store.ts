@@ -353,6 +353,7 @@ export async function revokeGrant(
   /** The token presented for the revocation: its retirement is awaited even when it is rotated. */
   presented?: OAuthTokenRecord
 ): Promise<boolean> {
+  placementOf(store); // A misconfigured placement fails before any write.
   const revoked = await markGrantRevoked(store, grantId, reason, now);
   // Also after an earlier revocation, so a retry retires what a failed one left.
   await retireGrantTokenPlacements(store, [grantId], now, presented);
@@ -381,6 +382,7 @@ export async function revokeGrantWithBoundedRetirement(
   reason: string,
   now: Date
 ): Promise<boolean> {
+  placementOf(store); // A misconfigured placement fails before any write.
   const revoked = await markGrantRevoked(store, grantId, reason, now);
   await waitBrieflyForRetirement(store, () => retireGrantTokenPlacements(store, [grantId], now));
   return revoked;
@@ -408,13 +410,14 @@ async function retireGrantTokenPlacements(
   const placement = placementOf(store);
   if (!placement || grantIds.length === 0) return;
   const records: Array<Promise<void>> = [];
-  const startedAt = Date.now();
+  // The deadline's own monotonic clock, so a wall-clock step cannot extend the wait.
+  const startedAt = performance.now();
   if (!(await awaitAuthFnPlacementDeadline(retireGrantTokensInTurn(store, placement, grantIds, now, records, presented)))) {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
   // Every entry is retired: wait for the rotation records, so a later revocation skips them, only for
   // what is left of the deadline; a stalled record write never fails or delays a confirmed revocation past it.
-  const remaining = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS - (Date.now() - startedAt);
+  const remaining = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS - (performance.now() - startedAt);
   if (remaining > 0) await settledOrAfter(Promise.all(records), remaining);
 }
 
@@ -692,6 +695,7 @@ export async function stageTokens(
   now: Date,
   sourceId: string
 ): Promise<StagedTokens> {
+  placementOf(store); // A misconfigured placement fails before any write.
   const accessToken = createSecret('oat');
   const refreshToken = createSecret('ort');
   const claimId = createIdentifier('ocl');
@@ -753,6 +757,7 @@ export function claimRefreshToken(store: OAuthStore, tokenId: string, now: Date,
  * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`; repeating it retires what a failed one left.
  */
 export async function revokeToken(store: OAuthStore, record: OAuthTokenRecord, now: Date): Promise<void> {
+  placementOf(store); // A misconfigured placement fails before any write.
   await store.database.updateMany({
     model: MODELS.tokens,
     where: whereId(record.id, ['revokedAt']),
@@ -964,6 +969,7 @@ export async function disconnectOAuthClient(
   const { userId, clientId, resource } = input;
   const triple = { userId, clientId, resource };
   const now = input.now?.() ?? new Date();
+  placementOf(store); // A misconfigured placement fails before any write.
   await writeNewGeneration(store, triple, now);
   // Consent goes before the grants: if revoking a grant then fails, a retry
   // still finds the grant, while consent left behind would silently re-authorize.
