@@ -1,0 +1,21 @@
+secfn/docs/content/docs/reference/server.md
+  s_24b200a953f1ee::t_3ab519fe4c4f33 8-11
+secfn/docs/static/llms-full.txt
+  s_24b200a953f1ee::t_3a80d9a0101e39 226-229
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1444c998cc4a7ba4b63a003b5a2402874723a8a3",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
