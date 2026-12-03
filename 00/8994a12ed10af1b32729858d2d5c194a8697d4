@@ -1,0 +1,49 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_cee79e6a6d978c::t_76337c40daafd7 12
+filefn/server/src/files/import.ts
+  s_cee79e6a6d978c::t_1e8894e0937299 100-102,127-135
+filefn/server/src/files/service.ts
+  s_cee79e6a6d978c::t_d83777f473324f 216-221,528,534-536,539,542-543,550-551,674-683,691-700,704,867
+filefn/server/tests/import-object.test.ts
+  s_cee79e6a6d978c::t_35b7511518f4cc 890-925
+filefn/bare/package.json
+  s_cee79e6a6d978c::t_ca129f8e1583d2 3,23
+filefn/docs/content/docs/core-concepts/visibility.md
+  s_cee79e6a6d978c::t_b1753bb9707488 52
+filefn/docs/content/docs/sdk/server.md
+  s_cee79e6a6d978c::t_173d2a6af222f8 148
+filefn/docs/package.json
+  s_cee79e6a6d978c::t_5176572d99880c 47
+filefn/docs/static/llms-full.txt
+  s_cee79e6a6d978c::t_4f0ec2a59b7432 3153,8310,9688
+filefn/examples/production/server/src/index.ts
+  s_cee79e6a6d978c::t_fdf10ba4e2ebf8 292-302
+filefn/examples/production/server/src/schema.ts
+  s_cee79e6a6d978c::t_d5b389ead26b9a 40-52
+filefn/processing/container/package.json
+  s_cee79e6a6d978c::t_5dab5d1a38b0ca 18
+filefn/server/package.json
+  s_cee79e6a6d978c::t_3593cf09060eec 3
+filefn/server/src/index.ts
+  s_cee79e6a6d978c::t_c615874376ae77 80-81
+filefn/server/tests/list-bounded-scan.test.ts
+  s_cee79e6a6d978c::t_ad194006e02358 730-739,741-743,745,747,749-758,760,762-763
+package-lock.json
+  s_cee79e6a6d978c::t_8590a6674cf7db 11874,11877,11921,12587,12645
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "008994a12ed10af1b32729858d2d5c194a8697d4",
+  "prompts": {},
+  "sessions": {
+    "s_cee79e6a6d978c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66c7c7d5-18fe-477c-852a-959c56db8459",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
