@@ -27,6 +27,12 @@ of expired `sf_kv` rows. The SQL adapter treats expired rows as absent and
 leaves them on disk. Epoch mode generates a separate row per active key per
 window. Native SQL store expiry maintenance is tracked in [SFNS-346](https://linear.app/21n/issue/SFNS-346/sfns-adoption-audit-gaps-hardening-follow-up).
 
+For long-lived deployments, use a store that reclaims expired counters or has
+an expiry maintenance job. The DB in-memory adapter evicts entries when their
+keys are read, so use it for short-lived tests with epoch alignment. The DB
+Redis adapter sets the TTL after incrementing. A failure between those commands
+can leave a key without a TTL, so cover those keys in your expiry maintenance.
+
 Epoch-aligned windows start at multiples of the window duration since the Unix
 epoch. Use synchronized clocks across limiter instances. Each `check` increments
 the counter for its arrival window once, including attempts over quota. The

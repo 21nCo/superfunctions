@@ -163,6 +163,11 @@ function validateLimit(limit: number): void {
   }
 }
 
+function parseEpochCount(value: string | null): number {
+  if (value === null) return 0;
+  return /^\d+$/.test(value) ? Number(value) : NaN;
+}
+
 export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   const now = config.now ?? Date.now;
   const epochAligned = config.fixedWindowAlignment === 'epoch';
@@ -231,8 +236,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const store = atomic!;
     const count = commit
       ? (await store.incr({ key: window.key, ttlSeconds })).value
-      : Number((await store.get(window.key)) ?? '0');
-    if (!Number.isSafeInteger(count) || count < 0) {
+      : parseEpochCount(await store.get(window.key));
+    if (!Number.isSafeInteger(count) || count < (commit ? 1 : 0)) {
       throw new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
     }
     // An unusually late increment could have recreated an expired counter.
@@ -480,8 +485,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
   return {
     async check(input: CheckLimitInput): Promise<RateLimitResult> {
-      const key = `${keyPrefix}${input.key}`;
       const receivedAt = epochAligned ? now() : undefined;
+      const key = `${keyPrefix}${input.key}`;
       return withKeyLock(key, async () => {
         const effectiveLimit = input.limit ?? maxRequests;
         return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true);
@@ -489,6 +494,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
+      const receivedAt = epochAligned ? now() : undefined;
       const uniqueKeys = [...new Set(input.keys)];
       const effectiveWindowMs = windowDuration(input.windowSeconds);
       const effectiveLimit = input.limit ?? maxRequests;
@@ -500,12 +506,11 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
           allowed: true,
           remainingByKey: new Map(),
           resetAtByKey: new Map(),
-          resetAt: new Date(now()).toISOString(),
+          resetAt: new Date(receivedAt ?? now()).toISOString(),
           total: effectiveLimit,
         };
       }
 
-      const receivedAt = epochAligned ? now() : undefined;
       return withKeyLocks(namespacedKeys, async () => {
         const currentTime = receivedAt ?? now();
         const preflight = await Promise.all(

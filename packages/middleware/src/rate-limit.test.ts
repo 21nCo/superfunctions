@@ -427,6 +427,8 @@ describe('rate-limit', () => {
       const failure = new Error('store unavailable');
       incr.mockRejectedValueOnce(failure);
       await expect(limiter.check({ key: 'shared' })).rejects.toBe(failure);
+      incr.mockResolvedValueOnce({ value: 0 });
+      await expect(limiter.check({ key: 'shared', limit: 0 })).rejects.toThrow('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
     });
 
     it('requires an increment-capable store and the fixed-window algorithm', () => {
@@ -481,6 +483,26 @@ describe('rate-limit', () => {
       expect((await limiter.check(input)).allowed).toBe(true);
     });
 
+    it('uses the arrival window before resolving multi-key overrides', async () => {
+      let time = 999;
+      const atomicStore = createMemoryAtomicKVStore(() => time);
+      const limiter = createRateLimiter({ ...config, atomicStore, windowMs: 1000, now: () => time });
+      const input = { keys: ['tenant'] };
+      expect((await limiter.checkMany(input)).allowed).toBe(true);
+
+      const rollover = await limiter.checkMany({
+        ...input,
+        limitsByKey: {
+          get tenant() {
+            time = 1000;
+            return 1;
+          },
+        },
+      });
+      expect(rollover.blockedKeys).toEqual(['tenant']);
+      expect((await limiter.checkMany(input)).allowed).toBe(true);
+    });
+
     it('uses separate counters for duration overrides and can reset each counter', async () => {
       const limiter = createRateLimiter({ ...config, atomicStore: createMemoryAtomicKVStore() });
       const normal = { key: 'tenant' };
@@ -508,7 +530,7 @@ describe('rate-limit', () => {
       expect(blocked.blockedKeys).toEqual(['provider']);
       expect(blocked.remainingByKey.get('other')).toBe(1);
 
-      vi.spyOn(atomicStore, 'get').mockResolvedValueOnce('invalid-counter');
+      vi.spyOn(atomicStore, 'get').mockResolvedValueOnce('1e0');
       await expect(limiter.checkMany({ keys: ['other'] })).rejects.toThrow('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
       expect(incr).toHaveBeenCalledTimes(2);
     });
