@@ -1293,6 +1293,43 @@ describe("one parameter segmentation for quoted values and embedded authorities"
       .toBe("see /cb?next=https://#/r?oauthCode=[REDACTED]\r\nstatusCode=500");
   });
 
+  it.each([
+    ["outside the cut", " = "],
+    ["inside the cut", "="],
+    ["before a folded line", "=\r\n\t"],
+  ])("masks a kept route's quoted credential with its separator %s", (position, separator) => {
+    const authority = `next=https://h.test&code=test-left${AT}test-right`;
+    const nested = `next=https://h.test;code=test-left${AT}test-right`;
+    const route = position === "outside the cut" ? `/r?/x?${nested}#/s/%74oken` : "/r?token";
+    const result = String(redactOAuthValue(`see /cb?${authority}#${route}${separator}"${LINK} view=${STATE}" statusCode=500`));
+    expect(result).not.toMatch(/test-(left|right|link-token|state)/);
+    expect(result).toMatch(/\[REDACTED\]"? statusCode=500$/);
+  });
+
+  it.each(
+    ['"', "%22", "%27"].flatMap((quote) => [
+      [quote, "a relative reference's hash route", `/cb?next=https://h.test&code=test-left${AT}test-right#/r?token=`],
+      [quote, "an absolute URL's hash route", `https://app.test/cb?next=https://h.test&code=test-left${AT}test-right#/r?token=`],
+      [quote, "an encoded key at a nested route's end", `/cb?next=https://h.test&code=test-left${AT}test-right#/r?/x?next=https://h.test;code=test-left${AT}test-right#/s/%74oken = `],
+      [quote, "an encoded key at a URL's end", "https://app.test/s/%74oken = "],
+    ]),
+  )("masks a credential quoted with %s across the cut of %s", (quote, _form, prefix) => {
+    const result = String(redactOAuthValue(`see ${prefix}${quote}${LINK} view=${STATE}${quote} statusCode=500`));
+    expect(result).not.toMatch(/test-(left|right|link-token|state)/);
+    expect(result).toMatch(/ statusCode=500$/);
+  });
+
+  it("keeps public parameters after an encoded quote around an embedded scheme in a text URL", () => {
+    const email = `user${AT}example.test`;
+    const url = `https://app.test/cb?token=%22+https://private.test%22&email=${email}`;
+    const kept = String(redactOAuthValue(`see ${url}&view=ok`));
+    expect(kept).not.toContain("private.test");
+    expect(kept).toMatch(/&email=user(@|%40)example\.test&view=ok$/);
+    const header = String(redactOAuthValue(`see ${url}&authorization=%22Digest%22 username=${LINK} response=${CODE}\nstatusCode=500`));
+    expect(header).not.toMatch(/private\.test|username=|response=|test-(link-token|oauth-code)/);
+    expect(header).toMatch(/\nstatusCode=500$/);
+  });
+
   it("keeps public parameters after the quote enclosing an embedded authority", () => {
     const email = `user${AT}example.test`;
     for (const quote of ['"', "'", "%22", "%27"]) {
@@ -1339,6 +1376,34 @@ describe("one parameter segmentation for quoted values and embedded authorities"
         }
       }
     }
+  });
+
+  it.each(
+    ["authorization", "proxy-authorization"].flatMap((key) =>
+      ["Digest", "Basic"].flatMap((scheme) =>
+        ['%22"', "%27'", '""', "''", "%22%22"].map((quote) => [key, scheme, quote] as const))),
+  )("masks the same-line %s %s parameters after the rewritten quote %s", (key, scheme, quote) => {
+    const header = `%74oken=${quote}${key}=${scheme} username=${LINK} response=${CODE}`;
+    const result = String(redactOAuthValue(`note ${header} https://example.test/\r\nstatusCode=500`));
+    expect(result).not.toMatch(/username=|response=|test-(link-token|oauth-code)/);
+    expect(result).toMatch(/\r\nstatusCode=500$/);
+  });
+
+  it.each(["authorization", "proxy-authorization"])("masks %s after a rewritten quote at a URL's end", (key) => {
+    const embedded = `see https://app.test/#%74oken=%22"${key}=${LINK} response=${CODE}`;
+    expect(redactOAuthValue(`${embedded}\r\nstatusCode=500`)).toBe("see https://app.test/ [REDACTED]\r\nstatusCode=500");
+  });
+
+  it.each(['"', "%22"])("ends a complete authorization payload quoted with %s before the next public field", (quote) => {
+    expect(redactOAuthValue(`see https://app.test/#authorization = ${quote}Basic ${LINK}${quote} statusCode=500`))
+      .toBe(`see https://app.test/ = ${quote}[REDACTED]${quote} statusCode=500`);
+  });
+
+  it.each(["authorization", "proxy-authorization"])("masks %s parameters following an encoded quote around only the scheme", (key) => {
+    const input = `see https://app.test/#${key}=%22Digest%22 username=${LINK} response=${CODE}\nstatusCode=500`;
+    const result = String(redactOAuthValue(input));
+    expect(result).not.toMatch(/username=|response=|test-(link-token|oauth-code)/);
+    expect(result).toMatch(/\nstatusCode=500$/);
   });
 
   it("reads a key glued to a closing quote alike in either spelling of the quote", () => {
@@ -1654,6 +1719,13 @@ describe("linear-time redaction", () => {
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = x `.repeat(Math.floor(ONE_MB / 41))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = %22x%22 `.repeat(Math.floor(ONE_MB / 47))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/token = %22x `.repeat(Math.floor(ONE_MB / 44))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?%74oken="a view=b" `.repeat(Math.floor(ONE_MB / 52))}`,
+      // A quoted value split by a route's cut, with and without a key inside
+      // it, an unclosed one, and quoted schemes bounding a text URL's authority.
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a view=b%22 `.repeat(Math.floor(ONE_MB / 52))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?token=%22a code=b%22 `.repeat(Math.floor(ONE_MB / 52))}`,
+      `see /cb?next=https://h&code=a${AT}b#/r?token=%22${"a ".repeat(ONE_MB / 2)}`,
+      `see ${`https://h.test/cb?token=%22+https://p.test%22&e=u${AT}h&`.repeat(Math.floor(ONE_MB / 50))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?/authorization = Digest x\n`.repeat(Math.floor(ONE_MB / 59))}`,
       `see ${'https://h.test/#%74oken=%22"authorization = Basic x\n'.repeat(Math.floor(ONE_MB / 51))}`,
       `see https://h.test/authorization =${"\t".repeat(ONE_MB)}x`,

@@ -399,7 +399,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
     redacted += url;
     cursor = urlEnd;
     const trailing = laterEnd(
-      findTrailingCredential(text, urlStart, urlEnd, redactionMarker),
+      findTrailingCredential(text, urlStart, urlEnd, redactionMarker, depth),
       findContinuedCredential(text, urlStart, urlEnd, redactionMarker),
     );
     if (trailing !== undefined) {
@@ -480,6 +480,8 @@ function findTrailingCredential(
   urlStart: number,
   urlEnd: number,
   redactionMarker: string,
+  depth: number,
+  keptRoute = false,
 ): TrailingCredential | undefined {
   let keyEnd = urlEnd;
   if (text[keyEnd - 1] === "=" || text[keyEnd - 1] === ":") keyEnd -= 1;
@@ -491,20 +493,84 @@ function findTrailingCredential(
   if (text[separator] === '"' || text[separator] === "'") separator += 1;
   while (separator < text.length && /\s/.test(text[separator])) separator += 1;
   if (text[separator] !== "=" && text[separator] !== ":") return undefined;
-  const key = credentialKeyRun(text, keyStart, text.slice(keyStart, keyEnd), [redactionMarker]);
+  const assignmentKey = credentialKeyRun(text, keyStart, text.slice(keyStart, keyEnd), [redactionMarker]);
+  let key = assignmentKey;
+  if (key === undefined && depth < MAX_DECODE_LAYERS && keyStart > urlStart && "%+".includes(text[keyStart - 1])) {
+    // The assignment run can start inside an escape (`74oken` in `%74oken`).
+    while (keyStart > urlStart && !PARAMETER_KEY_DELIMITERS.includes(text[keyStart - 1])) keyStart -= 1;
+    const rawKey = text.slice(keyStart, keyEnd);
+    if (isCredentialParameterKey(rawKey)) key = rawKey;
+  }
   if (key === undefined) return undefined;
   const start = separator + 1;
   if (start < urlEnd) return undefined;
   const credential = matchCredentialValue(text, start);
   if (credential === undefined) return undefined;
-  // An authorization payload (`Digest username=…`, `"Digest" username=…`) runs
-  // to the end of its line as on its own line, which can follow a folded break
-  // (`=\r\n\tBasic`).
-  if (AUTHORIZATION_KEY.test(key)) {
-    const end = Math.max(credential.end, lineEnd(text, start + credential.whitespace.length));
-    return { start, end, whitespace: credential.whitespace, quote: "" };
+  const contentStart = start + credential.whitespace.length;
+  const authorization = AUTHORIZATION_KEY.test(key);
+  const opening = keptRoute || assignmentKey === undefined || authorization
+    ? findQuoteOpening(text, contentStart, depth)
+    : undefined;
+  // A kept route owns an empty value at the cut unless a quote continues it
+  // on the same line or on an indented continuation line.
+  if (keptRoute && start === urlEnd) {
+    const padding = credential.whitespace;
+    const breakIndex = Math.max(padding.lastIndexOf("\r"), padding.lastIndexOf("\n"));
+    if (opening === undefined || (breakIndex !== -1 && !/[ \t]/.test(padding.charAt(breakIndex + 1)))) return undefined;
   }
-  return { start, ...credential };
+  // The encoded key belongs to the quoted parameter reader. An empty or
+  // unquoted continuation keeps its prior text boundaries.
+  if (opening === undefined && assignmentKey === undefined) return undefined;
+  if (opening !== undefined) {
+    const quotedEnd = quotedCredentialEnd(text, opening, depth, "text", false);
+    if (quotedEnd !== undefined) credential.end = Math.max(credential.end, quotedEnd);
+    if ((authorization || assignmentKey === undefined) && opening.quote.length === 3) {
+      const close = findEncodedQuoteClose(text, opening.quoteIndex + opening.quote.length, opening.quote, false);
+      if (close >= 0 && quotedEnd !== undefined) {
+        credential.close = close;
+        credential.quote = opening.quote;
+        credential.end = quotedEnd;
+      }
+    }
+  }
+  return {
+    start,
+    ...extendAuthorizationValue(text, key, start, credential, true),
+  };
+}
+
+/**
+ * A kept route's last quoted credential value that the route's cut at
+ * whitespace splits (`#/r?token=%22a b%22`), measured in the original text by
+ * the quote pass's reader. The route is read once.
+ */
+function findRouteQuotedCredential(
+  text: string,
+  routeStart: number,
+  routeEnd: number,
+  depth: number,
+): TrailingCredential | undefined {
+  const quotes = new QuotedCredentials(text.slice(routeStart, routeEnd), depth, "text");
+  let last: QuotedCredential | undefined;
+  for (let span = quotes.next(); span !== undefined; span = quotes.next()) last = span;
+  if (last === undefined || routeStart + last.end < routeEnd) return undefined;
+  // The cut stops at a raw quote, so only an encoded quote opens in the
+  // route. An unclosed one is left to the text passes after the route.
+  const quoteIndex = routeStart + last.quoteIndex;
+  if (text[quoteIndex] !== "%") return undefined;
+  const quote = text.slice(quoteIndex, quoteIndex + 3);
+  if (findEncodedQuoteClose(text, quoteIndex + 3, quote, false) < routeEnd) return undefined;
+  const end = quotedCredentialEnd(text, { quoteIndex, quote }, depth, "text", false);
+  if (end === undefined || end <= routeEnd) return undefined;
+  // A raw quote or a credential key past the cut (`token"=`, `authorization=`)
+  // is left to the text passes, which mask that key's value on its own.
+  const rest = text.slice(routeEnd, end);
+  if (/["']/.test(rest)) return undefined;
+  const keys = new ParameterKeys(rest);
+  for (let key = keys.next(); key !== undefined; key = keys.next()) {
+    if (isCredentialParameterKey(key.key)) return undefined;
+  }
+  return { start: quoteIndex, end, whitespace: "", quote };
 }
 
 interface TrailingCredential {
@@ -568,14 +634,17 @@ function findContinuedCredential(
     if (isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) || key === undefined) {
       continue;
     }
-    const credential = matchCredentialValue(text, urlStart + valueStart);
+    const originalValueStart = urlStart + valueStart;
+    const credential = matchCredentialValue(text, originalValueStart);
     if (credential === undefined) continue;
-    // An authorization value that is only its scheme in the URL
-    // (`#authorization=Digest username="…"`) carries its parameters after the
-    // URL, so it runs to the line end as an authorization line does.
-    const valueEnd = isAuthorizationSchemeOnly(text, key, urlStart + valueStart, credential)
-      ? lineEnd(text, urlEnd)
-      : credential.end;
+    // A rewritten quote can hide the authorization key from the final line
+    // scan. An ordinary fragment key needs a scheme to indicate continuation.
+    let valueEnd = credential.end;
+    if (key !== match[2]) {
+      valueEnd = extendAuthorizationValue(text, key, originalValueStart, credential, true).end;
+    } else if (isAuthorizationSchemeOnly(text, key, originalValueStart, credential)) {
+      valueEnd = lineEnd(text, urlEnd);
+    }
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
@@ -587,19 +656,35 @@ function findContinuedCredential(
   return { start: urlEnd, end, whitespace, quote: "" };
 }
 
-/** Whether an authorization key's value is a bare HTTP authentication scheme. */
+/** Whether an authorization key's value contains only its scheme name. */
 function isAuthorizationSchemeOnly(
   text: string,
   key: string,
   valueStart: number,
-  credential: { end: number; whitespace: string; quote: string },
+  credential: NonNullable<ReturnType<typeof matchCredentialValue>>,
 ): boolean {
-  if (credential.quote !== "" || !AUTHORIZATION_KEY.test(key)) return false;
+  if (!AUTHORIZATION_KEY.test(key)) return false;
+  const start = valueStart + credential.whitespace.length;
+  if (credential.quote !== "") {
+    return isQuotedAuthorizationScheme(text, start, credential.quote, credential.close);
+  }
   // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`),
   // and encoded padding (`Digest%20`, `Digest+`) is not part of the scheme.
-  const value = text.slice(valueStart + credential.whitespace.length, credential.end);
+  const value = text.slice(start, credential.end);
   const ampersand = value.indexOf("&");
-  const scheme = decodeFormComponent(ampersand === -1 ? value : value.slice(0, ampersand));
+  return isAuthorizationScheme(ampersand === -1 ? value : value.slice(0, ampersand));
+}
+
+function isQuotedAuthorizationScheme(text: string, opening: number, quote: string, end: number): boolean {
+  const rawQuote = quote === "%22" ? '"' : quote === "%27" ? "'" : quote;
+  const close = text[end - 1] === rawQuote ? end - 1 : end - quote.length;
+  return close >= opening + quote.length &&
+    (text.startsWith(quote, close) || text[close] === rawQuote) &&
+    isAuthorizationScheme(text.slice(opening + quote.length, close));
+}
+
+function isAuthorizationScheme(value: string): boolean {
+  const scheme = decodeFormComponent(value);
   // Decoded padding around the scheme is not part of it, but a CR or LF
   // before or after it (`%0ADigest`, `Basic%0A`) is a line boundary, so the
   // scheme carries no parameters after the URL. Only padding within a line is
@@ -620,6 +705,25 @@ function isLinePadding(character: string): boolean {
 function lineEnd(text: string, start: number): number {
   LINE_BREAK.lastIndex = start;
   return LINE_BREAK.exec(text)?.index ?? text.length;
+}
+
+/** Applies the text authorization line extent after recognizing its key. */
+function extendAuthorizationValue(
+  text: string,
+  key: string,
+  start: number,
+  credential: NonNullable<ReturnType<typeof matchCredentialValue>>,
+  allowCompleteQuote = false,
+): { end: number; whitespace: string; quote: string } {
+  if (!AUTHORIZATION_KEY.test(key) ||
+    (allowCompleteQuote && credential.close !== -1 && !isAuthorizationSchemeOnly(text, key, start, credential))) {
+    return credential;
+  }
+  return {
+    end: Math.max(credential.end, lineEnd(text, start + credential.whitespace.length)),
+    whitespace: credential.whitespace,
+    quote: "",
+  };
 }
 
 function redactAuthorizationLines(value: string, redactionMarker: string): string {
@@ -674,12 +778,17 @@ function scanAssignments(
     ) {
       continue;
     }
-    if (credentialKeyRun(text, keyStart, match[2], leadMarkers) === undefined) continue;
+    const key = credentialKeyRun(text, keyStart, match[2], leadMarkers);
+    if (key === undefined) continue;
     const credential = matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
-    const { whitespace, quote } = credential;
+    // A rewritten quote (`%22authorization`) no longer gives authorization
+    // the word boundary used by the standalone authorization line scan.
+    const { end, whitespace, quote } = key === match[2]
+      ? credential
+      : extendAuthorizationValue(text, key, valueStart, credential);
     redacted += `${text.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
-    cursor = credential.end;
+    cursor = end;
     if (firstKeyStart === -1) firstKeyStart = keyStart;
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
@@ -1018,11 +1127,12 @@ function stripEmbeddedUserinfo(
   // The last `#` and the last break between URLs (whitespace; in text also
   // `<`, `>` or a quote) before the current scheme, read forward once. Outside
   // text the bytes of a quoted credential value hold data, so a `#` or a break
-  // inside one counts for nothing. Those spans are the quote pre-pass's own
+  // inside one counts for nothing. In every mode a scheme inside one is left
+  // to the quote pass. Those spans are the quote pre-pass's own
   // (`QuotedCredentials`), so both passes agree on every quote and escape.
   let lastHash = -1;
   let lastBreak = -1;
-  const quotes = mode === "text" ? undefined : new QuotedCredentials(value, depth, mode);
+  const quotes = new QuotedCredentials(value, depth, mode);
   let span: QuotedCredential | undefined;
   // The next `<`, `>` or quote, where a URL in text ends; read forward once.
   let urlEnd = -1;
@@ -1053,11 +1163,11 @@ function stripEmbeddedUserinfo(
     // fragment (`#/r?next=…`), where a further `#` is data.
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
-      while (quotes !== undefined && (span === undefined || span.end <= scanned)) {
+      while (span === undefined || span.end <= scanned) {
         span = quotes.next(schemeStart);
         if (span === undefined) break;
       }
-      if (span !== undefined && span.quoteIndex <= scanned) {
+      if (mode !== "text" && span !== undefined && span.quoteIndex <= scanned) {
         scanned = Math.min(span.end, schemeStart) - 1;
       } else if (value[scanned] === "#") {
         lastHash = scanned;
@@ -1084,32 +1194,21 @@ function stripEmbeddedUserinfo(
       // parameters and is redacted as that reference's fragment would be.
       let routeEnd = end + 1;
       while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
-      // The route transformation can consume a final key whose separator is
-      // past the cut (`/s/token = v`). Read its continuation from the original
-      // text first. A route that ends in `key=` holds that key's own value.
-      let trailing = /[=:]/.test(value[routeEnd - 1])
-        ? undefined
-        : findTrailingCredential(value, end + 1, routeEnd, redactionMarker);
-      // This runs before the quote pass, so a quoted value (`"a b"`, `%22a b%22`,
-      // or a chain `"a&code="b c"`) is read here as that pass reads it.
-      const opening = trailing === undefined
-        ? undefined
-        : findQuoteOpening(value, trailing.start + trailing.whitespace.length, depth);
-      if (trailing !== undefined && opening !== undefined) {
-        const quoted = quotedCredentialEnd(value, opening, depth, "text", false);
-        if (quoted !== undefined && quoted > trailing.end) trailing = { ...trailing, end: quoted };
-      }
+      // Read the original value before the nested rewrite can erase the key
+      // or insert a marker between its separator and opening quote.
+      const trailing = findTrailingCredential(value, end + 1, routeEnd, redactionMarker, depth, true) ??
+        findRouteQuotedCredential(value, end + 1, routeEnd, depth);
+      const valueInRoute = trailing !== undefined && trailing.start <= routeEnd;
+      const cut = valueInRoute ? trailing.start : routeEnd;
+      const continuation = trailing === undefined ? "" : redactTrailingCredential(value, cut, trailing, redactionMarker);
+      const route = value.slice(end + 1, cut) + (valueInRoute ? continuation : "");
       inKeptRoute = true;
       try {
-        tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
+        tail = `#${redactPathAndQuery(route, redactionMarker, depth)}${valueInRoute ? "" : continuation}`;
       } finally {
         inKeptRoute = false;
       }
-      end = routeEnd;
-      if (trailing !== undefined) {
-        tail += redactTrailingCredential(value, routeEnd, trailing, redactionMarker);
-        end = trailing.end;
-      }
+      end = trailing?.end ?? routeEnd;
     } else if (credential && /[\s#]/.test(value.charAt(end))) {
       // Text reads a value on past whitespace or any other `#`, which end the
       // URL or its parameter. At whitespace every reading's free-text extent
@@ -1137,10 +1236,8 @@ function stripEmbeddedUserinfo(
     }
     stripped += `${value.slice(cursor, schemeStart)}${scheme}://${tail}`;
     cursor = end;
-    if (quotes !== undefined) {
-      quotes.remove(authorityStart, end);
-      scanned = Math.max(scanned, end);
-    }
+    quotes.remove(authorityStart, end);
+    scanned = Math.max(scanned, end);
   }
   return stripped + value.slice(cursor);
 }
@@ -1303,7 +1400,7 @@ class QuotedCredentials {
   private readonly keys: ParameterKeys;
   private readonly active: boolean;
   /** The next credential key whose value opens with a quote, not yet read. */
-  private pending: { keyStart: number; valueStart: number; quoteIndex: number; quote: string } | undefined;
+  private pending: { key: string; keyStart: number; valueStart: number; quoteIndex: number; quote: string } | undefined;
   // Whether a `#` outside the masked values comes before the current one.
   private inFragment = false;
   private hashScanned = 0;
@@ -1327,15 +1424,23 @@ class QuotedCredentials {
         if (opening !== undefined && isCredentialParameterKey(key.key)) this.pending = { ...key, ...opening };
         continue;
       }
-      const { valueStart, quoteIndex, quote } = this.pending;
+      const { key, valueStart, quoteIndex, quote } = this.pending;
       if (quoteIndex >= limit) return undefined;
       this.pending = undefined;
       this.scanHashes(quoteIndex);
-      const end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment);
+      let end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment);
       if (end === undefined) continue;
+      let replacementQuote = quote;
+      // A quote around the scheme alone does not enclose the authorization
+      // payload. Read the scheme here, before the replacement erases it.
+      if (this.mode === "text" && AUTHORIZATION_KEY.test(key) && /[ \t]/.test(this.value.charAt(end)) &&
+        isQuotedAuthorizationScheme(this.value, quoteIndex, quote, end)) {
+        end = lineEnd(this.value, end);
+        replacementQuote = "";
+      }
       this.hashScanned = Math.max(this.hashScanned, end);
       this.keys.resume(Math.max(end - 1, valueStart), end);
-      return { quoteIndex, quote, end };
+      return { quoteIndex, quote: replacementQuote, end };
     }
     return undefined;
   }
