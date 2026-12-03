@@ -8,17 +8,12 @@ export const postgresIsolationLevels: TransactionIsolation[] = [
 /** Normalize driver failures after the ORM rolls back. Preserve other callback errors. */
 export async function runPostgresTransaction<T>(
   execute: () => Promise<T>,
-  queryErrorClass?: unknown,
+  unwrapError?: (error: unknown) => unknown,
 ): Promise<T> {
   try {
     return await execute();
   } catch (error) {
-    // Newer Drizzle releases wrap driver failures in DrizzleQueryError.
-    const driverError = typeof queryErrorClass === 'function'
-      && error instanceof queryErrorClass
-      && error instanceof Error
-      ? error.cause
-      : error;
+    const driverError = unwrapError ? unwrapError(error) : error;
     if (typeof driverError === 'object' && driverError !== null) {
       const failure = driverError as {
         code?: unknown;

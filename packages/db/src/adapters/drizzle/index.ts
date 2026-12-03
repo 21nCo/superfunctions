@@ -64,6 +64,16 @@ function loadDrizzleOps(): typeof import('drizzle-orm') {
   return drizzleOrm;
 }
 
+function unwrapQueryError(error: unknown): unknown {
+  // Driver and adapter workspaces can load different copies of Drizzle.
+  if (error instanceof Error && error.constructor.name === 'DrizzleQueryError'
+    && 'query' in error && typeof error.query === 'string'
+    && 'params' in error && Array.isArray(error.params)) {
+    return error.cause;
+  }
+  return error;
+}
+
 function buildWhere(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
@@ -387,7 +397,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           return await fn(inheritAdapterCodecs(child, txAdapter));
         }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
         return dialect === 'postgres'
-          ? runPostgresTransaction(execute, Reflect.get(drizzleOps, 'DrizzleQueryError'))
+          ? runPostgresTransaction(execute, unwrapQueryError)
           : execute();
       },
 
