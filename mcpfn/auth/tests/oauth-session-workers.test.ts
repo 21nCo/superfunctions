@@ -2639,8 +2639,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const first = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, init);
     expect(first.status).toBe(200);
     await worker(session()).invalidateCredentials("all");
-    const reused = await provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...init, redirect: "manual" });
-    await expect(reused.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await expect(provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...init, redirect: "manual" }))
+      .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     expect(server.presented).toEqual(["test-refresh-one"]);
     await expect(worker(session()).tokens()).resolves.toBeUndefined();
   });
@@ -2719,9 +2719,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const fetchFn = provider.coordinateFetch(loopBack);
     const init: RequestInit = { ...refreshRequest("test-refresh-one"), redirect: "manual" };
     expect((await fetchFn(TOKEN_URL, init)).status).toBe(307);
-    const retry = await fetchFn(TOKEN_URL, init);
+    await expect(fetchFn(TOKEN_URL, init)).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     expect(hops).toEqual([TOKEN_URL]);
-    await expect(retry.json()).resolves.toMatchObject({ error: "invalid_grant" });
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
@@ -2812,9 +2811,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const second: RequestInit = { ...shared, redirect: "manual" };
     const answers = await Promise.all([fetchFn(TOKEN_URL, first), fetchFn(TOKEN_URL, second)]);
     expect(answers.map((response) => response.status)).toEqual([307, 307]);
-    const retries = [await fetchFn(TOKEN_URL, first), await fetchFn(TOKEN_URL, first)];
+    for (const retry of [first, second]) {
+      await expect(fetchFn(TOKEN_URL, retry)).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
+    }
     expect(hops).toEqual([TOKEN_URL]);
-    for (const retry of retries) await expect(retry.json()).resolves.toMatchObject({ error: "invalid_grant" });
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
@@ -2858,7 +2858,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const joined = fetchWithinOrigin(provider.coordinateFetch(crossing))(`${OTHER_ISSUER}token`, refreshRequest("test-refresh-one"));
     answer();
     expect((await first).status).toBe(307);
-    await expect((await joined).json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await expect(joined).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
     // The grant reached only the origin of the request that received the redirect.
     expect(hops).toEqual([TOKEN_URL]);
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
@@ -2885,38 +2885,56 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await worker(store, { clock: () => new Date(now) }).saveTokens(newer);
     now += 600_000;
     await expect(provider.tokens()).resolves.toEqual(newer);
-    const response = await fetchWithinOrigin(fetchFn)(TOKEN_URL, form);
+    const response = await fetchWithinOrigin(fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(response.status).toBe(200);
     expect(hops).toEqual([TOKEN_URL, TOKEN_URL, "https://login.example.com/next"]);
     expect(server.presented).toEqual(["test-refresh-one"]);
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it("refreshes the current version under its own claim, never through a continuation an earlier version left, even after a refresh without a redirect", async () => {
+  it.each(["after", "before"] as const)("never sends a delayed SDK follow when replacement happens %s the redirect", async (when) => {
     const session = await authorized();
     const store = session();
-    const server = authorizationServer({ rotate: false });
     const hops: string[] = [];
-    const redirectOnce: FetchLike = async (url, init) => {
-      hops.push(String(url));
-      if (hops.length === 1) return new Response(null, { status: 307, headers: { location: "next" } });
-      return server.fetchFn(url, init);
-    };
-    let now = Date.now();
-    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date(now) });
-    await provider.tokens();
-    const fetchFn = provider.coordinateFetch(redirectOnce);
     const form = refreshRequest("test-refresh-one");
-    expect((await fetchFn(TOKEN_URL, { ...form, redirect: "manual" })).status).toBe(307);
-    await worker(store, { clock: () => new Date(now) }).saveTokens({ ...tokenSet("one"), access_token: "test-access-newer" });
-    now += 600_000;
+    const newer = { ...tokenSet("one"), access_token: "test-access-newer" };
+    let now = Date.now();
+    const provider = worker(store, { clock: () => new Date(now) });
     await provider.tokens();
-    expect((await fetchFn(TOKEN_URL, { ...form, redirect: "manual" })).status).toBe(200);
-    await provider.tokens();
-    const fresh = await fetchFn("https://login.example.com/next", { ...form, redirect: "manual" });
-    await expect(fresh.json()).resolves.toMatchObject({ access_token: "test-access-r3" });
-    expect(hops).toEqual([TOKEN_URL, TOKEN_URL, "https://login.example.com/next"]);
-    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-one"]);
+    const replace = async () => {
+      await worker(store, { clock: () => new Date(now) }).saveTokens(newer);
+      now += 600_000;
+      await expect(provider.tokens()).resolves.toEqual(newer);
+    };
+    const moved: FetchLike = async (url) => {
+      hops.push(String(url));
+      if (when === "before" && hops.length === 1) {
+        await replace();
+        // Both initial requests used this form before it received a redirect.
+        await expect(coordinated(TOKEN_URL, { ...form, redirect: "manual" })).resolves.toMatchObject({ status: 307 });
+      }
+      return String(url) === TOKEN_URL
+        ? new Response(null, { status: 307, headers: { location: "next" } })
+        : json(400, { error: "invalid_grant" });
+    };
+    const coordinated = provider.coordinateFetch(moved);
+    const sdkFetch = fetchWithinOrigin(async (url, init) => {
+      const response = await coordinated(url, init);
+      if (response.status === 307) {
+        if (when === "after") await replace();
+        else store.claimTokenRefresh = vi.fn().mockRejectedValue(new Error("test-unexpected-new-claim"));
+      } else if (response.status >= 400) {
+        await sdkReaction(provider, response);
+      }
+      return response;
+    });
+    const [follow] = await Promise.allSettled([sdkFetch(TOKEN_URL, form)]);
+    expect.soft(hops).toEqual(when === "before" ? [TOKEN_URL, TOKEN_URL] : [TOKEN_URL]);
+    expect.soft(await worker(store).tokens()).toEqual(newer);
+    expect(follow).toMatchObject({
+      status: "rejected",
+      reason: { code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" },
+    });
   });
 
   it("refuses to share a redirected refresh with a request whose options differ, so its grant goes out once", async () => {
@@ -2946,8 +2964,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
-  it("keeps a redirect's only continuation when its caller leaves before it is sent, so a later request sends it on", async () => {
+  it("restores the only continuation before an immediate retry when its caller leaves before send", async () => {
     const session = await authorized();
+    const store = session();
     const server = authorizationServer();
     const hops: string[] = [];
     const moved: FetchLike = async (url, init) => {
@@ -2955,19 +2974,56 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
       return server.fetchFn(url, init);
     };
-    const provider = worker(session());
+    const provider = worker(store);
     await provider.tokens();
     const fetchFn = provider.coordinateFetch(moved);
     const init: RequestInit = { ...refreshRequest("test-refresh-one"), redirect: "manual" };
     expect((await fetchFn(TOKEN_URL, init)).status).toBe(307);
+    const claim = vi.fn().mockRejectedValue(new Error("test-unexpected-new-claim"));
+    store.claimTokenRefresh = claim;
     const leaving = new AbortController();
     const left = fetchFn(`${TOKEN_URL}-v2`, { ...init, signal: leaving.signal });
     leaving.abort(new Error("test-caller-left"));
-    await expect(left).rejects.toThrow("test-caller-left");
-    expect((await fetchFn(`${TOKEN_URL}-v2`, { ...init })).status).toBe(200);
+    const continued = fetchFn(`${TOKEN_URL}-v2`, { ...init });
+    await Promise.all([
+      expect(left).rejects.toThrow("test-caller-left"),
+      expect(continued).resolves.toMatchObject({ status: 200 }),
+    ]);
     expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    expect(claim).not.toHaveBeenCalled();
     expect(server.presented).toEqual(["test-refresh-one"]);
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it.each(["headers", "form"] as const)("compares a joiner's %s with the dispatched hop", async (field) => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const target = `${TOKEN_URL}-v2`;
+    const moved: FetchLike = async (url, init) => String(url) === TOKEN_URL
+      ? new Response(null, { status: 307, headers: { location: target } })
+      : server.fetchFn(url, init);
+    const provider = worker(session());
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    const init = () => ({ ...refreshRequest("test-refresh-one"), redirect: "manual" as const, headers: new Headers() });
+    const first = init();
+    const second = init();
+    const receipts = await Promise.all([fetchFn(TOKEN_URL, first), fetchFn(TOKEN_URL, second)]);
+    expect(receipts.map((response) => response.status)).toEqual([307, 307]);
+    const release = server.hold();
+    const sent = fetchFn(target, { ...first });
+    await server.firstArrival;
+    for (const request of [first, second]) {
+      if (field === "headers") request.headers.set("x-test", "changed");
+      else (request.body as URLSearchParams).set("test-parameter", "changed");
+    }
+    const joined = fetchFn(target, { ...second });
+    release();
+    await Promise.all([
+      expect(sent).resolves.toMatchObject({ status: 200 }),
+      expect(joined).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" }),
+    ]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
   it.each([
@@ -3050,7 +3106,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       };
       const provider = worker(session(), { refreshClaimTtlMs: 40 });
       await provider.tokens();
-      await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, refreshRequest("test-refresh-one"));
+      const follow = fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, refreshRequest("test-refresh-one"));
+      if (change === "a sign-out") {
+        await expect(follow).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
+      } else {
+        await expect(follow.then((response) => response.json())).resolves.toMatchObject({ access_token: "test-access-newer" });
+      }
       expect(hops).toEqual([TOKEN_URL]);
       await expect(worker(session()).tokens()).resolves.toEqual(change === "a sign-out" ? undefined : tokenSet("newer"));
     },
