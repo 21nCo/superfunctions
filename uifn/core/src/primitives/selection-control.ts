@@ -381,7 +381,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   if (!inputs.nullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
     base: Omit<UIFnSelectionState, 'value' | 'checked' | 'pressed' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>
-      & Partial<Pick<UIFnSelectionState, 'value' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
+      & Partial<Pick<UIFnSelectionState, 'value' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
   ): UIFnSelectionState => {
     const selectedKeys = Object.freeze([...base.selectedKeys]);
     const selected = selectedKeys.map((key) => items.find((item) => item.id === key)).filter(Boolean) as UIFnNormalizedSelectionItem[];
@@ -391,11 +391,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const visibleOptions = config.editable && query ? matchingItems(query, base.locale) : items;
     const visible = visibleOptions.map((item) => item.id);
     let { focusedItem, highlightedItem } = base;
-    const resultsReturned = base.visibleItems?.length === 0 && visible.length > 0;
-    if (config.filterable && (query || resultsReturned)) {
+    if (config.filterable && (query || focusedItem === null)) {
       const enabled = visibleOptions.filter((item) => !item.disabled).map((item) => item.id);
-      if (resultsReturned || (focusedItem !== null && !enabled.includes(focusedItem))) focusedItem = enabled[0] ?? null;
-      if (resultsReturned || (highlightedItem !== null && !enabled.includes(highlightedItem))) highlightedItem = focusedItem;
+      const previouslyVisible = new Set(base.visibleItems);
+      const resultsReturned = focusedItem === null && enabled.length > 0 && base.items !== undefined
+        && !base.items.some((item) => !item.disabled && previouslyVisible.has(item.id));
+      if (resultsReturned || (query && focusedItem !== null && !enabled.includes(focusedItem))) focusedItem = enabled[0] ?? null;
+      if (resultsReturned || (query && highlightedItem !== null && !enabled.includes(highlightedItem))) highlightedItem = focusedItem;
     }
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);

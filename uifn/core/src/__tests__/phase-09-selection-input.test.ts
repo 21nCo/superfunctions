@@ -223,12 +223,20 @@ describe('PHASE_09 selection and input vectors', () => {
     combobox.destroy();
   });
 
-  it('restores a keyboard target after a query with no results', () => {
-    const combobox = createComboboxController({ items: ['Apple', 'Banana'], nullable: true });
+  it.each([false, true])('restores a keyboard target after filtering leaves no enabled options (disabled match: %s)', (disabledMatch) => {
+    const combobox = createComboboxController({
+      items: ['Apple', 'Banana', { value: 'Appleseed', label: 'Appleseed', disabled: true }],
+      nullable: true,
+    });
     combobox.actions.setInputValue('App');
     combobox.actions.highlightItem('Apple');
     combobox.actions.setInputValue('Applx');
     expect(combobox.state.highlightedItem).toBeNull();
+    if (disabledMatch) {
+      combobox.actions.setInputValue('Apples');
+      expect(combobox.state.visibleItems).toEqual(['Appleseed']);
+      expect(combobox.state.highlightedItem).toBeNull();
+    }
     combobox.actions.setInputValue('Appl');
     expect(combobox.state.highlightedItem).toBe('Apple');
     combobox.actions.handleKeyDown('Enter');
