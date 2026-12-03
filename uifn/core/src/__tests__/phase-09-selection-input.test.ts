@@ -204,15 +204,35 @@ describe('PHASE_09 selection and input vectors', () => {
     combobox.actions.highlightItem('Apple');
     const listener = vi.fn();
     combobox.subscribe(listener, { emitInitial: false });
-    combobox.update({ filter: (item) => item.value === 'Banana' });
+    combobox.update({
+      filter: (item) => item.value === 'Banana',
+      itemAdapter: {
+        getKey: (item) => typeof item === 'string' ? item : item.value,
+        getTextValue: (item) => typeof item === 'string' ? item : item.label,
+      },
+      locale: 'en',
+    });
     expect(listener).toHaveBeenCalledWith(
       expect.objectContaining({ visibleItems: ['Banana'], focusedItem: 'Banana', highlightedItem: 'Banana' }),
-      expect.anything(),
+      expect.objectContaining({ requestedValue: { locale: 'en' } }),
     );
     expect(combobox.actions.handleKeyDown('Enter', 'Apple')).toBeNull();
     expect(combobox.state.selectedKeys).toEqual([]);
     combobox.actions.handleKeyDown('Enter');
     expect(combobox.state.selectedKeys).toEqual(['Banana']);
+    combobox.destroy();
+  });
+
+  it('restores a keyboard target after a query with no results', () => {
+    const combobox = createComboboxController({ items: ['Apple', 'Banana'], nullable: true });
+    combobox.actions.setInputValue('App');
+    combobox.actions.highlightItem('Apple');
+    combobox.actions.setInputValue('Applx');
+    expect(combobox.state.highlightedItem).toBeNull();
+    combobox.actions.setInputValue('Appl');
+    expect(combobox.state.highlightedItem).toBe('Apple');
+    combobox.actions.handleKeyDown('Enter');
+    expect(combobox.state.selectedKeys).toEqual(['Apple']);
     combobox.destroy();
   });
 

@@ -1,6 +1,7 @@
-import { createUIFnError } from './errors';
+import { createUIFnError, isUIFnError } from './errors';
 import {
   changedObjectKeys,
+  cloneSerializable,
   immutableSerializable,
   structuralEqual,
 } from './internal/runtime/immutable';
@@ -399,9 +400,15 @@ export function createUIFnController<
       return snapshot;
     },
     update(inputs) {
-      const requestedValue = Object.fromEntries(
-        Object.entries(inputs).filter(([, value]) => typeof value !== 'function'),
-      );
+      const requestedValue = Object.fromEntries(Object.entries(inputs).flatMap(([key, value]) => {
+        if (value === undefined) return [];
+        try {
+          return [[key, cloneSerializable(value)]];
+        } catch (error) {
+          if (isUIFnError(error) && error.code === 'UIFN_SNAPSHOT_NON_SERIALIZABLE') return [];
+          throw error;
+        }
+      }));
       runOperation(
         Object.freeze({
           event: operationEvent<TEvent>('controller.update'),

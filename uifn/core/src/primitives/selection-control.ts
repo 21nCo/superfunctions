@@ -391,10 +391,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const visibleOptions = config.editable && query ? matchingItems(query, base.locale) : items;
     const visible = visibleOptions.map((item) => item.id);
     let { focusedItem, highlightedItem } = base;
-    if (config.filterable && query) {
+    const resultsReturned = base.visibleItems?.length === 0 && visible.length > 0;
+    if (config.filterable && (query || resultsReturned)) {
       const enabled = visibleOptions.filter((item) => !item.disabled).map((item) => item.id);
-      if (focusedItem !== null && !enabled.includes(focusedItem)) focusedItem = enabled[0] ?? null;
-      if (highlightedItem !== null && !enabled.includes(highlightedItem)) highlightedItem = focusedItem;
+      if (resultsReturned || (focusedItem !== null && !enabled.includes(focusedItem))) focusedItem = enabled[0] ?? null;
+      if (resultsReturned || (highlightedItem !== null && !enabled.includes(highlightedItem))) highlightedItem = focusedItem;
     }
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
