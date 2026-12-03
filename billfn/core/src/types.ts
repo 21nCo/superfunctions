@@ -37,8 +37,8 @@ export type CheckoutSessionStatus =
 
 export type BillFnOperationStatus = 'applied' | 'requires_action';
 /**
- * What a refund's dispatch reported: the provider's `applied` or `requires_action`, or `unknown` while no answer
- * decides it (before the provider answers, when the dispatch failed, or when it timed out after the request was sent).
+ * What the provider confirmed for a refund: `applied`, `requires_action`, or `unknown` when there is no
+ * conclusive answer. An accepted refund without a confirmed outcome can also be `unknown`.
  */
 export type BillFnRefundOperationStatus = BillFnOperationStatus | 'unknown';
 export type BillFnChangeEffectiveAt = 'immediate' | 'next_renewal';
@@ -362,8 +362,8 @@ export interface BillFnRefund {
   currency?: string;
   reason?: string;
   /**
-   * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
-   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   * `pending` before dispatch or while an accepted refund awaits its outcome. A conclusive answer or a refund
+   * event (`refund.succeeded` or `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed`.
    */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
