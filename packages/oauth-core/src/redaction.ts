@@ -63,8 +63,6 @@ const CREDENTIAL_VALUE = new RegExp(
 );
 // Scans text glued to a closing quote: a line break, or the next key.
 const GLUED_SCAN = /([\r\n])|(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
-// A key run glued to a closing quote, and its `=` or `:`.
-const GLUED_KEY = /([a-z0-9_-]+)["']?\s*[=:]/iy;
 /**
  * URL parameter values are decoded at most this many times: once by the URL
  * parser (or form decoding of a relative URL) and once more for a
@@ -653,7 +651,12 @@ function scanAssignments(
     ) {
       continue;
     }
-    if (!isAssignmentSecretKey(match[2])) continue;
+    // An encoded quote leads a key as a raw quote does (`%22token=` as
+    // `"token=`), so a key reads alike whichever spelling a pass wrote its
+    // quote in, and a URL's parser encoding a raw `"` moves no key boundary.
+    const encodedQuoteLed = match[1] === "%" && /^2[27]/i.test(match[2]) &&
+      isAssignmentSecretKey(match[2].slice(2));
+    if (!encodedQuoteLed && !isAssignmentSecretKey(match[2])) continue;
     const credential = matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
     const { whitespace, quote } = credential;
@@ -1205,29 +1208,10 @@ function maskQuotedCredentials(
   let cursor = 0;
   const quotes = new QuotedCredentials(value, depth, mode);
   for (let span = quotes.next(); span !== undefined; span = quotes.next()) {
-    // The closing quote keeps its own spelling (`%22…"`), so a key glued to
-    // it (`"token=`) keeps the boundary the assignment scan reads.
-    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${closingQuote(value, span)}`;
+    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${span.quote}`;
     cursor = span.end;
   }
   return masked + value.slice(cursor);
-}
-
-/**
- * The spelling of the quote that closes `span`. The opening spelling is kept,
- * as an embedded URL in text reads it, except where a raw closing quote is
- * glued to a credential key (`%22…"token=`): respelling it would join the
- * escape to that key (`%22token`), so the raw quote stays and the assignment
- * scan reads the key with its own boundary.
- */
-function closingQuote(value: string, span: QuotedCredential): string {
-  const close = value[span.end - 1];
-  if (span.quote.length !== 3 || (close !== '"' && close !== "'") || span.end - 1 < span.quoteIndex + 3) {
-    return span.quote;
-  }
-  GLUED_KEY.lastIndex = span.end;
-  const key = GLUED_KEY.exec(value);
-  return key !== null && isAssignmentSecretKey(key[1]) ? close : span.quote;
 }
 
 /** A quoted credential value: its opening quote and where its value ends. */

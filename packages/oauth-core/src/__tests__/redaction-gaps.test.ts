@@ -1266,21 +1266,32 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue(nested)).toBe("see /cb?next=https://#/r?/x?next=https://#[REDACTED]&code=[REDACTED] statusCode=500");
   });
 
-  it("keeps a closing quote's own spelling, so a key glued to it keeps its boundary", () => {
+  it("reads a key glued to a closing quote alike in either spelling of the quote", () => {
     expect(redactOAuthValue(`note %74oken=%22"token=${LINK} https://example.test/`))
-      .toBe('note %74oken=%22[REDACTED]"token=[REDACTED] https://example.test/');
+      .toBe("note %74oken=%22[REDACTED]%22token=[REDACTED] https://example.test/");
     expect(redactOAuthValue(`note %74oken=%27'token=${LINK} https://example.test/`))
-      .toBe("note %74oken=%27[REDACTED]'token=[REDACTED] https://example.test/");
-    for (const [open, close] of [["%22", '"'], ["%27", "'"]]) {
+      .toBe("note %74oken=%27[REDACTED]%27token=[REDACTED] https://example.test/");
+    expect(redactOAuthValue(`note %74oken=%22%22token=${LINK} https://example.test/`))
+      .toBe("note %74oken=%22[REDACTED]%22token=[REDACTED] https://example.test/");
+    for (const [open, close] of [["%22", '"'], ["%27", "'"], ["%22", "%22"]]) {
       const pair = `%74oken=${open}${close}token=${LINK}`;
       for (const value of [`/cb?${pair}&view=ok`, `/cb#/r?${pair}&view=ok`, `https://app.test/cb?${pair}&view=ok`, new URL(`https://app.test/cb?${pair}&view=ok`)]) {
         const redacted = String(redactOAuthValue(value));
         expect(redacted).not.toContain(LINK);
         expect(redacted).toMatch(/[?&]view=ok$/);
       }
+      // In a path, where a URL's parser writes a raw `"` as `%22`.
+      for (const value of [`/${pair}?view=ok`, `https://app.test/${pair}?view=ok`, new URL(`https://app.test/${pair}?view=ok`)]) {
+        const redacted = String(redactOAuthValue(value));
+        expect(redacted).not.toContain(LINK);
+        expect(redacted).toMatch(/\?view=ok$/);
+      }
+      // An embedded URL in text keeps the public parameter after the pair.
+      expect(redactOAuthValue(`see https://app.test/?state=${open}${close}token=${LINK}&view=ok statusCode=500`))
+        .toBe("see https://app.test/?state=%5BREDACTED%5D&view=ok statusCode=500");
     }
-    // Without a glued credential key the closing quote keeps the opening
-    // spelling, so an embedded URL in text runs on past an apostrophe.
+    // The closing quote keeps the opening spelling, so an embedded URL in
+    // text runs on past an apostrophe.
     expect(redactOAuthValue("see https://app.test/?state=%27it's?test-tail %27&next=https://h.test"))
       .toBe("see https://app.test/?state=%5BREDACTED%5D %27&next=https://h.test/");
     // A quote of the other kind does not close it: the value runs to the line end.
@@ -1304,6 +1315,11 @@ describe("one final-layer key rule for userinfo and parameters", () => {
       expect(encoded).toContain("%2526view%253Dok");
       // The same as a plain key: no value byte is left as the host.
       expect(encoded).toBe(redactOAuthValue(`${base}?redirect=${twice(inner("code", `test-left${AT}test-right`))}`));
+      // After a `;`, the authority reads the same with either key spelling.
+      const semicolon = (key: string) => `https://h.test/x?next=prefix;https://h.test&${key}=test-left${AT}test-right&view=ok`;
+      const led = String(redactOAuthValue(`${base}?redirect=${twice(semicolon("%63ode"))}`));
+      expect(led).not.toMatch(/test-left|test-right/);
+      expect(led).toBe(redactOAuthValue(`${base}?redirect=${twice(semicolon("code"))}`));
       // Without userinfo the parameter pass masks that key in place.
       expect(redactOAuthValue(`${base}?redirect=${twice(inner("%63ode", "test-left"))}`))
         .toContain("%2526%252563ode%253D%255BREDACTED%255D%2526view%253Dok");
