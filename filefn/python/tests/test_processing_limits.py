@@ -3520,9 +3520,27 @@ class StallingStorage(ChunkedStorage):
         return stalled()
 
 
+class StallingCount(int):
+    """A pixel count whose own rendering stalls until it is released."""
+
+    released = threading.Event()
+
+    def __format__(self, spec: str) -> str:
+        StallingCount.released.wait(5)
+        return "rendered by its type"
+
+    def __str__(self) -> str:
+        return self.__format__("")
+
+    def __repr__(self) -> str:
+        return self.__format__("")
+
+
 class PixelRefuser:
     """Refuses the image over the pixel ceiling, in its call or in work it
-    leaves running (on the loop or in a worker thread) after it returned."""
+    leaves running (on the loop or in a worker thread) after it returned.
+    "late-thread-stalling-count" refuses it with counts whose type renders
+    them by stalling (FILE-105)."""
 
     name = "pixels"
     supportedMimeTypes = ["*/*"]
@@ -3537,13 +3555,15 @@ class PixelRefuser:
 
         def check() -> None:
             try:
+                if self.when == "late-thread-stalling-count":
+                    raise ProcessingLimitError("pixels", StallingCount(MAX_INPUT_PIXELS), StallingCount(400_000_000))
                 ensure_pixels_within((20_000, 20_000))
             except ProcessingLimitError:
                 pass
 
         async def child() -> None:
             await asyncio.sleep(0.01)
-            if self.when == "late-thread":
+            if self.when.startswith("late-thread"):
                 await asyncio.to_thread(check)
             else:
                 check()
@@ -3562,7 +3582,7 @@ class PixelRefuser:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "when, refuser_first",
-    [("in-call", True), ("in-call", False), ("late", False), ("late-thread", False)],
+    [("in-call", True), ("in-call", False), ("late", False), ("late-thread", False), ("late-thread-stalling-count", False)],
 )
 async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
     when: str, refuser_first: bool, monkeypatch: pytest.MonkeyPatch
@@ -3578,7 +3598,8 @@ async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
     # before it records, since recording may let the job finish first.
     held = threading.Event()
     released = threading.Event()
-    if when == "late-thread":
+    StallingCount.released.clear()
+    if when.startswith("late-thread"):
         record = RefusalRecorder.record
 
         def record_then_hold(recorder: RefusalRecorder, refusal: ProcessingLimitError) -> None:
@@ -3597,11 +3618,12 @@ async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
         _assert_refused_job_published_nothing(storage, service, result)
         assert result["errors"] == []
         assert result["rejections"] == ["pixels: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the pixels limit (400000000 > 100000000)"]
-        assert held.is_set() is (when == "late-thread")
+        assert held.is_set() is when.startswith("late-thread")
         # The stalled read was never cancelled by the job.
         assert not stalled.reads[0].done()
     finally:
         released.set()
+        StallingCount.released.set()
         for read in stalled.reads:
             read.cancel()
         await asyncio.gather(*stalled.reads, return_exceptions=True)
