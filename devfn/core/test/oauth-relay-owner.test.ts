@@ -58,7 +58,8 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
       return routes.filter((route) => route.instanceId === env.DEVFN_INSTANCE_ID);
     };
     const hostname = new URL(callbackUrl).hostname;
-    await expect.poll(ownerRoutes, { timeout: 5_000 }).toEqual(expect.arrayContaining([expect.objectContaining({ hostname })]));
+    // Startup awaits the app's HTTP readiness and commits its routes before returning.
+    expect(await ownerRoutes()).toEqual(expect.arrayContaining([expect.objectContaining({ hostname })]));
     // Nothing but the launched process's environment: owner, state directory and registry owner evidence are DevFn's defaults.
     const client = new OAuthRelayClient({ env });
     const callback = (state: string) => ({ origin: RELAY_ORIGIN, requestOrigin: RELAY_ORIGIN, requestPath: "/oauth/callback", rawQuery: `code=c0de&state=${state}` });
