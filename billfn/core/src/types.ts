@@ -362,8 +362,8 @@ export interface BillFnRefund {
   currency?: string;
   reason?: string;
   /**
-   * `pending` before dispatch or while an accepted refund awaits its outcome. A conclusive answer or a refund
-   * event (`refund.succeeded` or `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed`.
+   * `pending` until the provider confirms an outcome. A provider answer sets `requires_action` when the customer
+   * needs to act. A conclusive answer or refund event can set `succeeded` or `failed`.
    */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
