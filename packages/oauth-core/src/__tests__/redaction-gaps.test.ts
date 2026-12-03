@@ -1266,8 +1266,14 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue(`see /cb?${authority}#/r?next=${withUserinfo("https://", "test-user", "test-left&test-right", "host.test/")}&view=ok`))
       .toBe("see /cb?next=https://#/r?next=https://host.test/&view=ok");
     const nested = `see /cb?${authority}#/r?/x?next=https://h.test;code=test-left${AT}test-right#/s?view=ok&code=test-tail statusCode=500`;
-    // The route reads as that relative reference alone; no route inside it is kept again in text.
-    expect(redactOAuthValue(nested)).toBe("see /cb?next=https://#/r?/x?next=https://#/s?view=ok&code=[REDACTED] statusCode=500");
+    // Read with its `#`, the route is a fragment, where a further `#` is data.
+    for (const [hash, key] of [["#/", "code"], ["#!/", "code"], ["#/", "%63ode"]]) {
+      const inner = `r?next=https://h.test&${key}=test-a${AT}test-b#test-tail&view=ok`;
+      expect(redactOAuthValue(`see /cb?${authority}${hash}${inner} statusCode=500`))
+        .toBe(`see /cb?next=https://${hash}r?next=https://&view=ok statusCode=500`);
+    }
+    // The route reads as the same fragment of a relative reference (`/cb#/r?…`).
+    expect(redactOAuthValue(nested)).toBe("see /cb?next=https://#/r?/x?next=https://&code=[REDACTED] statusCode=500");
   });
 
   it("reads a key glued to a closing quote alike in either spelling of the quote", () => {
@@ -1313,6 +1319,10 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     // A custom marker as a URL path serializes it still leads the key.
     for (const value of [`https://app.test/%74oken=%22"token=${LINK}?view=ok`, new URL(`https://app.test/%74oken=%22"token=${LINK}?view=ok`)]) {
       expect(redactOAuthValue(value, { redactionMarker: "<x>" })).toBe("https://app.test/%74oken=%22%3Cx%3E%22token=%3Cx%3E?view=ok");
+    }
+    // An empty marker leaves no trace, so the quote it closes still leads the key.
+    for (const value of [`https://app.test/%74oken=%22"token=${LINK}?view=ok`, new URL(`https://app.test/%74oken=%22"token=${LINK}?view=ok`)]) {
+      expect(redactOAuthValue(value, { redactionMarker: "" })).toBe("https://app.test/%74oken=%22%22token=?view=ok");
     }
     // Marker text from the caller in a query parameter key keeps the parameter whole.
     expect(redactOAuthValue("https://app.test/cb?[REDACTED]%22token=test-left;tag=test-tail&view=ok"))

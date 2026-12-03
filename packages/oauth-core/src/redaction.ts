@@ -680,8 +680,9 @@ function credentialKeyRun(
 ): string | undefined {
   if (isAssignmentSecretKey(run)) return run;
   const escape = keyStart - 1;
+  // An empty marker leaves no trace, so every such quote may be one.
   const led = text[escape] === "%" && /^2[27]/i.test(run) && leadMarkers.some((marker) =>
-    marker !== "" && escape >= marker.length && text.startsWith(marker, escape - marker.length));
+    escape >= marker.length && text.startsWith(marker, escape - marker.length));
   return led && isAssignmentSecretKey(run.slice(2)) ? run.slice(2) : undefined;
 }
 
@@ -1060,8 +1061,8 @@ function stripEmbeddedUserinfo(
       inKeptRoute = true;
       try {
         // Userinfo is removed before the route's query is split at `&`, as in
-        // a relative reference.
-        const route = stripEmbeddedUserinfo(value.slice(end + 1, routeEnd), depth, "reference");
+        // a relative reference; read with its `#`, the route is a fragment.
+        const route = stripEmbeddedUserinfo(value.slice(end, routeEnd), depth, "reference").slice(1);
         tail = `#${redactPathAndQuery(maskQuotedCredentials(route, redactionMarker, depth, "reference"), redactionMarker, depth)}`;
       } finally {
         inKeptRoute = false;
