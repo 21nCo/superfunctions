@@ -16,7 +16,8 @@ class MemoryDir {
       entry = new MemoryDir();
       this.entries.set(name, entry);
     }
-    if (!(entry instanceof MemoryDir)) throw new DOMException(`${name} not found`, 'NotFoundError');
+    if (entry instanceof MemoryFile) throw new DOMException(`${name} is a file`, 'TypeMismatchError');
+    if (!entry) throw new DOMException(`${name} not found`, 'NotFoundError');
     return entry;
   }
 
@@ -26,7 +27,8 @@ class MemoryDir {
       entry = new MemoryFile();
       this.entries.set(name, entry);
     }
-    if (!(entry instanceof MemoryFile)) throw new DOMException(`${name} not found`, 'NotFoundError');
+    if (entry instanceof MemoryDir) throw new DOMException(`${name} is a directory`, 'TypeMismatchError');
+    if (!entry) throw new DOMException(`${name} not found`, 'NotFoundError');
     return entry;
   }
 
@@ -391,5 +393,113 @@ describe('retry budget of migrated legacy pending uploads', () => {
       await expect(sync.syncOne(uploadSessionId)).rejects.toThrow('Max retries exceeded');
     }
     expect(uploadFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('confirmed reads through an injected storage root', () => {
+  const sessionId = 'offline_1731000000010_confirm01';
+  const legacyId = 'offline_1731000000011_confirm02';
+
+  // No `navigator.storage`: every read below must go through the injected root.
+  function injectedStore(root: Pick<MemoryDir, 'getDirectoryHandle'> = opfsRoot) {
+    vi.stubGlobal('navigator', {});
+    return new OPFSStore({ getRoot: async () => root });
+  }
+
+  async function recordDir(uploadSessionId: string): Promise<MemoryDir> {
+    return (await opfsRoot.getDirectoryHandle(ROOT_DIR)).getDirectoryHandle(uploadSessionId);
+  }
+
+  async function failGetFile(uploadSessionId: string, fileName: string, error: Error) {
+    const file = (await recordDir(uploadSessionId)).entries.get(fileName) as MemoryFile;
+    file.getFile = async () => {
+      throw error;
+    };
+  }
+
+  it('return valid staged and legacy records with their bytes and replay file IDs', async () => {
+    const store = injectedStore();
+    await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
+    await writeLegacyRecord(legacyId, legacyId, '2026-11-01T00:00:11.000Z', 2);
+
+    const staged = await store.readPendingUploadConfirmed(sessionId);
+    expect(staged).toMatchObject({ uploadSessionId: sessionId, fileId: `file_${sessionId}` });
+    expect(new TextDecoder().decode(staged!.fileData)).toBe('hello');
+    expect(await store.readPendingMetadataConfirmed(sessionId)).toMatchObject({ fileId: `file_${sessionId}` });
+
+    const legacy = await store.readPendingUploadConfirmed(legacyId);
+    expect(legacy).toMatchObject({ fileId: `file_${legacyId}`, retryCount: 0 });
+    expect(new TextDecoder().decode(legacy!.fileData)).toBe(`bytes of ${legacyId}`);
+  });
+
+  it.each([
+    ['no record directory exists', async () => {}],
+    ['metadata.json is missing', async (dir: MemoryDir) => dir.entries.delete('metadata.json')],
+    ['metadata.json is a directory', async (dir: MemoryDir) => dir.entries.set('metadata.json', new MemoryDir())],
+  ])('return null from both strict reads when %s', async (_case, damage) => {
+    const store = injectedStore();
+    if (damage.length > 0) {
+      await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
+      await damage(await recordDir(sessionId));
+    }
+    await expect(store.readPendingUploadConfirmed(sessionId)).resolves.toBeNull();
+    await expect(store.readPendingMetadataConfirmed(sessionId)).resolves.toBeNull();
+  });
+
+  it('return null for a record whose data file is absent while its metadata stays readable', async () => {
+    const store = injectedStore();
+    await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
+    (await recordDir(sessionId)).entries.delete('data.bin');
+
+    await expect(store.readPendingUploadConfirmed(sessionId)).resolves.toBeNull();
+    await expect(store.readPendingMetadataConfirmed(sessionId)).resolves.toMatchObject({ uploadSessionId: sessionId });
+  });
+
+  it.each(['{"uploadSessionId":', 'null', '[]', '"offline"'])(
+    'throw on malformed metadata %j while the lenient reads still return null',
+    async (text) => {
+      const store = injectedStore();
+      await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
+      ((await recordDir(sessionId)).entries.get('metadata.json') as MemoryFile).content = text;
+
+      await expect(store.readPendingUploadConfirmed(sessionId)).rejects.toThrow();
+      await expect(store.readPendingMetadataConfirmed(sessionId)).rejects.toThrow();
+      await expect(store.getPendingUpload(sessionId)).resolves.toBeNull();
+      await expect(store.getPendingUploadMetadata(sessionId)).resolves.toBeNull();
+    },
+  );
+
+  it.each(['metadata.json', 'data.bin'])(
+    'rethrow a transient read error on %s while the lenient read still returns null',
+    async (fileName) => {
+      const store = injectedStore();
+      await store.stagePendingUpload(pendingUpload({ uploadSessionId: sessionId }));
+      const transient = new DOMException('file is busy', 'NotReadableError');
+      await failGetFile(sessionId, fileName, transient);
+
+      await expect(store.readPendingUploadConfirmed(sessionId)).rejects.toBe(transient);
+      await expect(store.getPendingUpload(sessionId)).resolves.toBeNull();
+      if (fileName === 'metadata.json') {
+        await expect(store.readPendingMetadataConfirmed(sessionId)).rejects.toBe(transient);
+      }
+    },
+  );
+
+  it('propagate a quota refusal from initialization unchanged and keep wrapping other failures', async () => {
+    const quota = new DOMException('storage is full', 'QuotaExceededError');
+    const full = injectedStore({
+      getDirectoryHandle: async () => {
+        throw quota;
+      },
+    });
+    await expect(full.init()).rejects.toBe(quota);
+    await expect(full.readPendingUploadConfirmed(sessionId)).rejects.toBe(quota);
+
+    const broken = injectedStore({
+      getDirectoryHandle: async () => {
+        throw new DOMException('denied', 'SecurityError');
+      },
+    });
+    await expect(broken.init()).rejects.toThrow('Failed to initialize OPFS: denied');
   });
 });
