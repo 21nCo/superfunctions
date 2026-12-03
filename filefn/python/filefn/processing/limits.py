@@ -147,15 +147,20 @@ class ProcessingLimitError(Exception):
         self.limit = limit
         self.maximum = maximum
         self.actual = actual
-        # Recorded with its code in its text before its numbers are rendered,
-        # so the refusal stands, and reads as one, whatever they render as.
+        # Its code is in its text before its numbers are rendered, so it reads
+        # as a refusal whatever they render as.
         super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit (over the limit)")
-        record_refusal(self)
         try:
-            detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
-        except Exception:  # such as an int longer than sys.get_int_max_str_digits()
-            return
-        self.args = (f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})",)
+            try:
+                detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
+            except Exception:  # such as an int longer than sys.get_int_max_str_digits()
+                return
+            self.args = (f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})",)
+        finally:
+            # Recorded only once its text is final: a job may read it from
+            # another thread (asyncio.to_thread) as soon as it is recorded
+            # (FILE-105). Recorded even if rendering raised.
+            record_refusal(self)
 
 
 def ensure_pixels_within(size: Tuple[int, int], maximum: int = MAX_INPUT_PIXELS) -> None:

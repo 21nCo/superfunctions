@@ -37,6 +37,7 @@ from filefn.processing import (
 )
 from filefn.processing.limits import (
     _STANDARD_PADDING,
+    RefusalRecorder,
     count_pdf_pages,
     ensure_pixels_within,
     open_image_within_limits,
@@ -3563,12 +3564,29 @@ class PixelRefuser:
     "when, refuser_first",
     [("in-call", True), ("in-call", False), ("late", False), ("late-thread", False)],
 )
-async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(when: str, refuser_first: bool) -> None:
+async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
+    when: str, refuser_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     storage = StallingStorage()
     stalled = DetachedReader()
     refuser = PixelRefuser(when)
     processors: List[Any] = [refuser, stalled] if refuser_first else [stalled, refuser]
     service = _service(storage, processors + [MetadataProcessor()], max_file_bytes=10)
+    # FILE-105: a refusal recorded in a worker thread wakes the job at once, so
+    # the job may render it before that thread runs again. The thread is held
+    # right after it records until the job returned, on every run.
+    held = threading.Event()
+    released = threading.Event()
+    if when == "late-thread":
+        record = RefusalRecorder.record
+
+        def record_then_hold(recorder: RefusalRecorder, refusal: ProcessingLimitError) -> None:
+            record(recorder, refusal)
+            if threading.current_thread() is not threading.main_thread():
+                held.set()
+                released.wait(5)
+
+        monkeypatch.setattr(RefusalRecorder, "record", record_then_hold)
 
     try:
         result = await asyncio.wait_for(service.run_processing(_input(10), _ctx()), 5)
@@ -3576,9 +3594,11 @@ async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(
         _assert_refused_job_published_nothing(storage, service, result)
         assert result["errors"] == []
         assert result["rejections"] == ["pixels: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the pixels limit (400000000 > 100000000)"]
+        assert held.is_set() is (when == "late-thread")
         # The stalled read was never cancelled by the job.
         assert not stalled.reads[0].done()
     finally:
+        released.set()
         for read in stalled.reads:
             read.cancel()
         await asyncio.gather(*stalled.reads, return_exceptions=True)
@@ -3910,14 +3930,15 @@ async def test_a_page_count_too_long_to_render_is_still_a_terminal_refusal(pdf_o
     assert pdf_opener["loaded"] == []
 
 
-def test_a_refusal_is_recorded_before_its_text_is_made() -> None:
+def test_a_refusal_whose_count_cannot_be_rendered_is_still_recorded() -> None:
     seen: List[str] = []
     with recording_refusals(on_record=lambda: seen.append(str(holder[0].refusal))) as recorder:
         holder = [recorder]
         refusal = ProcessingLimitError("pages", 100, 10**5000)
         detailed = ProcessingLimitError("pages", 100, 101)
     assert recorder.refusal is refusal and refusal.actual == 10**5000
-    # Whoever sees it as it is recorded reads the code in its text.
+    # Whoever sees it as it is recorded reads the code in its text (its final
+    # text: see test_processing_refusal_contract.py).
     assert seen == [f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (over the limit)"]
     assert str(detailed) == f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (101 > 100)"
     assert str(refusal) == f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (over the limit)"
