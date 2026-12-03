@@ -452,7 +452,7 @@ export async function introspectMySQLMarker(
     metadata.dependencies.push({
       kind: 'trigger', name: trigger.name,
       columns: typeof trigger.sql_mode === 'string'
-        ? triggerColumns(sqlTokens(trigger.statement, 'mysql', trigger.sql_mode), table.name, 'mysql') : null,
+        ? triggerColumns(sqlTokens(trigger.statement, 'mysql', trigger.sql_mode), table.name) : null,
     });
   }
   return { table, metadata };
@@ -716,33 +716,69 @@ function sqliteCatalog(schema: string): string {
   return '"' + schema.replaceAll('"', '""') + '".sqlite_schema';
 }
 
+interface SQLiteTriggerColumns {
+  tableColumns: ReadonlySet<string>;
+  conflictColumns: ReadonlySet<string> | null;
+}
+
+function sqliteUpdateTargets(tokens: SqlToken[], set: number): string[] | null {
+  if (!tokenIs(tokens[set], 'set')) return null;
+  const targets: string[] = [];
+  let position = set + 1;
+  while (position < tokens.length) {
+    const tuple = parenContents(tokens, position);
+    const names = tuple ?? tokens.slice(position, position + 1);
+    if (names.length % 2 !== 1 || !names.every((token, i) =>
+      i % 2 ? tokenIs(token, ',') : token.kind !== 'symbol')) return null;
+    for (let i = 0; i < names.length; i += 2) targets.push(foldSqlIdentifier(names[i].value));
+    position += tuple ? tuple.length + 2 : 1;
+    if (!tokenIs(tokens[position++], '=')) return null;
+
+    // Skip the right-hand expression, including commas in calls and row values.
+    for (; position < tokens.length; position++) {
+      const token = tokens[position];
+      if (tokenIs(token, ',') || tokenIs(token, ';') || tokenIs(token, 'where') ||
+          (tokenIs(token, 'from') && !tokenIs(tokens[position - 1], 'distinct'))) break;
+      if (tokenIs(token, '(')) {
+        const expression = parenContents(tokens, position);
+        if (!expression) return null;
+        position += expression.length + 1;
+      }
+    }
+    if (!tokenIs(tokens[position++], ',')) return targets;
+  }
+  return null;
+}
+
 function triggerWriteColumns(
-  tokens: SqlToken[], table: string, dialect: 'sqlite' | 'mysql', tableReplacesOnConflict: boolean,
+  tokens: SqlToken[], table: string, sqlite?: SQLiteTriggerColumns,
 ): string[] | null {
-  const mysql = dialect === 'mysql';
   const references: string[] = [];
   for (const [index, token] of tokens.entries()) {
     const replace = tokenIs(token, 'replace');
-    const update = !mysql && tokenIs(token, 'update');
+    const update = sqlite && tokenIs(token, 'update');
     if (!replace && !update && !tokenIs(token, 'insert')) continue;
     let target = index + 1;
-    const conflict = tokenIs(tokens[target], 'or');
-    if (conflict) target += 2;
-    while (mysql && ['low_priority', 'delayed', 'high_priority', 'ignore']
+    if (tokenIs(tokens[target], 'or')) target += 2;
+    while (!sqlite && ['low_priority', 'delayed', 'high_priority', 'ignore']
       .some((word) => tokenIs(tokens[target], word))) target++;
     if (tokenIs(tokens[target], 'into')) target++;
-    else if (!mysql && !update) continue;
+    else if (sqlite && !update) continue;
     if (tokenIs(tokens[target + 1], '.')) target += 2;
     if (tokens[target]?.kind === 'symbol' || foldSqlIdentifier(tokens[target]?.value ?? '') !== table) continue;
-    // A SQLite trigger can reinsert a deleted row or inherit the outer statement's
-    // conflict policy. Even a named INSERT can lose the stored marker. MySQL
-    // disallows trigger writes to the table used by the invoking statement.
-    if (!mysql && !update) return null;
-    // REPLACE can delete the row holding the marker, even with a named column list.
-    const policy = conflict ? tokens[index + 2] : undefined;
-    const preservesRows = ['abort', 'fail', 'ignore', 'rollback'].some((word) => tokenIs(policy, word));
-    if (replace || tokenIs(policy, 'replace') || (tableReplacesOnConflict && !preservesRows)) return null;
-    if (update) continue;
+    if (sqlite) {
+      // The outer statement can impose REPLACE despite the trigger's own policy.
+      // Self-inserts and updates affecting unique keys can discard a marker row.
+      const { conflictColumns, tableColumns } = sqlite;
+      if (!update || !conflictColumns) return null;
+      const targets = sqliteUpdateTargets(tokens, target + 1);
+      if (!targets || targets.some((column) =>
+        !tableColumns.has(column) || conflictColumns.has(column))) return null;
+      references.push(...targets);
+      continue;
+    }
+    // MySQL disallows trigger writes to the table used by the invoking statement.
+    if (replace || (tokenIs(tokens[index + 1], 'or') && tokenIs(tokens[index + 2], 'replace'))) return null;
     if (tokenIs(tokens[target + 1], 'set')) continue;
     const columns = parenContents(tokens, target + 1);
     // An INSERT ... SELECT can also open with a parenthesis.
@@ -754,19 +790,19 @@ function triggerWriteColumns(
 }
 
 function triggerColumns(
-  tokens: SqlToken[] | null, table: string, dialect: 'sqlite' | 'mysql', tableReplacesOnConflict = false,
+  tokens: SqlToken[] | null, table: string, sqlite?: SQLiteTriggerColumns,
 ): string[] | null {
   if (!tokens?.length) return null;
-  if (dialect === 'sqlite') {
+  if (sqlite) {
     const event = tokens.findIndex((token) => ['insert', 'update', 'delete'].some((word) => tokenIs(token, word)));
     if (event < 0) return null;
     tokens = tokens.slice(event);
   }
   if (tokens.some((token) => ['call', '*'].some((word) => tokenIs(token, word)))) return null;
-  const writeColumns = triggerWriteColumns(tokens, foldSqlIdentifier(table), dialect, tableReplacesOnConflict);
+  const writeColumns = triggerWriteColumns(tokens, foldSqlIdentifier(table), sqlite);
   if (!writeColumns) return null;
   const columns = [...columnReferences(tokens), ...writeColumns];
-  if (dialect === 'sqlite') {
+  if (sqlite) {
     // SQLite accepts single-quoted column names, including in tuple assignments.
     for (const token of tokens) {
       if (token.kind === 'literal') columns.push(foldSqlIdentifier(token.value));
@@ -857,8 +893,11 @@ export async function introspectSQLiteMarker(
     }
     const tokens = sqlTokens(relation.sql, 'sqlite');
     const dependencies = sqliteTableDependencies(tokens, columns);
-    const tableReplacesOnConflict = tokens?.some((token, index) => tokenIs(token, 'on') &&
-      tokenIs(tokens[index + 1], 'conflict') && tokenIs(tokens[index + 2], 'replace')) ?? false;
+    const conflictColumns = new Set(['rowid', 'oid', '_rowid_']);
+    for (const column of columns) {
+      if (Number(column.pk) > 0) conflictColumns.add(foldSqlIdentifier(column.name));
+    }
+    let keysResolved = true;
     for (const index of table.indexes) {
       const [definition] = await db.all("SELECT sql FROM " + catalog + " WHERE type = 'index' AND name = ?", [index.name]);
       const tokens = sqlTokens(definition?.sql, 'sqlite');
@@ -866,12 +905,26 @@ export async function introspectSQLiteMarker(
       const open = tokens?.findIndex((token, i) => i > on && tokenIs(token, '(')) ?? -1;
       const directColumns = index.columns.filter((column) => column != null);
       const references = tokens && on >= 0 && open > on ? columnReferences(tokens.slice(open)) : null;
-      dependencies.push({
-        kind: 'index', name: index.name,
-        columns: references ? [...directColumns, ...references] :
-          (definition?.sql === null && directColumns.length === index.columns.length ? directColumns : null),
-      });
+      const indexColumns = references ? [...directColumns, ...references] :
+        (definition?.sql === null && directColumns.length === index.columns.length ? directColumns : null);
+      dependencies.push({ kind: 'index', name: index.name, columns: indexColumns });
+      if (index.isUnique) {
+        if (!indexColumns) keysResolved = false;
+        else for (const column of indexColumns) conflictColumns.add(foldSqlIdentifier(column));
+      }
     }
+    const generated = new Map(dependencies.filter(({ generates }) => generates !== undefined)
+      .map(({ generates, columns }) => [generates, columns]));
+    // Set iteration visits added members, following the inputs of generated keys transitively.
+    for (const column of conflictColumns) {
+      const inputs = generated.get(column);
+      if (inputs === null) keysResolved = false;
+      if (inputs) for (const input of inputs) conflictColumns.add(foldSqlIdentifier(input));
+    }
+    const triggerColumnsMetadata = {
+      tableColumns: new Set<string>(columns.map((column) => foldSqlIdentifier(column.name))),
+      conflictColumns: keysResolved ? conflictColumns : null,
+    };
     for (const triggerSchema of [schema, 'temp']) {
       const triggerCatalog = sqliteCatalog(triggerSchema);
       const triggers = await db.all("SELECT name, sql FROM " + triggerCatalog +
@@ -881,7 +934,7 @@ export async function introspectSQLiteMarker(
         if (triggerSchema === 'temp' && !sqliteTriggerTargetsSchema(tokens, schema)) continue;
         dependencies.push({
           kind: 'trigger', name: trigger.name,
-          columns: triggerColumns(tokens, relation.name, 'sqlite', tableReplacesOnConflict),
+          columns: triggerColumns(tokens, relation.name, triggerColumnsMetadata),
         });
       }
     }

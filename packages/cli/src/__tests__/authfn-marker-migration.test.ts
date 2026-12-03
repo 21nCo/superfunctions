@@ -190,18 +190,34 @@ describe('generate-migration AuthFn retirement marker', () => {
     expect(fs.readdirSync(migrations)).toEqual(files);
   });
 
-  it.each([
+  it.each<{ statement: string; replaceOnConflict?: boolean; setup?: string }>([
     { statement: `INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: true },
-    { statement: `INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: false },
+    { statement: `INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id)` },
     {
       statement: `DELETE FROM ${tokenTable} WHERE id = NEW.id; INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`,
-      replaceOnConflict: false,
     },
     { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id`, replaceOnConflict: true },
-    { statement: `UPDATE ${tokenTable} SET ('${marker}', id) = (NULL, NEW.id)`, replaceOnConflict: false },
-  ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({ statement, replaceOnConflict }) => {
-    createTokens('TEXT', { replaceOnConflict });
-    database.exec(`CREATE TRIGGER marker_write AFTER UPDATE ON ${tokenTable} BEGIN ${statement}; END`);
+    { statement: `UPDATE OR IGNORE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id` },
+    { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id` },
+    { statement: `UPDATE ${tokenTable} SET _rowid_ = NEW._rowid_ WHERE id <> NEW.id` },
+    { statement: `UPDATE ${tokenTable} SET ('${marker}', id) = (NULL, NEW.id)` },
+    {
+      statement: `UPDATE ${tokenTable} SET ('note', aux) = (NEW.note, NEW.aux)`,
+      setup: `ALTER TABLE ${tokenTable} ADD aux TEXT; CREATE UNIQUE INDEX unique_note ON ${tokenTable}(note);`,
+    },
+    {
+      statement: `UPDATE ${tokenTable} SET note = NEW.note WHERE id <> NEW.id`,
+      setup: `ALTER TABLE ${tokenTable} ADD aux TEXT;
+        CREATE UNIQUE INDEX partial_aux ON ${tokenTable}(aux) WHERE note IS NOT NULL;`,
+    },
+    {
+      statement: `UPDATE ${tokenTable} SET note = NEW.note WHERE id <> NEW.id`,
+      setup: `ALTER TABLE ${tokenTable} ADD derived TEXT AS (lower(note));
+        CREATE UNIQUE INDEX unique_derived ON ${tokenTable}(trim(derived));`,
+    },
+  ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({ statement, replaceOnConflict, setup = '' }) => {
+    createTokens('TEXT, note TEXT', { replaceOnConflict });
+    database.exec(`${setup} CREATE TRIGGER marker_write AFTER UPDATE ON ${tokenTable} BEGIN ${statement}; END`);
     await refuse(/trigger marker_write/);
     database.exec('DROP TRIGGER marker_write');
     const corrected = objects();
@@ -231,6 +247,7 @@ describe('generate-migration AuthFn retirement marker', () => {
     createTokens('TEXT');
     database.exec(`
       ALTER TABLE ${tokenTable} ADD COLUMN note TEXT;
+      CREATE UNIQUE INDEX unique_normalized_id ON ${tokenTable}(lower(id));
       CREATE TRIGGER update_note AFTER UPDATE ON ${tokenTable}
         BEGIN UPDATE ${tokenTable} SET note = 'updated' WHERE id = NEW.id AND note IS NULL; END
     `);
