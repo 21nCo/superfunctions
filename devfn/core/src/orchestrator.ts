@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { FilePortRegistry, inspectContainerRunning, isPortAvailable, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
+import { FilePortRegistry, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, readRegisteredDomains, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
@@ -957,25 +957,31 @@ export class DevFnOrchestrator {
         return receipt;
       } catch (error) {
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
+        const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
+        const message = error instanceof Error ? error.message : String(error);
+        const details = {
+          cleanup,
+          causeCode,
+          ...(error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT" ? { causeDetails: error.details } : {}),
+        };
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.
           if (error instanceof DevFnError && error.code === "DEVFN_RUNTIME_INVALID") throw new DevFnError(error.code, error.message, { ...error.details, cleanup });
-          const code = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${error instanceof Error ? error.message : String(error)}`, { cleanup, causeCode: code });
+          throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
         }
         receipt.state = "failed";
         receipt.cleanup = cleanup;
-        receipt.error = { code: error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED", message: error instanceof Error ? error.message : String(error) };
+        receipt.error = { code: causeCode, message };
         receipt.updatedAt = new Date().toISOString();
         // The stable receipt records the failure; a runtime directory
         // redirected since the claim gets no copy.
         await save().catch(() => undefined);
         if (oldReady) {
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${receipt.error.message}`,
-            { cleanup, causeCode: receipt.error.code, priorInvocationId: oldReady.invocationId, priorStopped: true });
+          throw new DevFnError("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${message}`,
+            { ...details, priorInvocationId: oldReady.invocationId, priorStopped: true });
         }
-        throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${receipt.error.message}`, { cleanup, causeCode: receipt.error.code });
+        throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
       } finally {
         clearInterval(heartbeat);
       }

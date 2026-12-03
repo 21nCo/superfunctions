@@ -39,19 +39,19 @@ async function readTicket(filePath: string): Promise<TrustLockTicket | undefined
  * A ticket recording its holder's PID is stale once that holder is verified
  * dead (exited, or its PID reused) and the ticket is older than a floor
  * against clock skew, within a waiter's deadline. A live or unverifiable
- * holder keeps its ticket however old it is. A ticket without a PID, or one
- * that cannot be read, has no holder to verify and is stale only after the
- * window earlier releases also use.
+ * holder keeps its ticket however old it is. A ticket without a valid PID,
+ * or one that cannot be read, has no holder to verify and is stale only after
+ * the window earlier releases also use.
  */
 export const TRUST_LOCK_TIMING = { deadlineMs: 10_000, deadHolderStaleMs: 5_000, holderlessStaleMs: 300_000 } as const;
 
 async function staleTicket(filePath: string, ticket: TrustLockTicket | undefined): Promise<boolean> {
   const createdAt = ticket?.createdAt ? Date.parse(ticket.createdAt) : await stat(filePath).then((value) => value.mtimeMs).catch(() => Date.now());
   const pid = ticket?.pid;
-  const staleMs = pid === undefined ? TRUST_LOCK_TIMING.holderlessStaleMs : TRUST_LOCK_TIMING.deadHolderStaleMs;
+  const hasPid = typeof pid === "number" && Number.isInteger(pid) && pid >= 1 && pid <= 2_147_483_647;
+  const staleMs = hasPid ? TRUST_LOCK_TIMING.deadHolderStaleMs : TRUST_LOCK_TIMING.holderlessStaleMs;
   if (!Number.isFinite(createdAt) || Date.now() - createdAt <= staleMs) return false;
-  if (pid === undefined) return true;
-  if (!Number.isInteger(pid) || pid < 1 || pid > 2_147_483_647) return false;
+  if (!hasPid) return true;
   const signature = ticket?.birthSignature;
   if (signature !== undefined && typeof signature !== "string") return false;
   const owner = await processIdentityStatus(pid, signature, ticket?.createdAt);

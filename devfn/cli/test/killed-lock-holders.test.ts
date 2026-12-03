@@ -114,20 +114,35 @@ it.skipIf(process.platform === "win32")("trusts within ten seconds after killing
   } finally { await killHolder(running); }
 }, 30_000);
 
-it.skipIf(process.platform === "win32")("times out behind a live holder and reports the lock basename and PID", async () => {
-  const { cwd, stateDir } = await project();
+it.skipIf(process.platform === "win32").each([
+  { lock: "registry.json.lock", proxy: false, processTimeout: 30_000 },
+  { lock: "proxy.lock", proxy: true, processTimeout: 100_000 },
+])("reports the lock basename and PID when up times out behind a live $lock holder", async ({ lock, proxy, processTimeout }) => {
+  const { cwd, stateDir } = await project(proxy);
+  // Holding only proxy.lock lets the proxy case pass preflight and fail
+  // inside startup, where DevFn wraps the timeout with cleanup details.
   const running = holder(`
     import { withFileLock } from "@devfn/ports";
     setInterval(() => undefined, 1_000);
-    await withFileLock(process.argv[1] + "/registry.json.lock", async () => await new Promise(() => undefined));`, stateDir);
+    await withFileLock(process.argv[1], async () => await new Promise(() => undefined));`, path.join(stateDir, lock));
+  let up: Awaited<ReturnType<typeof devfn>> | undefined;
   try {
-    const owner = path.join(stateDir, "registry.json.lock", "owner.json");
+    const owner = path.join(stateDir, lock, "owner.json");
     expect(running.child.pid).toBeDefined();
     await expect.poll(() => recordedPid(owner), { timeout: 5_000 }).toBe(running.child.pid);
-    const up = await devfn(cwd, stateDir, "up", 15_000);
-    expect(up).toMatchObject({ code: 1, value: { error: { code: "DEVFN_REGISTRY_LOCK_TIMEOUT", details: { lock: "registry.json.lock", holderPid: running.child.pid, holderState: "live" } } } });
-    expect(up.value.error.message).toContain("registry.json.lock");
+    // Allow time outside the lock wait for startup, cleanup and JSON output.
+    up = await devfn(cwd, stateDir, "up", processTimeout);
+    const causeCode = "DEVFN_REGISTRY_LOCK_TIMEOUT";
+    const lockDetails = { lock, holderPid: running.child.pid, holderState: "live" };
+    const expectedError = proxy
+      ? { code: "DEVFN_START_FAILED", details: { causeCode, causeDetails: lockDetails, cleanup: { stoppedProcesses: ["web"] } } }
+      : { code: causeCode, details: lockDetails };
+    expect(up).toMatchObject({ code: 1, value: { error: expectedError } });
+    expect(up.value.error.message).toContain(lock);
     expect(up.value.error.message).not.toContain(stateDir);
     expect(await recordedPid(owner)).toBe(running.child.pid);
-  } finally { await killHolder(running); }
-}, 25_000);
+  } finally {
+    await killHolder(running);
+    if (up?.code === 0 || up?.value.error?.code === "DEVFN_START_FAILED") expect((await devfn(cwd, stateDir, "down", 15_000)).code).toBe(0);
+  }
+}, 130_000);

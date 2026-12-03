@@ -40,6 +40,7 @@ const DEAD_HOLDER_LOCK_STALE_MS = 5_000;
 
 /** What a lock timeout reports about the holder it waited for. */
 type LockHolderState = "live" | "unverified" | "dead";
+type LockHolder = { holderPid: number | null; holderState: LockHolderState };
 
 type LockOwner = { token: string; pid: number; birthSignature?: string; createdAt: string };
 
@@ -80,10 +81,15 @@ export async function withFileLock<T>(lockPath: string, action: () => Promise<T>
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
-    if (await recoverable(lockPath, observed, staleMs) && await recoverLock(lockPath, observed, token, ownerRecord, deadline)) break;
-    if (Date.now() >= deadline) throw await lockTimeout(lockPath, observed);
-    options.signal?.throwIfAborted();
-    await delay(20 + Math.floor(Math.random() * 20));
+    const recovery = await recoverable(lockPath, observed, staleMs) && await recoverLock(lockPath, observed, token, ownerRecord, deadline);
+    if (recovery === true) break;
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      options.signal?.throwIfAborted();
+      await delay(Math.min(remaining, 20 + Math.floor(Math.random() * 20)));
+      if (Date.now() < deadline) continue;
+    }
+    throw await lockTimeout(lockPath, observed, recovery || undefined);
   }
   // Cancelled while the lock was being acquired: release it without running the action.
   if (options.signal?.aborted) { await releaseLock(lockPath, token); options.signal.throwIfAborted(); }
@@ -133,12 +139,16 @@ async function ownerDead(owner: LockOwner): Promise<boolean> {
  * but not yet recoverable. A lock without a well-formed owner record has no
  * verifiable holder.
  */
-async function lockTimeout(lockPath: string, observed: string | undefined): Promise<PortRegistryError> {
+async function lockTimeout(lockPath: string, observed: string | undefined, taker: LockHolder | undefined): Promise<PortRegistryError> {
   const lock = path.basename(lockPath);
-  const owner = observed === undefined ? undefined : parseOwnerRecord(observed);
-  const holderState: LockHolderState = owner === undefined ? "unverified" : await holderStateOf(owner);
-  const holder = owner === undefined ? "a holder that recorded no verifiable owner" : `process ${owner.pid} (${holderState})`;
-  return new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", `Timed out acquiring DevFn lock ${lock}, held by ${holder}.`, { lock, holderPid: owner?.pid ?? null, holderState });
+  const details = taker ?? await describeHolder(observed);
+  const holder = details.holderPid === null ? "a holder that recorded no verifiable owner" : `process ${details.holderPid} (${details.holderState})`;
+  return new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", `Timed out acquiring DevFn lock ${lock}, held by ${holder}.`, { lock, ...details });
+}
+
+async function describeHolder(record: string | undefined): Promise<LockHolder> {
+  const owner = record === undefined ? undefined : parseOwnerRecord(record);
+  return { holderPid: owner?.pid ?? null, holderState: owner === undefined ? "unverified" : await holderStateOf(owner) };
 }
 
 async function holderStateOf(owner: LockOwner): Promise<LockHolderState> {
@@ -186,7 +196,7 @@ async function recoverable(lockPath: string, observed: string | undefined, stale
  * live taker in. Once the record is replaced, its markers are inert and all
  * of them are removed.
  */
-async function recoverLock(lockPath: string, observed: string | undefined, token: string, ownerRecord: string, deadline: number): Promise<boolean> {
+async function recoverLock(lockPath: string, observed: string | undefined, token: string, ownerRecord: string, deadline: number): Promise<boolean | LockHolder> {
   if (observed === undefined) return await publishOwner(lockPath, token, ownerRecord);
   const record = `owner.takeover.${createHash("sha256").update(observed).digest("hex").slice(0, 32)}.`;
   const ownerTemp = `${lockPath}/owner.${token}.tmp`;
@@ -201,7 +211,9 @@ async function recoverLock(lockPath: string, observed: string | undefined, token
       try { await link(ownerTemp, candidate); marker = candidate; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (!await takerDead(candidate)) return false;
+        // An unreadable or malformed marker excludes the waiter as well.
+        const taker = await describeHolder(await readFile(candidate, "utf8").catch(() => undefined));
+        if (taker.holderState !== "dead") return taker;
       }
     }
     await link(`${lockPath}/owner.json`, snapshot);
@@ -220,14 +232,6 @@ async function recoverLock(lockPath: string, observed: string | undefined, token
       : marker ? [marker] : [];
     await Promise.all([ownerTemp, snapshot, ...markers].map(async (file) => await rm(file, { force: true }).catch(() => undefined)));
   }
-}
-
-/** A taker whose marker cannot be read or is ill-formed may still be live. */
-async function takerDead(marker: string): Promise<boolean> {
-  try {
-    const owner = parseOwnerRecord(await readFile(marker, "utf8"));
-    return owner !== undefined && await ownerDead(owner);
-  } catch { return false; }
 }
 
 /** Remove the lock only while it records this holder. */

@@ -522,14 +522,22 @@ describe("DevFn configuration", () => {
     return { root, stateDir, configPath };
   }
 
-  it("keeps live and unverifiable tickets, and preserves the PID-less ticket window", async () => {
+  it("keeps live and unverifiable tickets, and preserves the window for tickets without a valid PID", async () => {
     const live = await heldTrustLock("devfn-live-ticket-", { pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: "2000-01-01T00:00:00.000Z" });
-    const unverifiable = await heldTrustLock("devfn-invalid-pid-", { pid: 2_147_483_648, createdAt: new Date(Date.now() - 60_000).toISOString() });
+    const unverifiable = await heldTrustLock("devfn-unverified-ticket-", { pid: process.pid, createdAt: "2000-01-01T00:00:00.000Z" });
     // Older than the dead-holder window, but no holder can be verified.
-    const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt: new Date(Date.now() - 60_000).toISOString() });
-    await Promise.all([live, unverifiable, holderless].map(async ({ root, stateDir, configPath }) => {
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    const invalid = await heldTrustLock("devfn-invalid-pid-", { pid: 2_147_483_648, createdAt });
+    const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt });
+    await Promise.all([live, unverifiable, invalid, holderless].map(async ({ root, stateDir, configPath }) => {
       await expect(trustProject(root, configPath, stateDir)).rejects.toThrow(/Timed out acquiring trust-state lock/);
       expect(await readFile(path.join(stateDir, "trust.lock", "held.ticket"), "utf8")).toContain("\"held\"");
     }));
   }, 30_000);
+
+  it.each([null, 0, 1.5, 2_147_483_648])("retires a five-minute-old trust ticket with invalid PID %s", async (pid) => {
+    const { root, stateDir, configPath } = await heldTrustLock("devfn-invalid-pid-", { pid, createdAt: new Date(Date.now() - 301_000).toISOString() });
+    await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
+    await expect(access(path.join(stateDir, "trust.lock", "held.ticket"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
 });
