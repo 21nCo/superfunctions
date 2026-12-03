@@ -14,25 +14,30 @@ For Tailwind 4, use `createTailwindPreset({ themeSelectors: [] })`. Tailwind 4
 requires class selectors in `addUtilities`, and the default theme selectors
 are attribute selectors.
 
-## Button size values
+If your Tailwind 4 stylesheet uses `prefix(tw)`, pass the same prefix to the
+preset with `createTailwindPreset({ themeSelectors: [], prefix: 'tw' })` so
+the layout defaults match classes such as `tw:uifn-button--sm`.
 
-The `uifn-button--sm`, `uifn-button--md`, and `uifn-button--lg` utilities expose
-theme-backed size and padding values. To apply them, add a size utility to the
-button and read the custom properties in your app's CSS.
+In Tailwind 3, configure the prefix on the preset to safelist the matching
+prefixed class names. For example, use `createTailwindPreset({ prefix: 'tw-' })`
+when the prefixed classes are outside the content scan.
+
+## Button sizes
+
+Use `uifn-button--sm`, `uifn-button--md`, or `uifn-button--lg` to apply the
+theme's minimum block size and padding to a standalone button or an unstyled
+UIFn component. Styled UIFn components get their geometry from their component
+stylesheet and `size` prop. Tailwind padding utilities such as `px-6` and
+`py-3` can override either axis.
 
 ```html
-<button type="button" class="app-button uifn-button uifn-button--sm">Save</button>
+<button type="button" class="uifn-button uifn-button--sm px-6">Save</button>
 ```
 
-```css
-.app-button {
-  min-block-size: var(--uifn-tailwind-button-block-size);
-  padding-block: var(--uifn-tailwind-button-padding-block);
-  padding-inline: var(--uifn-tailwind-button-padding-inline);
-}
-```
-
-Place the consuming rule in your app's cascade so any authored or responsive
-spacing overrides have the intended precedence.
+Keep a size class in markup to enable automatic layout. You can add a
+responsive size variant alongside it to change the values at a breakpoint.
+`@apply` exposes `--uifn-tailwind-button-block-size`,
+`--uifn-tailwind-button-padding-block`, and `--uifn-tailwind-button-padding-inline`
+for use in custom layout rules.
 
 Status: `ga-candidate`.
