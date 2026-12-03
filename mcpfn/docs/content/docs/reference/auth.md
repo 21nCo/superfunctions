@@ -164,7 +164,9 @@ through the same fetch; otherwise it fails with
 `MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED` and nothing is sent. A follow is
 recognised by the SDK's form object: a fetch wrapper between the SDK and
 `coordinateFetch()` must pass that `URLSearchParams` body through (a header it
-edits in place reaches the next hop). Any other follow, including a reused
+edits in place reaches the next hop); on a compare-and-set store, a refresh
+whose form is serialized (a string or bytes) is refused unsent with
+`MCPFN_OAUTH_REFRESH_SUPERSEDED`. Any other follow, including a reused
 refresh `RequestInit`, fails with the same error, and so does any refresh of
 that refresh token sent to a redirect target whose follow is still
 outstanding: a rebuilt follow and a new refresh there look the same, so

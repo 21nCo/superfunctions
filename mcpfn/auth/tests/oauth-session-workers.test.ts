@@ -2982,6 +2982,51 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
+  it("refuses a request to either target when one form received redirects under two token versions", async () => {
+    const session = await authorized();
+    const store = session();
+    const hops: string[] = [];
+    let now = Date.now();
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date(now) });
+    await provider.tokens();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const moved: FetchLike = async (url) => {
+      const n = hops.push(String(url));
+      if (n === 1) await held;
+      return new Response(null, { status: 307, headers: { location: n === 1 ? "first" : "second" } });
+    };
+    const fetchFn = provider.coordinateFetch(moved);
+    const request = { ...refreshRequest("test-refresh-one"), redirect: "manual" as const };
+    const first = fetchFn(TOKEN_URL, request);
+    await vi.waitFor(() => expect(hops).toHaveLength(1));
+    await worker(store, { clock: () => new Date(now) }).saveTokens({ ...tokenSet("one"), access_token: "test-access-newer" });
+    now += 600_000;
+    await provider.tokens();
+    expect((await fetchFn(TOKEN_URL, request)).status).toBe(307);
+    release();
+    await first;
+    for (const target of ["first", "second"]) {
+      await expect(fetchFn(`https://login.example.com/${target}`, { ...refreshRequest("test-refresh-one"), redirect: "manual" }))
+        .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" });
+    }
+    expect(hops).toEqual([TOKEN_URL, TOKEN_URL]);
+  });
+
+  it.each([
+    ["string", (form: string): BodyInit => form],
+    ["byte", (form: string): BodyInit => new TextEncoder().encode(form)],
+  ] as const)("refuses a refresh with a serialized %s form unsent, as it carries no continuation marker", async (_kind, encode) => {
+    const session = await authorized();
+    const send = vi.fn<FetchLike>();
+    const provider = worker(session());
+    await provider.tokens();
+    const body = encode(new URLSearchParams({ grant_type: "refresh_token", refresh_token: "test-refresh-one" }).toString());
+    await expect(provider.coordinateFetch(send)(TOKEN_URL, { method: "POST", body }))
+      .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("keeps an adapter's in-place header edit for the SDK's next redirect hop", async () => {
     const session = await authorized();
     const server = authorizationServer();

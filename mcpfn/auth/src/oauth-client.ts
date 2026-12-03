@@ -428,6 +428,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       const redirected = body instanceof URLSearchParams ? this.redirectedRequests.get(body) : undefined;
       if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
           (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
+      // A serialized refresh form carries no continuation marker and no token version.
+      if (!grant && this.versioned && serializedRefresh(init)) {
+        throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
+      }
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
@@ -484,21 +488,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     result: CoordinatedResult,
   ): void {
     const redirect = result.redirect;
+    // Resolve Location for this caller and keep it within the sending origin.
+    const target = redirect && from ? sdkRedirectTarget(result.snapshot, from) : undefined;
+    // Each receiving caller carries its own form, which the adapter may have edited in place.
+    const binding = redirect && target && withinOrigin(redirect.from, target)
+      ? { expected: target.href, form: body.toString(), send, redirect }
+      : undefined;
     const prior = this.redirectedRequests.get(body);
-    // A form reused across versions before the first redirect is ambiguous.
+    // A form reused across versions before the first redirect is ambiguous:
+    // its follow is refused, and so is any request to its target that cannot be told from it.
     if (prior === null || (prior && redirect && prior.version !== redirect.base.version)) {
       this.redirectedRequests.set(body, null);
+      if (binding) this.trackBinding([], binding, true);
       return;
     }
     const state = prior ?? { version: redirect?.base.version, bindings: [] };
     this.redirectedRequests.set(body, state);
-    // Resolve Location for this caller and keep it within the sending origin.
-    if (!redirect || !from) return;
-    const target = sdkRedirectTarget(result.snapshot, from);
-    if (target && withinOrigin(redirect.from, target)) {
-      // Each receiving caller carries its own form, which the adapter may have edited in place.
-      this.trackBinding(state.bindings, { expected: target.href, form: body.toString(), send, redirect }, true);
-    }
+    if (binding) this.trackBinding(state.bindings, binding, true);
   }
 
   /** Adds a continuation (or removes a consumed one) both on its form and among its token's pending follows. */
@@ -2203,10 +2209,21 @@ function sameRequest(sent: RedirectRequest, request: RedirectRequest, sameObject
   return true;
 }
 
+/** Whether a POST carries a refresh grant in a serialized form rather than the SDK's URLSearchParams. */
+function serializedRefresh(init: RequestInit | undefined): boolean {
+  const body = init?.body;
+  if (!init || (init.method ?? "GET").toUpperCase() !== "POST" || body instanceof URLSearchParams) return false;
+  if (body instanceof FormData) return body.get("grant_type") === "refresh_token";
+  const text = typeof body === "string"
+    ? body
+    : ArrayBuffer.isView(body) || body instanceof ArrayBuffer ? new TextDecoder().decode(body) : undefined;
+  return text !== undefined && new URLSearchParams(text).get("grant_type") === "refresh_token";
+}
+
 function uncoordinatedRefresh(what: string): Error & { code: string } {
   return Object.assign(
     new Error(
-      `A token refresh sent without coordinateFetch() cannot be bound to a token version on a compare-and-set session store; ${what}. Send token requests through provider.coordinateFetch().`,
+      `A token refresh sent without coordinateFetch(), or not as the SDK built it, cannot be bound to a token version on a compare-and-set session store; ${what}. Send token requests through provider.coordinateFetch().`,
     ),
     { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" },
   );
