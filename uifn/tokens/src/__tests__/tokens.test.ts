@@ -102,18 +102,19 @@ describe('semantic token validation', () => {
   });
 
   it.each([
-    ['string', '#fff'],
-    ['array', []],
-    ['number', 0],
-    ['null', null],
-    ['token missing $type', { $value: '#fff' }],
-  ])('reports the path of a malformed leaf (%s)', (_, value) => {
+    ['string', 'invalid', '#fff', 'color.invalid'],
+    ['array', 'invalid', [], 'color.invalid'],
+    ['number', 'invalid', 0, 'color.invalid'],
+    ['null', 'invalid', null, 'color.invalid'],
+    ['token missing $type', 'invalid', { $value: '#fff' }, 'color.invalid'],
+    ['optional token missing $value', 'custom', { solid: { $type: 'color' } }, 'color.custom.solid'],
+  ] as const)('reports the path of a malformed leaf (%s)', (_, key, value, path) => {
     const theme = completeTheme();
-    Object.assign(theme.tokens.color, { invalid: value });
+    Object.assign(theme.tokens.color, { [key]: value });
     const expected = expect.objectContaining({
       name: 'UIFnTokenError',
       code: 'UIFN_TOKEN_PUBLIC_NAME_INVALID',
-      details: { path: 'color.invalid' },
+      details: { path },
     });
 
     expect(() => flattenTokens(theme.tokens)).toThrowError(expected);

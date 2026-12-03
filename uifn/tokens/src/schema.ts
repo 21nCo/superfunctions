@@ -145,6 +145,14 @@ function isTokenObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isPublicTokenLeafPath(path: string[]): boolean {
+  const [group, section, leaf] = path;
+  if (!Object.hasOwn(PUBLIC_TOKEN_GROUPS, group)) return false;
+  const branches: Readonly<Record<string, readonly string[]>> = PUBLIC_TOKEN_GROUPS[group as keyof typeof PUBLIC_TOKEN_GROUPS];
+  if (path.length === 2) return branches.value?.includes(section) ?? false;
+  return path.length === 3 && Object.hasOwn(branches, section) && branches[section].includes(leaf);
+}
+
 export function isDesignToken(value: unknown): value is DesignToken {
   return isTokenObject(value) && '$type' in value && '$value' in value;
 }
@@ -166,7 +174,7 @@ export function flattenTokens(
       const nextPath = [...path, key];
       if (isDesignToken(value)) {
         flattened.push({ path: nextPath, token: value });
-      } else if (isTokenObject(value) && '$value' in value) {
+      } else if (isTokenObject(value) && ('$value' in value || ('$type' in value && isPublicTokenLeafPath(nextPath)))) {
         throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
           path: nextPath.join('.'),
         });
