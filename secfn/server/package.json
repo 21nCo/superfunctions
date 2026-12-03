@@ -42,7 +42,7 @@
     "@superfunctions/middleware": "0.3.2"
   },
   "peerDependencies": {
-    "@superfunctions/db": "^0.3.0 || ^0.4.0"
+    "@superfunctions/db": "^0.3.3 || ^0.4.0"
   },
   "devDependencies": {
     "@superfunctions/db": "0.3.4",

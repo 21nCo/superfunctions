@@ -2,7 +2,7 @@
 
 Adapter-backed SecFn server package.
 
-Package-local builds use DB `0.3.x` or `0.4.x`. Audit metrics require an adapter
+The server supports DB `0.3.3` through `0.3.x` and DB `0.4.x`. Audit metrics require an adapter
 with per-call `repeatable_read` transaction support. Release the matching
 `@secfn/core` version before releasing `@secfn/server` so the server's
 package-local build can install it from npm.
