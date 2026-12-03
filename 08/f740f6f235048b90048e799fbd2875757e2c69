@@ -1,0 +1,19 @@
+filefn/server/src/__tests__/list-determinism.test.ts
+  s_431d17d7181666::t_c3a01d0b02a076 4-6,8-12,18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08f740f6f235048b90048e799fbd2875757e2c69",
+  "prompts": {},
+  "sessions": {
+    "s_431d17d7181666": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "032fe075-4815-4fe2-9bc1-390e590a2cdb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
