@@ -177,15 +177,19 @@ describe('theme-tailwind integration', () => {
     expect(output.toString()).toMatch(/select\s*\{\s*padding-right: 2\.5rem/);
   });
 
-  it.skipIf(usesV4Compiler)('scopes prefixed size classes without adding specificity to the defaults', async () => {
+  it.skipIf(usesV4Compiler).each([
+    ['#app', '#app'],
+    ['.app:not(.outside)', '[class~="app"]:not([class~="outside"])'],
+  ])('scopes prefixed size classes under %s without requiring a content match', async (important, scope) => {
     const output = await compile(
       '@tailwind base; @tailwind utilities; .save { @apply tw-px-6; }',
       ['tw-uifn-button--sm', 'tw-px-6'],
-      { important: '#app', prefix: 'tw-' },
+      { important, prefix: 'tw-' },
     );
     const css = output.toString();
-    expect(css).toContain(`:where(#app) :where([class~="tw-uifn-button--sm"]${sizeScope})`);
-    expect(css).toMatch(/#app[^{}]+\.tw-uifn-button--sm/);
+    expect(css).toContain(`:where(${scope}) :where([class~="tw-uifn-button--sm"]${sizeScope})`);
+    expect(css).toContain(`:where(${scope}) :is(button, input, optgroup, select, textarea)`);
+    expect(css).toContain('.tw-uifn-button--sm');
     expect(css).toMatch(/\.save\s*\{\s*padding-left: 1\.5rem/);
   });
 

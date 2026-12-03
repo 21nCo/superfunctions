@@ -1,5 +1,6 @@
 import { buttonTailwindClasses } from '@uifn/recipes';
 import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
+import selectorParser from 'postcss-selector-parser';
 
 export type TailwindErrorCode = 'UIFN_TAILWIND_DYNAMIC_CLASS_UNSAFE';
 
@@ -75,6 +76,16 @@ function createSemanticColorMap(): Record<string, string> {
   );
 }
 
+function classAttributeScope(selector: string): string {
+  return selectorParser((root) => {
+    root.walkClasses((node) => {
+      const attribute = selectorParser.attribute({ attribute: 'class', operator: '~=', raws: {} });
+      attribute.setValue(node.value, { quoteMark: '"' });
+      node.replaceWith(attribute);
+    });
+  }).processSync(selector);
+}
+
 function createUtilitiesPlugin(
   name: string,
   utilities: Record<string, Record<string, string>>,
@@ -97,7 +108,8 @@ function createUtilitiesPlugin(
       }
 
       const important = config?.('important');
-      const scope = typeof important === 'string' && important ? `:where(${important}) ` : '';
+      // Keep class-based scopes independent of Tailwind's content candidates.
+      const scope = typeof important === 'string' && important ? `:where(${classAttributeScope(important)}) ` : '';
       const configuredPrefix = config?.('prefix');
       const prefix = typeof configuredPrefix === 'string' ? configuredPrefix : '';
       // Attribute selectors match markup without becoming @apply candidates.
