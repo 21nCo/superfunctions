@@ -1628,6 +1628,10 @@ class EmbeddedUrlParts {
   private schemeAt = -1;
   private queryAt = -1;
   private hashAt = -1;
+  // Whether the scheme-character run before the current index can start a
+  // scheme as `findSchemeStart` reads it (a letter at its start or after `+`,
+  // `.` or `-`), so `1https://` is no URL.
+  private schemeRun = false;
 
   constructor(private readonly text: string) {}
 
@@ -1635,10 +1639,13 @@ class EmbeddedUrlParts {
   partAt(index: number): UrlPart | undefined {
     for (; this.scanned < index; this.scanned += 1) {
       const character = this.text[this.scanned];
+      const previous = this.text[this.scanned - 1] ?? "";
       if (character === "#") this.hashAt = this.scanned;
       if (character === "?" || character === "#") this.queryAt = this.scanned;
-      else if (character === ":" && this.text[this.scanned + 1] === "/") this.schemeAt = this.scanned;
+      else if (character === ":" && this.text[this.scanned + 1] === "/" && this.schemeRun) this.schemeAt = this.scanned;
       else if (/[\s<>"']/.test(character)) this.runStart = this.scanned + 1;
+      if (!/[a-z0-9+.-]/i.test(character)) this.schemeRun = false;
+      else if (/[a-z]/i.test(character) && (!/[a-z0-9+.-]/i.test(previous) || /[+.-]/.test(previous))) this.schemeRun = true;
     }
     if (this.schemeAt < this.runStart) return undefined;
     return this.hashAt > this.schemeAt ? "fragment" : this.queryAt > this.schemeAt ? "query" : "path";
@@ -2057,17 +2064,19 @@ function ownsCredentialValue(
   return isCredentialParameterKey(rawKey, decode) && !scanDecidesValue(rawKey, scannedValue, redactionMarker);
 }
 
-// A sibling `key=` field after an inner key's masked value (`;display=public`).
-const SIBLING_ASSIGNMENT = /^(?:[;,+]|%3b|%2c|%20)[a-z0-9_.-]+=/i;
+// A sibling `key=` or `key:` field after an inner key's masked value
+// (`;display=public`), with nothing left to decode (`,redirect=%2F…` is not).
+const SIBLING_ASSIGNMENT = /^[;,+][a-z0-9_.-]+[=:][^%]*$/i;
 
 /**
  * Whether the assignment scan, not the parameter key, decides a value: the raw
  * key ends in a credential key that a raw `;`, `:`, `=`, `+` or space leads
  * (`view:state`; not `view:route.code`, `view%3Astate` or `view:%63ode`), and
  * the scan masked that key's value and left after it nothing or a sibling
- * `key=` field (`view:state=a;display=public`). Other text after the mask
- * (`;tail`, `+tail`, `%3Btail`) belongs to the parameter's value, so the key
- * owns it whole. An undefined `scannedValue` (the scan also masked text inside
+ * `key=` or `key:` field with nothing left to decode
+ * (`view:state=a;display=public`). Other text after the mask (`;tail`,
+ * `+tail`, `%3Btail`, `,redirect=%2F…`) belongs to the parameter's value, so
+ * the key owns it whole. An undefined `scannedValue` (the scan also masked text inside
  * the raw key) leaves the value to the scan.
  */
 function scanDecidesValue(rawKey: string, scannedValue: string | undefined, redactionMarker: string): boolean {

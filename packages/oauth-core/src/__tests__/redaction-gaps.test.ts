@@ -1859,8 +1859,10 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
     // A fragment holding a credential is dropped; the text after the URL stays.
     expect(redactOAuthValue(`see https://app.test/cb#authorization=%22Basic%20test-basic%22+${TAIL}&view=ok statusCode=500`))
       .toBe("see https://app.test/cb statusCode=500");
-    // A payload that runs to the end of the URL still runs on as text.
+    // A payload that runs to the end of the URL still runs on as text, and so
+    // does one after a scheme the URL matcher rejects (`1https:`).
     for (const value of [
+      `see 1https://app.test/cb;authorization=%22Basic%20test-basic%22+${TAIL}?test-signature`,
       "see https://app.test/cb;authorization=%22Digest%20username=test-user%22, response=test-signature statusCode=500",
       "see https://app.test/cb?authorization=Basic test-basic statusCode=500",
       "see https://app.test/cb;authorization=Basic?x test-basic",
@@ -1957,6 +1959,19 @@ describe("a raw parameter key with an inner key", () => {
     expect(redactOAuthValue('/cb?view;state="test-left",display=public')).toBe('/cb?view;state="[REDACTED]",display=public');
     expect(redactOAuthValue("/cb?view:state=test-left;code=test-right&next=ok"))
       .toBe("/cb?view:state=[REDACTED];code=[REDACTED]&next=ok");
+    expect(redactOAuthValue("/cb?view:state=test-left;statusCode:500&next=ok"))
+      .toBe("/cb?view:state=[REDACTED];statusCode:500&next=ok");
+  });
+
+  it("owns an inner-key value whole when a sibling field still holds encoded text", () => {
+    const redirect = `redirect=%2Fshare%23token%3D${LINK}`;
+    for (const value of [`%22test-left%22,${redirect}`, `test-left;${redirect}`]) {
+      for (const input of [`https://h.test/?view:state=${value}&next=ok`, new URL(`https://h.test/?view:state=${value}&next=ok`)]) {
+        const redacted = String(redactOAuthValue(input));
+        expect(redacted).not.toMatch(/test-left|test-link-token/);
+        expect(redacted).toMatch(/&next=ok$/);
+      }
+    }
   });
 
   it("lets a key whose inner separator only decoding shows own its whole value", () => {
