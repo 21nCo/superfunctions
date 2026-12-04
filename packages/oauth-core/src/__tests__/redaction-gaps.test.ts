@@ -1689,6 +1689,23 @@ describe("one credential extent rule for every pass", () => {
     }
   });
 
+  it("masks text glued to a closed authorization quote and every glued authorization key", () => {
+    for (const glued of ["/test-tail", "x", "%2Ftest-tail"]) {
+      expect(redactOAuthValue(`see authorization="Basic ${BASIC}"${glued} statusCode=500`)).toBe("see authorization=[REDACTED]");
+    }
+    expectMasked(`note token=${LINK}&authorization="Basic ${BASIC}"&proxy-authorization=${DIGEST} https://example.test/`);
+    expectMasked(`note code=${CODE}&authorization=Basic ${BASIC}&authorization=${DIGEST}`);
+  });
+
+  it("ends a URL parameter's Digest continuation at the next parameter", () => {
+    const parameter = `authorization=%22Digest+username%3D${USER}%22%2Cresponse%3D${PROOF}&statusCode=500`;
+    for (const value of [`https://h.test/?${parameter}`, new URL(`https://h.test/?${parameter}`), `/cb?${parameter}`, `/cb#${parameter}`]) {
+      const redacted = String(redactOAuthValue(value));
+      expect(redacted).not.toMatch(new RegExp(`${USER}|${PROOF}`));
+      expect(redacted).toMatch(/&statusCode=500$/);
+    }
+  });
+
   it("masks the whole value of a parameter whose key names a credential", () => {
     for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
       const parameter = `${key}=test-left;view=test-right&statusCode=500`;
@@ -2001,6 +2018,8 @@ describe("linear-time redaction", () => {
       `note ${"authorization=%22a%22b ".repeat(Math.floor(ONE_MB / 23))}`,
       `see ${'authorization="Basic x\nstatusCode="1" '.repeat(Math.floor(ONE_MB / 37))}`,
       `see ${"https://h.test/#authorization = %22Basic x%22%2C ".repeat(Math.floor(ONE_MB / 51))}`,
+      `note token=a${"&authorization=%22x%22".repeat(Math.floor(ONE_MB / 22))} y`,
+      `https://h.test/?${"authorization=%22Digest+a%22%2Cb&".repeat(Math.floor(ONE_MB / 34))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

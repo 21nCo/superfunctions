@@ -675,7 +675,7 @@ const NO_DECIDED_QUOTES: ReadonlySet<number> = new Set();
 /** Schemes whose credential is one token, which no parameter list continues. */
 const TOKEN68_SCHEME = /^(?:basic|bearer|dpop|negotiate|ntlm)$/i;
 // An authorization key glued inside another credential's value.
-const GLUED_AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/i;
+const GLUED_AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/gi;
 // An authorization key as the standalone line pass reads it.
 const AUTHORIZATION_ASSIGNMENT = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/gi;
 const LEADING_WHITESPACE = /\s*/y;
@@ -695,7 +695,8 @@ const LEADING_WHITESPACE = /\s*/y;
  * - Any other credential's value keeps its extent, grown to the extent of an
  *   authorization key glued inside it (`token=a&authorization=Digest …`), which
  *   no later pass can see once this value is masked.
- * An unclosed quote's payload ends with its own line. A quoted marker is read
+ * An unclosed quote's payload ends with its own line, or at `lineLimit` (the
+ * end of a URL parameter) when given. A quoted marker is read
  * like any payload, unless `decided` holds its quote's index: the quote pass
  * ended that payload at its close and records where, in the text it returns.
  */
@@ -705,8 +706,10 @@ function credentialExtent(
   value: CredentialValue,
   urlEnd = -1,
   decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
+  lineLimit?: number,
 ): { end: number; whitespace: string; quote: string } {
   const { end, whitespace, quote, quoteIndex, close } = value;
+  const lineEndAfter = (from: number) => lineLimit ?? lineEnd(text, from);
   const lineExtent = (to: number) => ({ end: Math.max(end, to), whitespace, quote: "" });
   if (!AUTHORIZATION_KEY.test(key)) {
     const glued = gluedAuthorizationEnd(text, close === -1 ? quoteIndex + quote.length : close, end, urlEnd);
@@ -715,10 +718,10 @@ function credentialExtent(
   if (quote !== "") {
     // A close past a line break (the next line's `"`) closes nothing.
     if (close === -1 || /[\r\n]/.test(text.slice(quoteIndex, close))) {
-      return { end: lineEnd(text, quoteIndex), whitespace, quote: "" };
+      return { end: lineEndAfter(quoteIndex), whitespace, quote: "" };
     }
     if (decided.has(quoteIndex) || endsAtQuoteClose(text, value)) return { end, whitespace, quote };
-    return lineExtent(lineEnd(text, close));
+    return lineExtent(lineEndAfter(close));
   }
   if (urlEnd !== -1) {
     // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`).
@@ -728,7 +731,7 @@ function credentialExtent(
       return { end, whitespace, quote };
     }
   }
-  return lineExtent(lineEnd(text, quoteIndex));
+  return lineExtent(lineEndAfter(quoteIndex));
 }
 
 /**
@@ -740,7 +743,7 @@ function endsAtQuoteClose(text: string, value: CredentialValue): boolean {
   const contentStart = value.quoteIndex + value.quote.length;
   const rawQuote = value.quote === "%22" ? '"' : value.quote === "%27" ? "'" : value.quote;
   const closeStart = text[value.close - 1] === rawQuote ? value.close - 1 : value.close - value.quote.length;
-  if (closeStart < contentStart || value.end !== value.close) return false;
+  if (closeStart < contentStart || value.end !== value.close || isGluedText(text, value.close)) return false;
   const content = text.slice(contentStart, closeStart);
   if (isAuthorizationScheme(content) || endsInKeySeparator(content)) return false;
   const scheme = /^\s*(\S*)/.exec(decodeFormComponent(content))?.[1] ?? "";
@@ -758,8 +761,9 @@ function endsInKeySeparator(content: string): boolean {
 }
 
 /**
- * The extent of the first authorization key's value glued inside
- * `text[from, to)`, or -1. Only that slice is searched.
+ * The furthest extent of the authorization keys' values glued inside
+ * `text[from, to)`, or -1. Only that slice is searched, and the search stops
+ * once an extent covers it.
  */
 function gluedAuthorizationEnd(
   text: string,
@@ -768,10 +772,16 @@ function gluedAuthorizationEnd(
   urlEnd: number,
 ): number {
   if (to <= from) return -1;
-  const match = GLUED_AUTHORIZATION_KEY.exec(text.slice(from, to));
-  if (match === null) return -1;
-  const valueStart = from + match.index + match[0].length;
-  return credentialExtent(text, "authorization", readCredentialValue(text, valueStart), urlEnd).end;
+  const slice = text.slice(from, to);
+  let furthest = -1;
+  GLUED_AUTHORIZATION_KEY.lastIndex = 0;
+  for (let match = GLUED_AUTHORIZATION_KEY.exec(slice); match !== null; match = GLUED_AUTHORIZATION_KEY.exec(slice)) {
+    const valueStart = from + match.index + match[0].length;
+    furthest = Math.max(furthest, credentialExtent(text, "authorization", readCredentialValue(text, valueStart), urlEnd).end);
+    if (furthest >= to) break;
+    GLUED_AUTHORIZATION_KEY.lastIndex = Math.max(furthest - from, match.index + match[0].length);
+  }
+  return furthest;
 }
 
 /**
@@ -784,19 +794,18 @@ function gluedAuthorizationEnd(
 function readCredentialValue(text: string, valueStart: number): CredentialValue;
 function readCredentialValue(text: string, valueStart: number, empty: false): CredentialValue | undefined;
 function readCredentialValue(text: string, valueStart: number, empty = true): CredentialValue | undefined {
-  const credential = matchCredentialValue(text, valueStart);
-  if (credential === undefined && !empty) return undefined;
-  if (credential !== undefined) {
-    const { quoteIndex } = credential;
-    const quote = ["%22", "%27"].find((opening) => text.slice(quoteIndex, quoteIndex + 3).toLowerCase() === opening);
-    if (credential.quote !== "" || quote === undefined) return credential;
-    const close = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
-    if (close < 0 || isGluedText(text, close)) return credential;
-    return { ...credential, end: close, quote, close };
-  }
+  // The encoded quote is read first, so a short quoted value never costs a
+  // scan of the unquoted text after it.
   LEADING_WHITESPACE.lastIndex = valueStart;
   const whitespace = LEADING_WHITESPACE.exec(text)?.[0] ?? "";
   const quoteIndex = valueStart + whitespace.length;
+  const quote = ["%22", "%27"].find((opening) => text.slice(quoteIndex, quoteIndex + 3).toLowerCase() === opening);
+  if (quote !== undefined) {
+    const close = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
+    if (close >= 0 && !isGluedText(text, close)) return { end: close, whitespace, quote, quoteIndex, close };
+  }
+  const credential = matchCredentialValue(text, valueStart);
+  if (credential !== undefined || !empty) return credential;
   return { end: quoteIndex, whitespace, quote: "", quoteIndex, close: -1 };
 }
 
@@ -1600,10 +1609,14 @@ class QuotedCredentials {
         const close = quote.length === 3
           ? findEncodedQuoteClose(this.value, quoteIndex + 3, quote, this.mode === "url")
           : matchCredentialValue(this.value, quoteIndex, false)?.close ?? -1;
+        // In a URL or reference the payload's line ends with its parameter.
         const extent = credentialExtent(
           this.value,
           key,
           { end, whitespace: "", quote, quoteIndex, close: close < 0 || close > end ? -1 : close },
+          -1,
+          NO_DECIDED_QUOTES,
+          this.mode === "text" ? undefined : Math.max(end, parameterValueEnd(this.value, end, this.inFragment ? "&" : "&#")),
         );
         end = extent.end;
         replacementQuote = extent.quote;
