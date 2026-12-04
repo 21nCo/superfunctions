@@ -1823,7 +1823,7 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
       for (const value of [`https://app.test${path}?view=ok`, new URL(`https://app.test${path}?view=ok`)]) {
         expect(redactOAuthValue(value)).toBe(`https://app.test${path.slice(0, path.indexOf("=") + 1)}[REDACTED]?view=ok`);
       }
-      expect(redactOAuthValue(`/cb${path.replace(" ", "%20")}?view=ok`))
+      expect(redactOAuthValue(`/cb${path.replaceAll(" ", "%20")}?view=ok`))
         .toBe(`/cb${path.slice(0, path.indexOf("=") + 1)}[REDACTED]?view=ok`);
     }
   });
@@ -1836,6 +1836,37 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
     // Text after an embedded URL is still text.
     expect(redactOAuthValue(`see https://app.test/cb authorization="Basic test-basic"+${TAIL} x`))
       .toBe("see https://app.test/cb authorization=[REDACTED]");
+  });
+
+  it("ends a payload in a URL embedded in text at that URL part's separator", () => {
+    const keep = (prefix: string, payload: string, rest: string) => {
+      const redacted = String(redactOAuthValue(`see https://app.test/cb${prefix}=${payload}${rest} statusCode=500`));
+      expect(redacted).not.toMatch(/test-basic|test-user|test-signature|test-tail/);
+      expect(redacted.startsWith(`see https://app.test/cb${prefix}=`)).toBe(true);
+      expect(redacted.endsWith(`[REDACTED]${rest} statusCode=500`) || redacted.endsWith(`[REDACTED]%22${rest} statusCode=500`) ||
+        redacted.endsWith(`[REDACTED]%27${rest} statusCode=500`)).toBe(true);
+    };
+    for (const key of ["authorization", "proxy-authorization"]) {
+      for (const [open, close] of [["%22", "%22"], ["%27", "%27"]]) {
+        const basic = `${open}Basic%20test-basic${close}`;
+        const digest = `${open}Digest%20username=test-user${close},%20response=test-signature`;
+        for (const payload of [`${basic}+${TAIL}`, basic, digest]) {
+          keep(`;${key}`, payload, "?view=ok");
+          keep(`?${key}`, payload, "&view=ok");
+        }
+      }
+    }
+    // A fragment holding a credential is dropped; the text after the URL stays.
+    expect(redactOAuthValue(`see https://app.test/cb#authorization=%22Basic%20test-basic%22+${TAIL}&view=ok statusCode=500`))
+      .toBe("see https://app.test/cb statusCode=500");
+    // A payload that runs to the end of the URL still runs on as text.
+    for (const value of [
+      "see https://app.test/cb;authorization=%22Digest%20username=test-user%22, response=test-signature statusCode=500",
+      "see https://app.test/cb?authorization=Basic test-basic statusCode=500",
+      "see https://app.test/cb;authorization=Basic?x test-basic",
+    ]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-basic|test-signature/);
+    }
   });
 
   it("ends a path parameter's continued payload at the query's ?", () => {
@@ -1887,6 +1918,45 @@ describe("a raw parameter key with an inner key", () => {
         expect(redacted).toMatch(/;display=public&statusCode=500$/);
       }
     }
+  });
+
+  it("owns an inner-key value whole when no sibling key= field follows its masked value", () => {
+    const left = ["test", "left"].join("-");
+    const right = ["test", "right"].join("-");
+    for (const quoted of [`"${left}"`, `%22${left}%22`, `'${left}'`, `%27${left}%27`, left]) {
+      for (const tail of [`;${right}`, `%3B${right}`, `+${right}`]) {
+        for (const key of ["view:state", "view;state"]) {
+          for (const prefix of ["/cb?", "/cb#", "https://h.test/?"]) {
+            const redacted = String(redactOAuthValue(`${prefix}${key}=${quoted}${tail}`));
+            expect(redacted).not.toMatch(/test-left|test-right/);
+          }
+          const redacted = String(redactOAuthValue(new URL(`https://h.test/?${key}=${quoted}${tail}&next=ok`)));
+          expect(redacted).not.toMatch(/test-left|test-right/);
+          expect(redacted).toMatch(/&next=ok$/);
+        }
+      }
+      for (const prefix of ["/cb?", "/cb#", "https://h.test/?"]) {
+        const redacted = String(redactOAuthValue(`${prefix}view:state=${quoted};${right}&next=ok`));
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toMatch(/&next=ok$/);
+      }
+    }
+  });
+
+  it("keeps whole-value ownership for a dotted key after an inner separator", () => {
+    for (const key of ["view:route.code", "view;a.state", "view+x.token"]) {
+      for (const prefix of ["/cb?", "/cb#", "https://h.test/?"]) {
+        const redacted = String(redactOAuthValue(`${prefix}${key}=test-left;view=test-right&statusCode=500`));
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toMatch(/&statusCode=500$/);
+      }
+    }
+  });
+
+  it("keeps a sibling field after a comma or a sibling credential after a quoted inner-key value", () => {
+    expect(redactOAuthValue('/cb?view;state="test-left",display=public')).toBe('/cb?view;state="[REDACTED]",display=public');
+    expect(redactOAuthValue("/cb?view:state=test-left;code=test-right&next=ok"))
+      .toBe("/cb?view:state=[REDACTED];code=[REDACTED]&next=ok");
   });
 
   it("lets a key whose inner separator only decoding shows own its whole value", () => {
@@ -2192,6 +2262,12 @@ describe("linear-time redaction", () => {
       `note token=a${"&authorization=%22x%22".repeat(Math.floor(ONE_MB / 22))} y`,
       `https://h.test/?${"authorization=%22Digest+a%22%2Cb&".repeat(Math.floor(ONE_MB / 34))}`,
       `https://h.test/p${";authorization=%22Basic+x%22".repeat(Math.floor(ONE_MB / 27))}`,
+      // Embedded URL parts bound each payload; inner-key values are owned by what the scan masked.
+      `see https://h.test/p${`;authorization=${encodeURIComponent('"Basic x"')}+t`.repeat(Math.floor(ONE_MB / 31))}?v=1 s=1`,
+      `see ${`https://h.test/p;authorization=${encodeURIComponent('"Basic x"')}+t?v=1 `.repeat(Math.floor(ONE_MB / 53))}`,
+      `see https://h.test/?${"authorization=Basic%20x&".repeat(Math.floor(ONE_MB / 24))} s=1`,
+      `/cb?${'view:state="a";b&'.repeat(Math.floor(ONE_MB / 17))}`,
+      `https://h.test/?${"view:state=%22a%22;b=c&".repeat(Math.floor(ONE_MB / 23))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
