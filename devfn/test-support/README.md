@@ -18,7 +18,7 @@ calls `guardTestFile` as a setup file.
   processes it starts create their temp files there too. The names are short because a
   Unix socket path in `TMPDIR` has room for about 103 bytes on macOS.
 - A process belongs to a file or run when it inherited the scope's marker or has verified
-  ancestry to its worker, runner or recorded launch. A cooperating Node launcher records the PID and process start
+  ancestry to its worker, runner or a marked or recorded launch. A cooperating Node launcher records the PID and process start
   of a child launched without the scope's marker. This allows cleanup after reparenting
   even when the child has a different working directory and no run temp variables.
   Both the recorded PID and start must match the process listing. The scope's own
@@ -32,9 +32,11 @@ calls `guardTestFile` as a setup file.
   without changing the child environment. An unreadable process start records a
   diagnostic without a signalable identity. A failed append is retried once, then the
   guard writes a separate failure record under the same run root and reports to stderr.
-  If the run root is unwritable, a separate launcher's diagnostic can only reach
-  teardown through its stderr. A launcher in the guard process also keeps the diagnostic
-  in memory. A torn append cannot hide a later record.
+  If neither write path works, the launcher sends SIGKILL to the child it just spawned
+  or its new detached group before returning the handle. The caller sees the child's exit.
+  A launcher in the guard process also keeps the diagnostic in memory. A torn append
+  cannot hide a later record. Each check takes its process listing before reading the
+  records so it can see evidence published while the listing was taken.
   The guard restores owner access on its own evidence and retries reads. If a read
   keeps failing, teardown fails and preserves the root for inspection instead of erasing
   the launch records. File checks report launch diagnostics with their file token, and

@@ -9,7 +9,7 @@
 // processes and removes the folders so a failing run leaves nothing behind either.
 //
 // A process belongs to a file or run when it inherited its marker, has verified descent
-// from its worker, runner or recorded launch, or matches a recorded PID and start. Paths
+// from its worker, runner or marked or recorded launch, or matches a recorded PID and start. Paths
 // under a private temp root or registered directory can flag a process for reporting.
 //
 // Node built-ins only: DevFn packages also install and test on their own, without the
@@ -521,11 +521,18 @@ export function attributeProcesses(processes, {
   const ancestors = ancestorsOf(process.pid, processes);
   const markers = Array.isArray(marker) ? marker : [marker];
   const outsideScope = (entry) => entry.pid === process.pid || ancestors.has(entry.pid);
-  const hasMarker = (entry) => markers.some((value) => environmentEntries(entry).includes(value));
+  const hasOtherFileMarker = (environment) => file && environment.some((value) => value.startsWith(`${FILE_MARKER}=`) && value !== `${FILE_MARKER}=${file}`);
   const recorded = processes.filter((entry) => launches?.has(keyOf(entry)) && !outsideScope(entry)).map(({ pid }) => pid);
   const direct = new Set(recorded);
-  for (const entry of processes) if (hasMarker(entry)) direct.add(entry.pid);
-  const parents = parent === undefined ? recorded : [parent, ...recorded];
+  const descentRoots = new Set(recorded);
+  if (parent !== undefined) descentRoots.add(parent);
+  for (const entry of processes) {
+    const environment = environmentEntries(entry);
+    if (!markers.some((value) => environment.includes(value))) continue;
+    direct.add(entry.pid);
+    if (!outsideScope(entry) && !excluded(entry) && !(onlyNamedPaths && hasOtherFileMarker(environment))) descentRoots.add(entry.pid);
+  }
+  const parents = [...descentRoots];
   const possible = descendantsOf(parents, processes);
   const confirmed = processes.some((entry) => possible.has(entry.pid) && !direct.has(entry.pid) && !outsideScope(entry) && !excluded(entry))
     ? verifiedDescendants(parents, possible, processes, readAncestry)
@@ -542,7 +549,7 @@ export function attributeProcesses(processes, {
   for (const entry of processes) {
     if (outsideScope(entry) || excluded(entry)) continue;
     const environment = environmentEntries(entry);
-    const otherFile = file && environment.some((value) => value.startsWith(`${FILE_MARKER}=`) && value !== `${FILE_MARKER}=${file}`);
+    const otherFile = hasOtherFileMarker(environment);
     if (onlyNamedPaths && otherFile) continue;
     const linked = direct.has(entry.pid) || confirmed.has(entry.pid);
     if (linked && !onlyNamedPaths) {
@@ -566,6 +573,13 @@ export function ownedProcesses(processes, scope) {
   return attributeProcesses(processes, scope).owned;
 }
 
+/** Read the launch records after the listing, so the evidence can include launches it just saw. */
+export function classifyProcessSnapshot(list, scope) {
+  const listing = list();
+  const evidence = scope();
+  return listing && attributeProcesses(listing, evidence);
+}
+
 const environmentEntries = (entry) => entry.environment.split(entry.separated ? "\0" : /\s+/);
 
 /**
@@ -581,14 +595,9 @@ export async function stopProcessesUnder(directories, sinceMs = 0) {
   const evidence = launchEvidence(root, run, file);
   const marker = [run && `${RUN_MARKER}=${run}`, file && `${FILE_MARKER}=${file}`].filter(Boolean);
   const parent = file && process.env[MAIN_PID_VARIABLE] === String(process.pid) ? undefined : process.pid;
-  const classify = () => {
-    const launchScope = evidence.scope();
-    const listed = listProcesses(sinceMs);
-    if (!listed) return listed;
-    return attributeProcesses(listed, {
-      roots, run, file, parent, marker, onlyNamedPaths: true, ...launchScope,
-    });
-  };
+  const classify = () => classifyProcessSnapshot(() => listProcesses(sinceMs), () => ({
+    roots, run, file, parent, marker, onlyNamedPaths: true, ...evidence.scope(),
+  }));
   let listed = classify();
   if (listed === undefined && SUPPORTED) throw new Error(FAILED_NOTE);
   const find = () => {
@@ -1037,7 +1046,7 @@ function launchEvidence(root, run, file) {
 const RECORDED_SPAWN = Symbol.for("superfunctions.testLeakGuard.recordedSpawn");
 const launchPublicationFailures = () => ChildProcess.prototype[RECORDED_SPAWN];
 
-function publishLaunch(root, record) {
+function publishLaunch(root, record, abortLaunch) {
   // A leading newline separates this record even if another writer left a partial append.
   const line = `\n${JSON.stringify(record)}\n`;
   for (let attempt = 0; ; attempt += 1) {
@@ -1053,11 +1062,23 @@ function publishLaunch(root, record) {
       try {
         const name = `${LAUNCH_FAILURE_PREFIX}${record.pid}-${newToken()}`;
         writeFileSync(path.join(root, name), JSON.stringify(failure), { flag: "wx", mode: 0o600 });
-      } catch { /* if the root itself cannot be written, only local diagnostics remain */ }
-      try { writeSync(2, `DevFn test leak guard: ${failedPublication(failure)}\n`); } catch { /* stderr is closed */ }
+      } catch {
+        abortLaunch();
+      } finally {
+        try { writeSync(2, `DevFn test leak guard: ${failedPublication(failure)}\n`); } catch { /* stderr is closed */ }
+      }
       return;
     }
   }
+}
+
+function stopUnrecordedLaunch(child, detached) {
+  // Still inside spawn, before libuv can reap the child and release its PID. A detached
+  // spawn starts a new session and group with that PID, which can contain only its own tree.
+  if (detached) {
+    try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* also try the child handle */ }
+  }
+  child.kill("SIGKILL");
 }
 
 /** Installs in each cooperating Node launcher, including Vitest workers and inherited-env subprocesses. */
@@ -1077,13 +1098,12 @@ export function installLaunchRecorder() {
     const env = options.envPairs;
     if (env?.includes(`${RUN_MARKER}=${run}`) && (!file || env.includes(`${FILE_MARKER}=${file}`))) return result;
     // Read before returning the handle, while the launcher is still the child's parent and
-    // before this event loop can reap it. A missing or mismatched start is never a signal target.
+    // before this event loop can reap it.
     const state = processStates([pid]).get(pid);
-    if (state?.ppid === process.pid) {
-      if (!state.zombie) publishLaunch(root, { pid, started: state.started, run, file });
-    } else if (state !== null || alive(pid)) {
-      publishLaunch(root, { pid, run, file, unverified: true });
-    }
+    const isChild = state?.ppid === process.pid;
+    if (isChild ? state.zombie : state === null && !alive(pid)) return result;
+    const identity = isChild ? { started: state.started } : { unverified: true };
+    publishLaunch(root, { pid, run, file, ...identity }, () => stopUnrecordedLaunch(this, options.detached));
     return result;
   };
   prototype[RECORDED_SPAWN] = new Map();
@@ -1308,13 +1328,9 @@ export async function setup(project) {
   const roots = () => [...rootAliases, ...runDirectories().flatMap(pathAliases)];
   // The run's own pool workers and Vite's esbuild are excluded, but not what tests started from them.
   const evidence = launchEvidence(root, value);
-  const listRun = (directories, excluded) => {
-    const launchScope = evidence.scope();
-    const listing = listProcesses(startedAt);
-    return listing && attributeProcesses(listing, {
-      marker, roots: directories, parent: process.pid, run: value, ...launchScope, excluded,
-    });
-  };
+  const listRun = (directories, excluded) => classifyProcessSnapshot(() => listProcesses(startedAt), () => ({
+    marker, roots: directories, parent: process.pid, run: value, ...evidence.scope(), excluded,
+  }));
   const canRemoveRoot = (classify) =>
     !evidence.unreadable && !(evidence.hadReadFailure && (classify.failed || classify.stale));
 
@@ -1825,11 +1841,7 @@ export function guardTestFile({ beforeEach, afterEach, afterAll }) {
     }
   }, 60_000);
   afterAll(async (suite) => {
-    const classify = keepingLast(() => {
-      const fileScope = scope();
-      const listing = listProcesses(startedAt);
-      return listing && attributeProcesses(listing, fileScope);
-    });
+    const classify = keepingLast(() => classifyProcessSnapshot(() => listProcesses(startedAt), scope));
     // Ambiguous processes, which the guard only reports, get the same while to exit as owned ones.
     const settled = await settle(classify, FILE_GRACE_MS) ?? { owned: [], ambiguous: [] };
     const { owned, unstopped, reported } = await stopAndReport(classify, settled, held);

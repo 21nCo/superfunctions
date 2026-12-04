@@ -109,8 +109,10 @@ const gone = async (pid: number) => {
 };
 
 // A detached process with no inherited environment, as a DevFn wrapper is, kept alive.
+const launchProcess = (cwd: string, detached = true) =>
+  `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: ${detached}, stdio: "ignore", cwd: ${cwd}, env: { PATH: process.env.PATH } })`;
 const leakProcess = (cwd: string) => `(() => {
-  const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", cwd: ${cwd}, env: { PATH: process.env.PATH } });
+  const child = ${launchProcess(cwd)};
   child.unref();
   return child.pid;
 })()`;
@@ -607,27 +609,45 @@ export default () => {
     expect(existsSync(recorded.root)).toBe(false);
   });
 
-  it.each([["birth read", false], ["launch append", true]] as const)("reports a failed %s from a cooperating launcher and leaves the orphan alive", async (_, appendFails) => {
-    const { dir, record } = project(`test("leaves a child from a launcher that could not record its identity", () => {
+  it.each([
+    ["birth read", false, false, true],
+    ["launch append", true, false, true],
+    ["launch append and failure record for a detached child", true, true, true],
+    ["launch append and failure record for a non-detached child", true, true, false],
+  ] as const)("handles a failed %s from a cooperating launcher", async (_, appendFails, aborts, detached) => {
+    const { dir, record } = project(`test("launches a child when its evidence cannot be recorded", () => {
   const launcher = require("node:child_process").spawnSync(process.execPath, ["launcher.mjs"], {
     encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"],
   });
   expect(launcher.status).toBe(0);
-  const pid = Number(launcher.stdout);
+  const { pid, signal, groupSignals } = JSON.parse(launcher.stdout);
+  const foreign = ${aborts ? orphanProcess("process.cwd()") : "undefined"};
+  record({ pid, named: foreign });
   expect(pid).toBeGreaterThan(1);
-  record({ pid });
   expect(live(launcher.pid)).toBe(false);
+  ${aborts ? `
+  expect(signal).toBe("SIGKILL");
+  expect(groupSignals).toEqual(${detached ? "[-pid]" : "[]"});
+  expect(foreign).toBeGreaterThan(1);
+  ` : 'expect(signal).toBeNull();'}
 }, 25_000);`, { files: { "launcher.mjs": `
 const fs = require("node:fs");
 const cp = require("node:child_process");
 const { spawnSync } = cp;
-const error = Object.assign(new Error("launch evidence failed (test)"), { code: "EIO" });
+const error = Object.assign(new Error("launch evidence failed (test)"), { code: ${JSON.stringify(aborts ? "EACCES" : "EIO")} });
 ${appendFails ? `
+const root = process.env.SFN_TEST_LEAK_GUARD_ROOT;
 const append = fs.appendFileSync;
 fs.appendFileSync = (file, ...options) => {
-  if (file === path.join(process.env.SFN_TEST_LEAK_GUARD_ROOT, ".leak-guard-launches")) throw error;
+  if (file === path.join(root, ".leak-guard-launches")) throw error;
   return append(file, ...options);
 };
+${aborts ? `
+fs.writeFileSync = (file, ...options) => {
+  if (typeof file === "string" && file.startsWith(path.join(root, ".leak-guard-launch-failure-"))) throw error;
+  return writeFileSync(file, ...options);
+};
+` : ""}
 ` : `
 fs.readFileSync = (file, ...options) => {
   if (typeof file === "string" && file.startsWith("/proc/") && file.endsWith("/stat")) throw error;
@@ -637,9 +657,38 @@ cp.spawnSync = (command, args, ...options) =>
   command === "ps" && args.includes("-p") ? { error } : spawnSync(command, args, ...options);
 `}
 require("node:module").syncBuiltinESMExports();
-process.stdout.write(String(${leakProcess("process.cwd()")}));
+const groupSignals = [];
+${aborts ? `
+const kill = process.kill;
+process.kill = (pid, signal) => {
+  if (pid < 0 && signal === "SIGKILL") groupSignals.push(pid);
+  return kill(pid, signal);
+};
+` : ""}
+const child = ${launchProcess("process.cwd()", detached)};
+const report = (signal) => process.stdout.write(JSON.stringify({ pid: child.pid, signal, groupSignals }));
+${aborts ? `
+const deadline = setTimeout(() => {
+  report(null);
+  child.unref();
+}, 1_500);
+child.once("exit", (_, signal) => {
+  clearTimeout(deadline);
+  report(signal);
+});
+` : `
+child.unref();
+report(null);
+`}
 ` } });
     const { code, output, recorded } = await runProject(dir, record);
+    if (aborts) {
+      expect(code, output).toBe(0);
+      expect(await gone(recorded.pid!)).toBe(true);
+      expect(alive(recorded.named!)).toBe(true);
+      expect(existsSync(recorded.root)).toBe(false);
+      return;
+    }
     const note = appendFails
       ? `Writing a launch record failed (EIO) for process ${recorded.pid}; its launch cannot establish ownership.`
       : `Could not verify the start of launched process ${recorded.pid}; its launch cannot establish ownership.`;

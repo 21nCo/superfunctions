@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { attributeProcesses, parseLaunchRecords, FILE_MARKER, RUN_MARKER } from "./leak-guard.mjs";
+import { attributeProcesses, classifyProcessSnapshot, parseLaunchRecords, FILE_MARKER, RUN_MARKER } from "./leak-guard.mjs";
 
 const run = "test-run";
 const file = "test-file";
@@ -147,4 +147,40 @@ test("descent cannot transfer ownership across a recycled or equal-start link", 
   assert.deepEqual(attributeProcesses(processes, { ...scope, readAncestry }), {
     owned: [launcher], ambiguous: [tied, intermediate, child],
   });
+});
+
+test("a marked launcher vouches for descendants only through verified parent links", () => {
+  const marker = `${RUN_MARKER}=${run}`;
+  const launcher = snapshot(281, 1200, { environment: marker });
+  const child = snapshot(282, 1201, { ppid: launcher.pid });
+  const tied = snapshot(283, launcher.started, { ppid: launcher.pid });
+  const reparented = snapshot(284, 1202, { ppid: launcher.pid });
+  const processes = [launcher, child, tied, reparented];
+  const scope = {
+    roots: ["/run-a"], run, marker,
+    readAncestry: () => new Map(processes.map((entry) => [
+      entry.pid, entry === reparented ? { ...entry, ppid: 1 } : entry,
+    ])),
+  };
+
+  assert.deepEqual(attributeProcesses(processes, scope), {
+    owned: [launcher, child], ambiguous: [tied, reparented],
+  });
+  const otherFile = { ...launcher, environment: `${marker} ${FILE_MARKER}=other-file` };
+  const directoryChild = { ...child, cwd: "/run-a" };
+  assert.deepEqual(attributeProcesses([otherFile, directoryChild], {
+    ...scope, file, onlyNamedPaths: true,
+  }), { owned: [], ambiguous: [directoryChild] });
+});
+
+test("a launch published while a snapshot is taken counts in that classification", () => {
+  const child = snapshot(291, 1200);
+  let text = "";
+  const snapshotWithLaunch = () => {
+    text = line(child);
+    return [child];
+  };
+  const scope = () => ({ roots: ["/run-a"], run, launches: parseLaunchRecords(text, run).records });
+
+  assert.deepEqual(classifyProcessSnapshot(snapshotWithLaunch, scope), { owned: [child], ambiguous: [] });
 });
