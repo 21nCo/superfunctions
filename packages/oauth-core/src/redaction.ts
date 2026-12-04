@@ -2098,7 +2098,8 @@ function ownsCredentialValue(
 }
 
 // A sibling `key=` or `key:` field after an inner key's masked value (`;display=public`).
-const SIBLING_ASSIGNMENT = /^[;,+][a-z][a-z0-9_.-]*[=:]/i;
+// Its key is a run the assignment scan reads as one (`display.=` is none).
+const SIBLING_ASSIGNMENT = /^[;,+][a-z][a-z0-9_-]*[=:]/i;
 
 /**
  * Whether the assignment scan, not the parameter key, decides a value: the raw

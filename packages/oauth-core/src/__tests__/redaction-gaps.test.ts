@@ -1982,7 +1982,9 @@ describe("a raw parameter key with an inner key", () => {
     }
     // Nor does a digit-led look-alike delimit a sibling, and text the scan kept
     // after a credential inside the raw key is decoded before it is kept.
-    expect(redactOAuthValue('/cb?view;state="test-left"+0=test-tail&next=ok')).toBe("/cb?view;state=[REDACTED]&next=ok");
+    for (const glue of ["+0=", "+display.="]) {
+      expect(redactOAuthValue(`/cb?view;state="test-left"${glue}test-tail&next=ok`)).toBe("/cb?view;state=[REDACTED]&next=ok");
+    }
     const inKey = `view:token:state=%22test-left%22+test-tail;${redirect}&next=ok`;
     for (const input of [`https://h.test/?${inKey}`, new URL(`https://h.test/?${inKey}`)]) {
       const redacted = String(redactOAuthValue(input));
