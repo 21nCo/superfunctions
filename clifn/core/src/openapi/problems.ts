@@ -37,6 +37,9 @@ export class OpenApiGenerationError extends Error {
  * synchronously when it would nest a command that holds generated commands: `CLIFN_OPENAPI_REPARENT` (it already has a
  * parent), `CLIFN_OPENAPI_BUSY` (its parse is in flight) and `CLIFN_OPENAPI_SEALED_COMMAND` (a command above it cannot
  * be guarded).
+ *
+ * When an overlapping parse is refused, `parse` throws and `parseAsync` rejects with `CLIFN_OPENAPI_BUSY` and
+ * exit code 2. The caller gets that code on the error and the process exit code stays under the host's control.
  */
 export class OpenApiCommandError extends Error {
   readonly code:

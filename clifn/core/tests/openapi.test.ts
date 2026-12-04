@@ -9,6 +9,7 @@ import { Command, Option } from "commander";
 import { fromCommander, renderCompletion } from "../src/completion.js";
 import {
   commandsFromOpenApi,
+  OpenApiCommandError,
   OpenApiGenerationError,
   type OpenApiBodyInput,
   type OpenApiCallInput,
@@ -624,6 +625,19 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     error: { code: "CLIFN_OPENAPI_BUSY", message: "This program is already running a command; run one command at a time." },
   };
 
+  const busyResult = { ...BUSY.error, exitCode: 2 };
+
+  async function busyCode(parse: () => Promise<unknown>): Promise<number> {
+    try {
+      await parse();
+    } catch (error) {
+      expect(error).toBeInstanceOf(OpenApiCommandError);
+      expect(error).toMatchObject(busyResult);
+      return (error as OpenApiCommandError).exitCode;
+    }
+    throw new Error("The overlapping parse did not reject");
+  }
+
   /** A gate a hook or action can wait on until the test releases it. */
   function gate(): { wait: Promise<void>; release(): void } {
     let release = (): void => undefined;
@@ -650,9 +664,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     process.exitCode = undefined;
     const running = h.program.parseAsync(first, { from: "user" });
     await Promise.resolve();
-    await h.program.parseAsync(second, { from: "user" });
-    const secondCode = Number(process.exitCode ?? 0);
-    process.exitCode = undefined;
+    const secondCode = await busyCode(() => h.program.parseAsync(second, { from: "user" }));
     release();
     await running;
     const firstCode = Number(process.exitCode ?? 0);
@@ -803,7 +815,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     });
     const running = h.program.parseAsync(["status"], { from: "user" });
     await Promise.resolve();
-    expect(await h.run("users", "get", "u-1", "--json")).toBe(2);
+    expect(await busyCode(() => h.program.parseAsync(["users", "get", "u-1", "--json"], { from: "user" }))).toBe(2);
     expect(JSON.parse(h.stdout[0])).toEqual(BUSY);
     release();
     await running;
@@ -817,10 +829,9 @@ describe("commandsFromOpenApi: one program, many runs", () => {
   it("leaves the running parse's own exit code once it settles, whatever a refused line showed meanwhile", async () => {
     for (const resetBeforeParse of [false, true]) {
       const parseCode = async (h: Harness, words: string[]): Promise<unknown> => {
-        await h.program.parseAsync(words, { from: "user" });
-        return process.exitCode;
+        return busyCode(() => h.program.parseAsync(words, { from: "user" }));
       };
-      // A host action paused on a gate sets no exit code: the refusal shows 2, the settled run has none.
+      // A host action paused on a gate sets no exit code. The refusal returns 2 to its caller.
       const host = harness({ resetBeforeParse });
       const hostGate = gate();
       host.program.command("status").action(() => hostGate.wait);
@@ -829,6 +840,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       await Promise.resolve();
       expect(await parseCode(host, ["--json", "users", "get", "u-2"]), `host ${resetBeforeParse}`).toBe(2);
       expect(host.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
+      expect(process.exitCode).toBeUndefined();
       hostGate.release();
       await status;
       expect(process.exitCode, `host ${resetBeforeParse}`).toBeUndefined();
@@ -889,8 +901,8 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         process.exitCode = undefined;
         const status = a.program.parseAsync(["status"], { from: "user" });
         await Promise.resolve();
-        await a.program.parseAsync(["--json", "users", "get", "u-2"], { from: "user" });
-        expect(process.exitCode, label).toBe(2);
+        expect(await busyCode(() => a.program.parseAsync(["--json", "users", "get", "u-2"], { from: "user" })), label).toBe(2);
+        expect(process.exitCode, label).toBeUndefined();
         expect(a.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
         const b = harness({ resetBeforeParse, respond: async () => ({ status: other.status, data: { title: "Answer" } }) });
         await b.program.parseAsync(other.words, { from: "user" });
@@ -906,7 +918,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       let refused: Promise<unknown> | undefined;
       a.program.command("status").action(() => {
         process.exitCode = 7;
-        refused = a.program.parseAsync(["--json", "users", "get", "u-2"], { from: "user" });
+        refused = busyCode(() => a.program.parseAsync(["--json", "users", "get", "u-2"], { from: "user" }));
       });
       process.exitCode = undefined;
       await a.program.parseAsync(["status"], { from: "user" });
@@ -916,6 +928,73 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       process.exitCode = undefined;
     }
   });
+
+  it.each(["parse", "parseAsync"] as const)(
+    "%s returns a busy error to its caller while the host retains its explicit exit code 2",
+    async (entry) => {
+      for (const resetBeforeParse of [false, true]) {
+        const h = harness({ resetBeforeParse });
+        const paused = gate();
+        const hostAction = vi.fn(async () => {
+          await paused.wait;
+          process.exitCode = 2;
+        });
+        h.program.command("status").action(hostAction);
+        const running = h.program.parseAsync(["status"], { from: "user" });
+        try {
+          await vi.waitFor(() => expect(hostAction).toHaveBeenCalledTimes(1));
+          const words = ["--json", "users", "get", "u-2"];
+          if (entry === "parse") {
+            expect(() => h.program.parse(words, { from: "user" })).toThrow(expect.objectContaining(busyResult));
+          } else {
+            expect(await busyCode(() => h.program.parseAsync(words, { from: "user" }))).toBe(2);
+          }
+          expect(process.exitCode).toBeUndefined();
+          expect(h.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
+          expect(h.calls).toEqual([]);
+        } finally {
+          paused.release();
+          await running;
+        }
+        expect(process.exitCode).toBe(2);
+        process.exitCode = undefined;
+      }
+    }
+  );
+
+  it.each([[0, 1], [1, 0]])(
+    "leaves exitCode alone when two roots refuse commands and settle in order %i then %i",
+    async (first, second) => {
+      const roots = [true, false].map((resetBeforeParse) => {
+        const h = harness({ resetBeforeParse });
+        const paused = gate();
+        const hostAction = vi.fn(() => paused.wait);
+        h.program.command("status").action(hostAction);
+        const running = h.program.parseAsync(["status"], { from: "user" });
+        return { ...h, hostAction, running, release: paused.release };
+      });
+      try {
+        await vi.waitFor(() => {
+          for (const root of roots) expect(root.hostAction).toHaveBeenCalledTimes(1);
+        });
+        for (const root of roots) {
+          expect(await busyCode(() => root.program.parseAsync(["--json", "users", "get", "u-2"], { from: "user" }))).toBe(2);
+          expect(process.exitCode).toBeUndefined();
+          expect(root.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
+          expect(root.calls).toEqual([]);
+        }
+        for (const index of [first, second]) {
+          const root = roots[index];
+          root.release();
+          await root.running;
+          expect(process.exitCode).toBeUndefined();
+        }
+      } finally {
+        for (const root of roots) root.release();
+        await Promise.all(roots.map(({ running }) => running));
+      }
+    }
+  );
 
   it("holds a synchronous parse() until the hooks and action it started settle", async () => {
     const h = harness();
@@ -928,7 +1007,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     });
     process.exitCode = undefined;
     h.program.parse(["users", "get", "u-1"], { from: "user" });
-    expect(await h.run("users", "get", "u-2", "--json")).toBe(2);
+    expect(await busyCode(() => h.program.parseAsync(["users", "get", "u-2", "--json"], { from: "user" }))).toBe(2);
     expect(JSON.parse(h.stdout[0])).toEqual(BUSY);
     release();
     await vi.waitFor(() => expect(h.calls).toHaveLength(1));
@@ -997,12 +1076,12 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       try {
         await vi.waitFor(() => expect(a.call).toHaveBeenCalledTimes(1));
         // A value equal to a mount name is still the profile value, and Node argv starts at index 2.
-        expect(await code(() => root.parseAsync(
+        expect(await busyCode(() => root.parseAsync(
           ["node", "primary", "--profile", "primary", "secondary", "items", "list", "--json"]
         ))).toBe(2);
         const child = findCommand(b.group, ["list"]);
-        expect(await code(() => child.parseAsync(["--json"], { from: "user" }))).toBe(2);
-        expect(await code(() => root.parseAsync(["secondary", "items", "list", "-j"], { from: "user" }))).toBe(2);
+        expect(await busyCode(() => child.parseAsync(["--json"], { from: "user" }))).toBe(2);
+        expect(await busyCode(() => root.parseAsync(["secondary", "items", "list", "-j"], { from: "user" }))).toBe(2);
         expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY]);
         expect(b.stderr).toHaveLength(1);
         expect(b.stderr[0]).toContain(BUSY.error.message);
@@ -1132,7 +1211,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
           const first = m.words("--profile", "one", "api", "items", "list", "--status", "closed");
           const running = m.top.parseAsync(first, { from: "user" });
           await vi.waitFor(() => expect(pause === "call" ? m.calls.length : hooks.length).toBe(1));
-          expect(await code(second[entry]), label).toBe(2);
+          expect(await busyCode(second[entry]), label).toBe(2);
           expect(m.stdout.map((line) => JSON.parse(line)), label).toEqual([BUSY]);
           release();
           await running;
@@ -1249,11 +1328,11 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         );
         try {
           await vi.waitFor(() => expect(profiles).toEqual(["one", "cli"]));
-          expect(await code(() => m.root.parseAsync(
+          expect(await busyCode(() => m.root.parseAsync(
             [...line, "--profile", "two", "--region", "second", "items", "list", "--json"],
             { from: "user" }
           ))).toBe(2);
-          expect(await code(() => m.api.parseAsync(["--region", "second", "items", "list"], { from: "user" }))).toBe(2);
+          expect(await busyCode(() => m.api.parseAsync(["--region", "second", "items", "list"], { from: "user" }))).toBe(2);
           expect(parseRegion).toHaveBeenCalledExactlyOnceWith("first", undefined);
           expect(m.root.opts().profile).toBe("one");
           expect(m.root.getOptionValueSource("profile")).toBe("cli");
@@ -1350,7 +1429,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         expect(m.root.commands, label).toEqual([]);
         // api has no --json of its own here, so the refusal is in text mode, on stderr.
         const again = ["--profile", "two", "items", "list", "--status", "open"];
-        expect(await code(() => m.api.parseAsync(again, { from: "user" })), label).toBe(2);
+        expect(await busyCode(() => m.api.parseAsync(again, { from: "user" })), label).toBe(2);
         expect([m.stdout, m.stderr.join("")], label).toEqual([[], expect.stringContaining(BUSY.error.message)]);
         paused.release();
         await running;
@@ -1391,7 +1470,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         expect(m.api.parent, label).toBeNull();
         expect(m.root.commands, label).toEqual([]);
         const second = ["--profile", "two", "items", "list", "--status", "open"];
-        expect(await code(() => m.api.parseAsync(second, { from: "user" })), label).toBe(2);
+        expect(await busyCode(() => m.api.parseAsync(second, { from: "user" })), label).toBe(2);
         expect([m.stdout, m.stderr.join("")], label).toEqual([[], expect.stringContaining(BUSY.error.message)]);
         paused.release();
         await vi.waitFor(() => expect(m.stdout).toHaveLength(1));
@@ -1863,7 +1942,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       m.pauses.push(() => wait);
       const running = m.api.parseAsync(["items", "list", "--status", "closed"], { from: "user" });
       await vi.waitFor(() => expect(m.calls).toHaveLength(1));
-      expect(await code(() => m.root.parseAsync(["--json", "api", "items", "list"], { from: "user" }))).toBe(2);
+      expect(await busyCode(() => m.root.parseAsync(["--json", "api", "items", "list"], { from: "user" }))).toBe(2);
       expect(m.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
       release();
       await running;

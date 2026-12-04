@@ -685,10 +685,7 @@ async function runOperation(
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
 }
 
-/**
- * How many times this module has written `process.exitCode`. A release undoes a refusal's write only while that write is
- * still the last one here, so a code any later run or refusal wrote, under any root, stands.
- */
+/** Order of exit-code writes so a failed conflict report can only replace its own write. */
 let exitWrites = 0;
 
 /** Writes `process.exitCode` and returns the number of that write. */
@@ -783,11 +780,6 @@ interface ParseState {
   entry: unknown;
   /** What the entry's own `_parseCommand` returned, so a sync `parse()` holds `busy` until it settles. */
   pending: unknown;
-  /**
-   * While busy, the exit code the first `CLIFN_OPENAPI_BUSY` refusal replaced, and the code and write number (exitWrites)
-   * of the last, so the admitted run keeps its own exit code when it settles unless anything wrote one since.
-   */
-  refusal?: { replaced: typeof process.exitCode; wrote: number; write: number };
 }
 
 /** Each root's parse state, keyed by the root command. A busy root never changes (see cover). */
@@ -826,7 +818,7 @@ function rootOf(command: unknown): object {
 function stateOf(root: object): ParseState {
   let state = states.get(root);
   if (state === undefined) {
-    state = { busy: false, entry: undefined, pending: undefined, refusal: undefined };
+    state = { busy: false, entry: undefined, pending: undefined };
     states.set(root, state);
   }
   return state;
@@ -1016,23 +1008,10 @@ function refusedGlobals(
   };
 }
 
-/**
- * Prints `error` (`CLIFN_OPENAPI_BUSY` or `CLIFN_OPENAPI_NAME_CONFLICT`) for a command line refused under `root` (exit 2,
- * one CLI-22 document in JSON mode), through the attempted mount. The update check belongs to the admitted invocation.
- */
-async function refuse(
+/** Print a refused command line without taking over the running command's update check. */
+async function reportRefusal(
   root: object, entered: unknown, argv: unknown, parseOptions: unknown, error: OpenApiCommandError
-): Promise<void> {
-  // Written with the busy check, before anything is printed, so the admitted parse cannot release in between: the refused
-  // line shows exit 2 while that parse runs, and the parse gets its own code back when it releases (see guardEntry).
-  const provisional = classifyRunnerError(error).exitCode;
-  const state = states.get(root);
-  const last = state?.refusal;
-  const replaced = last !== undefined && last.write === exitWrites && process.exitCode === last.wrote ? last.replaced : process.exitCode;
-  const write = writeExitCode(provisional);
-  if (state?.busy === true) {
-    state.refusal = { replaced, wrote: provisional, write };
-  }
+): Promise<number> {
   const route = refusalRoute(entered as RefusalCommand, refusalWords(argv, parseOptions));
   const belongsToRoot = (mount: CommandsFromOpenApiOptions): boolean => rootOf(mount.program) === root;
   const options =
@@ -1050,14 +1029,7 @@ async function refuse(
     undefined,
     runnerOptions
   );
-  const wrote = runnerOptions.mode === "json" ? exitCode : provisional;
-  // Only a JSON writer that failed changes the code, and only while this refusal's write is still the last one.
-  if (wrote !== provisional && exitWrites === write && process.exitCode === provisional) {
-    const rewrite = writeExitCode(wrote);
-    if (state?.refusal?.write === write) {
-      state.refusal = { ...state.refusal, wrote, write: rewrite };
-    }
-  }
+  return runnerOptions.mode === "json" ? exitCode : error.exitCode;
 }
 
 /** Admit a public parse or a dispatch that entered before its command tree was covered. */
@@ -1065,16 +1037,10 @@ function admit(state: ParseState, entry: unknown): () => void {
   state.busy = true;
   state.entry = entry;
   state.pending = undefined;
-  state.refusal = undefined;
   return () => {
-    const { refusal } = state;
     state.busy = false;
     state.entry = undefined;
     state.pending = undefined;
-    state.refusal = undefined;
-    if (refusal !== undefined && refusal.write === exitWrites && process.exitCode === refusal.wrote) {
-      writeExitCode(refusal.replaced);
-    }
   };
 }
 
@@ -1091,10 +1057,28 @@ function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync
     value: function guardedParse(this: unknown, argv?: unknown, parseOptions?: unknown): unknown {
       const root = rootOf(this);
       const state = stateOf(root);
-      const error = state.busy ? busyError() : shadowedAt(this as object)?.error;
-      if (error !== undefined) {
-        const refused = refuse(root, this, argv, parseOptions, error);
-        return isAsync ? refused.then(() => this) : this;
+      if (state.busy) {
+        const error = busyError();
+        // A failing writer or diagnostics callback must not mask the per-invocation busy error.
+        const output = reportRefusal(root, this, argv, parseOptions, error).catch(() => undefined);
+        if (isAsync) {
+          return output.then(() => {
+            throw error;
+          });
+        }
+        throw error;
+      }
+      const conflict = shadowedAt(this as object)?.error;
+      if (conflict !== undefined) {
+        const provisional = conflict.exitCode;
+        const write = writeExitCode(provisional);
+        const output = reportRefusal(root, this, argv, parseOptions, conflict).then((code) => {
+          if (code !== provisional && exitWrites === write && process.exitCode === provisional) {
+            writeExitCode(code);
+          }
+          return this;
+        });
+        return isAsync ? output : this;
       }
       const release = admit(state, this);
       let result: unknown;
