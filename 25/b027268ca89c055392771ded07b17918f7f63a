@@ -1,0 +1,43 @@
+billfn/core/src/service.ts
+  s_2fdb049916f46c::t_a967ddc2ab5471 9,52,444,446-447,449,451,456-468,704,787,1681,1953-1961,4116,4120,4128,4362-4479,4482-4483,4485-4528,4530-4531,4533-4549,4556,4559,4572,4574,4579,4593-4609,4611-4612,4615-4623,4625-4626,4634-4637,4639-4644
+billfn/docs/content/docs/server/lifecycle-events.mdx
+  s_2fdb049916f46c::t_9d87521f08af2a 36
+billfn/core/src/types.ts
+  s_2fdb049916f46c::t_73f40425968ef1 183-184,890,894-896,904,1381-1382
+billfn/bare/package.json
+  s_2fdb049916f46c::t_87f07a918c2f46 3,23
+package-lock.json
+  s_2fdb049916f46c::t_ffaa509701a219 4647,4650,4679,4794
+billfn/core/package.json
+  s_2fdb049916f46c::t_c4335ca883bc04 3
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_2fdb049916f46c::t_0e5eafd7ef8faf 32-37,54-55
+billfn/core/src/index.ts
+  s_2fdb049916f46c::t_9d4c9c203fd615 43
+billfn/docs/package.json
+  s_2fdb049916f46c::t_d74f72f490e7cb 3
+billfn/core/src/grants.ts
+  s_2fdb049916f46c::t_5c585ffed24e20 487-491,493,497
+billfn/core/src/__tests__/grants.test.ts
+  s_2fdb049916f46c::t_b674aba3163dc9 247-262
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_2fdb049916f46c::t_14db7ef6f37a14 7,9,49-50,66,72-73,81-97,102-107,121,137-138,143-158,569-743,749
+billfn/core/src/__tests__/billfn.test.ts
+  s_2fdb049916f46c::t_2bf15739981c6e 1136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25b027268ca89c055392771ded07b17918f7f63a",
+  "prompts": {},
+  "sessions": {
+    "s_2fdb049916f46c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f72-6394-7f53-96c1-2117e45a6323",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
