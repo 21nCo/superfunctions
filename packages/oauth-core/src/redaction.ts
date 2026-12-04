@@ -374,10 +374,13 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
   // An embedded URL ends at a quote, so a quoted credential in its query
   // (`?%74oken="a&b"`) is masked whole first, as in a whole URL. Embedded
   // userinfo is removed before that, so a quote inside it cannot hide its `@`.
+  const decided = new Set<number>();
   const text = maskQuotedCredentials(
     stripEmbeddedUserinfo(value, depth, "text", redactionMarker),
     redactionMarker,
     depth,
+    "text",
+    decided,
   );
   const urlSpans: UrlSpan[] = [];
   let redacted = "";
@@ -397,8 +400,8 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
     redacted += url;
     cursor = urlEnd;
     const trailing = laterEnd(
-      findTrailingCredential(text, urlStart, urlEnd, redactionMarker, depth),
-      findContinuedCredential(text, urlStart, urlEnd, redactionMarker),
+      findTrailingCredential(text, urlStart, urlEnd, redactionMarker, depth, false, decided),
+      findContinuedCredential(text, urlStart, urlEnd, redactionMarker, decided),
     );
     if (trailing !== undefined) {
       redacted += redactTrailingCredential(text, urlEnd, trailing, redactionMarker);
@@ -480,6 +483,7 @@ function findTrailingCredential(
   redactionMarker: string,
   depth: number,
   keptRoute = false,
+  decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
 ): TrailingCredential | undefined {
   let keyEnd = urlEnd;
   if (text[keyEnd - 1] === "=" || text[keyEnd - 1] === ":") keyEnd -= 1;
@@ -539,7 +543,7 @@ function findTrailingCredential(
       }
     }
   }
-  return { start, ...credentialExtent(text, key, credential) };
+  return { start, ...credentialExtent(text, key, credential, -1, decided) };
 }
 
 /**
@@ -613,6 +617,7 @@ function findContinuedCredential(
   urlStart: number,
   urlEnd: number,
   redactionMarker: string,
+  decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
 ): TrailingCredential | undefined {
   // Keys are searched only in the URL's own text, so a URL without a
   // credential key costs its own length and never a scan of the rest of the
@@ -640,7 +645,7 @@ function findContinuedCredential(
     if (credential === undefined) continue;
     // A marker-led key (`%22authorization`, after a rewritten quote) is read
     // as text: the URL redaction did not see it as a key.
-    const valueEnd = credentialExtent(text, key, credential, key === match[2] ? urlEnd : -1).end;
+    const valueEnd = credentialExtent(text, key, credential, key === match[2] ? urlEnd : -1, decided).end;
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
@@ -666,6 +671,7 @@ interface CredentialValue {
   close: number;
 }
 
+const NO_DECIDED_QUOTES: ReadonlySet<number> = new Set();
 /** Schemes whose credential is one token, which no parameter list continues. */
 const TOKEN68_SCHEME = /^(?:basic|bearer|dpop|negotiate|ntlm)$/i;
 // An authorization key glued inside another credential's value.
@@ -690,13 +696,15 @@ const LEADING_WHITESPACE = /\s*/y;
  *   authorization key glued inside it (`token=a&authorization=Digest …`), which
  *   no later pass can see once this value is masked.
  * An unclosed quote's payload ends with its own line. A quoted marker is read
- * like any payload: a pass that rereads masked text cannot tell who wrote it.
+ * like any payload, unless `decided` holds its quote's index: the quote pass
+ * ended that payload at its close and records where, in the text it returns.
  */
 function credentialExtent(
   text: string,
   key: string,
   value: CredentialValue,
   urlEnd = -1,
+  decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
 ): { end: number; whitespace: string; quote: string } {
   const { end, whitespace, quote, quoteIndex, close } = value;
   const lineExtent = (to: number) => ({ end: Math.max(end, to), whitespace, quote: "" });
@@ -705,8 +713,12 @@ function credentialExtent(
     return glued > end ? lineExtent(glued) : { end, whitespace, quote };
   }
   if (quote !== "") {
-    if (close === -1) return { end: lineEnd(text, quoteIndex), whitespace, quote: "" };
-    return endsAtQuoteClose(text, value) ? { end, whitespace, quote } : lineExtent(lineEnd(text, close));
+    // A close past a line break (the next line's `"`) closes nothing.
+    if (close === -1 || /[\r\n]/.test(text.slice(quoteIndex, close))) {
+      return { end: lineEnd(text, quoteIndex), whitespace, quote: "" };
+    }
+    if (decided.has(quoteIndex) || endsAtQuoteClose(text, value)) return { end, whitespace, quote };
+    return lineExtent(lineEnd(text, close));
   }
   if (urlEnd !== -1) {
     // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`).
@@ -1514,12 +1526,15 @@ function maskQuotedCredentials(
   redactionMarker: string,
   depth: number,
   mode: "text" | "reference" | "url" = "text",
+  decided?: Set<number>,
 ): string {
   let masked = "";
   let cursor = 0;
   const quotes = new QuotedCredentials(value, depth, mode);
   for (let span = quotes.next(); span !== undefined; span = quotes.next()) {
-    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${span.quote}`;
+    masked += value.slice(cursor, span.quoteIndex);
+    if (span.authorization && span.quote !== "") decided?.add(masked.length);
+    masked += `${span.quote}${redactionMarker}${span.quote}`;
     cursor = span.end;
   }
   return masked + value.slice(cursor);
@@ -1530,6 +1545,8 @@ interface QuotedCredential {
   quoteIndex: number;
   quote: string;
   end: number;
+  /** Whether an authorization key's payload was ended at this quote. */
+  authorization?: boolean;
 }
 
 /**
@@ -1593,7 +1610,7 @@ class QuotedCredentials {
       }
       this.hashScanned = Math.max(this.hashScanned, end);
       this.keys.resume(Math.max(end - 1, valueStart), end);
-      return { quoteIndex, quote: replacementQuote, end };
+      return { quoteIndex, quote: replacementQuote, end, authorization: AUTHORIZATION_KEY.test(key) };
     }
     return undefined;
   }

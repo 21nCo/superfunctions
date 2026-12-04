@@ -1665,6 +1665,30 @@ describe("one credential extent rule for every pass", () => {
     }
   });
 
+  it("keeps the quote pass's one-token close through the trailing-URL pass", () => {
+    for (const key of ["authorization", "proxy-authorization"]) {
+      for (const [open, close] of [["%22", "%22"], ["%27", "%27"]]) {
+        for (const comma of ["%2C", ","]) {
+          expect(redactOAuthValue(`see https://app.test/#${key} = ${open}Basic+${BASIC}${close}${comma} statusCode=500`)).toBe(
+            `see https://app.test/ = ${open}[REDACTED]${close}${comma} statusCode=500`,
+          );
+        }
+      }
+      const redacted = expectMasked(`see https://app.test/#${key} = %22Digest username=${USER}%22%2C response=${PROOF}\nnext=public`);
+      expect(redacted).toMatch(/\nnext=public$/);
+    }
+  });
+
+  it("never closes a quoted authorization payload with the next line's quote", () => {
+    for (const eol of ["\n", "\r\n"]) {
+      for (const quote of ['"', "'"]) {
+        expect(redactOAuthValue(`see authorization=${quote}Basic ${BASIC}${eol}statusCode=${quote}500${quote}`)).toBe(
+          `see authorization=[REDACTED]${eol}statusCode=${quote}500${quote}`,
+        );
+      }
+    }
+  });
+
   it("masks the whole value of a parameter whose key names a credential", () => {
     for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
       const parameter = `${key}=test-left;view=test-right&statusCode=500`;
@@ -1975,6 +1999,8 @@ describe("linear-time redaction", () => {
       `see https://h.test/#${"token=a&authorization=Digest ".repeat(Math.floor(ONE_MB / 29))}`,
       `see ${"code=a&authorization=Basic x\n".repeat(Math.floor(ONE_MB / 29))}`,
       `note ${"authorization=%22a%22b ".repeat(Math.floor(ONE_MB / 23))}`,
+      `see ${'authorization="Basic x\nstatusCode="1" '.repeat(Math.floor(ONE_MB / 37))}`,
+      `see ${"https://h.test/#authorization = %22Basic x%22%2C ".repeat(Math.floor(ONE_MB / 51))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
