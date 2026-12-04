@@ -1,0 +1,20 @@
+flowfn/spec/cron-vectors.json
+  h_a39f9495f9ec1d 24-28,32-34,38,40-41
+flowfn/typescript/README.md
+  h_a39f9495f9ec1d 137-141
+flowfn/typescript/src/core/scheduler.test.ts
+  h_a39f9495f9ec1d 2,153-161
+flowfn/typescript/src/cron/grammar.ts
+  h_a39f9495f9ec1d 56-61,84-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7045e55f9f95bda910ab953a95d46d5e82fd2a44",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
