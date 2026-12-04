@@ -3661,12 +3661,18 @@ async function findCheckoutSessionByProviderRef(
   return null;
 }
 
-async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string) {
-  return deps.db.findOne<BillFnEntitlementSnapshot>({
+async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+  const row = await deps.db.findOne<
+    Omit<BillFnEntitlementSnapshot, 'expiresAt' | 'sourceEventId'> & {
+      expiresAt?: string | null;
+      sourceEventId?: string | null;
+    }
+  >({
     model: TABLES.entitlementSnapshots,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
     namespace: deps.namespace
   });
+  return row && { ...row, expiresAt: row.expiresAt ?? undefined, sourceEventId: row.sourceEventId ?? undefined };
 }
 
 async function findUsageMeter(deps: ServiceDeps, billingAccountId: string, resource: string) {
@@ -4412,7 +4418,7 @@ function selectEntitlementSource(
       status,
       features: { ...plan?.features },
       limits: { ...plan?.limits },
-      expiresAt: currentPeriodEnd,
+      expiresAt: currentPeriodEnd ?? undefined,
       sourceEventId: buildEntitlementSourceEventId(subscription),
       effectiveAt: updatedAt,
       createdAt,
@@ -4491,16 +4497,25 @@ async function readEntitlementProjection(
     return { entitlements: stored, grants };
   }
   const source = selectEntitlementSource(deps.catalog, subscriptions, grants);
+  return { entitlements: entitlementReadSnapshot(billingAccountId, stored, source), grants };
+}
+
+function entitlementReadSnapshot(
+  billingAccountId: string,
+  stored: BillFnEntitlementSnapshot | null,
+  source: EntitlementSource | undefined
+): BillFnEntitlementSnapshot | null {
+  const grantBacked = isGrantSnapshot(stored);
   if (!source) {
-    return { entitlements: stored && grantBacked ? inactiveSnapshot(stored, stored.updatedAt) : stored, grants };
+    return stored && grantBacked ? inactiveSnapshot(stored, stored.updatedAt) : stored;
   }
   if (stored && !grantBacked && source.status === 'inactive') {
-    return { entitlements: stored, grants };
+    return stored;
   }
   if (stored && source.sourceEventId === stored.sourceEventId && sameEntitlementValues(stored, source)) {
-    return { entitlements: { ...stored, ...(source.grant && { grant: source.grant }) }, grants };
+    return { ...stored, ...(source.grant && { grant: source.grant }) };
   }
-  return { entitlements: snapshotFromSource(billingAccountId, source, stored), grants };
+  return snapshotFromSource(billingAccountId, source, stored);
 }
 
 function inactiveSnapshot(existing: BillFnEntitlementSnapshot, timestamp: string): BillFnEntitlementSnapshot {
@@ -4541,9 +4556,21 @@ async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): 
       ? snapshotFromSource(billingAccountId, source, existing, timestamp)
       : inactiveSnapshot(existing!, timestamp);
 
-    const unchanged = existing !== null && sameEntitlementValues(existing, snapshot);
-    snapshot.effectiveAt = unchanged ? existing.effectiveAt : timestamp;
-    const events = unchanged ? [] : [entitlementChangeEvent(existing, snapshot, source?.subscriptionId)];
+    let previous = existing;
+    if (!isEntitledPaidSnapshot(existing)) {
+      // A grant can already be effective (or ended) without a snapshot write. Use the read fallback,
+      // excluding an entitled subscription taking over now so that its activation still reports a change.
+      const useGrantsOnly = source?.subscriptionId && (source.status !== 'inactive' || !isGrantSnapshot(existing));
+      const readSource = useGrantsOnly ? selectEntitlementSource(deps.catalog, [], grants) : source;
+      previous = entitlementReadSnapshot(billingAccountId, existing, readSource);
+    }
+    const events: LifecycleEventInput[] = [];
+    if (previous && sameEntitlementValues(previous, snapshot)) {
+      snapshot.effectiveAt = previous.effectiveAt;
+    } else {
+      snapshot.effectiveAt = timestamp;
+      events.push(entitlementChangeEvent(previous, snapshot, source?.subscriptionId));
+    }
     const { grant: _grant, ...values } = snapshot;
     // Some adapters omit undefined fields in an update; explicitly clear the previous source's optional values.
     const data = { ...values, expiresAt: values.expiresAt ?? null, sourceEventId: values.sourceEventId ?? null };

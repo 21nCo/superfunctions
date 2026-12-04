@@ -140,8 +140,13 @@ function setup(options: {
       const checkoutSessionId = created.data.checkoutSession.checkoutSessionId;
       const verified = await billfn.verifyCheckout({ subject, checkoutSessionId });
       if (!verified.ok) throw new Error('expected verification');
-      const { subscription } = verified.data;
-      return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
+      const { entitlements, subscription } = verified.data;
+      return {
+        checkoutSessionId,
+        entitlements,
+        subscriptionId: subscription.id,
+        providerSubscriptionId: subscription.providerSubscriptionId!
+      };
     },
     providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus) {
       return billfn.handleWebhook({
@@ -487,6 +492,7 @@ describe('lifecycle events: one per event type', () => {
     const created = await env.trial(14 * DAY);
     if (!created.ok) throw new Error('expected grant');
     const grantId = created.data.grant.id;
+    await env.billfn.recomputeEntitlements(ACCOUNT);
 
     env.advance(10 * DAY);
     await env.runLifecycleJob();
@@ -506,6 +512,8 @@ describe('lifecycle events: one per event type', () => {
     env.advance(3 * DAY);
     await env.runLifecycleJob();
     await env.runLifecycleJob();
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect((await env.snapshot())?.status).toBe('inactive');
     expect(env.ofType('entitlement.changed').map((event) => event.data)).toEqual([
       expect.objectContaining({ cause: 'grant.started' }),
       { cause: 'grant.expired', grantId, planKey: 'nucleus', status: 'inactive' }
@@ -593,6 +601,7 @@ describe('account entitlement projection', () => {
   it('keeps a lifetime purchase when a monthly expiry arrives last or is delivered twice', async () => {
     const env = setup({ catalog: projectionCatalog });
     const monthly = await env.subscribe();
+    expect((await env.snapshot())?.expiresAt).toBe(env.providerState.periodEnd);
     const lifetime = await env.subscribe('secondary', 'lifetime');
     const before = await env.snapshot();
     const eventCount = env.ofType('entitlement.changed').length;
@@ -603,7 +612,12 @@ describe('account entitlement projection', () => {
       limits: secondary.limits,
       sourceEventId: expect.stringMatching(lifetime.subscriptionId)
     });
-    expect(before?.expiresAt ?? null).toBeNull();
+    expect(before?.expiresAt).toBeNull();
+    expect(lifetime.entitlements.expiresAt).toBeUndefined();
+    const read = await env.billfn.getEntitlements(env.subject);
+    expect(read.ok && read.data.entitlements?.expiresAt).toBeUndefined();
+    const recomputed = await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(recomputed?.expiresAt).toBeUndefined();
 
     env.advance(MINUTE);
     await env.providerEvent('monthly-expired', monthly.providerSubscriptionId, 'expired');
@@ -617,6 +631,46 @@ describe('account entitlement projection', () => {
       sourceEventId: before?.sourceEventId
     });
     expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
+  });
+
+  it.each(['recompute', 'inactive checkout', 'recompute over an inactive subscription'] as const)(
+    '%s persists a grant that is already effective without another change event',
+    async (write) => {
+      const env = setup();
+      env.providerState.status = 'expired';
+      if (write === 'recompute over an inactive subscription') {
+        await env.subscribe();
+        env.delivered.length = 0;
+      }
+      const grant = await env.trial(14 * DAY);
+      if (!grant.ok) throw new Error('expected grant');
+
+      if (write === 'inactive checkout') {
+        await env.subscribe();
+      } else {
+        await env.billfn.recomputeEntitlements(ACCOUNT);
+      }
+
+      expect(await env.snapshot()).toMatchObject({ status: 'trialing', sourceEventId: `grant:${grant.data.grant.id}` });
+      expect(env.ofType('entitlement.changed').map((event) => event.data.cause)).toEqual(['grant.started']);
+    }
+  );
+
+  it('reports paid activation over a persisted grant and one change back to the grant on expiry', async () => {
+    const env = setup({ catalog: projectionCatalog });
+    await env.trial(14 * DAY);
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    env.delivered.length = 0;
+
+    const paid = await env.subscribe('secondary');
+    env.advance(MINUTE);
+    await env.providerEvent('paid-expired', paid.providerSubscriptionId, 'expired');
+    await env.providerEvent('paid-expired', paid.providerSubscriptionId, 'expired');
+
+    expect(env.ofType('entitlement.changed').map(({ data }) => [data.cause, data.previousPlanKey, data.planKey])).toEqual([
+      ['subscription', primary.planKey, secondary.planKey],
+      ['projection', secondary.planKey, primary.planKey]
+    ]);
   });
 
   it.each([false, true])('projects catalog precedence for both event orders (preferred last: %s)', async (preferredLast) => {
