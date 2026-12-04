@@ -1,6 +1,6 @@
 {
   "name": "billfn",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "BillFn: import \"billfn\" for @billfn/core",
   "type": "module",
   "exports": {
@@ -20,7 +20,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@billfn/core": "0.9.1"
+    "@billfn/core": "0.9.2"
   },
   "license": "MIT",
   "repository": {

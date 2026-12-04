@@ -5,8 +5,8 @@ import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } fr
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import {
-  applyGrants,
   insertGrant,
+  listGrants,
   listRepairedGrants,
   readCreateGrantInput,
   repairGrantEvents,
@@ -49,6 +49,7 @@ import type {
   BillFnCreateCheckoutResponseData,
   BillFnCreateGrantRequest,
   BillFnEnqueueReconciliationJobRequest,
+  BillFnEntitlementGrant,
   BillFnEntitlementSnapshot,
   BillFnLifecycleEventRecord,
   BillFnEntitlementsResponse,
@@ -440,28 +441,31 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     flagsPendingEvents: deps.lifecycle.enabled
   };
   deps.repairPendingGrantEvents = (beforeWrite) => repairPendingGrantEvents(grantDeps, beforeWrite);
-  /**
-   * The account's entitlements: its paid snapshot, or an active grant while that snapshot is `inactive`, and the
-   * grants they were derived from. The grants' missing events are repaired on every read (see
-   * `repairGrantEvents`). While the paid snapshot decides and the grants are not asked for, that repair is all
-   * that reads them, and it never fails the read; otherwise their status is derived after the paid snapshot read
-   * and the repair (see `listRepairedGrants`).
-   */
+  /** Read grant status after the snapshot and event repair, since a grant can expire during either. */
   async function readEntitlements(billingAccountId: string, withGrantList = false) {
-    const paid = await findEntitlementSnapshot(deps, billingAccountId);
-    if (!withGrantList && paid && paid.status !== 'inactive') {
+    const stored = await findEntitlementSnapshot(deps, billingAccountId);
+    if (!withGrantList && isEntitledPaidSnapshot(stored)) {
       await repairGrantEvents(grantDeps, billingAccountId);
-      return { entitlements: paid, grants: [] };
+      return { entitlements: stored, grants: [] };
     }
-    const grants = await listRepairedGrants(grantDeps, billingAccountId);
-    return { entitlements: await applyGrants(grantDeps, billingAccountId, paid, grants), grants };
+    return readEntitlementProjection(deps, billingAccountId, stored, () => listRepairedGrants(grantDeps, billingAccountId));
   }
   async function findEffectiveEntitlements(billingAccountId: string) {
     return (await readEntitlements(billingAccountId)).entitlements;
   }
-  /** A write's paid snapshot as the account's entitlements (see `applyGrants`). */
-  async function withGrants(billingAccountId: string, paid: BillFnEntitlementSnapshot) {
-    return (await applyGrants(grantDeps, billingAccountId, paid)) ?? paid;
+  function withGrants(billingAccountId: string, stored: BillFnEntitlementSnapshot): Promise<BillFnEntitlementSnapshot>;
+  function withGrants(
+    billingAccountId: string,
+    stored: BillFnEntitlementSnapshot | null
+  ): Promise<BillFnEntitlementSnapshot | null>;
+  async function withGrants(billingAccountId: string, stored: BillFnEntitlementSnapshot | null) {
+    if (isEntitledPaidSnapshot(stored)) {
+      return stored;
+    }
+    const { entitlements } = await readEntitlementProjection(deps, billingAccountId, stored, () =>
+      listGrants(deps, billingAccountId)
+    );
+    return entitlements;
   }
 
   const subscriptionProvider = {
@@ -697,7 +701,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return ok({
       refund,
       subscription,
-      entitlements: await applyGrants(grantDeps, billingAccount.id, await findEntitlementSnapshot(deps, billingAccount.id)),
+      entitlements: await withGrants(billingAccount.id, await findEntitlementSnapshot(deps, billingAccount.id)),
       operationStatus: refund.operationStatus,
       ...(refund.clientAction ? { clientAction: refund.clientAction } : {})
     });
@@ -757,7 +761,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     subscription: BillFnSubscription;
     plan: ReturnType<typeof requirePlan>;
     price: BillFnPriceDefinition;
-    entitlementPlan: ReturnType<typeof requirePlan>;
     operation: Pick<BillFnProviderOperationResult, 'operationStatus' | 'billingState'> &
       Partial<Pick<BillFnProviderOperationResult, 'clientAction'>>;
     liveStateObservedAt: string;
@@ -781,7 +784,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           entitlements:
             (await findEntitlementSnapshot(deps, billingAccount.id)) ??
-            (await upsertEntitlements(deps, billingAccount.id, input.entitlementPlan, subscription, input.timestamp))
+            (await projectSubscriptionEntitlements(deps, billingAccount.id))
         };
     await recordBillingEvent(deps, {
       id: deps.generateId('evt'),
@@ -1352,7 +1355,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           plan,
           price,
-          entitlementPlan: plan,
           operation,
           liveStateObservedAt,
           timestamp: committedAt,
@@ -1422,7 +1424,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         subscription,
         plan: appliesTargetImmediately ? target.plan : currentPlan,
         price: appliesTargetImmediately ? target.price : currentPrice,
-        entitlementPlan: currentPlan,
         operation,
         liveStateObservedAt,
         timestamp,
@@ -1446,7 +1447,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           plan,
           price,
-          entitlementPlan: plan,
           operation,
           liveStateObservedAt,
           timestamp: committedAt,
@@ -1678,7 +1678,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return ok({
         refund,
         subscription: projectedSubscription,
-        entitlements: await applyGrants(grantDeps, billingAccount.id, projectedEntitlements),
+        entitlements: await withGrants(billingAccount.id, projectedEntitlements),
         operationStatus: refund.operationStatus,
         ...(refund.clientAction ? { clientAction: refund.clientAction } : {})
       });
@@ -1949,6 +1949,15 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     async revokeGrant(input: BillFnRevokeGrantRequest): Promise<BillFnGrantResponse> {
       const grant = await revokeGrant(grantDeps, input);
       return ok({ grant, entitlements: await findEffectiveEntitlements(grant.billingAccountId) });
+    },
+    async recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+      if (typeof billingAccountId !== 'string' || billingAccountId.trim().length === 0) {
+        throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'billingAccountId must be a non-empty string' });
+      }
+      if (!(await getBillingAccountById(deps, billingAccountId))) {
+        throw createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Billing account not found' });
+      }
+      return upsertEntitlements(deps, billingAccountId);
     },
     async getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse> {
       const resolved = await resolveBillingAccountReference(deps, requireSubject(subject));
@@ -4103,15 +4112,12 @@ async function applyVerificationState(
       message: 'Unable to apply provider event state after multiple retries'
     });
   }
-  // Whether the row carries this call's state; otherwise it publishes the row's own plan, never `input.plan`.
-  let ownState = !liveStateSuperseded;
   // Whether this call records the row's lifecycle event (an import that accepts another run's state records it).
-  let recordLifecycle = ownState;
+  let recordLifecycle = !liveStateSuperseded;
   if (input.importReference) {
     const settled = await settleImportBinding(deps, subscription, input.importReference, input.billingAccount.id, input.importAudit);
     subscription = settled.subscription;
-    ownState = ownState && settled.ownState;
-    recordLifecycle = ownState || settled.acceptedHere;
+    recordLifecycle = (recordLifecycle && settled.ownState) || settled.acceptedHere;
   }
 
   let checkoutSession = input.checkoutSession;
@@ -4119,15 +4125,7 @@ async function applyVerificationState(
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
-  // A superseded read leaves the subscription's state, so its entitlements stand and no lifecycle event is recorded;
-  // an import that ends on another run's state publishes that state's plan.
-  const entitlements = await upsertEntitlements(
-    deps,
-    input.billingAccount.id,
-    ownState ? input.plan : requirePlan(deps.catalog, subscription.planKey),
-    subscription,
-    timestamp
-  );
+  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
   if (!recordLifecycle) {
     return {
       checkoutSession: checkoutSession ?? input.checkoutSession,
@@ -4361,46 +4359,204 @@ async function isProviderReferenceHeldElsewhere(
   return Boolean(holder && holder.id !== subscription.id);
 }
 
-async function upsertEntitlements(
+type EntitlementSource = Pick<
+  BillFnEntitlementSnapshot,
+  'planKey' | 'status' | 'features' | 'limits' | 'expiresAt' | 'sourceEventId' | 'effectiveAt' | 'createdAt' | 'updatedAt' | 'grant'
+> & { id: string; rank: number; planRank: number; subscriptionId?: string };
+
+function isEntitledPaidSnapshot(
+  snapshot: BillFnEntitlementSnapshot | null
+): snapshot is BillFnEntitlementSnapshot & { status: Exclude<EntitlementStatus, 'inactive'> } {
+  return Boolean(snapshot && snapshot.status !== 'inactive' && !isGrantSnapshot(snapshot));
+}
+
+function isGrantSnapshot(snapshot: BillFnEntitlementSnapshot | null) {
+  return snapshot?.sourceEventId?.startsWith('grant:') ?? false;
+}
+
+function listProjectionSubscriptions(deps: ServiceDeps, billingAccountId: string) {
+  return deps.db.findMany<BillFnSubscription>({
+    model: TABLES.subscriptions,
+    where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
+    namespace: deps.namespace
+  });
+}
+
+function selectEntitlementSource(
+  catalog: BillFnCatalog,
+  subscriptions: BillFnSubscription[],
+  grants: BillFnEntitlementGrant[]
+): EntitlementSource | undefined {
+  const plans = new Map<string, number>();
+  for (const [index, plan] of catalog.plans.entries()) {
+    if (!plans.has(plan.planKey)) {
+      plans.set(plan.planKey, index);
+    }
+  }
+  const candidates: EntitlementSource[] = [];
+  for (const subscription of subscriptions) {
+    if (isImportPending(subscription)) {
+      continue;
+    }
+    const { id, planKey, priceId, provider, currentPeriodEnd, createdAt, updatedAt } = subscription;
+    const index = plans.get(planKey) ?? Infinity;
+    const plan = catalog.plans[index];
+    const status = plan ? mapSubscriptionToEntitlementStatus(subscription.status) : 'inactive';
+    const price = plan?.prices.find((price) => price.priceId === priceId && price.provider === provider);
+    candidates.push({
+      id,
+      subscriptionId: id,
+      rank: price?.kind === 'one_time' ? 0 : 1,
+      planRank: index,
+      planKey,
+      status,
+      features: { ...plan?.features },
+      limits: { ...plan?.limits },
+      expiresAt: currentPeriodEnd,
+      sourceEventId: buildEntitlementSourceEventId(subscription),
+      effectiveAt: updatedAt,
+      createdAt,
+      updatedAt
+    });
+  }
+
+  for (const grant of grants) {
+    const index = plans.get(grant.planKey) ?? Infinity;
+    const plan = catalog.plans[index];
+    const active = grant.status === 'active' && plan !== undefined;
+    const expiresAt = grant.revokedAt ?? grant.expiresAt;
+    candidates.push({
+      id: grant.id,
+      // Ended grants supply the existing inactive fallback only after all subscription candidates.
+      rank: active ? 2 : 3,
+      planRank: index,
+      planKey: grant.planKey,
+      status: active ? (grant.kind === 'trial' ? 'trialing' : 'active') : 'inactive',
+      features: { ...(active ? plan.features : {}) },
+      limits: { ...(active ? plan.limits : {}) },
+      expiresAt,
+      sourceEventId: `grant:${grant.id}`,
+      effectiveAt: active ? grant.startsAt : expiresAt,
+      createdAt: grant.createdAt,
+      updatedAt: grant.updatedAt,
+      grant: active ? { id: grant.id, kind: grant.kind, expiresAt } : undefined
+    });
+  }
+  return candidates.sort(compareEntitlementSources)[0];
+}
+
+function compareEntitlementSources(left: EntitlementSource, right: EntitlementSource) {
+  return (
+    Number(left.status === 'inactive') - Number(right.status === 'inactive') ||
+    left.rank - right.rank ||
+    left.planRank - right.planRank ||
+    entitlementPeriodEnd(right.expiresAt) - entitlementPeriodEnd(left.expiresAt) ||
+    compareCodeUnits(left.id, right.id)
+  );
+}
+
+function entitlementPeriodEnd(value?: string) {
+  const time = Date.parse(value ?? '');
+  return Number.isFinite(time) ? time : -Infinity;
+}
+
+function snapshotFromSource(
+  billingAccountId: string,
+  source: EntitlementSource,
+  existing: BillFnEntitlementSnapshot | null,
+  timestamp = source.updatedAt
+): BillFnEntitlementSnapshot {
+  const { id: _id, rank: _rank, planRank: _planRank, subscriptionId: _subscriptionId, ...values } = source;
+  return {
+    ...values,
+    id: existing?.id ?? `ent_${billingAccountId}`,
+    billingAccountId,
+    createdAt: existing?.createdAt ?? source.createdAt,
+    updatedAt: timestamp
+  };
+}
+
+async function readEntitlementProjection(
   deps: ServiceDeps,
   billingAccountId: string,
-  plan: ReturnType<typeof requirePlan>,
-  subscription: BillFnSubscription,
-  timestamp: string
+  stored: BillFnEntitlementSnapshot | null,
+  readGrants: () => Promise<BillFnEntitlementGrant[]>
 ) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const existing = await findEntitlementSnapshot(deps, billingAccountId);
-    if (existing && isEntitlementFromNewerSubscription(existing, subscription)) {
-      return existing;
-    }
-    const snapshot: BillFnEntitlementSnapshot = {
-      id: existing?.id ?? `ent_${billingAccountId}`,
-      billingAccountId,
-      planKey: plan.planKey,
-      status: mapSubscriptionToEntitlementStatus(subscription.status),
-      features: { ...plan.features },
-      limits: { ...plan.limits },
-      effectiveAt: timestamp,
-      expiresAt: subscription.currentPeriodEnd,
-      sourceEventId: buildEntitlementSourceEventId(subscription),
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp
-    };
+  // A persisted grant can end without a subscription write. Recover the current fallback from the sources.
+  // Legacy paid snapshots still stand until a write or an explicit recompute.
+  const grantBacked = isGrantSnapshot(stored);
+  const subscriptions = grantBacked ? await listProjectionSubscriptions(deps, billingAccountId) : [];
+  const grants = await readGrants();
+  if (isEntitledPaidSnapshot(stored)) {
+    return { entitlements: stored, grants };
+  }
+  const source = selectEntitlementSource(deps.catalog, subscriptions, grants);
+  if (!source) {
+    return { entitlements: stored && grantBacked ? inactiveSnapshot(stored, stored.updatedAt) : stored, grants };
+  }
+  if (stored && !grantBacked && source.status === 'inactive') {
+    return { entitlements: stored, grants };
+  }
+  if (stored && source.sourceEventId === stored.sourceEventId && sameEntitlementValues(stored, source)) {
+    return { entitlements: { ...stored, ...(source.grant && { grant: source.grant }) }, grants };
+  }
+  return { entitlements: snapshotFromSource(billingAccountId, source, stored), grants };
+}
 
-    // The `entitlement.changed` this write makes commits with it.
-    const events = entitlementChangeEvents(existing, snapshot, subscription);
+function inactiveSnapshot(existing: BillFnEntitlementSnapshot, timestamp: string): BillFnEntitlementSnapshot {
+  return {
+    ...existing,
+    status: 'inactive',
+    features: {},
+    limits: {},
+    effectiveAt: timestamp,
+    expiresAt: undefined,
+    sourceEventId: undefined,
+    grant: undefined,
+    updatedAt: timestamp
+  };
+}
+
+async function projectSubscriptionEntitlements(deps: ServiceDeps, billingAccountId: string) {
+  const snapshot = await upsertEntitlements(deps, billingAccountId);
+  if (!snapshot) {
+    throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'No entitlement source for the subscription account' });
+  }
+  return snapshot;
+}
+
+async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    // Read the snapshot version before its sources. Even a write that leaves the winner unchanged advances
+    // this version: a racing projection that missed the latest source state must lose its CAS and reselect.
+    const existing = await findEntitlementSnapshot(deps, billingAccountId);
+    const subscriptions = await listProjectionSubscriptions(deps, billingAccountId);
+    const grants = await listGrants(deps, billingAccountId);
+    const source = selectEntitlementSource(deps.catalog, subscriptions, grants);
+    if (!source && !existing) {
+      return null;
+    }
+    const timestamp = nextSubscriptionUpdatedAt(deps.now(), existing?.updatedAt);
+    const snapshot = source
+      ? snapshotFromSource(billingAccountId, source, existing, timestamp)
+      : inactiveSnapshot(existing!, timestamp);
+
+    const unchanged = existing !== null && sameEntitlementValues(existing, snapshot);
+    snapshot.effectiveAt = unchanged ? existing.effectiveAt : timestamp;
+    const events = unchanged ? [] : [entitlementChangeEvent(existing, snapshot, source?.subscriptionId)];
+    const { grant: _grant, ...values } = snapshot;
+    // Some adapters omit undefined fields in an update; explicitly clear the previous source's optional values.
+    const data = { ...values, expiresAt: values.expiresAt ?? null, sourceEventId: values.sourceEventId ?? null };
     if (existing) {
       const updated = await writeWithLifecycleEvents(deps, events, existing, async (db, marker) => {
         const count = await db.updateMany({
           model: TABLES.entitlementSnapshots,
           where: [
             { field: 'billingAccountId', operator: 'eq', value: billingAccountId },
-            existing.sourceEventId
-              ? { field: 'sourceEventId', operator: 'eq', value: existing.sourceEventId }
-              : { field: 'updatedAt', operator: 'eq', value: existing.updatedAt },
+            { field: 'updatedAt', operator: 'eq', value: existing.updatedAt },
             ...marker.where
           ],
-          data: { ...snapshot, ...marker.data },
+          data: { ...data, ...marker.data },
           namespace: deps.namespace
         });
         return count === 1;
@@ -4408,26 +4564,23 @@ async function upsertEntitlements(
       if (updated) {
         return snapshot;
       }
-      await Promise.resolve();
       continue;
     }
 
     try {
-      let created = snapshot;
       await writeWithLifecycleEvents(deps, events, null, async (db, marker) => {
-        created = await db.create<BillFnEntitlementSnapshot>({
+        await db.create({
           model: TABLES.entitlementSnapshots,
-          data: { ...snapshot, ...marker.data },
+          data: { ...data, ...marker.data },
           namespace: deps.namespace
         });
         return true;
       });
-      return created;
+      return snapshot;
     } catch (error) {
       if (!isDuplicateRecordError(error)) {
         throw error;
       }
-      await Promise.resolve();
     }
   }
 
@@ -4437,29 +4590,40 @@ async function upsertEntitlements(
   });
 }
 
-/**
- * The `entitlement.changed` of a snapshot write that changes the paid snapshot's plan, status, features or
- * limits. Keyed by the subscription version it derives from and the entitlements it replaces and writes, so a
- * retry of the write (also after a lost race that kept those entitlements) and a racing write of the same change
- * share its id.
- */
-function entitlementChangeEvents(
-  previous: BillFnEntitlementSnapshot | null,
-  next: BillFnEntitlementSnapshot,
-  subscription: BillFnSubscription
-): LifecycleEventInput[] {
-  if (
-    previous?.planKey === next.planKey &&
+type EntitlementValues = Pick<
+  BillFnEntitlementSnapshot,
+  'planKey' | 'status' | 'features' | 'limits' | 'expiresAt' | 'sourceEventId'
+>;
+
+/** A subscription sync advances its source version even when it leaves all projected values unchanged. */
+function entitlementSourceId(sourceEventId?: string) {
+  if (!sourceEventId || sourceEventId.startsWith('grant:')) {
+    return sourceEventId ?? null;
+  }
+  const separator = sourceEventId.lastIndexOf('@');
+  return separator === -1 ? sourceEventId : sourceEventId.slice(0, separator);
+}
+
+function sameEntitlementValues(previous: EntitlementValues, next: EntitlementValues) {
+  return (
+    previous.planKey === next.planKey &&
     previous.status === next.status &&
+    (previous.expiresAt ?? null) === (next.expiresAt ?? null) &&
+    entitlementSourceId(previous.sourceEventId) === entitlementSourceId(next.sourceEventId) &&
     sameJson(previous.features, next.features) &&
     sameJson(previous.limits, next.limits)
-  ) {
-    return [];
-  }
-  const replaced = previous ? entitlementsFingerprint(previous) : 'none';
+  );
+}
+
+/** A retry uses the same event ID while the previous projection and the change both stand. */
+function entitlementChangeEvent(
+  previous: BillFnEntitlementSnapshot | null,
+  next: BillFnEntitlementSnapshot,
+  subscriptionId?: string
+): LifecycleEventInput {
   const data = {
-    cause: 'subscription' as const,
-    subscriptionId: subscription.id,
+    ...(subscriptionId ? { cause: 'subscription' as const, subscriptionId } : { cause: 'projection' as const }),
+    ...(next.grant && { grantId: next.grant.id }),
     planKey: next.planKey,
     status: next.status,
     features: next.features,
@@ -4467,15 +4631,17 @@ function entitlementChangeEvents(
     previousPlanKey: previous?.planKey ?? null,
     previousStatus: previous?.status ?? null
   };
-  return [
-    {
-      id: payloadEventId('entitlement.changed', `subscription\n${next.billingAccountId}\n${next.sourceEventId ?? ''}\n${replaced}`, data),
-      type: 'entitlement.changed',
-      billingAccountId: next.billingAccountId,
-      occurredAt: next.updatedAt,
+  return {
+    id: payloadEventId(
+      'entitlement.changed',
+      JSON.stringify([next.billingAccountId, previous?.effectiveAt, entitlementSourceId(next.sourceEventId), next.expiresAt]),
       data
-    }
-  ];
+    ),
+    type: 'entitlement.changed',
+    billingAccountId: next.billingAccountId,
+    occurredAt: next.effectiveAt,
+    data
+  };
 }
 
 /**
@@ -4486,10 +4652,6 @@ function entitlementChangeEvents(
  */
 function payloadEventId(type: BillFnLifecycleEventType, key: string, data: unknown) {
   return lifecycleEventId(type, `${key}\n${JSON.stringify(canonicalJson(data))}`);
-}
-
-function entitlementsFingerprint(snapshot: Pick<BillFnEntitlementSnapshot, 'planKey' | 'status' | 'features' | 'limits'>) {
-  return JSON.stringify(canonicalJson([snapshot.planKey, snapshot.status, snapshot.features, snapshot.limits]));
 }
 
 /**
@@ -8042,19 +8204,6 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
 
 function buildEntitlementSourceEventId(subscription: BillFnSubscription) {
   return `${subscription.id}@${subscription.updatedAt}`;
-}
-
-function isEntitlementFromNewerSubscription(
-  snapshot: BillFnEntitlementSnapshot,
-  subscription: BillFnSubscription
-) {
-  const prefix = `${subscription.id}@`;
-  if (!snapshot.sourceEventId?.startsWith(prefix)) {
-    return false;
-  }
-  const snapshotTime = Date.parse(snapshot.sourceEventId.slice(prefix.length));
-  const subscriptionTime = Date.parse(subscription.updatedAt);
-  return Number.isFinite(snapshotTime) && Number.isFinite(subscriptionTime) && snapshotTime > subscriptionTime;
 }
 
 function parseProviderEventTime(value: string): number | null {

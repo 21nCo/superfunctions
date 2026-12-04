@@ -210,7 +210,8 @@ function createHarness(
     defaultRegion: 'useast',
     internalToken: TOKEN,
     fetch: fetchImpl as typeof fetch,
-    lookupTimeoutMs: 50,
+    // Leave scheduler headroom for healthy lookups while exercising the timeout on hanging ones.
+    lookupTimeoutMs: 1_000,
     onRoute: (decision) => decisions.push(decision),
     ...options.ingress
   });

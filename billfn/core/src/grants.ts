@@ -9,7 +9,6 @@ import type {
   BillFnEntitlementGrant,
   BillFnEntitlementGrantSummary,
   BillFnEntitlementGrantKind,
-  BillFnEntitlementSnapshot,
   BillFnOperator,
   BillFnRevokeGrantRequest
 } from './types.js';
@@ -485,13 +484,17 @@ async function recordCommittedEvent(deps: GrantDeps, event: BillFnBillingEvent, 
 }
 
 /** The account's grants, newest first, with their derived status. */
-export async function listGrants(deps: GrantDeps, billingAccountId: string): Promise<BillFnEntitlementGrant[]> {
+export async function listGrants(
+  deps: Pick<GrantDeps, 'db' | 'namespace' | 'now'>,
+  billingAccountId: string
+): Promise<BillFnEntitlementGrant[]> {
+  const records = await listGrantRecords(deps, billingAccountId);
   const now = deps.now();
-  return (await listGrantRecords(deps, billingAccountId)).map((record) => withStatus(record, now));
+  return records.map((record) => withStatus(record, now));
 }
 
 /** The account's grants as stored, newest first. */
-async function listGrantRecords(deps: GrantDeps, billingAccountId: string) {
+async function listGrantRecords(deps: Pick<GrantDeps, 'db' | 'namespace'>, billingAccountId: string) {
   const records = await deps.db.findMany<GrantRecord>({
     model: GRANTS_TABLE,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
@@ -512,74 +515,6 @@ export function toGrantSummary(grant: BillFnEntitlementGrant): BillFnEntitlement
     expiresAt: grant.expiresAt,
     revokedAt: grant.revokedAt ?? null
   };
-}
-
-/**
- * The account's entitlements: the paid snapshot while it is not `inactive`
- * (paid supersedes a grant), otherwise the active grant's plan (`trialing` for
- * a trial, `active` for a comp) until the grant's expiry. Without an active
- * grant the paid snapshot stands; an account with ended grants and no paid
- * snapshot is `inactive` with no features or limits. Grants are read only when
- * the paid snapshot does not decide, unless the caller passes them.
- */
-export async function applyGrants(
-  deps: GrantDeps,
-  billingAccountId: string,
-  paid: BillFnEntitlementSnapshot | null,
-  grants?: BillFnEntitlementGrant[]
-): Promise<BillFnEntitlementSnapshot | null> {
-  if (paid && paid.status !== 'inactive') {
-    return paid;
-  }
-  const candidates = grants ?? (await listGrants(deps, billingAccountId));
-  const active = selectActiveGrant(candidates);
-  if (active) {
-    const plan = resolvePlan(deps.catalog, active.planKey);
-    return {
-      id: paid?.id ?? `ent_${billingAccountId}`,
-      billingAccountId,
-      planKey: active.planKey,
-      status: active.kind === 'trial' ? 'trialing' : 'active',
-      // A plan removed from the catalog after the grant entitles nothing.
-      features: { ...(plan?.features ?? {}) },
-      limits: { ...(plan?.limits ?? {}) },
-      effectiveAt: active.startsAt,
-      expiresAt: active.expiresAt,
-      sourceEventId: `grant:${active.id}`,
-      grant: { id: active.id, kind: active.kind, expiresAt: active.expiresAt },
-      createdAt: paid?.createdAt ?? active.createdAt,
-      updatedAt: active.updatedAt
-    };
-  }
-  if (paid || candidates.length === 0) {
-    return paid;
-  }
-  const latest = candidates[0]!;
-  return {
-    id: `ent_${billingAccountId}`,
-    billingAccountId,
-    planKey: latest.planKey,
-    status: 'inactive',
-    features: {},
-    limits: {},
-    effectiveAt: latest.revokedAt ?? latest.expiresAt,
-    expiresAt: latest.revokedAt ?? latest.expiresAt,
-    sourceEventId: `grant:${latest.id}`,
-    createdAt: latest.createdAt,
-    updatedAt: latest.updatedAt
-  };
-}
-
-/** A comp before a trial, then the later expiry; racing comps resolve the same way on every read. */
-function selectActiveGrant(grants: BillFnEntitlementGrant[]) {
-  return grants
-    .filter((grant) => grant.status === 'active')
-    .sort(
-      (left, right) =>
-        (left.kind === right.kind ? 0 : left.kind === 'comp' ? -1 : 1) ||
-        compareTimes(right.expiresAt, left.expiresAt) ||
-        left.id.localeCompare(right.id)
-    )[0];
 }
 
 function withStatus({ eventsPending: _pending, ...record }: GrantRecord, now: Date): BillFnEntitlementGrant {

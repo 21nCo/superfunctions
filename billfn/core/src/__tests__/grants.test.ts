@@ -244,6 +244,22 @@ describe('entitlement grants', () => {
     if (!canceled.ok) throw new Error('expected cancellation');
     expect(canceled.data.subscription.status).toBe('canceled');
     expect(canceled.data.entitlements).toMatchObject({ planKey: 'memotron', status: 'trialing' });
+    const stored = () => env.db.findOne({
+      model: 'entitlementSnapshots',
+      where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+      namespace: 'billfn'
+    });
+    expect(await stored()).toMatchObject({
+      planKey: 'memotron',
+      status: 'trialing',
+      limits: { storage: 1000 },
+      sourceEventId: `grant:grant_trial_${ACCOUNT}`
+    });
+
+    env.advance(14);
+    expect((await env.entitlements()).entitlements).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(await stored()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
   });
 
   it('falls back to inactive or to the paid state once a grant expires', async () => {

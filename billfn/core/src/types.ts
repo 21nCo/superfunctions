@@ -180,9 +180,8 @@ export interface BillFnEntitlementSnapshot {
   /** As on `BillFnSubscription`. Internal. */
   lifecycleEventIds?: string | null;
   /**
-   * Set when an active entitlement grant, not the account's paid subscription,
-   * supplies this snapshot (`trialing` for a trial, `active` for a comp) until
-   * `expiresAt`. Never stored: every read derives it from the grant.
+   * Identifies the active grant supplying the snapshot. Derived from the grant
+   * on every read of a grant-backed snapshot.
    */
   grant?: BillFnEntitlementSnapshotGrant;
   createdAt: string;
@@ -888,14 +887,13 @@ export type BillFnLifecycleEventType =
   | 'grant.expiring';
 
 /** What changed an account's entitlements. */
-export type BillFnEntitlementChangeCause = 'subscription' | 'grant.started' | 'grant.revoked' | 'grant.expired';
+export type BillFnEntitlementChangeCause = 'subscription' | 'projection' | 'grant.started' | 'grant.revoked' | 'grant.expired';
 
 export interface BillFnLifecycleEventDataMap {
   /**
-   * The paid entitlements of a subscription write, or a grant that started or
-   * ended, changed. `planKey` and `status` are those of the change's source; a
-   * paid subscription that is not `inactive` supersedes a grant, so read
-   * `getEntitlements` for the account's effective entitlements.
+   * The account's snapshot changed (`subscription` or `projection`), or a grant
+   * started or ended. For a grant lifecycle notification, read `getEntitlements`
+   * for the account's effective entitlements.
    */
   'entitlement.changed': {
     cause: BillFnEntitlementChangeCause;
@@ -903,7 +901,7 @@ export interface BillFnLifecycleEventDataMap {
     status: EntitlementStatus;
     subscriptionId?: string;
     grantId?: string;
-    /** The paid snapshot's features and limits after a subscription write (cause `subscription`). */
+    /** The projected snapshot's features and limits for a snapshot change. */
     features?: Record<string, boolean>;
     limits?: Record<string, number>;
     previousPlanKey?: string | null;
@@ -1380,6 +1378,8 @@ export interface BillFnInstance {
   syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse>;
   restorePurchases(input: BillFnRestorePurchasesRequest): Promise<BillFnRestorePurchasesResponse>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
+  /** Reprojects an existing account's snapshot from its subscriptions and grants. Server-only. */
+  recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;

@@ -4,7 +4,9 @@ import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn } from '../index.js';
 import { GRANT_SWEEP_RUN_LIMIT, LIFECYCLE_CLAIM_LEASE_MS, LIFECYCLE_INLINE_DELIVERY_MS } from '../lifecycle.js';
 import type {
+  BillingInterval,
   BillFnCatalog,
+  BillFnEntitlementSnapshot,
   BillFnLifecycleEvent,
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
@@ -44,8 +46,8 @@ const DAY = 24 * HOUR_MS;
 type ProviderState = { status: SubscriptionStatus; periodEnd: string; autoRenew: boolean; periodStart?: string };
 
 function createProvider(state: ProviderState): BillFnProviderAdapter {
-  const billingState = (providerSubscriptionId: string) => ({
-    subscriptionStatus: state.status,
+  const billingState = (providerSubscriptionId: string, status = state.status) => ({
+    subscriptionStatus: status,
     checkoutStatus: 'succeeded' as const,
     providerSubscriptionId,
     providerChargeId: `charge_${providerSubscriptionId}`,
@@ -61,13 +63,14 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
       cancelSubscription: true,
       syncSubscription: true,
       restorePurchases: false,
-      webhookIngestion: false
+      webhookIngestion: true
     },
     async createCheckout(input) {
       return { status: 'requires_action', providerCheckoutId: `checkout_${input.checkoutSessionId}` };
     },
     async verifyCheckout(input) {
-      return billingState(`sub_${input.checkoutSession.checkoutSessionId}`);
+      const result = billingState(`sub_${input.checkoutSession.checkoutSessionId}`);
+      return input.price.kind === 'one_time' ? { ...result, currentPeriodEnd: undefined, autoRenew: false } : result;
     },
     async fetchSubscription(input) {
       return billingState(input.subscription.providerSubscriptionId!);
@@ -75,11 +78,33 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
     async cancelSubscription(input) {
       state.autoRenew = false;
       return { operationStatus: 'applied', billingState: billingState(input.subscription.providerSubscriptionId!) };
+    },
+    async parseWebhook(input) {
+      const event = JSON.parse(input.rawBody) as {
+        id: string;
+        providerSubscriptionId: string;
+        status: SubscriptionStatus;
+        occurredAt: string;
+      };
+      return [{
+        providerEventId: event.id,
+        type: 'subscription.updated',
+        signatureVerified: true,
+        occurredAt: event.occurredAt,
+        providerSubscriptionId: event.providerSubscriptionId,
+        billingState: billingState(event.providerSubscriptionId, event.status),
+        raw: event
+      }];
     }
   };
 }
 
-function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | null; clock?: { current: Date } } = {}) {
+function setup(options: {
+  db?: Adapter;
+  onEvent?: BillFnLifecycleEventHandler | null;
+  clock?: { current: Date };
+  catalog?: BillFnCatalog;
+} = {}) {
   const db = options.db ?? memoryAdapter({ debug: false });
   const clock = options.clock ?? { current: new Date('2026-11-10T00:00:00.000Z') };
   const delivered: BillFnLifecycleEvent[] = [];
@@ -93,7 +118,7 @@ function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | 
         }));
   const billfn = createBillFn({
     db,
-    catalog,
+    catalog: options.catalog ?? catalog,
     providers: { dodo: createProvider(providerState) },
     now: () => clock.current,
     onEvent
@@ -109,13 +134,28 @@ function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | 
     advance(ms: number) {
       clock.current = new Date(clock.current.getTime() + ms);
     },
-    async subscribe() {
-      const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval: 'month' });
+    async subscribe(planKey = 'nucleus', interval: BillingInterval = 'month') {
+      const created = await billfn.createCheckout({ subject, planKey, provider: 'dodo', interval });
       if (!created.ok) throw new Error('expected checkout');
       const checkoutSessionId = created.data.checkoutSession.checkoutSessionId;
       const verified = await billfn.verifyCheckout({ subject, checkoutSessionId });
       if (!verified.ok) throw new Error('expected verification');
-      return { checkoutSessionId, subscriptionId: verified.data.subscription!.id };
+      const { subscription } = verified.data;
+      return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
+    },
+    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus) {
+      return billfn.handleWebhook({
+        provider: 'dodo',
+        headers: new Headers(),
+        rawBody: JSON.stringify({ id, providerSubscriptionId, status, occurredAt: clock.current.toISOString() })
+      });
+    },
+    snapshot() {
+      return db.findOne<BillFnEntitlementSnapshot>({
+        model: 'entitlementSnapshots',
+        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+        namespace: 'billfn'
+      });
     },
     trial(expiresInMs: number) {
       return billfn.services.grants.create({
@@ -526,12 +566,187 @@ describe('lifecycle events report changes, not stored state', () => {
   });
 });
 
+describe('account entitlement projection', () => {
+  const primary = catalog.plans[0]!;
+  const secondary = {
+    ...primary,
+    planKey: 'secondary',
+    features: { pointron: true },
+    limits: { storage: 100 },
+    prices: [
+      {
+        ...primary.prices[0]!,
+        priceId: 'price_secondary_month',
+        providerProductId: 'pdt_secondary_month'
+      },
+      {
+        ...primary.prices[0]!,
+        priceId: 'price_secondary_lifetime',
+        providerProductId: 'pdt_secondary_lifetime',
+        kind: 'one_time' as const,
+        interval: 'lifetime' as const
+      }
+    ]
+  };
+  const projectionCatalog = { plans: [primary, secondary] };
+
+  it('keeps a lifetime purchase when a monthly expiry arrives last or is delivered twice', async () => {
+    const env = setup({ catalog: projectionCatalog });
+    const monthly = await env.subscribe();
+    const lifetime = await env.subscribe('secondary', 'lifetime');
+    const before = await env.snapshot();
+    const eventCount = env.ofType('entitlement.changed').length;
+    expect(before).toMatchObject({
+      planKey: 'secondary',
+      status: 'active',
+      features: secondary.features,
+      limits: secondary.limits,
+      sourceEventId: expect.stringMatching(lifetime.subscriptionId)
+    });
+    expect(before?.expiresAt ?? null).toBeNull();
+
+    env.advance(MINUTE);
+    await env.providerEvent('monthly-expired', monthly.providerSubscriptionId, 'expired');
+    const duplicate = await env.providerEvent('monthly-expired', monthly.providerSubscriptionId, 'expired');
+    expect(duplicate.ok && duplicate.data.processed).toBe(0);
+    expect(await env.snapshot()).toMatchObject({
+      planKey: before?.planKey,
+      status: before?.status,
+      features: before?.features,
+      limits: before?.limits,
+      sourceEventId: before?.sourceEventId
+    });
+    expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
+  });
+
+  it.each([false, true])('projects catalog precedence for both event orders (preferred last: %s)', async (preferredLast) => {
+    const env = setup({ catalog: projectionCatalog });
+    env.providerState.status = 'expired';
+    const preferred = await env.subscribe();
+    const other = await env.subscribe('secondary');
+
+    const eventOrder = preferredLast ? [other, preferred] : [preferred, other];
+    for (const [index, source] of eventOrder.entries()) {
+      env.advance(MINUTE);
+      if (source === other) {
+        env.providerState.periodEnd = '2027-02-10T00:00:00.000Z';
+      } else {
+        env.providerState.periodEnd = '2026-12-10T00:00:00.000Z';
+      }
+      await env.providerEvent('activate-' + index, source.providerSubscriptionId, 'active');
+    }
+
+    expect(await env.snapshot()).toMatchObject({
+      planKey: primary.planKey,
+      status: 'active',
+      features: primary.features,
+      limits: primary.limits,
+      expiresAt: '2026-12-10T00:00:00.000Z',
+      sourceEventId: expect.stringMatching(preferred.subscriptionId)
+    });
+  });
+
+  it('uses the later period end within a plan and source ID to break an exact tie', async () => {
+    const env = setup();
+    const shorterEnd = env.providerState.periodEnd;
+    const shorter = await env.subscribe();
+    const longerEnd = '2027-01-10T00:00:00.000Z';
+    env.providerState.periodEnd = longerEnd;
+    const longer = await env.subscribe();
+
+    env.advance(MINUTE);
+    env.providerState.periodEnd = shorterEnd;
+    await env.providerEvent('shorter-period', shorter.providerSubscriptionId, 'active');
+    expect(await env.snapshot()).toMatchObject({
+      expiresAt: longerEnd,
+      sourceEventId: expect.stringMatching(longer.subscriptionId)
+    });
+
+    env.advance(MINUTE);
+    env.providerState.periodEnd = longerEnd;
+    await env.providerEvent('equal-period', shorter.providerSubscriptionId, 'active');
+    expect((await env.snapshot())?.sourceEventId).toContain([shorter.subscriptionId, longer.subscriptionId].sort()[0]);
+  });
+
+  it('repairs a stale snapshot once and refuses an unknown account', async () => {
+    const env = setup({ catalog: projectionCatalog });
+    const preferred = await env.subscribe();
+    const other = await env.subscribe('secondary');
+    await env.db.updateMany({
+      model: 'entitlementSnapshots',
+      namespace: 'billfn',
+      where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+      data: {
+        planKey: secondary.planKey,
+        status: 'active',
+        features: secondary.features,
+        limits: secondary.limits,
+        sourceEventId: other.subscriptionId + '@' + env.clock.current.toISOString()
+      }
+    });
+    env.delivered.length = 0;
+
+    await expect(env.billfn.recomputeEntitlements(' ')).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
+    await expect(env.billfn.recomputeEntitlements('ba_user_other')).rejects.toMatchObject({ code: 'BILLFN_NOT_FOUND' });
+    expect((await env.snapshot())?.planKey).toBe(secondary.planKey);
+    expect(env.ofType('entitlement.changed')).toEqual([]);
+
+    const repaired = await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(repaired).toMatchObject({
+      planKey: primary.planKey,
+      features: primary.features,
+      limits: primary.limits,
+      sourceEventId: expect.stringMatching(preferred.subscriptionId)
+    });
+    expect(await env.snapshot()).toEqual(repaired);
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(env.ofType('entitlement.changed')).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ previousPlanKey: secondary.planKey, planKey: primary.planKey })
+      })
+    ]);
+  });
+
+  it('reselects after an unchanged projection wins the race against a stale snapshot update', async () => {
+    const { db, faults } = faultyLifecycleDb(memoryAdapter({ debug: false }), { transactions: false });
+    const env = setup({ db, catalog: projectionCatalog });
+    env.providerState.status = 'expired';
+    const preferred = await env.subscribe();
+    env.providerState.status = 'active';
+    const other = await env.subscribe('secondary');
+    const before = env.ofType('entitlement.changed').length;
+    const beforeSnapshot = await env.snapshot();
+    let resume!: () => void;
+    faults.pauseSnapshot = new Promise<void>((resolve) => (resume = resolve));
+    env.advance(MINUTE);
+
+    const activated = env.providerEvent('preferred-activated', preferred.providerSubscriptionId, 'active');
+    try {
+      await vi.waitFor(() => expect(faults.pauseSnapshot).toBeNull());
+      // The preferred plan expires before its activation can project. The expiry keeps the original
+      // winner and its source version, but still has to fence the paused snapshot write.
+      env.advance(MINUTE);
+      await env.providerEvent('preferred-expired', preferred.providerSubscriptionId, 'expired');
+    } finally {
+      resume();
+      await activated;
+    }
+    expect(await env.snapshot()).toMatchObject({
+      planKey: secondary.planKey,
+      status: 'active',
+      sourceEventId: beforeSnapshot?.sourceEventId
+    });
+    expect(env.ofType('entitlement.changed')).toHaveLength(before);
+    expect(beforeSnapshot?.sourceEventId).toContain(other.subscriptionId);
+  });
+});
+
 describe.each([
   ['with transactions', true],
   ['without transactions', false]
 ])('lifecycle events of a subscription write that fails or stops (%s)', (_mode, transactions) => {
   const changes: Array<[string, (state: ProviderState) => void, BillFnLifecycleEvent['type'][]]> = [
-    ['a renewal', (state) => void (state.periodEnd = '2027-01-10T00:00:00.000Z'), ['subscription.renewed']],
+    ['a renewal', (state) => void (state.periodEnd = '2027-01-10T00:00:00.000Z'), ['entitlement.changed', 'subscription.renewed']],
     ['a cancellation that stops renewal', (state) => void (state.autoRenew = false), ['subscription.canceled']],
     [
       'a cancellation to status canceled',
