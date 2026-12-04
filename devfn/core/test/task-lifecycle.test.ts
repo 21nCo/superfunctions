@@ -792,8 +792,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
       await record({ pid, birthSignature: (await processBirthSignature(pid))! });
       const ready = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir });
       expect(ready.tasks).toMatchObject([{ status: "succeeded", reason: "an attempt since the last success ended failed with unknown effects" }]);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(alive(pid)).toBe(false);
+      await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
       expect((await env.journal())?.attempts).toMatchObject([{ invocationId: "unstopped", outcome: "failed", stopped: true }, { outcome: "succeeded", stopped: true }]);
     } finally {
       leftover.kill("SIGKILL");
@@ -1119,9 +1118,15 @@ describe("tasks consuming targets shared across worktrees (real local processes)
     }
     const env = await worktrees("browser-shared", { api, session: { kind: "browser", cookies: ["sid"], namespace: { sharing: "shared" } } }, ["api", "session"]);
     try {
-      const started = await Promise.all(env.roots.map(async (root) => await env.orchestrator.up({ config: env.config, root, stateDir: env.stateDir })));
-      expect(started.map((receipt) => receipt.tasks![0].status).sort()).toEqual(["skipped", "succeeded"]);
-      expect(new Set(started.map((receipt) => receipt.tasks![0].inputRevision)).size).toBe(1);
+      // An early rejection must not start cleanup while the other worktree is still starting.
+      const outcomes = await Promise.allSettled(env.roots.map((root) => env.orchestrator.up({ config: env.config, root, stateDir: env.stateDir })));
+      const started = outcomes.map((outcome) => {
+        if (outcome.status === "rejected") throw outcome.reason;
+        return outcome.value;
+      });
+      const tasks = started.map((receipt) => receipt.tasks![0]);
+      expect(tasks.map(({ status }) => status).sort()).toEqual(["skipped", "succeeded"]);
+      expect(new Set(tasks.map(({ inputRevision }) => inputRevision)).size).toBe(1);
       expect(await env.runs()).toHaveLength(1);
     } finally { await env.cleanup(); }
   }, 90_000);

@@ -539,8 +539,9 @@ describe("devfn CLI", () => {
     });
     try {
       for (const command of ["up", "restart"]) {
+        // Each command waits for the fixture's HTTP health check before returning its JSON.
         const result = await invoke(command);
-        expect(result.code, result.stdout).toBe(0);
+        expect(result.code, `${command}: ${result.stdout}`).toBe(0);
         expect(result.stdout).not.toContain(secret);
         expect(result.value.sessionToken).toBe("[REDACTED]");
         const plan = result.value.resources;
