@@ -1,0 +1,33 @@
+packages/cli/src/utils/introspection.ts
+  s_6af0caa55d2200::t_8d9a4834a4be27 10,209,218-223,237-251,258,262,267,271-272,277-283,293,380,400,444-445,692,694,709-737,746-748,773,813-814,822-824,849,859-860
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  s_3366ea31c8522d::t_731f695c73a91d 33-36,115,128-129,160-176,178-187,189-206,231,233-252,261-273,284,287-288,291-292,294-306,310-334,336-339,343,349-351,368,371,373-374,379-386
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_3366ea31c8522d::t_5de09566f29a14 99,136-143
+packages/cli/test/authfn-marker-schema-contract.test.mjs
+  s_3366ea31c8522d::t_cd9fcf32fd5e9c 6,49,51,58-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d154751c81040c23d450cea133b6f3e06440dfda",
+  "prompts": {},
+  "sessions": {
+    "s_3366ea31c8522d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23df0-a512-7ca1-bf04-00969074bd1d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_6af0caa55d2200": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6465b2b7-2287-4f41-a2ac-7def2c519d07",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
