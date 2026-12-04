@@ -5,6 +5,7 @@ import { ReviewFnError } from "../errors.js";
 import { harnessOutputSchema } from "../schema.js";
 import type { ArtifactStore, CodeAnchor, ContextManifest, Evidence, ReviewPolicy, ReviewReport, SourceControlAdapter, SourceReference, Verdict } from "../types.js";
 import { anchorCommitChecker, deriveVerdict, reproductionVerified, sinceAncestryError, sourceReferenceChecker, validateReport, verifiedDeltaOf, waiverReferenceValid } from "../validator.js";
+import { validatePanelGates } from "./gate-policy.js";
 import { PANEL_CREDENTIAL_FINGERPRINT_PATTERN, PANEL_DIGEST_PATTERN, PANEL_ENV_NAME_PATTERN, PANEL_MODEL_REPORT_PATTERN, PANEL_NONBLANK_PATTERN, PANEL_PROFILE_NAME_PATTERN, PANEL_SLOT_ID_PATTERN, PANEL_TIMESTAMP_PATTERN, panelSchemaDefs } from "./schema.js";
 import { HARNESS_PROFILE_PLACEHOLDERS, PANEL_DEFAULT_MAX_CONCURRENT_SLOTS } from "./types.js";
 import type { HarnessProfile, PanelFinding, PanelFindingOrigin, PanelPolicy, PanelReport, PanelReportIssueCode, PanelReportValidationResult, PanelSlot, PanelValidationCode, PanelValidationIssue, PanelValidationResult, SlotIdentity, SlotRun } from "./types.js";
@@ -12,6 +13,7 @@ import type { HarnessProfile, PanelFinding, PanelFindingOrigin, PanelPolicy, Pan
 /** The closed set of panel validation codes. */
 export const PANEL_VALIDATION_CODES: readonly PanelValidationCode[] = Object.freeze([
   "REVIEWFN_PANEL_SCHEMA", "REVIEWFN_PANEL_SLOT_DUPLICATE", "REVIEWFN_PANEL_SLOT_UNKNOWN",
+  "REVIEWFN_PANEL_GATE_DUPLICATE",
   "REVIEWFN_PANEL_FINDING_INVALID", "REVIEWFN_PANEL_ORIGIN_UNKNOWN", "REVIEWFN_PANEL_VERIFICATION_INVALID",
   "REVIEWFN_PANEL_DISPOSITION_INVALID", "REVIEWFN_PANEL_VERDICT_MISMATCH", "REVIEWFN_GLOB_UNSUPPORTED",
 ]);
@@ -166,6 +168,7 @@ const panelPolicy = object({
   requirementsSlot: nullable(slotId), maxConcurrentSlots: numeric(true, 1, 8), incremental: oneOf(defs.panelPolicy.properties.incremental.enum),
   profiles: record(PANEL_PROFILE_NAME_PATTERN, harnessProfile),
   contextPairs: array(object({ when: nonblank, include: array(nonblank, { min: 1 }) }, ["when", "include"])), contextExcludeGlobs: array(nonblank),
+  gates: (value, path, issues) => { issues.push(...validatePanelGates(value, path)); },
 }, defs.panelPolicy.required);
 const slotIdentity = object({
   harnessAdapter: nonblank, harnessVersion: nonblank, provider: nonblank, model: nonblank, auth: nonblank, credentialFingerprint: string(PANEL_CREDENTIAL_FINGERPRINT_PATTERN),

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 
@@ -149,9 +151,8 @@ describe("panel report v1", () => {
   });
 
   it("covers every validation code with a negative fixture", () => {
-    // REVIEWFN_GLOB_UNSUPPORTED comes only from validatePanelPolicy (a report with an invalid policy is
-    // REVIEWFN_PANEL_SCHEMA); test/code-references.test.ts covers it.
-    const policyOnly = new Set(["REVIEWFN_GLOB_UNSUPPORTED"]);
+    // Policy-only diagnostics have their own fixtures in the policy tests.
+    const policyOnly = new Set(["REVIEWFN_GLOB_UNSUPPORTED", "REVIEWFN_PANEL_GATE_DUPLICATE"]);
     expect(negatives.map(([code]) => code).sort()).toEqual(PANEL_VALIDATION_CODES.filter(code => !policyOnly.has(code)).sort());
   });
 
@@ -628,6 +629,27 @@ describe("panel policy and slot identity", () => {
     expect(panelPolicyDigest(panelPolicy)).toBe(panelPolicyDigest({ ...panelPolicy, maxConcurrentSlots: 2 }));
     expect(panelPolicyDigest(panelPolicy)).not.toBe(panelPolicyDigest({ ...panelPolicy, maxConcurrentSlots: 3 }));
     expect(() => panelPolicyDigest({ ...panelPolicy, maxConcurrentSlots: 9 })).toThrow(/REVIEWFN_PANEL_SCHEMA/);
+  });
+
+  it("validates gate fields in both policy validators and binds the gate list to the policy digest", () => {
+    const { trusted } = JSON.parse(readFileSync(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8"));
+    const gatedPolicy = { ...panelPolicy, gates: trusted };
+    const [lint, types] = trusted;
+    const cases = [
+      [panelPolicy, true], [gatedPolicy, true],
+      [{ ...gatedPolicy, gates: [{ ...types, scope: "changed-lines" }] }, false],
+      [{ ...gatedPolicy, gates: [{ ...lint, argv: ["fixture-lint\0"] }] }, false],
+      [{ ...gatedPolicy, gates: [{ ...lint, commandTemplate: "fixture-lint" }] }, false],
+    ] as const;
+    for (const [value, expected] of cases) {
+      expect(ajvValid("panelPolicy", value)).toBe(expected);
+      expect(validatePanelPolicy(value).valid).toBe(expected);
+    }
+    expect(validatePanelPolicy({ ...gatedPolicy, gates: [lint, lint] }).issues).toEqual([
+      expect.objectContaining({ code: "REVIEWFN_PANEL_GATE_DUPLICATE", path: "/gates/1/id" }),
+    ]);
+    expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest(panelPolicy));
+    expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest({ ...gatedPolicy, gates: [types, lint] }));
   });
 
   it("rejects duplicate slots, unknown requirement slots and malformed slot IDs", () => {
