@@ -1,6 +1,7 @@
 import { expect, onTestFinished } from "vitest";
 import type { Adapter } from "@superfunctions/db";
 import { createDatafnServer } from "../../src/server.js";
+import { mutationRoutes } from "./mutation-routes.js";
 import { COMMIT_EVENT_OUTBOX_TABLE, datafnCommitEventsPlugin } from "../../src/execution/commit-events.js";
 
 export type Json = Record<string, any>;
@@ -61,20 +62,9 @@ export async function serveCleanup(
   // Unique per server and run, so servers sharing a database (also one kept
   // between runs) never replay each other's mutations.
   const prefix = `${RUN}-s${++servers}-`;
-  let seq = 0;
-  const send = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
-    const res = await server.router.handle(
-      new Request(`http://localhost/datafn/${route}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-    );
-    return { status: res.status, body: (await res.json()) as Json };
-  };
-  const mutation = (fields: Json) => ({ version: 1, clientId: "c", mutationId: `${prefix}m${++seq}`, ...fields });
+  const routes = mutationRoutes(server, prefix);
   const attach = async (id: string, objectId: string, noteId?: string) => {
-    const res = await send("mutation", mutation({
+    const res = await routes.send("mutation", routes.mutation({
       resource: "attachment",
       operation: "insert",
       id,
@@ -82,18 +72,9 @@ export async function serveCleanup(
     }));
     expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
   };
-  const remove = (id: string, resource = "attachment") =>
-    send("mutation", mutation({ resource, operation: "delete", id }));
-  const transact = (steps: Json[], atomic = true) =>
-    send("transact", { atomic, steps: steps.map((step) => ({ mutation: mutation(step) })) });
-  const push = (mutations: Json[]) => {
-    const clientId = "client:push";
-    return send("push", {
-      clientId,
-      mutations: mutations.map((fields) => ({ version: 1, clientId, mutationId: `${prefix}p${++seq}`, ...fields })),
-    });
-  };
-  return { send, mutation, attach, remove, transact, push };
+  const remove = (id: string, resource = "attachment") => routes.remove(id, resource);
+  return { ...routes, attach, remove };
+
 }
 
 export async function commitEvents(db: Adapter) {
