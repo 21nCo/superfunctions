@@ -41,7 +41,7 @@ export function resolveRef(spec: JsonObject, ref: unknown, operationId: string |
   if (typeof ref !== "string" || !ref.startsWith("#/")) {
     throw new OpenApiGenerationError(
       "CLIFN_OPENAPI_INVALID_SPEC",
-      `${what} has a reference that is not local to the document: ${String(ref)}`,
+      `${what} has a reference that is not local to the document: ${typeof ref === "string" ? JSON.stringify(ref) : "expected a string"}`,
       operationId
     );
   }
@@ -408,6 +408,7 @@ export function readParameters(
         operationId
       );
     }
+    derefSchema(spec, parameter.schema, operationId, `path parameter ${match[1]} schema`);
     positional.push({
       name: match[1],
       ...(typeof parameter.description === "string" ? { description: parameter.description } : {}),

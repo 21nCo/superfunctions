@@ -1046,9 +1046,9 @@ describe("commandsFromOpenApi: one program, many runs", () => {
 
   it("routes busy output to the attempted mount and uses its group's output flags", async () => {
     for (const resetBeforeParse of [false, true]) {
-      const root = commandFor(resetBeforeParse)("root").option("--profile <name>");
+      const root = commandFor(resetBeforeParse)("root").option("--profile <name>").option("-v, --verbose");
       const paused = gate();
-      const mount = (name: string) => {
+      const mount = (name: string, isDefault = false) => {
         const stdout: string[] = [];
         const stderr: string[] = [];
         const updateCheck = { notice: vi.fn(async () => null), discard: vi.fn() };
@@ -1057,7 +1057,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
           return { status: 200, data: name };
         });
         const [group] = commandsFromOpenApi(loadSpec(), {
-          program: root.command(name),
+          program: root.command(name, { isDefault }),
           include: ["listItems"],
           call,
           runnerOptions: {
@@ -1069,9 +1069,9 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         return { group, stdout, stderr, updateCheck, call };
       };
       const a = mount("primary");
-      const b = mount("secondary");
-      a.group.option("-j, --json");
-      b.group.option("--json");
+      const b = mount("secondary", true);
+      a.group.option("-J, --json");
+      b.group.option("-j, --json").option("--no-json");
       const running = root.parseAsync(["primary", "items", "list"], { from: "user" });
       try {
         await vi.waitFor(() => expect(a.call).toHaveBeenCalledTimes(1));
@@ -1081,8 +1081,13 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         ))).toBe(2);
         const child = findCommand(b.group, ["list"]);
         expect(await busyCode(() => child.parseAsync(["--json"], { from: "user" }))).toBe(2);
-        expect(await busyCode(() => root.parseAsync(["secondary", "items", "list", "-j"], { from: "user" }))).toBe(2);
-        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY]);
+        expect(await busyCode(() => root.parseAsync(["items", "list", "-vj"], { from: "user" }))).toBe(2);
+        expect(await busyCode(() => root.parseAsync(["secondary", "items", "list", "-J"], { from: "user" }))).toBe(2);
+        root.option("--json");
+        expect(await busyCode(() => root.parseAsync(
+          ["secondary", "items", "list", "--json", "--no-json"], { from: "user" }
+        ))).toBe(2);
+        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY, BUSY, BUSY]);
         expect(b.stderr).toHaveLength(1);
         expect(b.stderr[0]).toContain(BUSY.error.message);
         expect([a.stdout, a.stderr]).toEqual([[], []]);
@@ -1351,6 +1356,71 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       }
     }
   );
+
+  it("guards the active parse as soon as its asynchronous ancestor hook attaches a mount", async () => {
+    for (const resetBeforeParse of [false, true]) {
+      const m = lateMount(resetBeforeParse, false, "detached");
+      const parent = m.root.command("parent");
+      const paused = gate();
+      const observations: unknown[] = [];
+      const profile = () => [m.root.opts().profile, m.root.getOptionValueSource("profile")];
+      m.root.hook("preSubcommand", async () => {
+        if (m.api.parent === null) {
+          parent.addCommand(m.api);
+          observations.push(profile());
+          await paused.wait;
+          observations.push(profile());
+        }
+      });
+      const parse = (name: string) =>
+        m.root.parseAsync(["--profile", name, "parent", "api", "items", "list", "--json"], { from: "user" });
+      const first = parse("one");
+      try {
+        await vi.waitFor(() => expect(observations).toEqual([["one", "cli"]]));
+        expect(await busyCode(() => parse("two"))).toBe(2);
+        expect(profile()).toEqual(["one", "cli"]);
+        expect(m.calls).toEqual([]);
+      } finally {
+        paused.release();
+        await first;
+      }
+      expect(m.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, { ok: true, data: { ok: "listItems" } }]);
+      expect(observations).toEqual([["one", "cli"], ["one", "cli"]]);
+      expect(m.seen).toEqual(["one"]);
+    }
+  });
+
+  it("refuses a competing dispatch that began before the generated mount was attached", async () => {
+    for (const resetBeforeParse of [false, true]) {
+      const m = lateMount(resetBeforeParse, false, "detached");
+      const parent = m.root.command("parent");
+      const hooks = [gate(), gate()];
+      const call = gate();
+      m.pauses.push(() => call.wait);
+      let entered = 0;
+      m.root.hook("preSubcommand", async () => {
+        await hooks[entered++].wait;
+        if (m.api.parent === null) parent.addCommand(m.api);
+      });
+      const parse = (...args: string[]) =>
+        m.root.parseAsync(["parent", "api", "items", "list", "--json", ...args], { from: "user" });
+      const first = parse("--status", "closed");
+      const competing = busyCode(() => parse());
+      try {
+        await vi.waitFor(() => expect(entered).toBe(2));
+        hooks[0].release();
+        await vi.waitFor(() => expect(m.calls).toHaveLength(1));
+        hooks[1].release();
+        expect(await competing).toBe(2);
+        expect(m.calls.map((entry) => entry.input.query.status)).toEqual(["closed"]);
+        expect(m.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
+      } finally {
+        for (const hook of hooks) hook.release();
+        call.release();
+        await Promise.allSettled([first, competing]);
+      }
+    }
+  });
 
   /** The `code` of what `act` throws, or undefined when it returns. */
   function thrown(act: () => unknown): unknown {
@@ -2455,6 +2525,7 @@ describe("commandsFromOpenApi: unsupported forms", () => {
       "an operation ID that may sit in a path item with a dangling $ref",
       (spec) => {
         spec.paths["/gone"] = { $ref: "#/components/pathItems/Gone" };
+    spec.paths["/malformed"] = { $ref: { toString: null } };
       },
       ["deleteUser"],
       "CLIFN_OPENAPI_INVALID_SPEC",
@@ -2899,10 +2970,20 @@ describe("commandsFromOpenApi: valid forms", () => {
     }
   });
 
+  it.each([null, { $ref: "#/components/schemas/Missing" }])("rejects a malformed path parameter schema %j", (schema) => {
+    const spec = loadSpec();
+    const pathItem = spec.paths["/users/{userId}"];
+    pathItem.get.parameters = [{ name: "userId", in: "path", required: true, schema }];
+    expect(() => harness({ spec, include: ["getUser"] })).toThrow(
+      expect.objectContaining({ code: "CLIFN_OPENAPI_INVALID_SPEC" })
+    );
+  });
+
   it("ignores a path item it cannot read when an operation selected by ID is found elsewhere", async () => {
     const spec = loadSpec();
     spec.paths["/remote"] = { $ref: "other.json#/paths/remote" };
     spec.paths["/gone"] = { $ref: "#/components/pathItems/Gone" };
+    spec.paths["/malformed"] = { $ref: { toString: null } };
     const h = harness({ spec, include: ["listItems", "getUser"] });
     expect(await h.run("items", "list", "--json")).toBe(0);
     expect(await h.run("users", "get", "u-1", "--json")).toBe(0);

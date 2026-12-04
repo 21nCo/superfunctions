@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { classifyRunnerError } from "../errors.js";
 import { runAction, type RunnerOptions } from "../runner.js";
 import { resolveRunnerOptions } from "../terminal.js";
@@ -772,18 +773,19 @@ interface GlobalOption {
   variadic?: boolean;
 }
 
-/** The parse state of one root command, shared by every command under it. */
+/** An invocation can start before the generated mount that will claim its root is attached. */
 interface ParseState {
-  /** Whether a parse under the root is in flight, from its entry until it and everything it dispatched settle. */
-  busy: boolean;
-  /** The command whose parse was admitted. */
-  entry: unknown;
-  /** What the entry's own `_parseCommand` returned, so a sync `parse()` holds `busy` until it settles. */
-  pending: unknown;
+  root: object;
+  entry: object;
+  pending?: unknown;
+  words?: readonly string[];
 }
 
-/** Each root's parse state, keyed by the root command. A busy root never changes (see cover). */
-const states = new WeakMap<object, ParseState>();
+const currentParse = new AsyncLocalStorage<ParseState>();
+const admittedParses = new WeakMap<object, ParseState>();
+const observedParses = new WeakMap<object, Set<ParseState>>();
+const observerMethods = new WeakSet<object>();
+
 /** The commands whose parse entries, dispatch and `parent` the boundary has taken over. */
 const covered = new WeakSet<object>();
 /** For each covered command, the `commandsFromOpenApi` calls mounted on it or below it, in the order they ran. */
@@ -813,15 +815,6 @@ function lineage(program: OpenApiProgramAncestor): OpenApiProgramAncestor[] {
 /** The command that is the root of `command` now. */
 function rootOf(command: unknown): object {
   return lineage(command as OpenApiProgramAncestor).at(-1) as object;
-}
-
-function stateOf(root: object): ParseState {
-  let state = states.get(root);
-  if (state === undefined) {
-    state = { busy: false, entry: undefined, pending: undefined };
-    states.set(root, state);
-  }
-  return state;
 }
 
 /** The generated commands of every call mounted under `root` that are under `root` now. */
@@ -892,6 +885,7 @@ function shadowedAt(command: object): { leaf: object; error: OpenApiCommandError
 /** The command metadata used to choose a writer without invoking Commander's parser. */
 interface RefusalCommand extends OpenApiProgramAncestor {
   readonly commands?: readonly RefusalCommand[];
+  readonly _defaultCommandName?: string;
   name?(): string;
   aliases?(): readonly string[];
 }
@@ -913,6 +907,18 @@ function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
   let options = lineage(command).reverse().flatMap((member) => (member.options ?? []) as readonly GlobalOption[]);
   const flags: string[] = [];
   const seen = new Set<RefusalCommand>([entered]);
+  const findChild = (word: string | undefined) =>
+    word === undefined ? undefined : command.commands?.find((next) => next.name?.() === word || next.aliases?.().includes(word));
+  const descend = (child: RefusalCommand | undefined): boolean => {
+    if (child === undefined || seen.has(child)) {
+      return false;
+    }
+    command = child;
+    seen.add(child);
+    options = [...options, ...((child.options ?? []) as readonly GlobalOption[])];
+    return true;
+  };
+  const optionToken = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
   let lookForChild = true;
   let literal = false;
   for (let i = 0; i < words.length; i += 1) {
@@ -921,31 +927,45 @@ function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
       literal = true;
       continue;
     }
-    if (!literal && word.startsWith("-") && word !== "-") {
+    if (!literal && optionToken(word)) {
       const equals = word.indexOf("=");
       const spelling = equals === -1 ? word : word.slice(0, equals);
-      const option = options.find(({ short, long }) => short === spelling || long === spelling);
-      flags.push(spelling);
-      if (equals === -1 && (option?.required || (option?.optional && !words[i + 1]?.startsWith("-")))) {
+      const findOption = (flag: string) => options.find(({ short, long }) => short === flag || long === flag);
+      let option = findOption(spelling);
+      let attachedValue = equals !== -1;
+      if (option === undefined && spelling[1] !== "-" && spelling.length > 2) {
+        for (let next = 1; next < spelling.length; next += 1) {
+          const short = `-${spelling[next]}`;
+          flags.push(short);
+          option = findOption(short);
+          if (option?.required || option?.optional) {
+            attachedValue = next < spelling.length - 1;
+            break;
+          }
+        }
+      } else {
+        flags.push(spelling);
+      }
+      if (!attachedValue && (option?.required || (option?.optional && words[i + 1] !== undefined && !optionToken(words[i + 1])))) {
         i += 1;
       }
       if (option?.variadic) {
-        while (words[i + 1] !== undefined && !words[i + 1]!.startsWith("-")) {
+        while (words[i + 1] !== undefined && !optionToken(words[i + 1])) {
           i += 1;
         }
       }
       continue;
     }
     if (lookForChild) {
-      const child = command.commands?.find((next) => next.name?.() === word || next.aliases?.().includes(word));
-      if (child === undefined || seen.has(child)) {
-        lookForChild = false;
-      } else {
-        command = child;
-        seen.add(child);
-        options = [...options, ...((child.options ?? []) as readonly GlobalOption[])];
+      let child = findChild(word);
+      while (child === undefined && descend(findChild(command._defaultCommandName))) {
+        child = findChild(word);
       }
+      lookForChild = descend(child);
     }
+  }
+  while (lookForChild && descend(findChild(command._defaultCommandName))) {
+    // Commander also dispatches the default when there is no positional operand.
   }
   return { command, flags };
 }
@@ -959,32 +979,34 @@ function refusedGlobals(
   tokens: readonly string[]
 ): { set: Globals; given: TypedGlobals } {
   const read = (attribute: string): { value: boolean; typed: boolean } => {
-    const options = holders.flatMap((holder) =>
-      ((holder.options ?? []) as readonly GlobalOption[]).filter(
-        (option) =>
-          (typeof option.attributeName === "function" ? (option.attributeName as () => unknown).call(option) : undefined) ===
-          attribute
-      )
-    );
-    let last: { at: number; option: GlobalOption } | undefined;
-    for (const option of options) {
-      for (const spelling of [option.long, option.short]) {
-        const at = typeof spelling === "string" ? tokens.lastIndexOf(spelling) : -1;
-        if (at !== -1 && (last === undefined || at > last.at)) {
-          last = { at, option };
+    // optsWithGlobals gives the first ancestor that has a value precedence over descendants with the same attribute.
+    for (const holder of holders) {
+      const options = ((holder.options ?? []) as readonly GlobalOption[]).filter((option) =>
+        (typeof option.attributeName === "function" ? (option.attributeName as () => unknown).call(option) : undefined) ===
+        attribute
+      );
+      let last: { at: number; option: GlobalOption } | undefined;
+      for (const option of options) {
+        for (const spelling of [option.long, option.short]) {
+          const at = typeof spelling === "string" ? tokens.lastIndexOf(spelling) : -1;
+          if (at !== -1 && (last === undefined || at > last.at)) {
+            last = { at, option };
+          }
         }
       }
-    }
-    if (last !== undefined) {
-      return { value: last.option.negate !== true, typed: true };
-    }
-    for (const option of options) {
-      if (typeof option.envVar === "string" && process.env[option.envVar] !== undefined) {
-        return { value: option.negate !== true, typed: false };
+      if (last !== undefined) {
+        return { value: last.option.negate !== true, typed: true };
       }
-      if (option.negate !== true) {
-        // A `--no-x` option with no `--x` defaults x to true; a positive one's default decides.
-        return { value: option.defaultValue === true, typed: false };
+      const environment = options.find(({ envVar }) => typeof envVar === "string" && process.env[envVar] !== undefined);
+      if (environment !== undefined) {
+        return { value: environment.negate !== true, typed: false };
+      }
+      const fallback = options.find(({ defaultValue }) => defaultValue !== undefined);
+      if (fallback !== undefined) {
+        return { value: fallback.defaultValue === true, typed: false };
+      }
+      if (options.length > 0 && options.every(({ negate }) => negate === true)) {
+        return { value: true, typed: false };
       }
     }
     return { value: attribute === "color", typed: false };
@@ -1032,16 +1054,85 @@ async function reportRefusal(
   return runnerOptions.mode === "json" ? exitCode : error.exitCode;
 }
 
-/** Admit a public parse or a dispatch that entered before its command tree was covered. */
-function admit(state: ParseState, entry: unknown): () => void {
-  state.busy = true;
-  state.entry = entry;
-  state.pending = undefined;
-  return () => {
-    state.busy = false;
-    state.entry = undefined;
-    state.pending = undefined;
+/** Keep an invocation alive until the native parse and its descendant dispatches finish. */
+function invokeParse(state: ParseState, isAsync: boolean, invoke: () => unknown): unknown {
+  const finish = (): void => {
+    if (admittedParses.get(state.root) === state) {
+      admittedParses.delete(state.root);
+    }
+    const observed = observedParses.get(state.root);
+    observed?.delete(state);
+    if (observed?.size === 0) {
+      observedParses.delete(state.root);
+    }
   };
+  let result: unknown;
+  try {
+    result = currentParse.run(state, invoke);
+  } catch (error) {
+    finish();
+    throw error;
+  }
+  const pending = isAsync ? result : state.pending;
+  if (!isThenable(pending)) {
+    finish();
+    return result;
+  }
+  const settled = Promise.resolve(pending).finally(finish);
+  // The synchronous Commander entry discards the dispatch promise, including any rejection.
+  return isAsync ? settled : result;
+}
+
+/** Observe native entries before a host has a generated mount and can be guarded per instance. */
+function observeParses(program: OpenApiProgram): void {
+  for (const key of ["parse", "parseAsync", "_parseCommand"] as const) {
+    // Observe the base implementation so subclasses delegating to Commander share the observation.
+    let owner: object | undefined;
+    let original: PropertyDescriptor | undefined;
+    for (let proto = Object.getPrototypeOf(program); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      const member = Object.getOwnPropertyDescriptor(proto, key);
+      if (typeof member?.value === "function") {
+        owner = proto;
+        original = member;
+      }
+    }
+    if (owner === undefined || original === undefined || !original.configurable) {
+      continue;
+    }
+    const method = original.value as ParseEntry;
+    if (observerMethods.has(method)) {
+      continue;
+    }
+    const wrapper = function (this: object, ...args: [unknown?, unknown?]): unknown {
+      const active = currentParse.getStore();
+      if (key === "_parseCommand") {
+        const result = method.apply(this, args);
+        if (active?.entry === this) {
+          active.pending = result;
+        }
+        return result;
+      }
+      // A per-instance guard may have admitted the entry before calling Commander's implementation.
+      if (active?.entry === this && admittedParses.get(active.root) === active) {
+        return method.apply(this, args);
+      }
+      const root = rootOf(this);
+      const observed = observedParses.get(root) ?? new Set<ParseState>();
+      const state: ParseState = { root, entry: this, words: refusalWords(args[0], args[1]) };
+      observed.add(state);
+      observedParses.set(root, observed);
+      return invokeParse(state, key === "parseAsync", () => method.apply(this, args));
+    };
+    Object.defineProperty(owner, key, { ...original, value: wrapper });
+    observerMethods.add(wrapper);
+  }
+}
+
+function busyRefusal(root: object, entered: object, argv: unknown, parseOptions: unknown) {
+  const error = busyError();
+  // A failing writer or diagnostics callback must not mask the per-invocation busy error.
+  const output = reportRefusal(root, entered, argv, parseOptions, error).catch(() => undefined);
+  return { error, output };
 }
 
 /** Wraps `parse` or `parseAsync` of `command` so a call passes the boundary of the root the command has. */
@@ -1054,13 +1145,10 @@ function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync
   Object.defineProperty(command, key, {
     configurable: true,
     writable: true,
-    value: function guardedParse(this: unknown, argv?: unknown, parseOptions?: unknown): unknown {
+    value: function guardedParse(this: object, argv?: unknown, parseOptions?: unknown): unknown {
       const root = rootOf(this);
-      const state = stateOf(root);
-      if (state.busy) {
-        const error = busyError();
-        // A failing writer or diagnostics callback must not mask the per-invocation busy error.
-        const output = reportRefusal(root, this, argv, parseOptions, error).catch(() => undefined);
+      if (admittedParses.has(root)) {
+        const { error, output } = busyRefusal(root, this, argv, parseOptions);
         if (isAsync) {
           return output.then(() => {
             throw error;
@@ -1080,30 +1168,13 @@ function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync
         });
         return isAsync ? output : this;
       }
-      const release = admit(state, this);
-      let result: unknown;
-      try {
+      const state: ParseState = { root, entry: this };
+      admittedParses.set(root, state);
+      return invokeParse(state, isAsync, () => {
         // Reset before Commander parses or runs a hook, since every hook sees the generated command's values.
         resetLeaves(leavesUnder(root));
-        result = (entry as ParseEntry).call(this, argv, parseOptions);
-      } catch (error) {
-        release();
-        throw error;
-      }
-      const pending = isAsync ? result : state.pending;
-      if (!isThenable(pending)) {
-        release();
-        return result;
-      }
-      if (isAsync) {
-        return Promise.resolve(pending).finally(release);
-      }
-      // parse() drops this promise; a rejection stays unhandled for the host, as without the guard.
-      void Promise.resolve(pending).then(release, (error: unknown) => {
-        release();
-        throw error;
+        return (entry as ParseEntry).call(this, argv, parseOptions);
       });
-      return result;
     },
   });
 }
@@ -1124,44 +1195,44 @@ function trackDispatch(command: Record<string, unknown>): void {
   Object.defineProperty(command, "_parseCommand", {
     configurable: true,
     writable: true,
-    value: function trackedParseCommand(this: unknown, ...rest: unknown[]): unknown {
-      const self = this as object;
-      const root = rootOf(self);
-      const state = stateOf(root);
-      // A listener or hook might have attached this tree after the public parse started.
-      const release = state.busy ? undefined : admit(state, self);
-      let result: unknown;
-      try {
-        if (release !== undefined) {
-          resetLeaves(leavesUnder(root));
-        }
-        const shadowed = shadowedAt(self);
+    value: function trackedParseCommand(this: object, ...rest: unknown[]): unknown {
+      const root = rootOf(this);
+      const admitted = admittedParses.get(root);
+      const observed = currentParse.getStore();
+      if (admitted !== undefined && admitted !== observed) {
+        // This entry started on an uncovered tree, before another invocation attached the mount.
+        throw busyRefusal(root, observed?.entry ?? this, observed?.words ?? rest.flat(), { from: "user" }).error;
+      }
+      const dispatch = (): unknown => {
+        const shadowed = shadowedAt(this);
         if (shadowed === undefined) {
-          result = (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
-        } else {
-          // Use the output options already parsed by the commands above the conflict.
-          const leaf = shadowed.leaf as OpenApiProgram;
-          const plan = leafPlans.get(leaf) as OperationPlan;
-          const parent = (self as OpenApiProgramAncestor).parent as OpenApiProgram | null | undefined;
-          const invocation = {
-            ...captureInvocation(leaf, plan, [], {}),
-            ...parsedGlobals(parent ?? (self as OpenApiProgram)),
-          };
-          result = runOperation(plan, invocation, (mountsBelow.get(leaf) ?? [])[0] as CommandsFromOpenApiOptions, shadowed.error);
+          return (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
         }
-      } catch (error) {
-        release?.();
-        throw error;
-      }
-      if (release !== undefined) {
-        if (isThenable(result)) {
-          return Promise.resolve(result).finally(release);
+        // Use the output options already parsed by the commands above the conflict.
+        const leaf = shadowed.leaf as OpenApiProgram;
+        const plan = leafPlans.get(leaf) as OperationPlan;
+        const parent = (this as OpenApiProgramAncestor).parent as OpenApiProgram | null | undefined;
+        const invocation = {
+          ...captureInvocation(leaf, plan, [], {}),
+          ...parsedGlobals(parent ?? (this as OpenApiProgram)),
+        };
+        return runOperation(plan, invocation, (mountsBelow.get(leaf) ?? [])[0] as CommandsFromOpenApiOptions, shadowed.error);
+      };
+      if (admitted !== undefined) {
+        const result = dispatch();
+        if (admitted.entry === this) {
+          admitted.pending = result;
         }
-        release();
-      } else if (state.entry === this) {
-        state.pending = result;
+        return result;
       }
-      return result;
+
+      // Fallback when the original entry started before observation was installed.
+      const state: ParseState = { root, entry: this };
+      admittedParses.set(root, state);
+      return invokeParse(state, true, () => {
+        resetLeaves(leavesUnder(root));
+        return dispatch();
+      });
     },
   });
 }
@@ -1217,7 +1288,7 @@ function watchParent(command: Record<string, unknown>): void {
           "CLIFN_OPENAPI_REPARENT",
           "A command that holds generated commands already has a parent; nest it under one command only, once."
         );
-      } else if (states.get(command)?.busy === true) {
+      } else if (admittedParses.has(command)) {
         error = busyError();
       } else if (!lineage(target).every((member) => coverable(member))) {
         error = sealedError();
@@ -1272,10 +1343,19 @@ function watchParent(command: Record<string, unknown>): void {
  *   reaches the claimer (a host command, `--help`, another mount or group) runs as usual.
  * - A sync `parse()` holds the root busy until what it dispatched settles.
  *
- * A parse already underway when a host attaches the mount is admitted on its first covered dispatch. A host that
- * writes `commands` or `parent` directly is outside the supported attachment API.
+ * An observed invocation already underway when a host attaches the mount is admitted at attachment and keeps its
+ * host options while the attaching hook is paused.
  */
 function cover(command: OpenApiProgramAncestor, mounts: readonly CommandsFromOpenApiOptions[]): void {
+  const root = rootOf(command);
+  if (!admittedParses.has(root)) {
+    const observer = currentParse.getStore();
+    const active = observedParses.get(root);
+    const admitted = observer !== undefined && active?.has(observer) ? observer : active?.values().next().value;
+    if (admitted !== undefined) {
+      admittedParses.set(root, admitted);
+    }
+  }
   for (const member of lineage(command)) {
     const below = mountsBelow.get(member) ?? [];
     for (const mount of mounts) {
@@ -1523,6 +1603,7 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
   if (groups.size === 0) {
     return created;
   }
+  observeParses(options.program);
   try {
     for (const [tag, operations] of groups) {
       const group = options.program.command(tag);
