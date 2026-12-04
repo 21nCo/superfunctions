@@ -1,0 +1,29 @@
+probefn/packages/core/test/fixtures/auth-profile-writer.mjs
+  s_f94656f50ad08f::t_ac485257e73574 1-47
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_eb15dbe14a07bc::t_5f480f2fd12af3 1-156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5b67c53a1cde1aa5072ba0ffaf79537f226fc151",
+  "prompts": {},
+  "sessions": {
+    "s_eb15dbe14a07bc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24085-a2cf-7ef1-b2da-5f5ea2947941",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f94656f50ad08f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f018a4a0-6e34-4866-9387-00543da30e9b",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
