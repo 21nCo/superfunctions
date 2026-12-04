@@ -14,22 +14,10 @@ export function ownField(value: JsonObject, key: string): unknown {
 /** Local `$ref`s followed before one is reported as a cycle. */
 const MAX_REF_HOPS = 32;
 
-function decodePointerSegment(raw: string): string | undefined {
-  try {
-    return decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
-  } catch {
-    // A malformed percent-escape names nothing in the document.
-    return undefined;
-  }
-}
-
 /** An RFC 6901 array index: `0`, or a digit other than zero followed by digits (no `-`, no leading zero). */
 const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
 
-function pointerStep(target: unknown, key: string | undefined): unknown {
-  if (key === undefined) {
-    return undefined;
-  }
+function pointerStep(target: unknown, key: string): unknown {
   if (Array.isArray(target)) {
     return ARRAY_INDEX.test(key) && Number(key) < target.length ? (target[Number(key)] as unknown) : undefined;
   }
@@ -38,16 +26,25 @@ function pointerStep(target: unknown, key: string | undefined): unknown {
 
 /** Resolves one local `$ref` (`#/...`); an external or missing target is `CLIFN_OPENAPI_INVALID_SPEC`. */
 export function resolveRef(spec: JsonObject, ref: unknown, operationId: string | undefined, what: string): unknown {
-  if (typeof ref !== "string" || !ref.startsWith("#/")) {
+  if (typeof ref !== "string" || !ref.startsWith("#")) {
     throw new OpenApiGenerationError(
       "CLIFN_OPENAPI_INVALID_SPEC",
       `${what} has a reference that is not local to the document: ${typeof ref === "string" ? JSON.stringify(ref) : "expected a string"}`,
       operationId
     );
   }
+  let pointer: string;
+  try {
+    pointer = decodeURIComponent(ref.slice(1));
+  } catch {
+    throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} has an invalid URI fragment`, operationId);
+  }
+  if (!pointer.startsWith("/") || /~(?:[^01]|$)/.test(pointer)) {
+    throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} has an invalid JSON Pointer`, operationId);
+  }
   let target: unknown = spec;
-  for (const raw of ref.slice(2).split("/")) {
-    target = pointerStep(target, decodePointerSegment(raw));
+  for (const segment of pointer.slice(1).split("/")) {
+    target = pointerStep(target, segment.replace(/~1/g, "/").replace(/~0/g, "~"));
   }
   if (target === undefined) {
     throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} references a missing ${ref}`, operationId);

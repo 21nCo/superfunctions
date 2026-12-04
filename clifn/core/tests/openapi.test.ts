@@ -803,31 +803,38 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     expect(sticky.calls.map((call) => call.input.params.userId)).toEqual(["u-1", "u-2"]);
   });
 
-  it("reports a text refusal when the later JSON environment switch disables JSON and diagnostics throws", async () => {
-    const onDiagnostics = vi.fn(() => {
-      throw new Error("test diagnostic failure");
-    });
-    const h = harness({ runnerOptions: { onDiagnostics } });
-    h.program.options.find(({ long }) => long === "--json")!.env("CLIFN_TEST_ENABLE_JSON");
-    h.program.addOption(new Option("--no-json").env("CLIFN_TEST_DISABLE_JSON"));
-    vi.stubEnv("CLIFN_TEST_ENABLE_JSON", "1");
-    vi.stubEnv("CLIFN_TEST_DISABLE_JSON", "1");
-    const paused = gate();
-    h.program.command("status").action(() => paused.wait);
-    const running = h.program.parseAsync(["status"], { from: "user" });
-    try {
-      expect(await busyCode(() => h.program.parseAsync(["items", "list"], { from: "user" }))).toBe(2);
-      expect(h.stdout).toEqual([]);
-      expect(h.stderr).toHaveLength(1);
-      expect(h.stderr[0]).toContain(BUSY.error.message);
-      expect(onDiagnostics).toHaveBeenCalledOnce();
-      expect(process.exitCode).toBeUndefined();
-    } finally {
-      paused.release();
-      await running;
-      vi.unstubAllEnvs();
+  it.each(["throws", "rejects"] as const)(
+    "reports a text refusal when the later JSON environment switch disables JSON and diagnostics %s",
+    async (failureMode) => {
+      const onDiagnostics = vi.fn(() => {
+        const error = new Error("test diagnostic failure");
+        if (failureMode === "rejects") {
+          return Promise.reject(error);
+        }
+        throw error;
+      });
+      const h = harness({ runnerOptions: { onDiagnostics } });
+      h.program.options.find(({ long }) => long === "--json")!.env("CLIFN_TEST_ENABLE_JSON");
+      h.program.addOption(new Option("--no-json").env("CLIFN_TEST_DISABLE_JSON"));
+      vi.stubEnv("CLIFN_TEST_ENABLE_JSON", "1");
+      vi.stubEnv("CLIFN_TEST_DISABLE_JSON", "1");
+      const paused = gate();
+      h.program.command("status").action(() => paused.wait);
+      const running = h.program.parseAsync(["status"], { from: "user" });
+      try {
+        expect(await busyCode(() => h.program.parseAsync(["items", "list"], { from: "user" }))).toBe(2);
+        expect(h.stdout).toEqual([]);
+        expect(h.stderr).toHaveLength(1);
+        expect(h.stderr[0]).toContain(BUSY.error.message);
+        expect(onDiagnostics).toHaveBeenCalledOnce();
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        paused.release();
+        await running;
+        vi.unstubAllEnvs();
+      }
     }
-  });
+  );
 
   it("refuses a host command that overlaps a generated one, and a generated one that overlaps a host command", async () => {
     const h = harness();
@@ -1118,7 +1125,17 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         expect(await busyCode(() => root.parseAsync(
           ["secondary", "items", "list", "--json", "--no-json"], { from: "user" }
         ))).toBe(2);
-        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY, BUSY, BUSY, BUSY]);
+        const argv = process.argv;
+        const execArgv = process.execArgv;
+        try {
+          process.argv = ["node", "secondary", "items", "list", "--json"];
+          process.execArgv = ["--eval", "test"];
+          expect(await busyCode(() => root.parseAsync())).toBe(2);
+        } finally {
+          process.argv = argv;
+          process.execArgv = execArgv;
+        }
+        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY, BUSY, BUSY, BUSY, BUSY]);
         expect(b.stderr).toHaveLength(1);
         expect(b.stderr[0]).toContain(BUSY.error.message);
         expect([a.stdout, a.stderr]).toEqual([[], []]);
@@ -1491,6 +1508,25 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         for (const paused of gates) paused.release();
         await Promise.allSettled([first, competing]);
       }
+    }
+  });
+
+  it("uses the command's last applicable JSON default for a busy refusal", async () => {
+    const m = lateMount(false, false, "detached");
+    m.api.addOption(new Option("--no-json").default(true));
+    m.api.addOption(new Option("--json").default(false));
+    const paused = gate();
+    m.api.command("status").action(() => paused.wait);
+    const running = m.api.parseAsync(["status"], { from: "user" });
+    try {
+      expect(m.api.opts().json).toBe(false);
+      expect(await busyCode(() => m.api.parseAsync(["items", "list"], { from: "user" }))).toBe(2);
+      expect(m.stdout).toEqual([]);
+      expect(m.stderr).toHaveLength(1);
+      expect(m.stderr[0]).toContain(BUSY.error.message);
+    } finally {
+      paused.release();
+      await running;
     }
   });
 
@@ -3083,6 +3119,15 @@ describe("commandsFromOpenApi: valid forms", () => {
     );
   });
 
+  it("rejects a malformed JSON Pointer escape even if the property name matches", () => {
+    const spec = loadSpec();
+    spec.components.parameters = { "bad~2": { in: "query", name: "extra", schema: { type: "string" } } };
+    spec.paths["/items"].get.parameters.push({ $ref: "#/components/parameters/bad~2" });
+    expect(() => harness({ spec, include: ["listItems"] })).toThrow(
+      expect.objectContaining({ code: "CLIFN_OPENAPI_INVALID_SPEC" })
+    );
+  });
+
   it("ignores a path item it cannot read when an operation selected by ID is found elsewhere", async () => {
     const spec = loadSpec();
     spec.paths["/remote"] = { $ref: "other.json#/paths/remote" };
@@ -3097,7 +3142,7 @@ describe("commandsFromOpenApi: valid forms", () => {
   it("follows a local $ref that indexes an array, for a parameter and a schema", async () => {
     const spec = loadSpec();
     // A bundler deduplicating the limit parameter and the body schema points into the arrays that hold them.
-    spec.paths["/items/search"].get.parameters.push({ $ref: "#/paths/~1items/get/parameters/1" });
+    spec.paths["/items/search"].get.parameters.push({ $ref: "#/paths%2F~1items/get/parameters/1" });
     spec.components.schemas.ItemInput = { allOf: [{ type: "object", properties: { name: { type: "string" } } }] };
     spec.components.requestBodies.ItemInput.content["application/json"].schema = {
       $ref: "#/components/schemas/ItemInput/allOf/0",

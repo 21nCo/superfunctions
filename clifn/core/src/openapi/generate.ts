@@ -896,10 +896,18 @@ interface RefusalCommand extends OpenApiProgramAncestor {
 }
 
 function refusalWords(argv: unknown, parseOptions: unknown): string[] {
-  const from = (parseOptions as { from?: string } | undefined)?.from;
+  let from = (parseOptions as { from?: string } | undefined)?.from;
+  if (argv === undefined && from === undefined) {
+    if (process.versions.electron !== undefined) {
+      from = "electron";
+    }
+    if (process.execArgv.some((arg) => ["-e", "--eval", "-p", "--print"].includes(arg))) {
+      from = "eval";
+    }
+  }
   const words: unknown[] = Array.isArray(argv) ? argv : process.argv;
-  const electron = from === "electron" || (argv === undefined && from === undefined && process.versions.electron !== undefined);
-  const offset = from === "user" ? 0 : electron && !(process as NodeJS.Process & { defaultApp?: boolean }).defaultApp ? 1 : 2;
+  const packagedElectron = from === "electron" && !(process as NodeJS.Process & { defaultApp?: boolean }).defaultApp;
+  const offset = from === "user" ? 0 : from === "eval" || packagedElectron ? 1 : 2;
   return words.slice(offset).filter((word): word is string => typeof word === "string");
 }
 
@@ -1056,12 +1064,21 @@ function refusedGlobals(
       if (environment !== undefined) {
         return { value: environment.negate !== true, typed: false };
       }
-      const fallback = options.find(({ defaultValue }) => defaultValue !== undefined);
-      if (fallback !== undefined) {
-        return { value: fallback.defaultValue === true, typed: false };
+      const registered = new Set<unknown>();
+      let fallback: unknown;
+      for (const option of options) {
+        if (option.negate === true && typeof option.long === "string") {
+          if (!registered.has(option.long.replace(/^--no-/, "--"))) {
+            fallback = option.defaultValue === undefined ? true : option.defaultValue;
+          }
+        } else if (option.defaultValue !== undefined) {
+          fallback = option.defaultValue;
+        }
+        registered.add(option.long);
+        registered.add(option.short);
       }
-      if (options.length > 0 && options.every(({ negate }) => negate === true)) {
-        return { value: true, typed: false };
+      if (fallback !== undefined) {
+        return { value: fallback === true, typed: false };
       }
     }
     return { value: attribute === "color", typed: false };
@@ -1103,7 +1120,10 @@ async function reportRefusal(
   if (error.code === "CLIFN_OPENAPI_BUSY" && onDiagnostics !== undefined) {
     runnerOptions.onDiagnostics = (diagnostics) => {
       try {
-        onDiagnostics.call(runnerOptions, diagnostics);
+        const pending: unknown = onDiagnostics.call(runnerOptions, diagnostics);
+        if (isThenable(pending)) {
+          void Promise.resolve(pending).catch(() => undefined);
+        }
       } catch {
         // The attempted invocation still reports its busy message through the mount.
       }
