@@ -2259,7 +2259,7 @@ describe("commandsFromOpenApi: results and problems", () => {
     if (mode === "json") {
       expect(JSON.parse(h.stdout[0]).error.detail).toBe(expected);
     } else {
-      expect(h.stderr.join("")).toContain(expected);
+      expect(h.stderr).toEqual([`Error: ${expected} (CLIFN_HTTP_FORBIDDEN, HTTP 403)\n`]);
     }
   });
 
@@ -3235,6 +3235,18 @@ describe("commandsFromOpenApi: valid forms", () => {
     spec.paths["/users/{userId}"].get.parameters[0].required = required;
     expect(() => harness({ spec, include: ["getUser"] })).toThrow(
       expect.objectContaining({ code: "CLIFN_OPENAPI_INVALID_SPEC", message: expect.stringContaining("required: true") })
+    );
+  });
+
+  it.each(["/items/{missing", "/items/extra}", "/items/{{nested}}"])("rejects a malformed path template %s", (path) => {
+    const spec = loadSpec();
+    spec.paths[path] = spec.paths["/items"];
+    delete spec.paths["/items"];
+    expect(() => harness({ spec, include: ["listItems"] })).toThrow(
+      expect.objectContaining({
+        code: "CLIFN_OPENAPI_INVALID_SPEC",
+        message: expect.stringContaining("invalid parameter template"),
+      })
     );
   });
 

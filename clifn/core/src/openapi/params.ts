@@ -434,27 +434,30 @@ export function readParameters(
   }
 
   const placeholders = new Set<string>();
-  for (const match of path.matchAll(/\{([^}]*)\}/g)) {
-    if (placeholders.has(match[1])) {
-      throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `the path names {${match[1]}} twice`, operationId);
+  for (const [, name] of path.matchAll(/\{([^{}]*)\}|[{}]/g)) {
+    if (name === undefined) {
+      throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", "the path has an invalid parameter template", operationId);
     }
-    placeholders.add(match[1]);
-    const parameter = merged.get(`path:${match[1]}`);
+    if (placeholders.has(name)) {
+      throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `the path names {${name}} twice`, operationId);
+    }
+    placeholders.add(name);
+    const parameter = merged.get(`path:${name}`);
     if (parameter === undefined) {
       throw new OpenApiGenerationError(
         "CLIFN_OPENAPI_INVALID_SPEC",
-        `path parameter ${match[1]} is not declared`,
+        `path parameter ${name} is not declared`,
         operationId
       );
     }
     if (!parameter.required) {
       throw new OpenApiGenerationError(
-        "CLIFN_OPENAPI_INVALID_SPEC", `path parameter ${match[1]} must declare required: true`, operationId
+        "CLIFN_OPENAPI_INVALID_SPEC", `path parameter ${name} must declare required: true`, operationId
       );
     }
-    derefSchema(spec, parameter.schema, operationId, `path parameter ${match[1]} schema`);
+    derefSchema(spec, parameter.schema, operationId, `path parameter ${name} schema`);
     positional.push({
-      name: match[1],
+      name,
       ...(typeof parameter.description === "string" ? { description: parameter.description } : {}),
     });
   }

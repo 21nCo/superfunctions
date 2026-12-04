@@ -6,6 +6,8 @@ on:
     paths:
       - "clifn/core/**"
       - ".github/workflows/clifn-openapi.yml"
+      - "package.json"
+      - "package-lock.json"
 
 permissions:
   contents: read
