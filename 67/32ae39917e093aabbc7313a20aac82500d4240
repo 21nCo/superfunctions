@@ -1,0 +1,57 @@
+datafn/admin/package.json
+  s_8a25a8f273892b::t_eef3bd7c47c1ce 41
+datafn/cli/package.json
+  s_8a25a8f273892b::t_2c0aeffe8c5a0f 30
+datafn/client/package.json
+  s_8a25a8f273892b::t_2195efc394fd35 23
+datafn/core/package.json
+  s_8a25a8f273892b::t_6cb7ba2af3c093 3
+datafn/core/src/search-provider.ts
+  s_905391397c3004::t_18a5f66c6462f2 31-32,34-35
+datafn/extfn/package.json
+  s_8a25a8f273892b::t_9c0b474c46eb43 35
+datafn/server/package.json
+  s_8a25a8f273892b::t_07787adfab3f36 3,20-24,62
+datafn/server/src/execution/mutation/__tests__/search-wiring.test.ts
+  s_8a25a8f273892b::t_ebf129617ef7e5 1,6-7,70-72,120-122,265-440
+datafn/server/src/execution/mutation/execute.ts
+  s_8a25a8f273892b::t_29dde696567362 56-64,94-97,103,108,110-115,122-125,132,135,1210-1224,1492,1579-1580,1637,1681-1682,1709,1792-1793
+datafn/server/src/execution/revisions.ts
+  s_8a25a8f273892b::t_717d3b131165e1 378-395,1027,1037,1039,1049-1056,1070-1073,1105,1113-1115,1124,1128-1133,1138-1142
+datafn/server/src/search-provider.ts
+  s_905391397c3004::t_5c02c9e9f5e373 36-37,39-40
+datafn/server/src/testing.ts
+  s_905391397c3004::t_a0e4c80220a564 1-60
+datafn/server/tsup.config.ts
+  s_8a25a8f273892b::t_f16633eedc4ae9 7
+datafn/svelte/package.json
+  s_8a25a8f273892b::t_1ad5b94f6b1711 22
+datafn/swift-bridge/package.json
+  s_8a25a8f273892b::t_223b738dd01cd3 27
+package-lock.json
+  s_8a25a8f273892b::t_1b0118ca018a68 9418,9517,9722,9786,10773,10794,10797,10888,11123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6732ae39917e093aabbc7313a20aac82500d4240",
+  "prompts": {},
+  "sessions": {
+    "s_8a25a8f273892b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24186-0363-7b53-bc4a-0a288fb08b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_905391397c3004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2411b-2606-7790-85a6-a549227f4d41",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
