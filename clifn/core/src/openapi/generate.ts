@@ -598,7 +598,10 @@ function parsedGlobals(command: Pick<OpenApiProgram, "optsWithGlobals">): Pick<I
 }
 
 /** The runner options of a run: those its globals give, the host's overlay on them, then the globals typed for it. */
-function runnerOptionsFor({ set, given }: Pick<Invocation, "set" | "given">, options: CommandsFromOpenApiOptions): RunnerOptions {
+function runnerOptionsFor(
+  { set, given }: Pick<Invocation, "set" | "given">,
+  overlay: RunnerOptions | undefined
+): RunnerOptions {
   const resolved = resolveRunnerOptions({
     json: set.json,
     quiet: set.quiet,
@@ -607,7 +610,7 @@ function runnerOptionsFor({ set, given }: Pick<Invocation, "set" | "given">, opt
     color: given.noColor === undefined ? (set.noColor ? false : "auto") : !given.noColor,
     yes: set.yes,
   });
-  const runnerOptions: RunnerOptions = { ...resolved, ...options.runnerOptions };
+  const runnerOptions: RunnerOptions = { ...resolved, ...overlay };
   // The overlay is fixed when the commands are generated; a flag typed for this run, true or false, wins over it.
   if (given.json !== undefined) {
     runnerOptions.mode = resolved.mode;
@@ -638,7 +641,7 @@ async function runOperation(
   options: CommandsFromOpenApiOptions,
   refused?: OpenApiCommandError
 ): Promise<void> {
-  const runnerOptions = runnerOptionsFor(invocation, options);
+  const runnerOptions = runnerOptionsFor(invocation, options.runnerOptions);
   const json = runnerOptions.mode === "json";
   const { updateCheck } = runnerOptions;
   const quiet = runnerOptions.quiet === true;
@@ -1102,22 +1105,36 @@ function refusedGlobals(
   };
 }
 
+/** Read only the output settings of a mount whose invocation will not run. */
+function busyOutputOptions(overlay: RunnerOptions | undefined): RunnerOptions | undefined {
+  if (overlay === undefined) {
+    return undefined;
+  }
+  const outputKeys = ["quiet", "verbose", "mode", "color", "stderrColor", "stdout", "stderr", "onDiagnostics"] as const;
+  return Object.fromEntries(
+    outputKeys
+      .filter((key) => Object.prototype.propertyIsEnumerable.call(overlay, key))
+      .map((key) => [key, overlay[key]])
+  );
+}
+
 /** Print a refused command line without taking over the running command's update check. */
 async function reportRefusal(
   root: object, entered: unknown, argv: unknown, parseOptions: unknown, error: OpenApiCommandError
 ): Promise<number> {
   const route = refusalRoute(entered as RefusalCommand, refusalWords(argv, parseOptions));
   const belongsToRoot = (mount: CommandsFromOpenApiOptions): boolean => rootOf(mount.program) === root;
-  const options =
-    lineage(route.command)
-      .map((member) => mountsBelow.get(member)?.find(belongsToRoot))
-      .find((mount) => mount !== undefined) ?? ({} as CommandsFromOpenApiOptions);
-  const runnerOptions: RunnerOptions = {
-    ...runnerOptionsFor(refusedGlobals(lineage(route.command).reverse(), route.flags), options),
-    updateCheck: undefined,
-  };
+  const overlay = lineage(route.command)
+    .map((member) => mountsBelow.get(member)?.find(belongsToRoot))
+    .find((mount) => mount !== undefined)?.runnerOptions;
+  const busy = error.code === "CLIFN_OPENAPI_BUSY";
+  const runnerOptions = runnerOptionsFor(
+    refusedGlobals(lineage(route.command).reverse(), route.flags),
+    busy ? busyOutputOptions(overlay) : overlay
+  );
+  runnerOptions.updateCheck = undefined;
   const onDiagnostics = runnerOptions.onDiagnostics;
-  if (error.code === "CLIFN_OPENAPI_BUSY" && onDiagnostics !== undefined) {
+  if (busy && onDiagnostics !== undefined) {
     runnerOptions.onDiagnostics = (diagnostics) => {
       try {
         const pending: unknown = onDiagnostics.call(runnerOptions, diagnostics);

@@ -1088,6 +1088,12 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         const stdout: string[] = [];
         const stderr: string[] = [];
         const updateCheck = { notice: vi.fn(async () => null), discard: vi.fn() };
+        const getUpdateCheck = vi.fn(() => {
+          if (isDefault) {
+            throw new Error("The refused mount's update check must stay unread");
+          }
+          return updateCheck;
+        });
         const call = vi.fn(async () => {
           await paused.wait;
           return { status: 200, data: name };
@@ -1099,10 +1105,12 @@ describe("commandsFromOpenApi: one program, many runs", () => {
           runnerOptions: {
             stdout: (text) => stdout.push(text),
             stderr: (text) => stderr.push(text),
-            updateCheck,
+            get updateCheck() {
+              return getUpdateCheck();
+            },
           },
         });
-        return { group, stdout, stderr, updateCheck, call };
+        return { group, stdout, stderr, updateCheck, getUpdateCheck, call };
       };
       const a = mount("primary");
       const b = mount("secondary", true);
@@ -1148,6 +1156,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       }
       expect(a.updateCheck.notice).toHaveBeenCalledTimes(1);
       expect(a.updateCheck.discard).not.toHaveBeenCalled();
+      expect(b.getUpdateCheck).not.toHaveBeenCalled();
       expect(b.updateCheck.notice).not.toHaveBeenCalled();
       expect(b.updateCheck.discard).not.toHaveBeenCalled();
     }
