@@ -1574,23 +1574,38 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       }
     });
 
-    it("records a revocation whose grants table the error names as missing", async () => {
+    it.each([
+      { model: "__datafn_permissions_global", missingTable: "main.__datafn_permissions_global" },
+      { model: "notes", missingTable: "other_schema.notes" },
+      { model: "notes", missingTable: "main.mapped_notes" },
+    ])("keeps the plan part pending while $missingTable is missing", async ({ model, missingTable }) => {
       const inner = memoryAdapter();
+      let missing = true;
       const database = new Proxy(inner, {
         get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
           : async (params: Parameters<Adapter["findMany"]>[0]) => {
-            if (params.model === "__datafn_permissions_global" && params.namespace === "user:bob") throw new Error("no such table: main.__datafn_permissions_global");
+            if (missing && params.model === model && params.namespace === "user:bob") throw new Error(`no such table: ${missingTable}`);
             return target.findMany(params);
           },
       }) as Adapter;
       const { server } = await setup({}, database);
       try {
         await ensureInternalTable(inner, "__datafn_idempotency");
-        await writePart(inner, 0, revocation("team:x"));
+        const part = model === "notes"
+          ? { namespace: "user:bob", changes: [{ resource: "notes", id: "note_gone", record: { id: "note_gone" } }] }
+          : revocation("team:x");
+        await writePart(inner, 0, part);
+        const readParts = () => inner.internal.findMany("__datafn_idempotency", [{ field: "mutation_id", op: "eq", value: PLAN }]);
+        const readChanges = () => inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "user:bob" }]);
 
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(1);
+        expect(await readParts()).toHaveLength(1);
+        expect(await readChanges()).toEqual([]);
+
+        missing = false;
         expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(0);
-
-        expect(await revocationsIn(inner)).toBe(1);
+        expect(await readParts()).toEqual([]);
+        expect(await readChanges()).toHaveLength(1);
       } finally {
         await server.close();
       }
@@ -1645,6 +1660,26 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
 
       expect(bob.send.mock.calls.map(([message]) => JSON.parse(String(message)).type)).toContain("cursor");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("wakes a KV-scoped client only for the erased keys it may read", async () => {
+    const { server } = await setup({ databaseSupportsExactKvIds: true });
+    try {
+      await mutate(server, "alice", "user:kv", { resource: "kv", operation: "merge", id: "kv:a", record: { value: 1 } });
+      const reader = { send: vi.fn() };
+      const other = { send: vi.fn() };
+      server.websocketHandler.addClient(reader, { namespace: "user:kv", kvReadKeys: ["a"] });
+      server.websocketHandler.addClient(other, { namespace: "user:kv", kvReadKeys: ["z"] });
+
+      await server.eraseNamespace("user:kv");
+
+      const types = (client: { send: ReturnType<typeof vi.fn> }) =>
+        client.send.mock.calls.map(([message]) => JSON.parse(String(message)).type);
+      expect(types(reader)).toContain("cursor");
+      expect(types(other)).not.toContain("cursor");
     } finally {
       await server.close();
     }

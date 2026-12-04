@@ -657,7 +657,8 @@ export async function eraseDatafnNamespace(
   // other namespaces, and a revocation for each actor that loses access
   // through them (see eraseHeldRows).
   if (principals.length > 0) {
-    await eraseHeldRows(input, principals, actors, unsettled, add);
+    // Legacy (V1) grants go first: a dual-read pull that read the revocations
+    // below while one was left would still find access through it.
     // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
     for (const table of legacy.adapter) {
       for (const chunk of inChunks(actors)) {
@@ -670,6 +671,7 @@ export async function eraseDatafnNamespace(
     for (const { table, userColumn } of legacy.raw) {
       add(table, await rawDelete(raw!, table, userColumn, actors));
     }
+    await eraseHeldRows(input, principals, actors, unsettled, add);
   }
   const pendingDirectoryTasks = unsettled.tasks + (input.directories.length === 0
     ? 0
@@ -715,6 +717,7 @@ export async function eraseDatafnNamespace(
     for (const table of tables) tombstones += await catchUp(input, erase, mark, fence, table, cursors.get(table.key), assertEraseOwner);
   }
   for (const join of joins) add(join.name, await deleteJoinRows(input, join, fence, assertEraseOwner));
+  await refuseUndeletableCycles(input, plan, fence);
   for (const { resource, field } of plan.detach) {
     await forEachFencedChunk(input, resource, fence, [], { rows: 0 }, async (rows) => {
       await assertEraseOwner();
@@ -727,8 +730,7 @@ export async function eraseDatafnNamespace(
     });
   }
   for (const resource of plan.order) {
-    const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
-    add(resource, await deleteResourceRows(input, resource, selfReferences, plan.cascades, fence, add, assertEraseOwner));
+    add(resource, await deleteResourceRows(input, resource, plan, fence, add, assertEraseOwner));
   }
   // A row a database cascade removed went without its revisions: drop each
   // live revision whose row is gone (kept rows keep theirs). A resource the
@@ -1039,7 +1041,10 @@ async function eraseHeldRows(
       for (const row of await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
         model: table,
         where: [{ field, operator: "in", value: chunk }],
-      }), [])) rows.push(row);
+      }), [])) {
+        // Exact: a case-insensitive collation (MySQL) also matches other principals.
+        if (values.includes(row[field] as string)) rows.push(row);
+      }
     }
     for (const row of rows) {
       const rowNamespace = row[namespaceColumn];
@@ -1100,42 +1105,24 @@ type ReplayGrants = Map<string, Promise<Record<string, unknown>[]>>;
 /** Thrown, and shared through ReplayGrants, for a read that leaves a plan part pending. */
 const PLAN_PART_PENDING = new Error("pending");
 
-/** The tables the missing-table messages of `error`'s chain name, without a schema prefix. */
-function missingTableNames(error: unknown): string[] {
-  const names: string[] = [];
-  for (let current = error, depth = 0; current && depth < 4; depth += 1) {
-    const text = current instanceof Error ? current.message : String(current);
-    for (const match of text.matchAll(/(?<!of )relation "([^"]+)" does not exist|no such table: ([^\s,;]+)|Table '([^']+)' doesn't exist|table `([^`]+)` does not exist/gi)) {
-      names.push(String(match.slice(1).find(Boolean)).split(".").pop()!);
-    }
-    current = (current as { cause?: unknown }).cause;
-  }
-  return names;
-}
-
 /**
  * Whether what `part` records is so: each held row it names is gone, and the
  * actor holds none of its lost grants (each one's principal is no longer the
- * actor's, or no active grant like it is left). A missing table counts as
- * empty only when each missing-table message of the error names the part's
- * own table (the held rows', or the grants'); any other table, or one the
- * error does not name, leaves the part pending.
+ * actor's, or no active grant like it is left). A missing table leaves the part pending.
  * Null: a principal past the replay's reads, so the part was not inspected.
  */
 async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart, grants: ReplayGrants): Promise<boolean | null> {
   const { db } = input;
-  const read = async <T>(work: () => Promise<T>, empty: T, own?: string): Promise<T> => {
+  const read = async <T>(work: () => Promise<T>): Promise<T> => {
     try {
       return await work();
     } catch (error) {
       if (!isMissingTableError(error)) throw error;
-      const missing = missingTableNames(error);
-      if (!own || missing.length === 0 || missing.some((name) => name !== own)) throw PLAN_PART_PENDING;
-      return empty;
+      throw PLAN_PART_PENDING;
     }
   };
   const left = (model: string, where: Parameters<Adapter["findMany"]>[0]["where"]) =>
-    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), [], model);
+    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }));
   try {
     if ("changes" in part) {
       for (const resource of new Set(part.changes.map((change) => change.resource))) {
@@ -1162,7 +1149,7 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
     if (kept.size === 0) return true;
     const held = (await resolveEffectivePrincipals({
       namespace: part.namespace, actorId: part.actorId,
-      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty) }),
+      store: adapterPrincipalStore(db, { read: (_model, _namespace, work) => read(work) }),
     })).effectivePrincipals;
     return !held.some((principal) => kept.has(principal));
   } catch (error) {
@@ -1742,6 +1729,92 @@ async function deindexCascades(
   }
 }
 
+/** Each fenced row's id and the ids its `selfReferences` hold, other than its own. */
+async function selfReferenceGraph(
+  input: NamespaceEraseInput,
+  model: string,
+  selfReferences: readonly string[],
+  fence: number,
+  fenced: { rows: number },
+): Promise<Map<string, string[]>> {
+  const parents = new Map<string, string[]>();
+  // Without the table or the column there is no key: the id-order delete.
+  await forEachFencedChunk(input, model, fence, selfReferences, fenced, async (rows) => {
+    for (const row of rows) {
+      parents.set(row.id, selfReferences.map((field) => row[field])
+        .filter((parent): parent is string => typeof parent === "string" && parent !== row.id));
+    }
+  });
+  return parents;
+}
+
+/**
+ * Removes the rows no other row references from `parents`, round by round,
+ * calling `remove` with each round's ids; what is left references each other in a cycle.
+ */
+async function peelLeaves(parents: Map<string, string[]>, remove: (ids: string[]) => Promise<void>): Promise<void> {
+  const children = new Map<string, number>();
+  for (const ids of parents.values()) {
+    for (const parent of ids) if (parents.has(parent)) children.set(parent, (children.get(parent) ?? 0) + 1);
+  }
+  for (let leaves = [...parents.keys()].filter((id) => !children.has(id)); leaves.length > 0;) {
+    await remove(leaves);
+    const next: string[] = [];
+    for (const id of leaves) {
+      for (const parent of parents.get(id) ?? []) {
+        const left = (children.get(parent) ?? 0) - 1;
+        children.set(parent, left);
+        if (left === 0 && parents.has(parent)) next.push(parent);
+      }
+    }
+    for (const id of leaves) parents.delete(id);
+    leaves = next;
+  }
+}
+
+/** The self-references of `model` the plan deletes leaves first, and whether any of them is unique. */
+function leavesFirstOf(input: NamespaceEraseInput, plan: ResourceErasePlan, model: string) {
+  const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === model).map((entry) => entry.field);
+  const fields = input.schema.resources.find((resource) => resource.name === model)?.fields ?? [];
+  const pointable = selfReferences.filter((field) => !fields.find((entry) => entry.name === field)?.unique);
+  return { selfReferences, pointable };
+}
+
+/**
+ * Refuses, before the detach pass writes to any row, a namespace with a self-reference
+ * cycle SQLite (D1) cannot delete: one with a unique self-reference (no value to
+ * point a row at) whose rows a RESTRICT key holds, which SQLite checks as each
+ * row goes. The adapter that runs CRUD reports the table's keys
+ * (`inspectSqliteModel`, SQLite adapters only); metadata it cannot confirm
+ * refuses too. So no stored value of the cycle's rows changes. Other adapters
+ * (no inspection) keep the fallback in deleteResourceRows.
+ */
+async function refuseUndeletableCycles(input: NamespaceEraseInput, plan: ResourceErasePlan, fence: number): Promise<void> {
+  const inspector = input.db.inspectSqliteModel ? input.db : input.crossNamespaceDb;
+  if (!inspector.inspectSqliteModel) return;
+  for (const model of plan.order) {
+    const { selfReferences, pointable } = leavesFirstOf(input, plan, model);
+    if (pointable.length === selfReferences.length) continue;
+    const parents = await selfReferenceGraph(input, model, selfReferences, fence, { rows: 0 });
+    await peelLeaves(parents, async () => {});
+    if (parents.size === 0) continue;
+    let restrict = true;
+    try {
+      const report = await inspector.inspectSqliteModel({ model, fields: selfReferences });
+      const columns = new Set(selfReferences.map((field) => report.columns[field]?.toLowerCase()));
+      restrict = report.foreignKeys.some((key) => key.onDelete === "RESTRICT" &&
+        key.targetTable.toLowerCase() === report.table.toLowerCase() &&
+        key.sourceColumns.some((column) => columns.has(column.toLowerCase())));
+    } catch {
+      // Unverified metadata: refuse rather than detach rows a delete may then refuse.
+    }
+    if (restrict) {
+      throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED", model +
+        ": SQLite deletes no row of this self-reference cycle (a RESTRICT key holds each row, or the adapter could not confirm its keys); its rows are left as they were");
+    }
+  }
+}
+
 /**
  * Deletes and de-indexes a resource's rows of the namespace (and their revisions), by id, leaving
  * each row written after `fence`. With non-null blocking self-references,
@@ -1752,13 +1825,14 @@ async function deindexCascades(
 async function deleteResourceRows(
   input: NamespaceEraseInput,
   model: string,
-  selfReferences: readonly string[],
-  cascades: ResourceErasePlan["cascades"],
+  plan: ResourceErasePlan,
   fence: number,
   add: (table: string, count: number) => void,
   assertEraseOwner: () => Promise<void>,
 ): Promise<number> {
   const { db, namespace } = input;
+  const { cascades } = plan;
+  const { selfReferences } = leavesFirstOf(input, plan, model);
   let deleted = 0;
   // De-index, then revisions: an interrupted call leaves the row, so a retry finds both.
   const clearRows = async (ids: string[]) => {
@@ -1777,47 +1851,26 @@ async function deleteResourceRows(
   };
   const fenced = { rows: 0 };
   if (selfReferences.length > 0) {
-    const parents = new Map<string, string[]>();
-    // Without the table or the column there is no key: the id-order delete below.
-    await forEachFencedChunk(input, model, fence, selfReferences, fenced, async (rows) => {
-      for (const row of rows) {
-        parents.set(row.id, selfReferences.map((field) => row[field])
-          .filter((parent): parent is string => typeof parent === "string" && parent !== row.id));
-      }
-    });
-    const children = new Map<string, number>();
-    for (const ids of parents.values()) {
-      for (const parent of ids) if (parents.has(parent)) children.set(parent, (children.get(parent) ?? 0) + 1);
-    }
-    for (let leaves = [...parents.keys()].filter((id) => !children.has(id)); leaves.length > 0;) {
+    const parents = await selfReferenceGraph(input, model, selfReferences, fence, fenced);
+    await peelLeaves(parents, async (leaves) => {
       for (const chunk of inChunks(leaves)) await remove(chunk);
-      const next: string[] = [];
-      for (const id of leaves) {
-        for (const parent of parents.get(id) ?? []) {
-          const left = (children.get(parent) ?? 0) - 1;
-          children.set(parent, left);
-          if (left === 0 && parents.has(parent)) next.push(parent);
-        }
-      }
-      for (const id of leaves) parents.delete(id);
-      leaves = next;
-    }
+    });
     // Rows left reference each other in a cycle (a -> b -> a, written by an
     // update): point each at itself, which the key accepts and a delete of
     // the row satisfies, then delete them together. A unique column cannot
     // point there (its predecessor in the cycle holds that value), so those
     // rows go in one statement, which a key checked at the end of the
     // statement (the default) accepts.
-    const fields = input.schema.resources.find((resource) => resource.name === model)?.fields ?? [];
-    const pointable = selfReferences.filter((field) => !fields.find((entry) => entry.name === field)?.unique);
-    for (const id of pointable.length > 0 ? parents.keys() : []) {
+    const { pointable } = leavesFirstOf(input, plan, model);
+    const pointCycleRow = async (id: string) => {
       await db.updateMany({
         model,
         where: [{ field: "id", operator: "eq", value: id }],
         data: Object.fromEntries(pointable.map((field) => [field, id])),
         namespace,
       });
-    }
+    };
+    if (pointable.length === selfReferences.length) for (const id of parents.keys()) await pointCycleRow(id);
     // SQLite (D1) checks a RESTRICT key as each row goes, so no order or
     // statement deletes such a cycle, and a unique key leaves no value to
     // point a row at: the erase refuses, before any delete (the clears before
@@ -1829,6 +1882,12 @@ async function deleteResourceRows(
       try {
         return await db.deleteMany({ model, where: ids ? byId(ids) : [], namespace });
       } catch (error) {
+        if (pointable.length > 0 && errorChainMatches(error, new Set(["23503", 1451, "1451", "ER_ROW_IS_REFERENCED_2"]),
+          /Cannot delete or update a parent row: a foreign key constraint fails/i)) {
+          for (const id of parents.keys()) await pointCycleRow(id);
+          await assertEraseOwner();
+          return db.deleteMany({ model, where: ids ? byId(ids) : [], namespace });
+        }
         if (!errorChainMatches(error, new Set(["SQLITE_CONSTRAINT_FOREIGNKEY"]), /FOREIGN KEY constraint failed/i)) throw error;
         throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED", model +
           ": SQLite deletes no row of this self-reference cycle (a RESTRICT key holds each row); its rows are left as they were");

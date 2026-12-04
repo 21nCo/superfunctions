@@ -8,7 +8,7 @@ import type { Adapter } from "@superfunctions/db";
 import { createDatafnServer } from "../../src/index.js";
 import { ensureInternalTable } from "../../src/execution/internal-tables.js";
 import { describeDrizzleSqliteConformance } from "../drizzle-sqlite/suite.js";
-import { allTables, conformanceSchema, createTableStatements, drizzleSchema } from "../drizzle-sqlite/fixture.js";
+import { allTables, conformanceSchema, createTableStatements, drizzleSchema, mixedSelfReferenceCycle } from "../drizzle-sqlite/fixture.js";
 import { createD1Harness } from "./d1-harness.js";
 
 declare module "cloudflare:test" {
@@ -103,24 +103,27 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
-  it("refuses a unique non-null self-reference cycle whose key is ON DELETE RESTRICT, leaving its rows as they were", async () => {
+  it.each([
+    { size: 2, action: "RESTRICT" },
+    { size: 91, action: "RESTRICT" },
+    { size: 2, action: "NO ACTION" },
+    { size: 2, action: "RESTRICT", nullableBackup: true },
+    { size: 2, action: "NO ACTION", nullableBackup: true },
+  ] as const)("erases or preserves a $size-row mixed self-reference cycle with $action (nullable second key: $nullableBackup)", async ({ size, action, ...options }) => {
     const harness = await createD1Harness(env.DB);
     const ALICE = "user:alice";
     const BOB = "user:bob";
-    // D1 enforces foreign keys and checks RESTRICT as each row goes: step:a <-> step:b cannot be deleted in any order.
-    await harness.exec([
-      `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
-        `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`,
-      ...[ALICE, BOB].map((ns) => `INSERT INTO step (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`),
-    ]);
-    const tables = { step: sqliteTable("step", { __ns: text("__ns"), id: text("id"), prevId: text("prevId") }), ...sharingTables, __datafn_permissions_step: legacyGrants("step") };
+    const restrict = action === "RESTRICT";
+    const { schema, table, seed } = mixedSelfReferenceCycle(action, { nullableBackup: "nullableBackup" in options });
+    await harness.exec([table, seed(ALICE, size), seed(BOB, 2)]);
+    const tables = {
+      step: sqliteTable("step", { __ns: text("__ns"), id: text("id"), prevId: text("prevId"), backupId: text("backupId") }),
+      ...sharingTables,
+      __datafn_permissions_step: legacyGrants("step"),
+    };
     await harness.exec(createTableStatements(Object.values(tables).filter((table) => table !== tables.step)));
     const server = await createDatafnServer({
-      schema: {
-        resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
-        relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
-        relationIntegrity: "database",
-      } as never,
+      schema,
       db: drizzleAdapter({ db: drizzle(env.DB, { schema: tables }), dialect: "sqlite" }),
       authorize: async () => true,
       allowUnknownResources: true,
@@ -129,12 +132,17 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     const rows = () => harness.all(`SELECT * FROM step ORDER BY "__ns", id`);
     try {
       const before = await rows();
-      expect(before).toHaveLength(4);
+      expect(before).toHaveLength(size + 2);
 
-      for (let call = 0; call < 2; call++) {
-        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED", message: expect.stringContaining("step") });
-        expect(await rows()).toEqual(before);
+      if (restrict) {
+        for (let call = 0; call < 2; call++) {
+          await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED", message: expect.stringContaining("step") });
+          expect(await rows()).toEqual(before);
+        }
+        await harness.exec([`UPDATE step SET "prevId" = NULL, "backupId" = id WHERE "__ns" = '${ALICE}'`]);
       }
+      expect((await server.eraseNamespace(ALICE)).deleted.step).toBe(size);
+      expect(await rows()).toEqual(before.filter((row) => row.__ns === BOB));
     } finally {
       await server.close();
     }

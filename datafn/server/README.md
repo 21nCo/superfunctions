@@ -840,6 +840,7 @@ What clients see:
   records none twice, and a call reads at most 100 principals' grants,
   leaving the parts past that to the next call. Idempotency retention dates the plan and
   tombstone cursors of an unfinished erase anew instead of pruning them.
+  A missing table leaves any part that needs it pending.
 - Connected WebSocket clients of the erased namespace, and of each namespace
   that got one of these changes, receive a cursor message to pull, as after
   a push (an interrupted call's changes included).
@@ -885,9 +886,16 @@ Behavior:
   is checked as each row goes and a unique column leaves no value to point
   at, such a cycle cannot be deleted: the erase fails with
   `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, naming the resource, and the cycle's
-  rows stay as they were (every retry fails the same way until the host
-  breaks the cycle). An adapter-confirmed rename for this case is tracked in
-  DATA-130.
+  rows stay as they were, every column included (every retry fails the same
+  way until the host breaks the cycle). The erase checks for such a cycle
+  before it clears any nullable reference, reading the table's foreign-key
+  actions through the adapter's `inspectSqliteModel` (`@superfunctions/db`
+  0.4.2 or later); when the adapter cannot confirm them it refuses the same
+  way. An adapter without that method (not SQLite) keeps the
+  point-at-themselves fallback. An adapter-confirmed rename for this case is
+  tracked in DATA-130.
+  At refusal, grants, links, tombstones and join rows are already erased;
+  no record row has been cleared or deleted.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an

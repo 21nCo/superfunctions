@@ -561,6 +561,7 @@ async function buildActorFeedEffects(params: {
             grant,
             params.requestedResources,
             change.serverSeq,
+            params.kvReadIds,
           )),
         );
       }

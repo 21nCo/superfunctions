@@ -24,6 +24,7 @@ import {
 import { ensureInternalTable, listNamespacedInternalTables } from "../src/execution/internal-tables.js";
 import { actorIdsFor, planResourceErase } from "../src/namespace-erase.js";
 import type { SearchProvider } from "../src/search-provider.js";
+import { mixedSelfReferenceCycle } from "./drizzle-sqlite/fixture.js";
 
 type Ctx = { actorId: string | null; publicLink: DatafnPublicLinkPrincipal | null };
 type Row = Record<string, unknown>;
@@ -1290,30 +1291,28 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
-  it("refuses a unique non-null self-reference cycle whose key is ON DELETE RESTRICT on SQLite, and deletes it on PostgreSQL", async () => {
-    const uniqueSchema = {
-      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
-      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
-      relationIntegrity: "database",
-    } as unknown as DatafnSchema;
-    // step:a <-> step:b, written by one insert; RESTRICT rejects deleting either first, in any statement.
-    const seed = (ns: string) => `INSERT INTO step (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`;
-    const table = `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
-      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`;
+  it.each(["RESTRICT", "NO ACTION"] as const)("erases or preserves a mixed self-reference cycle with %s on SQLite, and deletes it on PostgreSQL", async (action) => {
+    const restrict = action === "RESTRICT";
+    const { schema: cycleSchema, table, seed } = mixedSelfReferenceCycle(action);
 
     const { sqlite, kysely, database } = sqliteDatabase(["step"]);
     sqlite.exec(table);
-    const sqliteServer = await serverFor(uniqueSchema, database);
+    const sqliteServer = await serverFor(cycleSchema, database);
     try {
-      for (const ns of [ALICE, BOB]) sqlite.exec(seed(ns));
-      const rows = () => sqlite.prepare(`SELECT * FROM step ORDER BY "__ns", id`).all();
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed(ns, 2));
+      const rows = () => sqlite.prepare<[], Row>(`SELECT * FROM step ORDER BY "__ns", id`).all();
       const before = rows();
       expect(before).toHaveLength(4);
-      for (let call = 0; call < 2; call++) {
-        await expect(sqliteServer.eraseNamespace(ALICE))
-          .rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED", message: expect.stringContaining("step") });
-        expect(rows()).toEqual(before);
+      if (restrict) {
+        for (let call = 0; call < 2; call++) {
+          await expect(sqliteServer.eraseNamespace(ALICE))
+            .rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED", message: expect.stringContaining("step") });
+          expect(rows()).toEqual(before);
+        }
+        sqlite.prepare(`UPDATE step SET "prevId" = NULL, "backupId" = id WHERE "__ns" = ?`).run(ALICE);
       }
+      expect((await sqliteServer.eraseNamespace(ALICE)).deleted.step).toBe(2);
+      expect(rows()).toEqual(before.filter((row) => row.__ns === BOB));
     } finally {
       await sqliteServer.close();
       await kysely.destroy();
@@ -1323,10 +1322,10 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     const pgKysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
     const pgDatabase = kyselyAdapter({ db: pgKysely, dialect: "postgres", schema: { step: "step" } }) as Adapter;
     await pgDatabase.rawSql!.execute(table);
-    const pgServer = await serverFor(uniqueSchema, pgDatabase);
+    const pgServer = await serverFor(cycleSchema, pgDatabase);
     try {
-      for (const ns of [ALICE, BOB]) await pgDatabase.rawSql!.execute(seed(ns));
-      const rowsOf = (ns: string) => pgDatabase.rawSql!.query(`SELECT id, "prevId" FROM step WHERE "__ns" = ? ORDER BY id`, [ns]);
+      for (const ns of [ALICE, BOB]) await pgDatabase.rawSql!.execute(seed(ns, 2));
+      const rowsOf = (ns: string) => pgDatabase.rawSql!.query(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`, [ns]);
       const bobBefore = await rowsOf(BOB);
       expect((await pgServer.eraseNamespace(ALICE)).deleted.step).toBe(2);
       expect(await rowsOf(ALICE)).toEqual([]);
@@ -1434,6 +1433,47 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       try {
         await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
         expect(sqlite.prepare(`SELECT * FROM step ORDER BY pk`).all()).toEqual(hostBefore);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
+    it.each(["RESTRICT", "NO ACTION"] as const)("with a nullable second self-reference (%s): refuses before detaching any row, or erases", async (action) => {
+      const nullableSchema = {
+        resources: [{ name: "step", version: 1, idPrefix: "step", fields: [
+          { name: "prevId", type: "string", required: true, unique: true },
+          { name: "backupId", type: "string" },
+        ] }],
+        relations: [
+          { from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: action === "RESTRICT" ? "restrict" : undefined },
+          { from: "step", to: "step", type: "many-one", relation: "backup", fkField: "backupId", onDelete: action === "RESTRICT" ? "restrict" : undefined },
+        ],
+        relationIntegrity: "database",
+      } as unknown as DatafnSchema;
+      const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+      // The host can null the unique key to break the cycle. DataFn requires it for ordinary writes.
+      sqlite.exec(`CREATE TABLE step (id text, "__ns" text, "prevId" text, "backupId" text, PRIMARY KEY ("__ns", id), ` +
+        `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE ${action}, ` +
+        `FOREIGN KEY ("__ns", "backupId") REFERENCES step ("__ns", id) ON DELETE ${action})`);
+      for (const ns of [ALICE, BOB]) {
+        sqlite.exec(`INSERT INTO step VALUES ('step:a', '${ns}', 'step:b', 'step:b'), ('step:b', '${ns}', 'step:a', 'step:a')`);
+      }
+      const rows = (ns: string) => sqlite.prepare(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`).all(ns);
+      const before = { alice: rows(ALICE), bob: rows(BOB) };
+      const server = await serverFor(nullableSchema, database);
+      try {
+        if (action === "RESTRICT") {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+            expect(rows(ALICE)).toEqual(before.alice);
+          }
+          // Once the host breaks the cycle, a retry completes.
+          sqlite.prepare(`UPDATE step SET "prevId" = NULL WHERE "__ns" = ? AND id = 'step:a'`).run(ALICE);
+        }
+        await server.eraseNamespace(ALICE);
+        expect(rows(ALICE)).toEqual([]);
+        expect(rows(BOB)).toEqual(before.bob);
       } finally {
         await server.close();
         await kysely.destroy();

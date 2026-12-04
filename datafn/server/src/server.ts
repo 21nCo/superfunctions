@@ -11,7 +11,7 @@ import type {
   DatafnSchema,
 } from "@datafn/core/types";
 import type { SearchProvider } from "./search-provider.js";
-import { kvKeyIds, kvAccessDenied, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
+import { isKvModel, kvKeyIds, kvAccessDenied, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
 import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, KV_RESOURCE_NAME, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
 import {
   createObservabilityMiddleware,
@@ -51,7 +51,7 @@ import {
   NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
 } from "./execution/search/native-fallback.js";
 import { DbIdempotencyStore } from "./execution/idempotency-db.js";
-import { ChangeTrackingService } from "./execution/sync/change-tracking.js";
+import { ChangeTrackingService, type ChangeNotificationTarget } from "./execution/sync/change-tracking.js";
 import { errorResponse, errorToEnvelope } from "./http/errors.js";
 import { createRestRoutes, sanitizePathSegment } from "./routes/rest.js";
 import { checkPayloadLimit, readLimitedBody } from "./http/middleware.js";
@@ -2675,7 +2675,7 @@ export async function createDatafnServer<TContext = any>(
     // The highest change sequence each namespace was given: its connected
     // clients are woken to pull once the erase stops (interrupted too), as
     // after a push.
-    const recorded = new Map<string, number>();
+    const recorded = new Map<string, { seq: number; targets: Map<string, ChangeNotificationTarget> }>();
     const result = await eraseDatafnNamespace({
       namespace,
       options,
@@ -2693,7 +2693,24 @@ export async function createDatafnServer<TContext = any>(
         const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
         // Counted before the write: a batch that fails part way may have stored some.
         const last = seqs[seqs.length - 1];
-        if (last !== undefined) recorded.set(changeNamespace, Math.max(recorded.get(changeNamespace) ?? 0, last));
+        if (last !== undefined) {
+          const entry = recorded.get(changeNamespace) ?? { seq: 0, targets: new Map() };
+          entry.seq = Math.max(entry.seq, last);
+          // What a KV-scoped client may read: each KV key (a KV grant's key, or
+          // every key for a resource-wide one), and any other resource.
+          for (const change of changes) {
+            const kvGrant = change.resource.startsWith("__datafn_permissions") && isKvModel(change.record?.resourceType)
+              ? change.record!
+              : null;
+            const target: ChangeNotificationTarget = kvGrant
+              ? (typeof kvGrant.resourceId === "string"
+                ? { resource: KV_RESOURCE_NAME, id: kvGrant.resourceId }
+                : { resource: KV_RESOURCE_NAME, id: null, resourceWide: true })
+              : { resource: change.resource, id: isKvModel(change.resource) ? change.id : null };
+            entry.targets.set(JSON.stringify(target), target);
+          }
+          recorded.set(changeNamespace, entry);
+        }
         await changeTracking.recordChanges(changes.map((change, index) => ({
           serverSeq: seqs[index],
           resource: change.resource,
@@ -2704,7 +2721,9 @@ export async function createDatafnServer<TContext = any>(
       },
       logger,
     }).finally(() => {
-      for (const [changeNamespace, seq] of recorded) wsManager.broadcastCursor(String(seq), changeNamespace);
+      for (const [changeNamespace, { seq, targets }] of recorded) {
+        wsManager.broadcastCursor(String(seq), changeNamespace, { changes: [...targets.values()] });
+      }
     });
     logger.info("Erased namespace", {
       operation: "namespace-erase",
