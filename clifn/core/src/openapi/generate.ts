@@ -770,6 +770,9 @@ interface GlobalOption {
   envVar?: unknown;
   defaultValue?: unknown;
   attributeName?: unknown;
+  required?: boolean;
+  optional?: boolean;
+  variadic?: boolean;
 }
 
 /** The parse state of one root command, shared by every command under it. */
@@ -894,18 +897,77 @@ function shadowedAt(command: object): { leaf: object; error: OpenApiCommandError
   return undefined;
 }
 
-/**
- * The output globals of a refused command line, decided without parsing it: an option of a mount or a command above it
- * whose attribute is `json`, `quiet`, `verbose`, `color` or `yes` is typed when one of the line's tokens before `--` is
- * its spelling (the last typed of `--x` and `--no-x` wins), and otherwise set by its environment variable or its
- * default, as commander would set it.
- */
-function refusedGlobals(holders: ReadonlySet<OpenApiProgramAncestor>, argv: unknown): { set: Globals; given: TypedGlobals } {
+/** The command metadata used to choose a writer without invoking Commander's parser. */
+interface RefusalCommand extends OpenApiProgramAncestor {
+  readonly commands?: readonly RefusalCommand[];
+  name?(): string;
+  aliases?(): readonly string[];
+}
+
+function refusalWords(argv: unknown, parseOptions: unknown): string[] {
+  const from = (parseOptions as { from?: string } | undefined)?.from;
   const words: unknown[] = Array.isArray(argv) ? argv : process.argv;
-  const end = words.indexOf("--");
-  const tokens = end === -1 ? words : words.slice(0, end);
+  const electron = from === "electron" || (argv === undefined && from === undefined && process.versions.electron !== undefined);
+  const offset = from === "user" ? 0 : electron && !(process as NodeJS.Process & { defaultApp?: boolean }).defaultApp ? 1 : 2;
+  return words.slice(offset).filter((word): word is string => typeof word === "string");
+}
+
+/** Follow subcommand names and aliases without assigning options, running argument parsers or invoking any hooks. */
+function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
+  command: RefusalCommand;
+  flags: readonly string[];
+} {
+  let command = entered;
+  let options = lineage(command).reverse().flatMap((member) => (member.options ?? []) as readonly GlobalOption[]);
+  const flags: string[] = [];
+  const seen = new Set<RefusalCommand>([entered]);
+  let lookForChild = true;
+  let literal = false;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!;
+    if (word === "--" && !literal) {
+      literal = true;
+      continue;
+    }
+    if (!literal && word.startsWith("-") && word !== "-") {
+      const equals = word.indexOf("=");
+      const spelling = equals === -1 ? word : word.slice(0, equals);
+      const option = options.find(({ short, long }) => short === spelling || long === spelling);
+      flags.push(spelling);
+      if (equals === -1 && (option?.required || (option?.optional && !words[i + 1]?.startsWith("-")))) {
+        i += 1;
+      }
+      if (option?.variadic) {
+        while (words[i + 1] !== undefined && !words[i + 1]!.startsWith("-")) {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (lookForChild) {
+      const child = command.commands?.find((next) => next.name?.() === word || next.aliases?.().includes(word));
+      if (child === undefined || seen.has(child)) {
+        lookForChild = false;
+      } else {
+        command = child;
+        seen.add(child);
+        options = [...options, ...((child.options ?? []) as readonly GlobalOption[])];
+      }
+    }
+  }
+  return { command, flags };
+}
+
+/**
+ * The output options of a refused line come from its route. Read explicit flags, environment values and defaults from
+ * option definitions, without consulting the admitted invocation's mutable option values.
+ */
+function refusedGlobals(
+  holders: readonly OpenApiProgramAncestor[],
+  tokens: readonly string[]
+): { set: Globals; given: TypedGlobals } {
   const read = (attribute: string): { value: boolean; typed: boolean } => {
-    const options = [...holders].flatMap((holder) =>
+    const options = holders.flatMap((holder) =>
       ((holder.options ?? []) as readonly GlobalOption[]).filter(
         (option) =>
           (typeof option.attributeName === "function" ? (option.attributeName as () => unknown).call(option) : undefined) ===
@@ -956,10 +1018,11 @@ function refusedGlobals(holders: ReadonlySet<OpenApiProgramAncestor>, argv: unkn
 
 /**
  * Prints `error` (`CLIFN_OPENAPI_BUSY` or `CLIFN_OPENAPI_NAME_CONFLICT`) for a command line refused under `root` (exit 2,
- * one CLI-22 document in JSON mode), with the `runnerOptions` of the first call mounted under that root. Only their
- * output writers are used: a running parse's update check is neither discarded nor printed.
+ * one CLI-22 document in JSON mode), through the attempted mount. The update check belongs to the admitted invocation.
  */
-async function refuse(root: object, entered: unknown, argv: unknown, error: OpenApiCommandError): Promise<void> {
+async function refuse(
+  root: object, entered: unknown, argv: unknown, parseOptions: unknown, error: OpenApiCommandError
+): Promise<void> {
   // Written with the busy check, before anything is printed, so the admitted parse cannot release in between: the refused
   // line shows exit 2 while that parse runs, and the parse gets its own code back when it releases (see guardEntry).
   const provisional = classifyRunnerError(error).exitCode;
@@ -970,15 +1033,14 @@ async function refuse(root: object, entered: unknown, argv: unknown, error: Open
   if (state?.busy === true) {
     state.refusal = { replaced, wrote: provisional, write };
   }
-  const mounts = (mountsBelow.get(root) ?? []).filter((mount) => rootOf(mount.program) === root);
-  const printing = mounts.length > 0 ? mounts : (mountsBelow.get(entered as object) ?? []);
-  const holders = new Set([
-    ...printing.flatMap((mount) => lineage(mount.program)),
-    ...lineage(entered as OpenApiProgramAncestor),
-  ]);
-  const options = (printing[0] ?? {}) as CommandsFromOpenApiOptions;
+  const route = refusalRoute(entered as RefusalCommand, refusalWords(argv, parseOptions));
+  const belongsToRoot = (mount: CommandsFromOpenApiOptions): boolean => rootOf(mount.program) === root;
+  const options =
+    lineage(route.command)
+      .map((member) => mountsBelow.get(member)?.find(belongsToRoot))
+      .find((mount) => mount !== undefined) ?? ({} as CommandsFromOpenApiOptions);
   const runnerOptions: RunnerOptions = {
-    ...runnerOptionsFor(refusedGlobals(holders, argv), options),
+    ...runnerOptionsFor(refusedGlobals(lineage(route.command).reverse(), route.flags), options),
     updateCheck: undefined,
   };
   const exitCode = await runAction(
@@ -1031,7 +1093,7 @@ function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync
       const state = stateOf(root);
       const error = state.busy ? busyError() : shadowedAt(this as object)?.error;
       if (error !== undefined) {
-        const refused = refuse(root, this, argv, error);
+        const refused = refuse(root, this, argv, parseOptions, error);
         return isAsync ? refused.then(() => this) : this;
       }
       const release = admit(state, this);

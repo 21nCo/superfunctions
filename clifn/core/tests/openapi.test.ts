@@ -965,6 +965,62 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     ]);
   });
 
+  it("routes busy output to the attempted mount and uses its group's output flags", async () => {
+    for (const resetBeforeParse of [false, true]) {
+      const root = commandFor(resetBeforeParse)("root").option("--profile <name>");
+      const paused = gate();
+      const mount = (name: string) => {
+        const stdout: string[] = [];
+        const stderr: string[] = [];
+        const updateCheck = { notice: vi.fn(async () => null), discard: vi.fn() };
+        const call = vi.fn(async () => {
+          await paused.wait;
+          return { status: 200, data: name };
+        });
+        const [group] = commandsFromOpenApi(loadSpec(), {
+          program: root.command(name),
+          include: ["listItems"],
+          call,
+          runnerOptions: {
+            stdout: (text) => stdout.push(text),
+            stderr: (text) => stderr.push(text),
+            updateCheck,
+          },
+        });
+        return { group, stdout, stderr, updateCheck, call };
+      };
+      const a = mount("primary");
+      const b = mount("secondary");
+      a.group.option("-j, --json");
+      b.group.option("--json");
+      const running = root.parseAsync(["primary", "items", "list"], { from: "user" });
+      try {
+        await vi.waitFor(() => expect(a.call).toHaveBeenCalledTimes(1));
+        // A value equal to a mount name is still the profile value, and Node argv starts at index 2.
+        expect(await code(() => root.parseAsync(
+          ["node", "primary", "--profile", "primary", "secondary", "items", "list", "--json"]
+        ))).toBe(2);
+        const child = findCommand(b.group, ["list"]);
+        expect(await code(() => child.parseAsync(["--json"], { from: "user" }))).toBe(2);
+        expect(await code(() => root.parseAsync(["secondary", "items", "list", "-j"], { from: "user" }))).toBe(2);
+        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY]);
+        expect(b.stderr).toHaveLength(1);
+        expect(b.stderr[0]).toContain(BUSY.error.message);
+        expect([a.stdout, a.stderr]).toEqual([[], []]);
+        expect(b.call).not.toHaveBeenCalled();
+        expect(a.updateCheck.notice).not.toHaveBeenCalled();
+        expect(a.updateCheck.discard).not.toHaveBeenCalled();
+      } finally {
+        paused.release();
+        await running;
+      }
+      expect(a.updateCheck.notice).toHaveBeenCalledTimes(1);
+      expect(a.updateCheck.discard).not.toHaveBeenCalled();
+      expect(b.updateCheck.notice).not.toHaveBeenCalled();
+      expect(b.updateCheck.discard).not.toHaveBeenCalled();
+    }
+  });
+
   /**
    * Generates `Items` under `api`, then nests `api` under `root` (and `root` under `outer` when it is set). `early` nests
    * `api` under `root` before generating; `detached` leaves it to the returned `attach`.
