@@ -26,15 +26,26 @@ calls `guardTestFile` as a setup file.
   Both the recorded PID and start must match the process listing. The scope's own
   markers, records and ancestry establish ownership, including for a nested run's
   descendants. Only then does it rule out a peer's marker or launch record and
-  descendants of either before using a path as evidence. A parent link is discarded
-  if the child's recorded start is earlier than the parent's.
+  descendants of either before using a path as evidence. Before accepting descent as
+  ownership, the guard checks the starts and parent links again. Equal start ticks
+  alone cannot verify descent.
 - The launch record is private to the run's temp root and is removed with it on teardown
   or interruption. Vitest and Node subprocesses that inherit the guard preload record
   their launches without changing the child environment. An unreadable process start
   leaves a diagnostic record without a signalable identity. The guard fails the check
   for its own unreadable or incomplete records and reports path-only matches without
   signalling them. Records after a torn append can still establish ownership.
-  Private or concurrently removed sibling roots supply no peer evidence.
+  The guard retries reads of its own launch records before reporting an error and
+  checks again during teardown before deleting a store it could not read. A file
+  reports records for its token. The run reports malformed lines with no file token.
+  Peer runs with the same temp parent can share exact-path exclusions through their
+  records. Unreadable or incomplete stores for peers of the same user leave path-only
+  matches reportable but unsafe to signal. Roots owned by a different user and
+  concurrently removed roots supply no evidence. A peer that uses a different temp
+  parent and leaves an unmarked child has no discoverable record. If that child
+  names this run's private temp root or a registered directory by an exact path, the
+  guard can still attribute it by that path. Independent runs should use disjoint
+  registered directories.
   The recorder retries a failed append once and then reports the failure to stderr
   and to teardown in the same process. If a separate launcher cannot write the
   record, stderr is its only diagnostic and the main guard still needs independent

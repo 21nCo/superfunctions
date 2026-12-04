@@ -26,7 +26,7 @@ test("the current identity of an exact-environment orphan links it to its run", 
 
   const result = attributeProcesses(processes, {
     roots: ["/run-a"], run, launches: parseLaunchRecords(records, run).records,
-    otherLaunches: () => parseLaunchRecords(line({ ...otherLaunch, run: "other-run" })).records,
+    otherLaunches: () => parseLaunchRecords(line({ ...otherLaunch, run: "other-run" })),
   });
   assert.deepEqual(result.owned.map(({ pid }) => pid), [owned.pid, descendant.pid]);
   assert.equal(result.ambiguous.length, 0);
@@ -66,7 +66,7 @@ test("the scope's links beat peer evidence, and a peer launch tree beats path hi
   const processes = [parent, ...signals, peerLaunch, peerChild, peerMarked, peerMarkedChild, olderChild];
   const scope = {
     roots: ["/run-a"], run, marker, parent: parent.pid, launches: parseLaunchRecords(line(ownLaunch), run).records,
-    otherLaunches: () => parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })).records,
+    otherLaunches: () => ({ records: parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })).records }),
   };
 
   assert.deepEqual(attributeProcesses(processes, scope), { owned: signals, ambiguous: [] });
@@ -78,7 +78,7 @@ test("unverified and torn launches fail attribution without hiding a subsequent 
   const torn = snapshot(242, 1201);
   const verified = snapshot(243, 1202);
   const text = line({ ...unverified, unverified: true }) + line(torn).slice(0, -3) + line(verified);
-  const { records, notes } = parseLaunchRecords(text, run, file);
+  const { records, notes } = parseLaunchRecords(text, run);
 
   assert.equal(records.size, 1);
   assert.match([...notes].join("\n"), new RegExp(`Could not verify the start of launched process ${unverified.pid}`));
@@ -86,4 +86,47 @@ test("unverified and torn launches fail attribution without hiding a subsequent 
   assert.deepEqual(attributeProcesses([unverified, torn, verified], {
     roots: ["/run-a"], run, launches: records, launchesIncomplete: notes.size > 0,
   }), { owned: [verified], ambiguous: [unverified] });
+});
+
+test("only the owning file and the run see a file's bad records", () => {
+  const otherFile = "other-file";
+  const broken = snapshot(251, 1200);
+  const text = line({ ...broken, file: otherFile, unverified: true }) +
+    line(broken).slice(0, -3) + line({ ...broken, file: otherFile, started: "invalid" });
+
+  assert.equal(parseLaunchRecords(text, run, file).notes.size, 0);
+  assert.equal(parseLaunchRecords(text, run, otherFile).notes.size, 2);
+  assert.equal(parseLaunchRecords(text, run).notes.size, 2);
+});
+
+test("incomplete peer records preserve exclusions and make path hints report-only", () => {
+  const peer = snapshot(261, 1200, { cwd: "/run-a" });
+  const unknown = snapshot(262, 1201, { cwd: "/run-a" });
+  const own = snapshot(263, 1202);
+  const peerRecords = parseLaunchRecords(line(peer) + line({ ...unknown, unverified: true }));
+
+  assert.deepEqual(attributeProcesses([peer, unknown, own], {
+    roots: ["/run-a"], run, launches: parseLaunchRecords(line(own), run).records,
+    otherLaunches: () => ({ records: peerRecords.records, incomplete: peerRecords.notes.size > 0 }),
+  }), { owned: [own], ambiguous: [unknown] });
+});
+
+test("descent cannot transfer ownership across a recycled or equal-start link", () => {
+  const launcher = snapshot(271, 1200);
+  const tied = snapshot(272, 1200, { ppid: launcher.pid });
+  const intermediate = snapshot(273, 1201, { ppid: launcher.pid });
+  const child = snapshot(274, 1202, { ppid: intermediate.pid, cwd: "/run-a" });
+  const processes = [launcher, tied, intermediate, child];
+  const scope = {
+    roots: ["/run-a"], run, launches: parseLaunchRecords(line(launcher), run).records,
+    readAncestry: () => new Map(processes.map((entry) => [entry.pid, entry])),
+  };
+
+  assert.deepEqual(attributeProcesses(processes, scope), { owned: [launcher, intermediate, child], ambiguous: [tied] });
+  const readAncestry = () => new Map([
+    [launcher.pid, launcher], [tied.pid, tied], [intermediate.pid, { ...intermediate, started: 1203 }], [child.pid, child],
+  ]);
+  assert.deepEqual(attributeProcesses(processes, { ...scope, readAncestry }), {
+    owned: [launcher], ambiguous: [tied, intermediate, child],
+  });
 });

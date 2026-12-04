@@ -25,7 +25,8 @@ type Scope<T> = {
   run?: string;
   launches?: Set<string>;
   launchesIncomplete?: boolean;
-  otherLaunches?: () => Set<string> | null;
+  otherLaunches?: () => { records: Set<string>; incomplete?: boolean };
+  readAncestry?: (pids: number[]) => Map<number, { ppid: number; pgid: number; started: number | string; zombie: boolean } | null | undefined>;
   onlyNamedPaths?: boolean;
   excluded?: (entry: T) => boolean;
   vouch?: (entry: T) => boolean;
