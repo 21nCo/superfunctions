@@ -1828,6 +1828,16 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
     }
   });
 
+  it("reads a close inside an embedded or relative URL with that URL part's separators", () => {
+    expect(redactOAuthValue("see https://app.test/cb#authorization=%22Basic%20test-basic%22&view=ok statusCode=500"))
+      .toBe("see https://app.test/cb statusCode=500");
+    expect(redactOAuthValue("/cb;authorization=%22Basic%20test-basic%22;view=ok?statusCode=500"))
+      .toBe("/cb;authorization=%22[REDACTED]%22;view=ok?statusCode=500");
+    // Text after an embedded URL is still text.
+    expect(redactOAuthValue(`see https://app.test/cb authorization="Basic test-basic"+${TAIL} x`))
+      .toBe("see https://app.test/cb authorization=[REDACTED]");
+  });
+
   it("ends a path parameter's continued payload at the query's ?", () => {
     for (const key of ["authorization", "proxy-authorization"]) {
       const path = `/cb;${key}=%22Digest%20username=test-user%22,%20response=test-signature`;
@@ -1854,6 +1864,27 @@ describe("a raw parameter key with an inner key", () => {
     }
     expect(redactOAuthValue(new URL(`https://h.test/?view:state=${tail}`)))
       .toBe("https://h.test/?view:state=[REDACTED];display=public&statusCode=500");
+  });
+
+  it("lets a key whose inner separator only decoding shows own its whole value", () => {
+    for (const key of ["view%3Astate", "view%3Bstate"]) {
+      expect(redactOAuthValue(`/cb?${key}=${STATE}&next=ok`)).toBe(`/cb?${key}=[REDACTED]&next=ok`);
+      expect(redactOAuthValue(`/cb#${key}=${STATE}&next=ok`)).toBe(`/cb#${key}=[REDACTED]&next=ok`);
+      expect(redactOAuthValue(`https://h.test/?${key}=${STATE}&next=ok`)).toBe(`https://h.test/?${key}=%5BREDACTED%5D&next=ok`);
+    }
+  });
+
+  it("reads an encoded dotted key as a credential in the quote pass too", () => {
+    const query = "x%2Ecode=%22test-left&display=test-right%22&next=ok";
+    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?x%2Ecode=[REDACTED]&next=ok");
+    for (const value of [`https://h.test/cb?${query}`, new URL(`https://h.test/cb?${query}`)]) {
+      expect(redactOAuthValue(value)).toBe("https://h.test/cb?x%2Ecode=%5BREDACTED%5D&next=ok");
+    }
+  });
+
+  it("decodes a key once within the budget, never once more", () => {
+    const value = "https://app.test/cb?redirect=%2Fx%3F%252563ode%3Dtest-public%26view%3Dok";
+    expect(redactOAuthValue(value)).toBe(value);
   });
 
   it("keeps whole-value ownership for dotted, prefixed and encoded keys", () => {

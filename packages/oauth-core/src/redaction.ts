@@ -367,9 +367,10 @@ function findSchemeStart(candidate: string): number {
   return match.index + match[0].length - 1;
 }
 
-function redactFreeText(value: string, redactionMarker: string, depth: number): string {
+function redactFreeText(value: string, redactionMarker: string, depth: number, closeMode: CloseMode = "text"): string {
   if (!value.includes(":/")) {
-    return redactAssignments(redactAuthorizationLines(value, redactionMarker), redactionMarker, [], undefined, true);
+    const lines = redactAuthorizationLines(value, redactionMarker, closeMode);
+    return redactAssignments(lines, redactionMarker, [], undefined, true, closeMode);
   }
   // An embedded URL ends at a quote, so a quoted credential in its query
   // (`?%74oken="a&b"`) is masked whole first, as in a whole URL. Embedded
@@ -418,8 +419,9 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
   // fragment the URL redaction removed no longer swallows the public text
   // after the URL, while a line outside a URL is still masked to its end.
   return redactAuthorizationLines(
-    redactAssignments(redacted + text.slice(cursor), redactionMarker, urlSpans),
+    redactAssignments(redacted + text.slice(cursor), redactionMarker, urlSpans, undefined, false, closeMode),
     redactionMarker,
+    closeMode,
   );
 }
 
@@ -1613,6 +1615,13 @@ class QuotedCredentials {
   // Whether a `#` (or `?`) outside the masked values comes before the current one.
   private inFragment = false;
   private inQuery = false;
+  // In text: where the current run that an embedded URL can span starts (after
+  // whitespace, `<`, `>` or a quote outside the masked values, as
+  // `EMBEDDED_URL` reads it), and the last `:/` and `?` or `#`, so a key inside
+  // an embedded URL reads a close as that URL part does.
+  private runStart = 0;
+  private schemeAt = -1;
+  private queryAt = -1;
   private hashScanned = 0;
 
   constructor(
@@ -1661,7 +1670,7 @@ class QuotedCredentials {
           -1,
           NO_DECIDED_QUOTES,
           this.mode === "text" ? undefined : () => Math.max(valueEnd, parameterValueEnd(this.value, valueEnd, ends)),
-          this.mode === "text" ? "text" : this.inFragment || this.inQuery ? "query" : "path",
+          this.closeMode(quote),
         );
         end = extent.end;
         replacementQuote = extent.quote;
@@ -1671,6 +1680,19 @@ class QuotedCredentials {
       return { quoteIndex, quote: replacementQuote, end, authorization: AUTHORIZATION_KEY.test(key) };
     }
     return undefined;
+  }
+
+  /**
+   * Where the close of the current value, opened by `quote`, is read: its URL
+   * part, or text. In text an embedded URL ends at a raw quote, so only an
+   * encoded one opens a value inside it.
+   */
+  private closeMode(quote: string): CloseMode {
+    if (this.mode === "text") {
+      if (this.schemeAt < this.runStart || quote.length !== 3) return "text";
+      return this.queryAt > this.schemeAt ? "query" : "path";
+    }
+    return this.inFragment || this.inQuery ? "query" : "path";
   }
 
   /** Drops `value[from, to)`, which was removed: no key, quote or `#` in it counts. */
@@ -1684,8 +1706,12 @@ class QuotedCredentials {
 
   private scanHashes(to: number): void {
     for (; this.hashScanned < to; this.hashScanned += 1) {
-      if (this.value[this.hashScanned] === "#") this.inFragment = true;
-      if (this.value[this.hashScanned] === "?") this.inQuery = true;
+      const character = this.value[this.hashScanned];
+      if (character === "#") this.inFragment = true;
+      if (character === "?") this.inQuery = true;
+      if (character === "?" || character === "#") this.queryAt = this.hashScanned;
+      else if (character === ":" && this.value[this.hashScanned + 1] === "/") this.schemeAt = this.hashScanned;
+      else if (/[\s<>"']/.test(character)) this.runStart = this.hashScanned + 1;
     }
   }
 }
@@ -1894,29 +1920,29 @@ function isParameterSecretKey(rawKey: string, decode: boolean): boolean {
 
 /**
  * Whether a raw parameter key names its whole value a credential: the key
- * itself, or its trailing key run, raw or (with `decode`) decoded, when no
+ * itself, or its trailing key run, raw or (with `decode`) decoded once, when no
  * `;`, `:`, `=`, `+` or space starts a key inside the raw key (`access.token`,
  * `x.code`; not `view;state`, `view:state` or `status+state`, whose inner
  * key's value the assignment scan masks).
  */
 function ownsCredentialValue(rawKey: string, decode: boolean): boolean {
-  return isParameterSecretKey(rawKey, decode) ||
-    (decode ? [rawKey, decodeFormComponent(rawKey)] : [rawKey])
-      .some((key) => !/[;:=+\s]/.test(key) && isCredentialParameterKey(key, decode));
+  // Only a separator the assignment scan can read hands the value to it; one
+  // that only decoding shows (`view%3Astate`) does not.
+  return isParameterSecretKey(rawKey, decode) || (!/[;:=+\s]/.test(rawKey) && isCredentialParameterKey(rawKey, decode));
 }
 
 /**
  * Whether a raw parameter key names a credential as the quote pre-pass and
  * the embedded authority scan both read it: its trailing key run
- * (`status+state` holds `state`) or the whole key, decoded (`%74oken`) only
- * with `decode`, below the last decode layer.
+ * (`status+state` holds `state`) or the whole key, raw or, only with `decode`
+ * (below the last decode layer), decoded once (`%74oken`, `x%2Ecode`).
  */
 function isCredentialParameterKey(rawKey: string, decode = true): boolean {
-  let runStart = rawKey.length;
-  while (runStart > 0 && /[a-z0-9_-]/i.test(rawKey[runStart - 1])) runStart -= 1;
-  return isAssignmentSecretKey(rawKey.slice(runStart)) ||
-    isAssignmentSecretKey(rawKey) ||
-    (decode && isSecretKey(decodeFormComponent(rawKey)));
+  return (decode ? [rawKey, decodeFormComponent(rawKey)] : [rawKey]).some((key) => {
+    let runStart = key.length;
+    while (runStart > 0 && /[a-z0-9_-]/i.test(key[runStart - 1])) runStart -= 1;
+    return isAssignmentSecretKey(key.slice(runStart)) || isAssignmentSecretKey(key);
+  });
 }
 
 /** Every `&`-separated part of the fragment is empty or a `key=value` pair. */
@@ -1931,6 +1957,7 @@ function redactPathAndQuery(value: string, redactionMarker: string, depth: numbe
     queryIndex === -1 ? value : value.slice(0, queryIndex),
     redactionMarker,
     depth,
+    "path",
   );
   return queryIndex === -1
     ? path
@@ -1960,7 +1987,7 @@ function redactFormParameter(
   redactionMarker: string,
   depth: number,
 ): string {
-  const text = redactFreeText(parameter, redactionMarker, depth);
+  const text = redactFreeText(parameter, redactionMarker, depth, "query");
   const valueStart = text.indexOf("=") + 1;
   if (valueStart === 0) return text;
   const rawKey = text.slice(0, valueStart - 1);
