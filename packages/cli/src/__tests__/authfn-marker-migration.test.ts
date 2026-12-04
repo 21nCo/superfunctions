@@ -23,13 +23,17 @@ vi.mock('authfn', () => ({
       fields: {
         id: { type: 'string', required: true, maxLength: 255 },
         [marker]: { type: 'string', maxLength: 255 },
+        ...(planTokenHashIndex ? { tokenHash: { type: 'string', fieldName: 'token_hash' } } : {}),
       },
+      indexes: planTokenHashIndex ? [{ name: tokenHashIndex, fields: ['tokenHash'], unique: true }] : [],
     }],
   }),
 }));
 
 const namespace = 'tenant_auth';
 const tokenTable = `${namespace}_${model}`;
+const tokenHashIndex = 'test_unique_token_hash';
+let planTokenHashIndex = false;
 const checkLiteral = `it's ${marker}`;
 const unrelatedCheck = `CHECK (length(id) > 0 AND id <> '${checkLiteral.replaceAll("'", "''")}')`;
 // MySQL's information_schema adds an escape layer to serialized expressions.
@@ -50,6 +54,7 @@ describe('generate-migration AuthFn retirement marker', () => {
   ).all(tokenTable);
 
   beforeEach(() => {
+    planTokenHashIndex = false;
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-marker-migration-'));
     migrations = path.join(directory, 'migrations');
     config = path.join(directory, 'superfunctions.config.json');
@@ -190,12 +195,13 @@ describe('generate-migration AuthFn retirement marker', () => {
     expect(fs.readdirSync(migrations)).toEqual(files);
   });
 
-  it.each<{ statement: string; replaceOnConflict?: boolean; setup?: string }>([
+  it.each<{ statement: string; replaceOnConflict?: boolean; setup?: string; plannedIndex?: boolean }>([
     { statement: `INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`, replaceOnConflict: true },
     { statement: `INSERT OR IGNORE INTO ${tokenTable} (id) VALUES (NEW.id)` },
     {
       statement: `DELETE FROM ${tokenTable} WHERE id = NEW.id; INSERT INTO ${tokenTable} (id) VALUES (NEW.id)`,
     },
+    { statement: `DELETE FROM ${tokenTable} WHERE id = NEW.id` },
     { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id`, replaceOnConflict: true },
     { statement: `UPDATE OR IGNORE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id` },
     { statement: `UPDATE ${tokenTable} SET id = NEW.id WHERE id <> NEW.id` },
@@ -215,7 +221,15 @@ describe('generate-migration AuthFn retirement marker', () => {
       setup: `ALTER TABLE ${tokenTable} ADD derived TEXT AS (lower(note));
         CREATE UNIQUE INDEX unique_derived ON ${tokenTable}(trim(derived));`,
     },
-  ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({ statement, replaceOnConflict, setup = '' }) => {
+    {
+      statement: `UPDATE ${tokenTable} SET token_hash = NEW.token_hash WHERE id <> NEW.id`,
+      setup: `ALTER TABLE ${tokenTable} ADD token_hash TEXT;`,
+      plannedIndex: true,
+    },
+  ])('rejects SQLite trigger writes that can clear the marker: $statement', async ({
+    statement, replaceOnConflict, setup = '', plannedIndex = false,
+  }) => {
+    planTokenHashIndex = plannedIndex;
     createTokens('TEXT, note TEXT', { replaceOnConflict });
     database.exec(`${setup} CREATE TRIGGER marker_write AFTER UPDATE ON ${tokenTable} BEGIN ${statement}; END`);
     await refuse(/trigger marker_write/);
@@ -223,7 +237,12 @@ describe('generate-migration AuthFn retirement marker', () => {
     const corrected = objects();
     await run();
     const { files } = apply();
-    expect(objects()).toEqual(corrected);
+    const after = objects();
+    if (plannedIndex) {
+      expect(database.prepare(`SELECT "unique" FROM pragma_index_list(?) WHERE name = ?`)
+        .get(tokenTable, tokenHashIndex)?.unique).toBe(1);
+    }
+    expect(after.filter(({ name }) => name !== tokenHashIndex)).toEqual(corrected);
     verifyMarkerAndCheck();
     await run();
     expect(fs.readdirSync(migrations)).toEqual(files);

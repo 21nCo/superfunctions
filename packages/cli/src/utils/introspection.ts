@@ -757,18 +757,19 @@ function triggerWriteColumns(
   for (const [index, token] of tokens.entries()) {
     const replace = tokenIs(token, 'replace');
     const update = sqlite && tokenIs(token, 'update');
-    if (!replace && !update && !tokenIs(token, 'insert')) continue;
-    let target = index + 1;
+    const deleteFrom = sqlite && tokenIs(token, 'delete') && tokenIs(tokens[index + 1], 'from');
+    if (!replace && !update && !deleteFrom && !tokenIs(token, 'insert')) continue;
+    let target = index + (deleteFrom ? 2 : 1);
     if (tokenIs(tokens[target], 'or')) target += 2;
     while (!sqlite && ['low_priority', 'delayed', 'high_priority', 'ignore']
       .some((word) => tokenIs(tokens[target], word))) target++;
     if (tokenIs(tokens[target], 'into')) target++;
-    else if (sqlite && !update) continue;
+    else if (sqlite && !update && !deleteFrom) continue;
     if (tokenIs(tokens[target + 1], '.')) target += 2;
     if (tokens[target]?.kind === 'symbol' || foldSqlIdentifier(tokens[target]?.value ?? '') !== table) continue;
     if (sqlite) {
       // The outer statement can impose REPLACE despite the trigger's own policy.
-      // Self-inserts and updates affecting unique keys can discard a marker row.
+      // Only updates that leave all conflict keys unchanged can preserve the row.
       const { conflictColumns, tableColumns } = sqlite;
       if (!update || !conflictColumns) return null;
       const targets = sqliteUpdateTargets(tokens, target + 1);
@@ -867,7 +868,7 @@ function sqliteTriggerTargetsSchema(tokens: SqlToken[] | null, schema: string): 
 }
 
 export async function introspectSQLiteMarker(
-  connection: any, name: string,
+  connection: any, name: string, plannedTable?: TableSchema,
 ): Promise<ResolvedMarker> {
   const db = sqliteQuery(connection);
   const databases = await db.all('PRAGMA database_list');
@@ -893,6 +894,7 @@ export async function introspectSQLiteMarker(
     }
     const tokens = sqlTokens(relation.sql, 'sqlite');
     const dependencies = sqliteTableDependencies(tokens, columns);
+    const tableColumns = new Set<string>(columns.map((column) => foldSqlIdentifier(column.name)));
     const conflictColumns = new Set(['rowid', 'oid', '_rowid_']);
     for (const column of columns) {
       if (Number(column.pk) > 0) conflictColumns.add(foldSqlIdentifier(column.name));
@@ -913,6 +915,24 @@ export async function introspectSQLiteMarker(
         else for (const column of indexColumns) conflictColumns.add(foldSqlIdentifier(column));
       }
     }
+    // An outer REPLACE can also hit a unique key introduced by this migration.
+    const plannedColumns = new Set<string>();
+    for (const [fieldName, field] of Object.entries(plannedTable?.fields ?? {})) {
+      const column = foldSqlIdentifier(field.fieldName ?? fieldName);
+      plannedColumns.add(column);
+      if (field.unique) conflictColumns.add(column);
+    }
+    const plannedKeys = [
+      ...(plannedTable?.indexes ?? []).filter((index) => index.unique),
+      ...(plannedTable?.constraints ?? []).filter((constraint) => constraint.type === 'unique'),
+    ];
+    for (const key of plannedKeys) {
+      const keyColumns = key.fields.map((field) => foldSqlIdentifier(plannedTable?.fields[field]?.fieldName ?? field));
+      if (!keyColumns.length || keyColumns.some((column) => !tableColumns.has(column) && !plannedColumns.has(column))) {
+        keysResolved = false;
+      }
+      for (const column of keyColumns) conflictColumns.add(column);
+    }
     const generated = new Map(dependencies.filter(({ generates }) => generates !== undefined)
       .map(({ generates, columns }) => [generates, columns]));
     // Set iteration visits added members, following the inputs of generated keys transitively.
@@ -922,7 +942,7 @@ export async function introspectSQLiteMarker(
       if (inputs) for (const input of inputs) conflictColumns.add(foldSqlIdentifier(input));
     }
     const triggerColumnsMetadata = {
-      tableColumns: new Set<string>(columns.map((column) => foldSqlIdentifier(column.name))),
+      tableColumns,
       conflictColumns: keysResolved ? conflictColumns : null,
     };
     for (const triggerSchema of [schema, 'temp']) {

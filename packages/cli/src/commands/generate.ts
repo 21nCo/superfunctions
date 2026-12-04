@@ -443,7 +443,9 @@ export async function generateMigrations(
         const raw = getRawConnection(connection);
         const resolved = connection.dialect === 'postgres' ? await introspectPostgresMarker(raw, name, tables)
           : connection.dialect === 'mysql' ? await introspectMySQLMarker(raw, name, tables)
-            : await introspectSQLiteMarker(raw, name);
+            : await introspectSQLiteMarker(raw, name, lib.tables.find(
+              (table) => resolvePhysicalTableName(lib.namespace, table.modelName) === name,
+            ));
         tables = withResolvedMarkerTable(tables, name, resolved);
         markerMetadata = resolved.metadata;
       }
