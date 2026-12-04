@@ -230,7 +230,7 @@ function recordIds(spec: JsonObject, value: unknown, path: string, idLocations: 
 }
 
 function listOperations(spec: JsonObject): OperationListing {
-  const paths = spec.paths;
+  const paths = ownField(spec, "paths");
   if (!isObject(paths)) {
     throw invalid("the document has no paths object");
   }
@@ -346,7 +346,8 @@ function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<strin
   if (operationId === undefined) {
     throw invalid(`${op.method.toUpperCase()} ${op.path} has no operationId`);
   }
-  if (operation.callbacks !== undefined && (!isObject(operation.callbacks) || Object.keys(operation.callbacks).length > 0)) {
+  const callbacks = ownField(operation, "callbacks");
+  if (callbacks !== undefined && (!isObject(callbacks) || Object.keys(callbacks).length > 0)) {
     throw new OpenApiGenerationError("CLIFN_OPENAPI_UNSUPPORTED_CALLBACK", "callbacks are not supported", operationId);
   }
   const tagName = tagsOf(operation)[0];
@@ -382,7 +383,7 @@ function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<strin
     operationId,
     tag,
     verb,
-    description: firstLine(operation.summary) ?? firstLine(operation.description) ?? operationId,
+    description: firstLine(ownField(operation, "summary")) ?? firstLine(ownField(operation, "description")) ?? operationId,
     path: parameters.path,
     query: parameters.query,
     body,
@@ -391,10 +392,15 @@ function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<strin
 
 function tagDescriptions(spec: JsonObject): Map<string, string> {
   const descriptions = new Map<string, string>();
-  for (const tag of Array.isArray(spec.tags) ? spec.tags : []) {
-    const description = isObject(tag) && typeof tag.name === "string" ? firstLine(tag.description) : undefined;
-    if (description !== undefined && isObject(tag)) {
-      descriptions.set(commandName(tag.name as string), description);
+  const tags = ownField(spec, "tags");
+  for (const tag of Array.isArray(tags) ? tags : []) {
+    if (!isObject(tag)) {
+      continue;
+    }
+    const name = ownField(tag, "name");
+    const description = firstLine(ownField(tag, "description"));
+    if (typeof name === "string" && description !== undefined) {
+      descriptions.set(commandName(name), description);
     }
   }
   return descriptions;
@@ -1673,7 +1679,9 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
   spec: unknown,
   options: CommandsFromOpenApiOptions<TProgram>
 ): TProgram[] {
-  if (!isObject(spec) || typeof spec.openapi !== "string" || !/^3\.1\.\d+$/.test(spec.openapi)) {
+  const isDocument = isObject(spec);
+  const version = isDocument ? ownField(spec, "openapi") : undefined;
+  if (!isDocument || typeof version !== "string" || !/^3\.1\.\d+$/.test(version)) {
     throw invalid("the document is not an OpenAPI 3.1 JSON document");
   }
   if (typeof options.call !== "function") {

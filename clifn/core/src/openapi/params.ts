@@ -159,8 +159,7 @@ function toAttribute(flag: string): string {
   return flag.split("-").reduce((joined, word) => joined + word.charAt(0).toUpperCase() + word.slice(1));
 }
 
-function scalarType(schema: JsonObject): ScalarType | undefined {
-  const type = schema.type;
+function scalarType(type: unknown): ScalarType | undefined {
   return type === "string" || type === "integer" || type === "number" || type === "boolean" ? type : undefined;
 }
 
@@ -217,35 +216,38 @@ function queryKeywords(spec: JsonObject, schema: unknown, name: string, operatio
     enumValues = enumValues === undefined ? [...listed] : enumValues.filter((value) => listed.includes(value));
   };
   const resolved = derefSchema(spec, schema, operationId, `query parameter ${name}'s schema`, (object) => {
-    const applicator = QUERY_APPLICATORS.find((keyword) => object[keyword] !== undefined);
+    const applicator = QUERY_APPLICATORS.find((keyword) => ownField(object, keyword) !== undefined);
     if (applicator !== undefined) {
       throw unsupported(`has ${applicator} in its schema, which a flag cannot apply`);
     }
-    if (object.type !== undefined) {
-      types.push(object.type);
+    const type = ownField(object, "type");
+    if (type !== undefined) {
+      types.push(type);
     }
-    if (object.enum !== undefined) {
-      if (!Array.isArray(object.enum)) {
+    const enumChoices = ownField(object, "enum");
+    if (enumChoices !== undefined) {
+      if (!Array.isArray(enumChoices)) {
         throw new OpenApiGenerationError(
           "CLIFN_OPENAPI_INVALID_SPEC",
           `query parameter ${name} has an enum that is not an array`,
           operationId
         );
       }
-      allow(object.enum);
+      allow(enumChoices);
     }
-    if (object.const !== undefined) {
-      allow([object.const]);
+    const exactValue = ownField(object, "const");
+    if (exactValue !== undefined) {
+      allow([exactValue]);
     }
-    if (defaultValue === undefined && object.default !== undefined) {
-      defaultValue = object.default;
+    if (defaultValue === undefined) {
+      defaultValue = ownField(object, "default");
     }
   });
   // A `false` schema allows no value; `true` adds no keyword to those beside its `$ref`. Every type given applies, so
   // `integer` beside `number` (either order) is an integer; any other mix has no single flag type.
   const distinct = [...new Set(types)];
   const numeric = distinct.length === 2 && distinct.includes("integer") && distinct.includes("number");
-  const type = resolved === false ? undefined : scalarType({ type: numeric ? "integer" : distinct[0] });
+  const type = resolved === false ? undefined : scalarType(numeric ? "integer" : distinct[0]);
   if (type === undefined || (!numeric && distinct.length > 1)) {
     throw unsupported("must have one string, integer, number or boolean type");
   }

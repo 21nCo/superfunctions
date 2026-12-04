@@ -3174,7 +3174,7 @@ describe("commandsFromOpenApi: valid forms", () => {
     const item = spec.paths["/items"];
     const hidden = { name: "hidden", in: "query", schema: { type: "string" } };
     delete item.get.parameters;
-    Object.setPrototypeOf(item.get, { parameters: [hidden] });
+    Object.setPrototypeOf(item.get, { parameters: [hidden], callbacks: { hidden: {} } });
     item.parameters = [Object.setPrototypeOf(
       { name: "visible", in: "query", schema: { type: "string" } },
       { required: true, description: "Inherited description", content: {} }
@@ -3185,6 +3185,36 @@ describe("commandsFromOpenApi: valid forms", () => {
     expect(list.helpInformation()).not.toContain("Inherited description");
     expect(await h.run("items", "list", "--json")).toBe(0);
     expect(h.calls[0]?.input.query).toEqual({});
+  });
+
+  it.each(["openapi", "paths"])("rejects a document with inherited %s metadata", (field) => {
+    const spec = loadSpec();
+    const inherited = { [field]: spec[field] };
+    delete spec[field];
+    expect(() => harness({ spec: Object.setPrototypeOf(spec, inherited), include: ["listItems"] })).toThrow(
+      expect.objectContaining({ code: "CLIFN_OPENAPI_INVALID_SPEC" })
+    );
+  });
+
+  it("ignores inherited query schema defaults and enum values on a local reference", async () => {
+    const spec = loadSpec();
+    spec.paths["/items"].get.parameters[1].schema = { $ref: "#/components/schemas/Limit" };
+    spec.components.schemas.Limit = Object.setPrototypeOf({ type: "integer" }, { default: 42, enum: [42] });
+    const h = harness({ spec, include: ["listItems"] });
+    expect(await h.run("items", "list", "--json")).toBe(0);
+    expect(await h.run("items", "list", "--limit", "7", "--json")).toBe(0);
+    expect(h.calls.map(({ input }) => input.query)).toEqual([{ status: "open" }, { status: "open", limit: 7 }]);
+  });
+
+  it("ignores inherited request schema and response content declarations", async () => {
+    const spec = loadSpec();
+    spec.components.schemas.ItemInput = Object.setPrototypeOf({ type: "object" }, { oneOf: [{ type: "number" }] });
+    const response = spec.paths["/items"].post.responses["201"];
+    delete response.content;
+    Object.setPrototypeOf(response, { content: { "text/plain": {} } });
+    const h = harness({ spec, include: ["createItem"] });
+    expect(await h.run("items", "create", "--data", "{}", "--json")).toBe(0);
+    expect(h.calls[0]?.input.body).toEqual({});
   });
 
   it.each([

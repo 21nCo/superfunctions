@@ -33,14 +33,14 @@ function rejectOneOf(spec: JsonObject, schema: unknown, operationId: string, see
       return;
     }
     seen.add(object);
-    if (object.oneOf !== undefined) {
+    if (ownField(object, "oneOf") !== undefined) {
       throw unsupported("schema with oneOf");
     }
-    if (object.$dynamicRef !== undefined || object.$recursiveRef !== undefined) {
+    if (ownField(object, "$dynamicRef") !== undefined || ownField(object, "$recursiveRef") !== undefined) {
       throw unsupported("schema with $dynamicRef or $recursiveRef");
     }
     for (const keyword of ["allOf", "anyOf"] as const) {
-      const members = object[keyword];
+      const members = ownField(object, keyword);
       if (members === undefined) {
         continue;
       }
@@ -52,15 +52,17 @@ function rejectOneOf(spec: JsonObject, schema: unknown, operationId: string, see
       }
     }
     for (const keyword of ["if", "then", "else"] as const) {
-      if (object[keyword] !== undefined) {
-        rejectOneOf(spec, object[keyword], operationId, seen);
+      const member = ownField(object, keyword);
+      if (member !== undefined) {
+        rejectOneOf(spec, member, operationId, seen);
       }
     }
-    if (object.dependentSchemas !== undefined) {
-      if (!isObject(object.dependentSchemas)) {
+    const dependentSchemas = ownField(object, "dependentSchemas");
+    if (dependentSchemas !== undefined) {
+      if (!isObject(dependentSchemas)) {
         throw malformed("dependentSchemas", "an object");
       }
-      for (const member of Object.values(object.dependentSchemas)) {
+      for (const member of Object.values(dependentSchemas)) {
         rejectOneOf(spec, member, operationId, seen);
       }
     }
@@ -89,10 +91,10 @@ export function readRequestBody(spec: JsonObject, operation: JsonObject, operati
   }
   for (const type of types) {
     const media = deref(spec, content[type], operationId, `request body ${type}`);
-    if (media.schema === undefined) {
-      continue;
+    const schema = ownField(media, "schema");
+    if (schema !== undefined) {
+      rejectOneOf(spec, schema, operationId, new Set());
     }
-    rejectOneOf(spec, media.schema, operationId, new Set());
   }
   return {
     required: ownField(body, "required") === true,
@@ -105,20 +107,22 @@ export function readRequestBody(spec: JsonObject, operation: JsonObject, operati
  * `default`) `application/json` or `application/problem+json`. A response without content is accepted.
  */
 export function checkResponses(spec: JsonObject, operation: JsonObject, operationId: string): void {
-  if (operation.responses === undefined) {
+  const declared = ownField(operation, "responses");
+  if (declared === undefined) {
     return;
   }
-  const responses = deref(spec, operation.responses, operationId, "responses");
+  const responses = deref(spec, declared, operationId, "responses");
   for (const [status, value] of Object.entries(responses)) {
     if (isExtension(status)) {
       continue;
     }
     const response = deref(spec, value, operationId, `response ${status}`);
-    if (response.content === undefined) {
+    const media = ownField(response, "content");
+    if (media === undefined) {
       continue;
     }
     const isError = status === "default" || /^[45]/.test(status);
-    const content = deref(spec, response.content, operationId, `response ${status}'s content`);
+    const content = deref(spec, media, operationId, `response ${status}'s content`);
     for (const [type, media] of Object.entries(content)) {
       const essence = mediaTypeEssence(type);
       if (essence !== JSON_TYPE && !(isError && essence === PROBLEM_TYPE)) {
