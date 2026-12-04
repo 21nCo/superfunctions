@@ -35,9 +35,7 @@ const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 // kept again but masked as a continued value, so nested routes never recurse
 // past one level and the redaction stays linear.
 let inKeptRoute = false;
-const AUTHORIZATION_CREDENTIAL_LINE =
-  /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
-// An authorization key run as AUTHORIZATION_CREDENTIAL_LINE reads it, so a
+// An authorization key run as AUTHORIZATION_ASSIGNMENT reads it, so a
 // prefixed header (`x-authorization`, `1-authorization`) is one too.
 const AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization$/i;
 // HTTP authentication schemes whose credentials follow the scheme name.
@@ -536,14 +534,12 @@ function findTrailingCredential(
       if (close >= 0 && quotedEnd !== undefined) {
         credential.close = close;
         credential.quote = opening.quote;
+        credential.quoteIndex = opening.quoteIndex;
         credential.end = quotedEnd;
       }
     }
   }
-  return {
-    start,
-    ...extendAuthorizationValue(text, key, start, credential, true),
-  };
+  return { start, ...credentialExtent(text, key, credential, redactionMarker) };
 }
 
 /**
@@ -642,14 +638,9 @@ function findContinuedCredential(
     const originalValueStart = urlStart + valueStart;
     const credential = matchCredentialValue(text, originalValueStart);
     if (credential === undefined) continue;
-    // A rewritten quote can hide the authorization key from the final line
-    // scan. An ordinary fragment key needs a scheme to indicate continuation.
-    let valueEnd = credential.end;
-    if (key !== match[2]) {
-      valueEnd = extendAuthorizationValue(text, key, originalValueStart, credential, true).end;
-    } else if (isAuthorizationSchemeOnly(text, key, originalValueStart, credential)) {
-      valueEnd = lineEnd(text, urlEnd);
-    }
+    // A marker-led key (`%22authorization`, after a rewritten quote) is read
+    // as text: the URL redaction did not see it as a key.
+    const valueEnd = credentialExtent(text, key, credential, redactionMarker, key === match[2] ? urlEnd : -1).end;
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
@@ -661,38 +652,159 @@ function findContinuedCredential(
   return { start: urlEnd, end, whitespace, quote: "" };
 }
 
-/** Whether an authorization key's value contains only its scheme name. */
-function isAuthorizationSchemeOnly(
+/** A credential value as a pass read it after recognizing its key. */
+interface CredentialValue {
+  /** Where the value ends as the pass read it. */
+  end: number;
+  /** The padding before the value. */
+  whitespace: string;
+  /** The opening quote (`"`, `'`, `%22` or `%27`), or "" when unquoted. */
+  quote: string;
+  /** Where the opening quote, or the unquoted value, starts. */
+  quoteIndex: number;
+  /** The end of a closed value's first closing quote, or -1. */
+  close: number;
+}
+
+/** Schemes whose credential is one token, which no parameter list continues. */
+const TOKEN68_SCHEME = /^(?:basic|bearer|dpop|negotiate|ntlm)$/i;
+// An authorization key glued inside another credential's value.
+const GLUED_AUTHORIZATION_KEY = /(?:proxy[-_])?authorization["']?\s*[=:]/i;
+// An authorization key as the standalone line pass reads it.
+const AUTHORIZATION_ASSIGNMENT = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/gi;
+const LEADING_WHITESPACE = /\s*/y;
+
+/**
+ * The one masked-extent rule. Every pass that recognizes a credential key
+ * (the assignment scan, the authorization line pass, the trailing and
+ * continued values after an embedded URL, and the quote pass) masks the extent
+ * this returns for the value it read:
+ * - An authorization or proxy-authorization value runs to the end of its
+ *   line. A closed quoted payload ends at its closing quote, unless it holds
+ *   only its scheme name (`"Digest" username=…`) or a parameter list continues
+ *   it with a comma after padding (`"Digest username=x", response=…`, `%2C`).
+ *   A one-token scheme (`"Basic …"`) is never continued. Inside a URL ending
+ *   at `urlEnd`, whose redaction masks the URL's own text, an unquoted value
+ *   continues after the URL only as a scheme alone (`#authorization=Digest u=…`).
+ * - Any other credential's value keeps its extent, grown to the extent of an
+ *   authorization key glued inside it (`token=a&authorization=Digest …`), which
+ *   no later pass can see once this value is masked.
+ * A quoted value that is only `marker` was ended at its quote by an earlier pass.
+ */
+function credentialExtent(
   text: string,
   key: string,
-  valueStart: number,
-  credential: NonNullable<ReturnType<typeof matchCredentialValue>>,
-): boolean {
-  if (!AUTHORIZATION_KEY.test(key)) return false;
-  const start = valueStart + credential.whitespace.length;
-  if (credential.quote !== "") {
-    return isQuotedAuthorizationScheme(text, start, credential.quote, credential.close);
+  value: CredentialValue,
+  marker: string | undefined,
+  urlEnd = -1,
+): { end: number; whitespace: string; quote: string } {
+  const { end, whitespace, quote, quoteIndex, close } = value;
+  const lineExtent = (to: number) => ({ end: Math.max(end, to), whitespace, quote: "" });
+  if (!AUTHORIZATION_KEY.test(key)) {
+    const glued = gluedAuthorizationEnd(text, close === -1 ? quoteIndex + quote.length : close, end, marker, urlEnd);
+    return glued > end ? lineExtent(glued) : { end, whitespace, quote };
   }
-  // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`),
-  // and encoded padding (`Digest%20`, `Digest+`) is not part of the scheme.
-  const value = text.slice(start, credential.end);
-  const ampersand = value.indexOf("&");
-  return isAuthorizationScheme(ampersand === -1 ? value : value.slice(0, ampersand));
+  if (quote !== "" && close !== -1) {
+    if (endsAtQuoteClose(text, value, marker)) return { end, whitespace, quote };
+  } else if (quote === "" && urlEnd !== -1) {
+    // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`).
+    const unquoted = text.slice(quoteIndex, end);
+    const ampersand = unquoted.indexOf("&");
+    if (!isAuthorizationScheme(ampersand === -1 ? unquoted : unquoted.slice(0, ampersand))) {
+      return { end, whitespace, quote };
+    }
+  }
+  return lineExtent(lineEnd(text, quoteIndex));
 }
 
-function isQuotedAuthorizationScheme(text: string, opening: number, quote: string, end: number): boolean {
-  const rawQuote = quote === "%22" ? '"' : quote === "%27" ? "'" : quote;
-  const close = text[end - 1] === rawQuote ? end - 1 : end - quote.length;
-  return close >= opening + quote.length &&
-    (text.startsWith(quote, close) || text[close] === rawQuote) &&
-    isAuthorizationScheme(text.slice(opening + quote.length, close));
+/**
+ * Whether a closed quoted authorization payload ends at its closing quote. A
+ * close with text glued to it, or one that a credential key's `=` before it
+ * opens as that key's value (`"a&code="…`), ends no payload.
+ */
+function endsAtQuoteClose(text: string, value: CredentialValue, marker: string | undefined): boolean {
+  const contentStart = value.quoteIndex + value.quote.length;
+  const rawQuote = value.quote === "%22" ? '"' : value.quote === "%27" ? "'" : value.quote;
+  const closeStart = text[value.close - 1] === rawQuote ? value.close - 1 : value.close - value.quote.length;
+  if (closeStart < contentStart || value.end !== value.close) return false;
+  const content = text.slice(contentStart, closeStart);
+  if (content === marker) return true;
+  if (isAuthorizationScheme(content) || endsInKeySeparator(content)) return false;
+  const scheme = /^\s*(\S*)/.exec(decodeFormComponent(content))?.[1] ?? "";
+  return TOKEN68_SCHEME.test(scheme) || !continuesParameterList(text, value.close);
 }
-/** A Digest parameter list continued after a quoted value (`"…", response=…`). */
-const PARAMETER_LIST_CONTINUATION = /[ \t]*,/y;
 
+/** Whether `content` ends in a credential key's `=` or `:`, before padding. */
+function endsInKeySeparator(content: string): boolean {
+  let end = content.length;
+  while (end > 0 && isLinePadding(content[end - 1])) end -= 1;
+  if (end === 0 || !"=:".includes(content[end - 1])) return false;
+  let start = end - 1;
+  while (start > 0 && /[a-z0-9_%-]/i.test(content[start - 1])) start -= 1;
+  return isCredentialParameterKey(content.slice(start, end - 1));
+}
+
+/**
+ * The extent of the first authorization key's value glued inside
+ * `text[from, to)`, or -1. Only that slice is searched.
+ */
+function gluedAuthorizationEnd(
+  text: string,
+  from: number,
+  to: number,
+  marker: string | undefined,
+  urlEnd: number,
+): number {
+  if (to <= from) return -1;
+  const match = GLUED_AUTHORIZATION_KEY.exec(text.slice(from, to));
+  if (match === null) return -1;
+  const valueStart = from + match.index + match[0].length;
+  return credentialExtent(text, "authorization", readCredentialValue(text, valueStart), marker, urlEnd).end;
+}
+
+/**
+ * The credential value at `valueStart` as `matchCredentialValue` reads it,
+ * with an encoded quote (`%22…%22`) read as a quote when it closes on the line
+ * with no text glued to it. When nothing matches (`authorization=, …` or the
+ * text end), it is the unquoted value after its padding, so the extent rule
+ * still applies, or with `empty` false, undefined.
+ */
+function readCredentialValue(text: string, valueStart: number): CredentialValue;
+function readCredentialValue(text: string, valueStart: number, empty: false): CredentialValue | undefined;
+function readCredentialValue(text: string, valueStart: number, empty = true): CredentialValue | undefined {
+  const credential = matchCredentialValue(text, valueStart);
+  if (credential === undefined && !empty) return undefined;
+  if (credential !== undefined) {
+    const { quoteIndex } = credential;
+    const quote = ["%22", "%27"].find((opening) => text.slice(quoteIndex, quoteIndex + 3).toLowerCase() === opening);
+    if (credential.quote !== "" || quote === undefined) return credential;
+    const close = findEncodedQuoteClose(text, quoteIndex + 3, quote, false);
+    if (close < 0 || /[^\s,;&]/.test(text.charAt(close))) return credential;
+    return { ...credential, end: close, quote, close };
+  }
+  LEADING_WHITESPACE.lastIndex = valueStart;
+  const whitespace = LEADING_WHITESPACE.exec(text)?.[0] ?? "";
+  const quoteIndex = valueStart + whitespace.length;
+  return { end: quoteIndex, whitespace, quote: "", quoteIndex, close: -1 };
+}
+
+/**
+ * Whether a comma (`,` or `%2C`) follows `at` after spaces, tabs, `+`, `%20`
+ * or `%09`: a parameter list continued after a quoted value. It is read by
+ * character, so no pattern re-reads a padding run.
+ */
 function continuesParameterList(text: string, at: number): boolean {
-  PARAMETER_LIST_CONTINUATION.lastIndex = at;
-  return PARAMETER_LIST_CONTINUATION.test(text);
+  let index = at;
+  for (;;) {
+    const character = text[index];
+    if (character === " " || character === "\t" || character === "+") {
+      index += 1;
+    } else if (character === "%" && ["20", "09"].includes(text.slice(index + 1, index + 3))) {
+      index += 3;
+    } else {
+      return character === "," || (character === "%" && text.slice(index + 1, index + 3).toLowerCase() === "2c");
+    }
+  }
 }
 
 function isAuthorizationScheme(value: string): boolean {
@@ -719,35 +831,28 @@ function lineEnd(text: string, start: number): number {
   return LINE_BREAK.exec(text)?.index ?? text.length;
 }
 
-/** Applies the text authorization line extent after recognizing its key. */
-function extendAuthorizationValue(
-  text: string,
-  key: string,
-  start: number,
-  credential: NonNullable<ReturnType<typeof matchCredentialValue>>,
-  allowCompleteQuote = false,
-): { end: number; whitespace: string; quote: string } {
-  if (!AUTHORIZATION_KEY.test(key)) return credential;
-  // A complete quoted payload ends at its closing quote unless a parameter
-  // list continues after it.
-  if (
-    allowCompleteQuote && credential.close !== -1 && !isAuthorizationSchemeOnly(text, key, start, credential) &&
-    !continuesParameterList(text, credential.end)
-  ) {
-    return credential;
-  }
-  return {
-    end: Math.max(credential.end, lineEnd(text, start + credential.whitespace.length)),
-    whitespace: credential.whitespace,
-    quote: "",
-  };
-}
-
+/** Masks each authorization key's value, to the extent `credentialExtent` gives. */
 function redactAuthorizationLines(value: string, redactionMarker: string): string {
-  return value.replace(
-    AUTHORIZATION_CREDENTIAL_LINE,
-    (_match, prefix: string) => `${prefix}${redactionMarker}`,
-  );
+  let redacted = "";
+  let cursor = 0;
+  AUTHORIZATION_ASSIGNMENT.lastIndex = 0;
+  for (
+    let match = AUTHORIZATION_ASSIGNMENT.exec(value);
+    match !== null;
+    match = AUTHORIZATION_ASSIGNMENT.exec(value)
+  ) {
+    const valueStart = match.index + match[0].length;
+    const { end, whitespace, quote } = credentialExtent(
+      value,
+      "authorization",
+      readCredentialValue(value, valueStart),
+      redactionMarker,
+    );
+    redacted += `${value.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
+    cursor = end;
+    AUTHORIZATION_ASSIGNMENT.lastIndex = Math.max(cursor, valueStart);
+  }
+  return redacted + value.slice(cursor);
 }
 
 /**
@@ -797,13 +902,13 @@ function scanAssignments(
     }
     const key = credentialKeyRun(text, keyStart, match[2], leadMarkers);
     if (key === undefined) continue;
-    const credential = matchCredentialValue(text, valueStart);
+    // An authorization value is read as the line pass reads it, so either
+    // pass ends an encoded quoted payload at the same close.
+    const credential = AUTHORIZATION_KEY.test(key)
+      ? readCredentialValue(text, valueStart, false)
+      : matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
-    // A rewritten quote (`%22authorization`) no longer gives authorization
-    // the word boundary used by the standalone authorization line scan.
-    const { end, whitespace, quote } = key === match[2]
-      ? credential
-      : extendAuthorizationValue(text, key, valueStart, credential, true);
+    const { end, whitespace, quote } = credentialExtent(text, key, credential, redactionMarker);
     redacted += `${text.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
     cursor = end;
     if (firstKeyStart === -1) firstKeyStart = keyStart;
@@ -861,7 +966,7 @@ function matchCredentialValue(
   text: string,
   valueStart: number,
   glue = true,
-): { end: number; whitespace: string; quote: string; close: number } | undefined {
+): CredentialValue | undefined {
   CREDENTIAL_VALUE.lastIndex = valueStart;
   const credential = CREDENTIAL_VALUE.exec(text);
   if (credential === null) return undefined;
@@ -874,7 +979,7 @@ function matchCredentialValue(
   if (glue && credential[2] !== undefined && /[a-z0-9_%=:-]/i.test(text.charAt(end))) {
     end = gluedValueEnd(text, end);
   }
-  return { end, whitespace, quote, close };
+  return { end, whitespace, quote, quoteIndex: valueStart + whitespace.length, close };
 }
 
 /**
@@ -1081,12 +1186,15 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
       // so the scan reads none: caller text (`?[REDACTED]%22token=a;b`) keeps
       // its parameter whole.
       const scan = scanAssignments(parameter, redactionMarker, [], []);
-      const keyIsAssignment = scan.firstKeyStart === 0 && separator !== -1 &&
-        isAssignmentSecretKey(rawKey);
+      // The raw key is classified first: a key that names the parameter
+      // (`access.token`, `x.code`) owns its whole value, even when the scan
+      // ended the credential earlier (`;view=…` inside it).
+      const ownsValue = separator !== -1 &&
+        ((scan.firstKeyStart === 0 && isAssignmentSecretKey(rawKey)) || ownsCredentialValue(rawKey));
       const keyInRawKey = scan.firstKeyStart !== -1 &&
         (separator === -1 || scan.firstKeyStart < separator);
-      if (keyInRawKey && !keyIsAssignment) return scan.text;
-      if (keyIsAssignment || isParameterSecretKey(rawKey)) {
+      if (keyInRawKey && !ownsValue) return scan.text;
+      if (ownsValue || isParameterSecretKey(rawKey)) {
         const value = separator === -1 ? "" : decodeFormComponent(parameter.slice(separator + 1));
         return value === redactionMarker
           ? parameter
@@ -1117,7 +1225,7 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
       const valueStart = text.indexOf("=") + 1;
       if (valueStart === 0) return text;
       const rawKey = text.slice(0, valueStart - 1);
-      return isParameterSecretKey(rawKey)
+      return ownsCredentialValue(rawKey)
         ? `${rawKey}=${redactionMarker}`
         : text;
     })
@@ -1456,13 +1564,20 @@ class QuotedCredentials {
       let end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment);
       if (end === undefined) continue;
       let replacementQuote = quote;
-      // A quote around the scheme alone does not enclose the authorization
-      // payload. Read the scheme here, before the replacement erases it.
-      // So does a parameter list continued after the close (`"…", response=…`).
-      if (this.mode === "text" && AUTHORIZATION_KEY.test(key) && (continuesParameterList(this.value, end) ||
-        (/[ \t]/.test(this.value.charAt(end)) && isQuotedAuthorizationScheme(this.value, quoteIndex, quote, end)))) {
-        end = lineEnd(this.value, end);
-        replacementQuote = "";
+      // The payload's extent is read here, before the replacement erases its
+      // scheme: from the value's first closing quote.
+      if (this.mode === "text" && AUTHORIZATION_KEY.test(key)) {
+        const close = quote.length === 3
+          ? findEncodedQuoteClose(this.value, quoteIndex + 3, quote, false)
+          : matchCredentialValue(this.value, quoteIndex, false)?.close ?? -1;
+        const extent = credentialExtent(
+          this.value,
+          key,
+          { end, whitespace: "", quote, quoteIndex, close: close < 0 || close > end ? -1 : close },
+          undefined,
+        );
+        end = extent.end;
+        replacementQuote = extent.quote;
       }
       this.hashScanned = Math.max(this.hashScanned, end);
       this.keys.resume(Math.max(end - 1, valueStart), end);
@@ -1587,12 +1702,11 @@ function quotedCredentialEnd(
 }
 
 /**
- * Where an unclosed later value opened at `quoteIndex` ends in text, read
- * unquoted: an encoded quote (`%22…`) is part of the text, and after a raw
- * quote the value is empty at whitespace, so no later field is taken.
+ * Where an unclosed later value opened at `quoteIndex` ends in text: read
+ * unquoted to its free-text end, where an encoded quote (`%22…`) is part of
+ * the text.
  */
 function laterTextValueEnd(value: string, quoteIndex: number, contentStart: number): number {
-  if (contentStart - quoteIndex === 1 && /\s/.test(value.charAt(contentStart))) return contentStart;
   const start = contentStart - quoteIndex === 3 ? quoteIndex : contentStart;
   return Math.max(matchCredentialValue(value, start)?.end ?? contentStart, contentStart);
 }
@@ -1683,6 +1797,16 @@ function isParameterSecretKey(rawKey: string): boolean {
 }
 
 /**
+ * Whether a raw parameter key names its whole value a credential: the key
+ * itself, or its trailing key run when no `;`, `+` or space starts a key
+ * inside the raw key (`access.token`, `x.code`; not `view;state` or
+ * `status+state`, whose inner key's value the assignment scan masks).
+ */
+function ownsCredentialValue(rawKey: string): boolean {
+  return isParameterSecretKey(rawKey) || (!/[;+\s]/.test(rawKey) && isCredentialParameterKey(rawKey));
+}
+
+/**
  * Whether a raw parameter key names a credential as the quote pre-pass and
  * the embedded authority scan both read it: its trailing key run
  * (`status+state` holds `state`) or the whole key, decoded within the budget
@@ -1741,7 +1865,7 @@ function redactFormParameter(
   const valueStart = text.indexOf("=") + 1;
   if (valueStart === 0) return text;
   const rawKey = text.slice(0, valueStart - 1);
-  if (isParameterSecretKey(rawKey)) {
+  if (ownsCredentialValue(rawKey)) {
     return `${rawKey}=${redactionMarker}`;
   }
   if (depth >= MAX_DECODE_LAYERS) return text;

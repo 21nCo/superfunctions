@@ -1534,6 +1534,117 @@ describe("one parameter segmentation for quoted values and embedded authorities"
   });
 });
 
+describe("one credential extent rule for every pass", () => {
+  // Built at runtime so no committed literal reads as an HTTP credential.
+  const USER = ["test", "user"].join("-");
+  const PROOF = ["test", "signature"].join("-");
+  const BASIC = ["test", "basic", "cred"].join("-");
+  const DIGEST = `Digest username=${USER} response=${PROOF}`;
+  const expectMasked = (value: string) => {
+    const redacted = String(redactOAuthValue(value));
+    for (const secret of [LINK, CODE, USER, PROOF, BASIC]) expect(redacted).not.toContain(secret);
+    return redacted;
+  };
+
+  it("masks an authorization payload glued inside an earlier credential's value to its line end", () => {
+    const leads = [`token=${LINK}`, `code=${CODE}`, `access_token=${LINK}`];
+    const payloads = [
+      DIGEST,
+      `Basic ${BASIC} trailing`,
+      `"Digest username=${USER}", response=${PROOF}`,
+      `%22Digest username=${USER}%22, response=${PROOF}`,
+    ];
+    for (const lead of leads) {
+      for (const glue of ["&", ";", ","]) {
+        for (const key of ["authorization", "proxy-authorization"]) {
+          for (const payload of payloads) {
+            for (const eol of ["\n", "\r\n"]) {
+              for (const tail of [" https://example.test/", ""]) {
+                const redacted = expectMasked(`note ${lead}${glue}${key}=${payload}${tail}${eol}next=public`);
+                expect(redacted).toMatch(/\r?\nnext=public$/);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(redactOAuthValue(`note token=${LINK}&authorization=${DIGEST} https://example.test/`)).toBe(
+      "note token=[REDACTED]",
+    );
+    // A key led by a rewritten quote keeps the same extent.
+    for (const quote of ['%22"', "%27'"]) {
+      const redacted = expectMasked(`note %74oken=${quote}authorization=${DIGEST} https://example.test/\nnext=public`);
+      expect(redacted).toMatch(/\nnext=public$/);
+    }
+  });
+
+  it("masks an unclosed later raw quote's value to its free-text end", () => {
+    expect(expectMasked(`note %74oken=%22a&code=" ${CODE} https://example.test/`)).toContain("https://example.test/");
+    expectMasked(`note %74oken=%22a&code=' ${CODE} https://example.test/`);
+  });
+
+  it("continues a Digest parameter list after a raw or encoded comma, inside and after a URL", () => {
+    for (const comma of ["%2C", "%2c", " %2C", "%20%2c", ","]) {
+      for (const value of [
+        `see https://app.test/#authorization=%22Digest username=${USER}%22${comma} response=${PROOF}`,
+        `see https://app.test/#authorization="Digest username=${USER}"${comma} response=${PROOF}\nnext=public`,
+        `see authorization="Digest username=${USER}"${comma} response=${PROOF}\nnext=public`,
+        `see authorization=%22Digest username=${USER}%22${comma} response=${PROOF}\nnext=public`,
+      ]) {
+        const redacted = expectMasked(value);
+        if (value.endsWith("next=public")) expect(redacted).toMatch(/\nnext=public$/);
+      }
+    }
+  });
+
+  it("ends a one-token scheme's closed quoted payload at its close", () => {
+    expect(redactOAuthValue(`see https://app.test/#authorization=%22Basic ${BASIC}%22, statusCode=500`)).toBe(
+      "see https://app.test/ statusCode=500",
+    );
+    for (const [value, expected] of [
+      [`see authorization="Basic ${BASIC}", statusCode=500`, 'see authorization="[REDACTED]", statusCode=500'],
+      [`see authorization=%22Basic ${BASIC}%22, statusCode=500`, "see authorization=%22[REDACTED]%22, statusCode=500"],
+      [`see authorization="Basic ${BASIC}"\t\t, statusCode=500`, 'see authorization="[REDACTED]"\t\t, statusCode=500'],
+      [`see proxy-authorization: "Bearer ${BASIC}" statusCode=500`, 'see proxy-authorization: "[REDACTED]" statusCode=500'],
+    ]) {
+      expect(redactOAuthValue(value)).toBe(expected);
+    }
+    // A quote around the scheme alone, or one glued to more text, ends nothing.
+    for (const value of [
+      `see authorization="Basic" ${BASIC} statusCode=500`,
+      `see authorization="Basic ${BASIC}"${BASIC} statusCode=500`,
+      `see authorization="a&code="${CODE} view=${BASIC}"`,
+    ]) {
+      expect(redactOAuthValue(value)).toBe("see authorization=[REDACTED]");
+    }
+  });
+
+  it("masks the whole value of a parameter whose key names a credential", () => {
+    for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
+      const parameter = `${key}=test-left;view=test-right&statusCode=500`;
+      for (const value of [
+        `https://h.test/?${parameter}`,
+        `/cb?${parameter}`,
+        `/cb#${parameter}`,
+        `https://h.test/cb?redirect=${encodeURIComponent(`/cb?${parameter}`)}`,
+        `https://h.test/cb?redirect=${encodeURIComponent(`https://h.test/?${parameter}`)}`,
+        new URL(`https://h.test/?${parameter}`),
+      ]) {
+        const redacted = String(redactOAuthValue(value));
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toContain("statusCode");
+      }
+    }
+    expect(redactOAuthValue("https://h.test/?access.token=test-left;view=test-right&statusCode=500")).toBe(
+      "https://h.test/?access.token=%5BREDACTED%5D&statusCode=500",
+    );
+    // A `;` starts the credential key inside the raw key: its value is masked.
+    expect(redactOAuthValue(`https://h.test/?view;state=${STATE}&statusCode=500`)).toBe(
+      "https://h.test/?view;state=[REDACTED]&statusCode=500",
+    );
+  });
+});
+
 describe("one final-layer key rule for userinfo and parameters", () => {
   const twice = (value: string) => encodeURIComponent(encodeURIComponent(value));
   const inner = (key: string, value: string) => `https://h.test/x?next=https://h.test&${key}=${value}&view=ok`;
@@ -1804,6 +1915,25 @@ describe("linear-time redaction", () => {
       expect(performance.now() - started).toBeLessThan(BOUND_MS);
     }
   });
+
+  it(`redacts 1 MB of authorization padding, comma continuations and glued keys within ${BOUND_MS} ms`, () => {
+    // A sticky padding pattern retried per quoted value was polynomial.
+    for (const value of [
+      `see authorization="Digest x"${" \t".repeat(ONE_MB / 2)}, y`,
+      `see https://h.test/#authorization=%22Digest x%22${"%20".repeat(Math.floor(ONE_MB / 3))}%2C y`,
+      `see ${'authorization="Digest x"\t\t\t'.repeat(Math.floor(ONE_MB / 27))}`,
+      `see https://app.test/#authorization="Basic x"${'"\t'.repeat(ONE_MB / 2)}`,
+      `see ${'authorization="Basic x"\t, '.repeat(Math.floor(ONE_MB / 26))}`,
+      `note ${"token=a&authorization=".repeat(Math.floor(ONE_MB / 22))}`,
+      `note token=a${"&authorization=%22x".repeat(Math.floor(ONE_MB / 19))}`,
+      `see https://h.test/#${"token=a&authorization=Digest ".repeat(Math.floor(ONE_MB / 29))}`,
+      `see ${"code=a&authorization=Basic x\n".repeat(Math.floor(ONE_MB / 29))}`,
+      `note ${"authorization=%22a%22b ".repeat(Math.floor(ONE_MB / 23))}`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  }, 30_000);
 
   it(`redacts a 64 KB separator run within ${BOUND_MS} ms`, () => {
     // Retesting each position of a separator run made this quadratic.
