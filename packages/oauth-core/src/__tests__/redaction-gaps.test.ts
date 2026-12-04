@@ -1619,6 +1619,52 @@ describe("one credential extent rule for every pass", () => {
     }
   });
 
+  it("reads a quoted marker in the caller's text like any payload", () => {
+    for (const marker of ["[REDACTED]", "%5BREDACTED%5D", ""]) {
+      for (const prefix of ["see ", "see https://app.test/ "]) {
+        const value = `${prefix}authorization="${marker}", response=${PROOF}\nnext=public`;
+        expect(String(redactOAuthValue(value))).not.toContain(PROOF);
+      }
+    }
+    expect(String(redactOAuthValue(`see authorization="x", response=${PROOF}`, { redactionMarker: "" }))).not.toContain(PROOF);
+  });
+
+  it("ends an unclosed quoted authorization payload with its own line", () => {
+    for (const eol of ["\n", "\r\n"]) {
+      for (const value of [
+        `see authorization="Digest username=${USER}${eol}next=public`,
+        `see authorization=%22Digest username=${USER}${eol}next=public`,
+        `see https://app.test/ proxy-authorization: 'Basic ${BASIC}${eol}next=public`,
+        `see authorization =${eol}  "Digest username=${USER}${eol}next=public`,
+      ]) {
+        expect(expectMasked(value)).toMatch(/\r?\nnext=public$/);
+      }
+    }
+    // In a whole URL a quoted scheme's payload runs to the URL's end.
+    for (const key of ["authorization", "p;proxy-authorization"]) {
+      expectMasked(`https://app.test/${key}=%22Digest%22 username=${USER} statusCode=500`);
+    }
+  });
+
+  it("reads a glued authorization key with the standalone key boundary", () => {
+    for (const key of ["reauthorization", "authorization_status", "preauthorization"]) {
+      expect(redactOAuthValue(`note token=${LINK}&${key}=done statusCode=500`)).toBe(
+        "note token=[REDACTED] statusCode=500",
+      );
+    }
+    expectMasked(`note token=${LINK}&x-authorization=Digest username=${USER} statusCode=500`);
+  });
+
+  it("ends an encoded quoted one-token payload before an encoded separator", () => {
+    for (const separator of ["%2C", "%2c", "%20%2C", "%09,"]) {
+      expect(redactOAuthValue(`see authorization=%22Basic ${BASIC}%22${separator} statusCode=500`)).toBe(
+        `see authorization=%22[REDACTED]%22${separator} statusCode=500`,
+      );
+      const redacted = expectMasked(`see authorization=%22Digest username=${USER}%22${separator} response=${PROOF}\nnext=public`);
+      expect(redacted).toMatch(/\nnext=public$/);
+    }
+  });
+
   it("masks the whole value of a parameter whose key names a credential", () => {
     for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
       const parameter = `${key}=test-left;view=test-right&statusCode=500`;
