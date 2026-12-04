@@ -1880,7 +1880,7 @@ describe("a raw parameter key with an inner key", () => {
   });
 
   it("lets a key whose inner separator only decoding shows own its whole value", () => {
-    for (const key of ["view%3Astate", "view%3Bstate"]) {
+    for (const key of ["view%3Astate", "view%3Bstate", "view:%63ode", "view;%73tate"]) {
       expect(redactOAuthValue(`/cb?${key}=${STATE}&next=ok`)).toBe(`/cb?${key}=[REDACTED]&next=ok`);
       expect(redactOAuthValue(`/cb#${key}=${STATE}&next=ok`)).toBe(`/cb#${key}=[REDACTED]&next=ok`);
       expect(redactOAuthValue(`https://h.test/?${key}=${STATE}&next=ok`)).toBe(`https://h.test/?${key}=%5BREDACTED%5D&next=ok`);

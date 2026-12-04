@@ -1935,11 +1935,16 @@ function isParameterSecretKey(rawKey: string, decode: boolean): boolean {
  * unquoted `value`, whose inner key's value the assignment scan masks).
  */
 function ownsCredentialValue(rawKey: string, decode: boolean, value: string): boolean {
-  // Only a separator the assignment scan can read hands the value to it; one
-  // that only decoding shows (`view%3Astate`) does not. Nor does a quoted
-  // value with text after its first close: the quote pass ended it there, so
-  // that text (`view:state="a"+b`) is no sibling assignment the scan would keep.
-  const handedOff = /[;:=+\s]/.test(rawKey) && !continuesAfterClose(value);
+  // Only an inner key the assignment scan can read hands the value to it: one
+  // after a raw separator, spelled raw (`view:state`; not `view%3Astate` or
+  // `view:%63ode`). Nor does a quoted value with text after its first close:
+  // the quote pass ended it there, so that text (`view:state="a"+b`) is no
+  // sibling assignment the scan would keep.
+  let runStart = rawKey.length;
+  while (runStart > 0 && /[a-z0-9_-]/i.test(rawKey[runStart - 1])) runStart -= 1;
+  const handedOff = /[;:=+\s]/.test(rawKey.slice(0, runStart)) &&
+    isAssignmentSecretKey(rawKey.slice(runStart)) &&
+    !continuesAfterClose(value);
   return isParameterSecretKey(rawKey, decode) || (!handedOff && isCredentialParameterKey(rawKey, decode));
 }
 
