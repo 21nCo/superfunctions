@@ -35,6 +35,9 @@ const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 // kept again but masked as a continued value, so nested routes never recurse
 // past one level and the redaction stays linear.
 let inKeptRoute = false;
+// Whether the text being redacted is below the last decode layer, so a key
+// in it may be decoded once (`%63ode`). At the last layer only raw keys count.
+let keysDecodable = true;
 // An authorization key run as AUTHORIZATION_ASSIGNMENT reads it, so a
 // prefixed header (`x-authorization`, `1-authorization`) is one too.
 const AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization$/i;
@@ -345,12 +348,18 @@ function truncate(value: string, maxLength: number): string {
  * `key: value` assignments.
  */
 function redactText(value: string, redactionMarker: string, depth: number): string {
-  const redactedUrl = maybeRedactUrl(value, redactionMarker, depth);
-  if (redactedUrl !== undefined) return redactedUrl;
-  if (isRelativeUrlReference(value)) {
-    return redactRelativeUrl(value, redactionMarker, depth);
+  const outer = keysDecodable;
+  keysDecodable = depth < MAX_DECODE_LAYERS;
+  try {
+    const redactedUrl = maybeRedactUrl(value, redactionMarker, depth);
+    if (redactedUrl !== undefined) return redactedUrl;
+    if (isRelativeUrlReference(value)) {
+      return redactRelativeUrl(value, redactionMarker, depth);
+    }
+    return redactFreeText(value, redactionMarker, depth);
+  } finally {
+    keysDecodable = outer;
   }
-  return redactFreeText(value, redactionMarker, depth);
 }
 
 /**
@@ -764,7 +773,7 @@ function endsInKeySeparator(content: string): boolean {
   if (end === 0 || !"=:".includes(content[end - 1])) return false;
   let start = end - 1;
   while (start > 0 && /[a-z0-9_%-]/i.test(content[start - 1])) start -= 1;
-  return isCredentialParameterKey(content.slice(start, end - 1));
+  return isCredentialParameterKey(content.slice(start, end - 1), keysDecodable);
 }
 
 /**
@@ -1259,7 +1268,7 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
       // (`access.token`, `x.code`) owns its whole value, even when the scan
       // ended the credential earlier (`;view=…` inside it).
       const ownsValue = separator !== -1 &&
-        ((scan.firstKeyStart === 0 && isAssignmentSecretKey(rawKey)) || ownsCredentialValue(rawKey, decode));
+        ((scan.firstKeyStart === 0 && isAssignmentSecretKey(rawKey)) || ownsCredentialValue(rawKey, decode, parameter.slice(separator + 1)));
       const keyInRawKey = scan.firstKeyStart !== -1 &&
         (separator === -1 || scan.firstKeyStart < separator);
       if (keyInRawKey && !ownsValue) return scan.text;
@@ -1298,7 +1307,7 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
       const valueStart = text.indexOf("=") + 1;
       if (valueStart === 0) return text;
       const rawKey = text.slice(0, valueStart - 1);
-      return ownsCredentialValue(rawKey, false)
+      return ownsCredentialValue(rawKey, false, text.slice(valueStart))
         ? `${rawKey}=${redactionMarker}`
         : text;
     })
@@ -1922,13 +1931,24 @@ function isParameterSecretKey(rawKey: string, decode: boolean): boolean {
  * Whether a raw parameter key names its whole value a credential: the key
  * itself, or its trailing key run, raw or (with `decode`) decoded once, when no
  * `;`, `:`, `=`, `+` or space starts a key inside the raw key (`access.token`,
- * `x.code`; not `view;state`, `view:state` or `status+state`, whose inner
- * key's value the assignment scan masks).
+ * `x.code`; not `view;state`, `view:state` or `status+state` with an
+ * unquoted `value`, whose inner key's value the assignment scan masks).
  */
-function ownsCredentialValue(rawKey: string, decode: boolean): boolean {
+function ownsCredentialValue(rawKey: string, decode: boolean, value: string): boolean {
   // Only a separator the assignment scan can read hands the value to it; one
-  // that only decoding shows (`view%3Astate`) does not.
-  return isParameterSecretKey(rawKey, decode) || (!/[;:=+\s]/.test(rawKey) && isCredentialParameterKey(rawKey, decode));
+  // that only decoding shows (`view%3Astate`) does not. Nor does a quoted
+  // value with text after its first close: the quote pass ended it there, so
+  // that text (`view:state="a"+b`) is no sibling assignment the scan would keep.
+  const handedOff = /[;:=+\s]/.test(rawKey) && !continuesAfterClose(value);
+  return isParameterSecretKey(rawKey, decode) || (!handedOff && isCredentialParameterKey(rawKey, decode));
+}
+
+/** Whether a value opened by a quote, raw or encoded, has text after its first close. */
+function continuesAfterClose(value: string): boolean {
+  const opening = /^(?:["']|%2[27])/i.exec(value)?.[0];
+  if (opening === undefined) return false;
+  const close = value.toLowerCase().indexOf(opening.toLowerCase(), opening.length);
+  return close === -1 || close + opening.length < value.length;
 }
 
 /**
@@ -1991,7 +2011,7 @@ function redactFormParameter(
   const valueStart = text.indexOf("=") + 1;
   if (valueStart === 0) return text;
   const rawKey = text.slice(0, valueStart - 1);
-  if (ownsCredentialValue(rawKey, depth < MAX_DECODE_LAYERS)) {
+  if (ownsCredentialValue(rawKey, depth < MAX_DECODE_LAYERS, text.slice(valueStart))) {
     return `${rawKey}=${redactionMarker}`;
   }
   if (depth >= MAX_DECODE_LAYERS) return text;

@@ -1866,6 +1866,19 @@ describe("a raw parameter key with an inner key", () => {
       .toBe("https://h.test/?view:state=[REDACTED];display=public&statusCode=500");
   });
 
+  it("owns a quoted value under an inner key whole, with the text glued after its close", () => {
+    const tail = ["test", "tail"].join("-");
+    for (const key of ["view:state", "view;state"]) {
+      for (const quoted of ['"test-state"', "%22test-state%22"]) {
+        for (const prefix of ["/cb?", "/cb#", "https://h.test/?"]) {
+          const redacted = String(redactOAuthValue(`${prefix}${key}=${quoted}+${tail}&next=ok`));
+          expect(redacted).not.toMatch(/test-state|test-tail/);
+          expect(redacted).toMatch(/&next=ok$/);
+        }
+      }
+    }
+  });
+
   it("lets a key whose inner separator only decoding shows own its whole value", () => {
     for (const key of ["view%3Astate", "view%3Bstate"]) {
       expect(redactOAuthValue(`/cb?${key}=${STATE}&next=ok`)).toBe(`/cb?${key}=[REDACTED]&next=ok`);
@@ -1885,6 +1898,11 @@ describe("a raw parameter key with an inner key", () => {
   it("decodes a key once within the budget, never once more", () => {
     const value = "https://app.test/cb?redirect=%2Fx%3F%252563ode%3Dtest-public%26view%3Dok";
     expect(redactOAuthValue(value)).toBe(value);
+    // A key before an authorization payload's close is read with the same budget.
+    const twice = (text: string) => encodeURIComponent(encodeURIComponent(text));
+    const header = (key: string) => `https://outer.test/?redirect=${twice(`see authorization="Basic test-value&${key}=" statusCode=500`)}`;
+    expect(redactOAuthValue(header("%63ode"))).toBe(String(redactOAuthValue(header("%76iew"))).replace("%252576iew", "%252563ode"));
+    expect(redactOAuthValue(header("%63ode"))).toContain("statusCode%253D500");
   });
 
   it("keeps whole-value ownership for dotted, prefixed and encoded keys", () => {
