@@ -555,6 +555,21 @@ function relationDiscriminatorFields(
   return fields;
 }
 
+function resolveStoredJoinEndpoint(
+  schema: DatafnSchema,
+  endpoint: DatafnRelationSchema["from"],
+  id: string,
+  discriminator: unknown,
+): string | undefined {
+  if (!id) return undefined;
+  if (endpointIsPolymorphic(endpoint) && discriminator != null) {
+    return typeof discriminator === "string" && endpointIncludes(endpoint, discriminator)
+      ? discriminator
+      : undefined;
+  }
+  return resolveEndpointResource(endpoint, id, schema);
+}
+
 function relationIdentityMetadataFields(relation: DatafnRelationSchema): string[] {
   return [...(relation.identityMetadata ?? [])];
 }
@@ -1155,8 +1170,8 @@ export async function applyRelationDeletePolicies(
             }
             const fromId = String(row[fromCol] ?? "");
             const toId = String(row[toCol] ?? "");
-            const fromResource = fromId && resolveEndpointResource(relation.from, fromId, schema);
-            const toResource = toId && resolveEndpointResource(relation.to, toId, schema);
+            const fromResource = resolveStoredJoinEndpoint(schema, relation.from, fromId, row.fromResource);
+            const toResource = resolveStoredJoinEndpoint(schema, relation.to, toId, row.toResource);
             if (!fromResource || !toResource) {
               if (watched) invalidCommitEvents(`Cannot delete: a ${tableName} row has an invalid relation endpoint`);
               continue;

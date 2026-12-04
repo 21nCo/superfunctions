@@ -59,7 +59,6 @@ import {
   supportsCommitEventTransactions,
   canProtectCommitEventDeletes,
   runCommitEventTransaction,
-  takeCommitEventFence,
   withCommitEvents,
 } from "../commit-events.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
@@ -1570,9 +1569,8 @@ export async function executeMutation(
       if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
-      await runCommitEventTransaction(db, captureDeletes, async (txAdapter) => {
-        // DATA-54: the fence first, so commit-event decisions never interleave.
-        if (useCommitEventFence) await takeCommitEventFence(txAdapter, namespace);
+      const fenceNamespace = useCommitEventFence ? namespace : undefined;
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
@@ -1719,8 +1717,8 @@ export async function executeMutation(
       if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
-      await runCommitEventTransaction(db, captureDeletes, async (txAdapter) => {
-        if (useCommitEventFence) await takeCommitEventFence(txAdapter, namespace);
+      const fenceNamespace = useCommitEventFence ? namespace : undefined;
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         txMutationResult = await executeMutationCore(

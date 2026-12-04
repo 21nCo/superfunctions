@@ -193,7 +193,7 @@ export const DATAFN_NAMESPACE_STORAGE_MANIFEST = {
       presence: "on-demand",
       operations: TENANT_ROW_OPERATIONS,
       copyOrder: 490,
-      description: "Durable commit events awaiting the application's resolver and sink. Copied with the namespace; stop their drainers during a move.",
+      description: "Durable commit events copied with the namespace. Delivery and drain support are deferred to DATA-109.",
     },
     {
       logicalRole: "permission_directory_outbox",

@@ -16,6 +16,7 @@ import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
 import {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   assertCommitEventDeleteSupport,
   ensureCommitEventTables,
@@ -25,7 +26,7 @@ import {
   isCommitEventsUnavailable,
   canProtectCommitEventDeletes,
   runCommitEventTransaction,
-  takeCommitEventFence,
+  supportsCommitEventTransactions,
 } from "./commit-events.js";
 import {
   drainPermissionDirectorySync,
@@ -79,7 +80,13 @@ export async function executeTransaction(
   const steps = request.steps;
   const isAtomic = request.atomic !== false; // Default true
   const hasMutations = steps.some((step) => Boolean(step.mutation));
-  if (isAtomic && hasMutations && db.capabilities?.transactions?.supported === false) {
+  const hasTransaction = supportsCommitEventTransactions(db);
+  const commitEvents = getDatafnCommitEventsConfig(plugins);
+  const captureDeletes = !!commitEvents && isAtomic && steps.some(({ mutation }) =>
+    mutation && commitEventsWriteMayDelete(schema, commitEvents, mutation)
+  );
+  if (isAtomic && hasMutations &&
+    (db.capabilities?.transactions?.supported === false || (captureDeletes && !hasTransaction))) {
     // Adapters that declare no transactions (Drizzle on SQLite and Cloudflare
     // D1) cannot roll back, so sequential execution could apply some steps and
     // not others. Refuse before anything, including directory work, is written.
@@ -87,17 +94,14 @@ export async function executeTransaction(
       ok: false,
       error: {
         code: "DFQL_UNSUPPORTED",
-        message:
-          "Atomic transact with mutations requires database transactions, which this adapter does not support; send atomic: false to apply steps one at a time",
+        message: captureDeletes
+          ? COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE
+          : "Atomic transact with mutations requires database transactions, which this adapter does not support; send atomic: false to apply steps one at a time",
         details: { path: "atomic" },
       },
     };
   }
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
-  const commitEvents = getDatafnCommitEventsConfig(plugins);
-  const captureDeletes = !!commitEvents && isAtomic && steps.some(({ mutation }) =>
-    mutation && commitEventsWriteMayDelete(schema, commitEvents, mutation)
-  );
   const useCommitEventFence = !!commitEvents && canProtectCommitEventDeletes(db) &&
     (captureDeletes || steps.some(({ mutation }) => mutation && mutation.operation !== "unrelate"));
   if (captureDeletes) {
@@ -281,11 +285,7 @@ export async function executeTransaction(
 
   // Read-only atomic transacts on adapters without transactions run below;
   // there is nothing to roll back.
-  if (
-    isAtomic &&
-    db.capabilities?.transactions?.supported !== false &&
-    typeof (db as any).transaction === "function"
-  ) {
+  if (isAtomic && hasTransaction) {
     // REL-001: Atomic execution with DB transaction support
     const deferredPermissionDirectorySyncs: DeferredPermissionDirectorySync[] = [];
     const reconcilePermissionDirectoryAfterSettlement = async () => {
@@ -313,11 +313,9 @@ export async function executeTransaction(
         await changeTracking.ensureRevisionsReady();
         if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       }
-      await runCommitEventTransaction(db, captureDeletes, async (tx) => {
+      const fenceNamespace = useCommitEventFence ? namespace : undefined;
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (tx) => {
         deferredPermissionDirectorySyncs.length = 0;
-        // DATA-54: the fence first, so commit-event decisions never interleave
-        // with the steps (each step's mutation runs in this transaction).
-        if (useCommitEventFence) await takeCommitEventFence(tx, namespace);
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
           const result = await executeStep(

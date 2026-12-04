@@ -97,6 +97,32 @@ describe("transactional delete capture", () => {
     expect(await commitEvents(db)).toMatchObject([{ record_id: attachment.id, payload: '{"objectId":"removed-object"}' }]);
   });
 
+  it("refuses an atomic capture before running any step when the transaction method is absent", async () => {
+    const db = memoryAdapter();
+    const adapter = {
+      ...db,
+      capabilities: { ...db.capabilities, transactions: undefined },
+      transaction: undefined,
+    } as unknown as Adapter;
+    const app = await serveCleanup(adapter);
+    await app.attach(attachment.id, "kept-object");
+    const receipts = () => db.internal.findMany("__datafn_idempotency", []);
+    const before = await receipts();
+
+    const refused = await app.transact([
+      { ...note, operation: "insert", record: {} },
+      { ...attachment, operation: "delete" },
+    ]);
+    expect(refused.body.error).toMatchObject({
+      code: "DFQL_UNSUPPORTED",
+      message: COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+    });
+    expect(await rowsOf(db, note.resource)).toEqual([]);
+    expect(await rowsOf(db, attachment.resource)).toMatchObject([{ id: attachment.id, objectId: "kept-object" }]);
+    expect(await receipts()).toEqual(before);
+    expect(await commitEvents(db)).toEqual([]);
+  });
+
   it.each(["drizzle", "kysely"])("refuses a watched MySQL delete before modifying records on %s", async (id) => {
     const db = memoryAdapter();
     const mysql: Adapter = {
@@ -140,6 +166,33 @@ const polymorphicRelations = [
   { from: "clip", to: ["tag", "label"], type: "many-many", relation: "marks", inverse: "clips" },
   { from: ["photo", "clip"], to: "tag", type: "many-many", relation: "shared", inverse: "sources" },
 ] as const;
+
+it("captures a watched cascade by the stored join identity and endpoint discriminators", async () => {
+  const db = memoryAdapter();
+  const join = {
+    ...polymorphicRelations[2],
+    to: ["tag", "label"],
+    onDelete: { from: "detach" },
+  };
+  const table = getRelationJoinTableName(join);
+  const photo = { resource: "photo", id: "image-1" };
+  const app = await serveCleanup(db, [watched([table])], {
+    schema: {
+      resources: ["photo", "clip", "tag", "label"].map((name) => ({ name, version: 1, fields: [] })),
+      relations: [join],
+    },
+  });
+  expect((await app.send("mutation", app.mutation({ ...photo, operation: "insert", record: {} }))).body.result.ok).toBe(true);
+  await db.create({
+    model: table, namespace: "datafn",
+    data: { id: joinId, from: photo.id, to: "mark-1", fromResource: "photo", toResource: "tag" },
+  });
+
+  expect((await app.remove(photo.id, photo.resource)).body.result.ok).toBe(true);
+  expect(await rowsOf(db, photo.resource)).toEqual([]);
+  expect(await rowsOf(db, table)).toEqual([]);
+  expect(await commitEvents(db)).toMatchObject([{ record_id: joinId, payload: '{"value":"mark-1"}' }]);
+});
 
 const routes = ["mutation", "transact", "push"] as const;
 const unrelateCases = routes.flatMap((route) => [

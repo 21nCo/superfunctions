@@ -23,7 +23,6 @@ import {
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   runCommitEventTransaction,
-  takeCommitEventFence,
   withCommitEvents,
 } from "../src/execution/commit-events.js";
 import {
@@ -235,30 +234,33 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
   const model = "attachment";
   const currentRows = (id: string) => db.findMany({ model, where: [{ field: "id", operator: "eq", value: id }], namespace });
   let writer: pg.Pool;
+  let writing: Kysely<Record<string, never>>;
   let reader: Kysely<Record<string, never>>;
   let db: ReturnType<typeof kyselyAdapter>;
+  const toAdapter = (instance: Kysely<Record<string, never>>) =>
+    kyselyAdapter({ db: instance, dialect: "postgres", schema: { attachment: "attachment" } });
   let createdSchema = false;
 
   beforeAll(async () => {
-    writer = new pg.Pool({ connectionString: url, max: 1, statement_timeout: 5_000 });
+    const poolOptions = { connectionString: url, max: 1, options: `-c search_path=${dbSchema}`, statement_timeout: 5_000 };
+    writer = new pg.Pool(poolOptions);
+    writing = new Kysely({ dialect: new PostgresDialect({ pool: writer }) });
     await writer.query(`CREATE SCHEMA "${dbSchema}"`);
     createdSchema = true;
     await writer.query(`CREATE TABLE "${dbSchema}".attachment (
       id text primary key, "__ns" text, "objectId" text, "noteId" text
     )`);
     reader = new Kysely({
-      dialect: new PostgresDialect({
-        pool: new pg.Pool({ connectionString: url, max: 1, options: `-c search_path=${dbSchema}`, statement_timeout: 5_000 }),
-      }),
+      dialect: new PostgresDialect({ pool: new pg.Pool(poolOptions) }),
     });
-    db = kyselyAdapter({ db: reader, dialect: "postgres", schema: { attachment: "attachment" } });
+    db = toAdapter(reader);
   });
 
   afterAll(async () => {
     try {
       if (createdSchema) await writer.query(`DROP SCHEMA "${dbSchema}" CASCADE`);
     } finally {
-      await Promise.all([reader?.destroy(), writer?.end()]);
+      await Promise.all([reader?.destroy(), writing?.destroy()]);
     }
   });
 
@@ -295,8 +297,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
       expect(await currentRows(id)).toEqual([]);
       expect(await entries()).toMatchObject([{ payload: '{"objectId":"after"}' }]);
     } else {
-      const removeMatching = () => runCommitEventTransaction(deleting, true, async (tx) => {
-        await takeCommitEventFence(tx, namespace);
+      const removeMatching = () => runCommitEventTransaction(deleting, { captureDeletes: true, fenceNamespace: namespace }, async (tx) => {
         return withCommitEvents(tx, config, namespace, true).deleteMany({
           model, namespace, where: [
             { field: "id", operator: "eq", value: id },
@@ -310,6 +311,56 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
       expect(await entries()).toEqual([]);
     }
     expect(observed).toBe(true);
+  });
+
+  it.each(["update", "delete"])("commits a watched delete that waits on a fenced %s", async (operation) => {
+    const firstId = `attachment:fence-first-${operation}`;
+    const secondId = `attachment:fence-second-${operation}`;
+    const whereId = (id: string) => [{ field: "id", operator: "eq" as const, value: id }];
+    const plugin = attachmentCleanupPlugin();
+    const config = getDatafnCommitEventsConfig([plugin]);
+    const app = await serveCleanup(db, [plugin]);
+    if (operation === "delete") await app.attach(firstId, "first-payload");
+    await app.attach(secondId, "second-payload");
+    const [connection] = await db.rawSql!.query("SELECT pg_backend_pid() AS pid");
+
+    const fenceTaken = deferred();
+    const firstWrite = runCommitEventTransaction(toAdapter(writing), {
+      captureDeletes: operation === "delete",
+      fenceNamespace: namespace,
+    }, async (tx) => {
+      if (operation === "delete") {
+        await withCommitEvents(tx, config, namespace, true).delete({ model, namespace, where: whereId(firstId) });
+      } else {
+        await tx.update({ model, namespace, where: whereId(secondId), data: { objectId: "updated-payload" } });
+      }
+      fenceTaken.resolve();
+      // Observe the second backend waiting on this transaction before release.
+      const deadline = Date.now() + 4_000;
+      while (Date.now() < deadline) {
+        const [lock] = await tx.rawSql!.query(
+          "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting", [Number(connection.pid)],
+        );
+        if (lock.waiting === true) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error("The second PostgreSQL connection never waited on the fence");
+    });
+    await Promise.race([fenceTaken.promise, firstWrite]);
+    const [, removed] = await Promise.all([firstWrite, app.remove(secondId)]);
+    expect(removed.body.result).toMatchObject({ ok: true, deduped: false });
+    const entries = (await commitEvents(db)).filter((row) => [firstId, secondId].includes(String(row.record_id)));
+    expect(await currentRows(secondId)).toEqual([]);
+    expect(entries.find((row) => row.record_id === secondId)?.payload).toBe(
+      operation === "delete" ? '{"objectId":"second-payload"}' : '{"objectId":"updated-payload"}',
+    );
+    if (operation === "delete") {
+      expect(await currentRows(firstId)).toEqual([]);
+      expect(entries).toHaveLength(2);
+      expect(entries.find((row) => row.record_id === firstId)?.payload).toBe('{"objectId":"first-payload"}');
+    } else {
+      expect(entries).toHaveLength(1);
+    }
   });
 
   it("refuses an adapter wrapper that drops the requested isolation level", async () => {
@@ -343,8 +394,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
       FOR EACH ROW WHEN (OLD.id IN ('attachment:trigger-a', 'attachment:trigger-b'))
       EXECUTE FUNCTION "${dbSchema}".update_survivor()
     `);
-    const removed = await runCommitEventTransaction(db, true, async (tx) => {
-      await takeCommitEventFence(tx, namespace);
+    const removed = await runCommitEventTransaction(db, { captureDeletes: true, fenceNamespace: namespace }, async (tx) => {
       return withCommitEvents(tx, config, namespace, true).deleteMany({
         model, namespace, where: [{ field: "id", operator: "in", value: ids }],
       });

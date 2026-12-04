@@ -337,31 +337,65 @@ export function assertCommitEventDeleteSupport(db: Adapter): void {
 
 export async function runCommitEventTransaction<T>(
   db: Adapter,
-  captureDeletes: boolean,
+  { captureDeletes, fenceNamespace }: { captureDeletes: boolean; fenceNamespace?: string },
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
-  if (!captureDeletes) return db.transaction((tx) => run(tx as unknown as Adapter));
-  assertCommitEventDeleteSupport(db);
-  const postgres = db.rawSql?.dialect === "postgres";
-  return db.transaction(async (transaction) => {
-    const tx = transaction as unknown as Adapter;
-    assertCommitEventDeleteSupport(tx);
-    if (db.id !== tx.id || db.rawSql?.dialect !== tx.rawSql?.dialect) throw unsupportedDeleteImage();
-    // PostgreSQL rejects a delete of a row changed since this snapshot.
-    // Verify the option survived the adapter wrappers on the connection in use.
-    if (tx.rawSql?.dialect === "postgres") {
-      const [settings] = await tx.rawSql.query("SHOW transaction_isolation").catch((error) => {
-        throw commitEventsUnavailable(error);
-      });
-      if (settings?.transaction_isolation !== "repeatable read") throw unsupportedDeleteImage();
-    }
-    protectedDeleteTransactions.add(tx);
+  if (captureDeletes) assertCommitEventDeleteSupport(db);
+  const repeatableRead = captureDeletes && db.rawSql?.dialect === "postgres";
+  const options = repeatableRead ? { isolationLevel: "repeatable_read" as const } : undefined;
+  for (let attempt = 1; ; attempt++) {
+    let fenceError: unknown;
     try {
-      return await run(tx);
-    } finally {
-      protectedDeleteTransactions.delete(tx);
+      return await db.transaction(async (transaction) => {
+        const tx = transaction as unknown as Adapter;
+        if (captureDeletes) await verifyCommitEventDeleteTransaction(db, tx);
+        if (fenceNamespace !== undefined) {
+          await takeCommitEventFence(tx, fenceNamespace).catch((error) => {
+            fenceError = error;
+            throw error;
+          });
+        }
+        if (!captureDeletes) return run(tx);
+        protectedDeleteTransactions.add(tx);
+        try {
+          return await run(tx);
+        } finally {
+          protectedDeleteTransactions.delete(tx);
+        }
+      }, options);
+    } catch (error) {
+      // A concurrent fence update can invalidate the initial PostgreSQL
+      // snapshot. Start a fresh one after rollback, before any write logic
+      // or hook has run. Serialization failures later in the write still
+      // propagate to the caller.
+      if (!repeatableRead || attempt >= 3 || error !== fenceError || !isFenceSerializationFailure(error)) {
+        throw error;
+      }
     }
-  }, postgres ? { isolationLevel: "repeatable_read" } : undefined);
+  }
+}
+
+async function verifyCommitEventDeleteTransaction(db: Adapter, tx: Adapter): Promise<void> {
+  assertCommitEventDeleteSupport(tx);
+  if (db.id !== tx.id || db.rawSql?.dialect !== tx.rawSql?.dialect) throw unsupportedDeleteImage();
+  // PostgreSQL rejects a delete of a row changed since this snapshot.
+  // Verify the option survived adapter wrappers on the connection in use.
+  if (tx.rawSql?.dialect === "postgres") {
+    const [settings] = await tx.rawSql.query("SHOW transaction_isolation").catch((error) => {
+      throw commitEventsUnavailable(error);
+    });
+    if (settings?.transaction_isolation !== "repeatable read") throw unsupportedDeleteImage();
+  }
+}
+
+function isFenceSerializationFailure(error: unknown): boolean {
+  // The commit-event error wraps the SQL error. An ORM can wrap it again.
+  let cause = error;
+  for (let depth = 0; depth < 3 && typeof cause === "object" && cause !== null; depth++) {
+    if ("code" in cause && cause.code === "40001") return true;
+    cause = "cause" in cause ? cause.cause : undefined;
+  }
+  return false;
 }
 
 const OUTBOX_COLUMNS_READY = new WeakMap<object, Promise<void>>();
@@ -461,7 +495,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
 }
 
 /** Lock the namespace's fence until the write settles, for DATA-109 cleanup decisions. */
-export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
   commitEventNamespaceKey(namespace);
   try {
     await holdOrCreateFence(tx, namespace);

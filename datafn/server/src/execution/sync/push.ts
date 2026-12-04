@@ -65,7 +65,6 @@ import {
   isCommitEventsUnavailable,
   canProtectCommitEventDeletes,
   runCommitEventTransaction,
-  takeCommitEventFence,
   withCommitEvents,
   type DatafnCommitEventsConfig,
 } from "../commit-events.js";
@@ -1443,9 +1442,8 @@ export async function executePush(
             throw commitEventsUnavailable(error);
           }
         }
-        await runCommitEventTransaction(db, captureDeletes, async (txAdapter) => {
-          // DATA-54: the fence first, so commit-event decisions never interleave.
-          if (useCommitEventFence) await takeCommitEventFence(txAdapter, namespace);
+        const fenceNamespace = useCommitEventFence ? namespace : undefined;
+        await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
           const txStore = txIdempotency?.withDb!(txAdapter);
           if (txStore) {
             let stored: MutationResult | null;

@@ -22,7 +22,8 @@ Logical roles:
 - `permissions_global`, `permissions_legacy`, `principal_memberships`, `principal_hierarchy`
 - `sync_meta`, `sync_changes`, `idempotency`, `seed`, `revisions`
 - `permission_directory_outbox`
+- `commit_event_fences`, `commit_events`
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 
-Only `permission_directory_outbox` participates in `drain`. Physical names are resolved by `@datafn/server`.
+Only `permission_directory_outbox` participates in `drain`. Commit-event delivery and draining are deferred to DATA-109. Physical names are resolved by `@datafn/server`.
