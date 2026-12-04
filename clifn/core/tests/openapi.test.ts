@@ -197,6 +197,15 @@ describe("commandsFromOpenApi: command tree", () => {
     expect(transcript).toBe(readFileSync(golden, "utf8").replace(/\r\n/g, "\n"));
   });
 
+  it.each(["\r\n", "\r", "\u2028", "\u2029"])("takes the first help line at %j", (separator) => {
+    const spec = loadSpec();
+    spec.tags[0].description = `Manage items   ${separator}Longer group description`;
+    spec.paths["/items"].get.summary = `List items   ${separator}Longer command description`;
+    const { program } = harness({ spec, include: ["listItems"] });
+    expect(findCommand(program, ["items"]).description()).toBe("Manage items");
+    expect(findCommand(program, ["items", "list"]).description()).toBe("List items");
+  });
+
   it("exposes nothing that include does not list, and returns the groups it added", () => {
     const program = new Command("demo");
     const groups = commandsFromOpenApi(loadSpec(), { program, include: ["getUser"], call: () => ({ status: 200 }) });

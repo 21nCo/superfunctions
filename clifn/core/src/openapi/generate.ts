@@ -141,7 +141,9 @@ function commandName(text: string): string {
 }
 
 function firstLine(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value.trim().split("\n")[0] : undefined;
+  return typeof value === "string" && value.trim() !== ""
+    ? value.trim().split(/\r\n|[\n\r\u2028\u2029]/, 1)[0]?.trimEnd()
+    : undefined;
 }
 
 /** Local `$ref`s followed on a path item before one is reported as a cycle. */
