@@ -1,0 +1,25 @@
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_c1e27eefbb3969::t_b41c9940a7411d 4,65,67,75-76
+datafn/server/__tests__/helpers/mutation-routes.ts
+  s_c1e27eefbb3969::t_5259f7a0e9e52f 1-29
+datafn/server/__tests__/relation-refusals.test.ts
+  s_c1e27eefbb3969::t_6e508e8f3791c4 8,103
+datafn/server/__tests__/revisions-postgres-writes.test.ts
+  s_c1e27eefbb3969::t_c86df1a8973d49 22-34,231-356
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f684173cb2ec7c887816c9a8a90c02521a1d0bb",
+  "prompts": {},
+  "sessions": {
+    "s_c1e27eefbb3969": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2406d-08c7-7522-b695-a1971ea9f219",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
