@@ -1,0 +1,21 @@
+mcpfn/auth/src/oauth-client.ts
+  s_cf02f4222277dd::t_9b93b010d7eb26 244,422-423,485-486,519,521,577,579
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_cf02f4222277dd::t_602eae9278602a 2545,2557,2563-2566,2741
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04aa916880710e638b81ab6131c727f18519c3ed",
+  "prompts": {},
+  "sessions": {
+    "s_cf02f4222277dd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d77-ae95-7ff0-a237-2a1721fadbd4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
