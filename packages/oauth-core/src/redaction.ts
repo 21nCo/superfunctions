@@ -1279,7 +1279,7 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
         ((scan.firstKeyStart === 0 && isAssignmentSecretKey(rawKey)) ||
           ownsCredentialValue(
             rawKey,
-            decode,
+            depth,
             scan.text.startsWith(`${rawKey}=`) ? scan.text.slice(separator + 1) : undefined,
             redactionMarker,
           ));
@@ -1321,7 +1321,7 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
       const valueStart = text.indexOf("=") + 1;
       if (valueStart === 0) return text;
       const rawKey = text.slice(0, valueStart - 1);
-      return ownsCredentialValue(rawKey, false, text.slice(valueStart), redactionMarker)
+      return ownsCredentialValue(rawKey, MAX_DECODE_LAYERS, text.slice(valueStart), redactionMarker)
         ? `${rawKey}=${redactionMarker}`
         : text;
     })
@@ -1628,10 +1628,11 @@ class EmbeddedUrlParts {
   private schemeAt = -1;
   private queryAt = -1;
   private hashAt = -1;
-  // Whether the scheme-character run before the current index can start a
-  // scheme as `findSchemeStart` reads it (a letter at its start or after `+`,
-  // `.` or `-`), so `1https://` is no URL.
-  private schemeRun = false;
+  // Where the current run of scheme characters starts, and whether the
+  // current text run has met its first `:/` (only that one can start a URL,
+  // as `EMBEDDED_URL` consumes the whole run from there).
+  private schemeCharsStart = 0;
+  private runDecided = false;
 
   constructor(private readonly text: string) {}
 
@@ -1639,13 +1640,19 @@ class EmbeddedUrlParts {
   partAt(index: number): UrlPart | undefined {
     for (; this.scanned < index; this.scanned += 1) {
       const character = this.text[this.scanned];
-      const previous = this.text[this.scanned - 1] ?? "";
+      const schemeCharacter = /[a-z0-9+.-]/i.test(character);
+      if (schemeCharacter && !/[a-z0-9+.-]/i.test(this.text[this.scanned - 1] ?? "")) this.schemeCharsStart = this.scanned;
       if (character === "#") this.hashAt = this.scanned;
-      if (character === "?" || character === "#") this.queryAt = this.scanned;
-      else if (character === ":" && this.text[this.scanned + 1] === "/" && this.schemeRun) this.schemeAt = this.scanned;
-      else if (/[\s<>"']/.test(character)) this.runStart = this.scanned + 1;
-      if (!/[a-z0-9+.-]/i.test(character)) this.schemeRun = false;
-      else if (/[a-z]/i.test(character) && (!/[a-z0-9+.-]/i.test(previous) || /[+.-]/.test(previous))) this.schemeRun = true;
+      if (character === "?" || character === "#") {
+        this.queryAt = this.scanned;
+      } else if (character === ":" && this.text[this.scanned + 1] === "/" && !this.runDecided && this.schemeCharsStart < this.scanned &&
+        /[a-z0-9+.-]/i.test(this.text[this.scanned - 1])) {
+        this.runDecided = true;
+        if (this.startsUrl(this.schemeCharsStart)) this.schemeAt = this.scanned;
+      } else if (/[\s<>"']/.test(character)) {
+        this.runStart = this.scanned + 1;
+        this.runDecided = false;
+      }
     }
     if (this.schemeAt < this.runStart) return undefined;
     return this.hashAt > this.schemeAt ? "fragment" : this.queryAt > this.schemeAt ? "query" : "path";
@@ -1653,6 +1660,23 @@ class EmbeddedUrlParts {
 
   skip(to: number): void {
     this.scanned = Math.max(this.scanned, to);
+  }
+
+  /**
+   * Whether the run from `start` is a URL the free-text URL pass redacts: a
+   * scheme `findSchemeStart` accepts (`1https:` is none), not a credential
+   * key (`token:/…`), and a value the URL parser reads (`h.test:bad` is none).
+   * Each text run is read here at most once.
+   */
+  private startsUrl(start: number): boolean {
+    let end = start;
+    while (end < this.text.length && !/[\s<>"']/.test(this.text[end])) end += 1;
+    const candidate = this.text.slice(start, end);
+    const schemeStart = findSchemeStart(candidate);
+    if (schemeStart === -1) return false;
+    const url = candidate.slice(schemeStart);
+    const scheme = /^([a-z][a-z0-9+.-]*):\//i.exec(url)?.[1];
+    return scheme !== undefined && !isSecretKey(scheme) && parseUrl(url) !== undefined;
   }
 }
 
@@ -2050,36 +2074,41 @@ function isParameterSecretKey(rawKey: string, decode: boolean): boolean {
 
 /**
  * Whether a raw parameter key names its whole value a credential: the key
- * itself, or its trailing key run, raw or (with `decode`) decoded once
- * (`access.token`, `x.code`, `%74oken`), unless the assignment scan decides
+ * itself, or its trailing key run, raw or (below the last layer at `depth`)
+ * decoded once (`access.token`, `x.code`, `%74oken`), unless the assignment scan decides
  * the value (`scannedValue`, the value after that scan; see `scanDecidesValue`).
  */
 function ownsCredentialValue(
   rawKey: string,
-  decode: boolean,
+  depth: number,
   scannedValue: string | undefined,
   redactionMarker: string,
 ): boolean {
+  const decode = depth < MAX_DECODE_LAYERS;
   if (isParameterSecretKey(rawKey, decode)) return true;
-  return isCredentialParameterKey(rawKey, decode) && !scanDecidesValue(rawKey, scannedValue, redactionMarker);
+  return isCredentialParameterKey(rawKey, decode) && !scanDecidesValue(rawKey, scannedValue, redactionMarker, depth);
 }
 
-// A sibling `key=` or `key:` field after an inner key's masked value
-// (`;display=public`), with nothing left to decode (`,redirect=%2F…` is not).
-const SIBLING_ASSIGNMENT = /^[;,+][a-z0-9_.-]+[=:][^%]*$/i;
+// A sibling `key=` or `key:` field after an inner key's masked value (`;display=public`).
+const SIBLING_ASSIGNMENT = /^[;,+][a-z0-9_.-]+[=:]/i;
 
 /**
  * Whether the assignment scan, not the parameter key, decides a value: the raw
  * key ends in a credential key that a raw `;`, `:`, `=`, `+` or space leads
  * (`view:state`; not `view:route.code`, `view%3Astate` or `view:%63ode`), and
  * the scan masked that key's value and left after it nothing or a sibling
- * `key=` or `key:` field with nothing left to decode
- * (`view:state=a;display=public`). Other text after the mask (`;tail`,
- * `+tail`, `%3Btail`, `,redirect=%2F…`) belongs to the parameter's value, so
- * the key owns it whole. An undefined `scannedValue` (the scan also masked text inside
+ * `key=` or `key:` field whose text, decoded within the budget at `depth`,
+ * redacts to itself (`view:state=a;display=hello%20world`). Other text after
+ * the mask (`;tail`, `+tail`, `%3Btail`, `,redirect=%2Fshare%23token%3D…`)
+ * belongs to the parameter's value, so the key owns it whole. An undefined `scannedValue` (the scan also masked text inside
  * the raw key) leaves the value to the scan.
  */
-function scanDecidesValue(rawKey: string, scannedValue: string | undefined, redactionMarker: string): boolean {
+function scanDecidesValue(
+  rawKey: string,
+  scannedValue: string | undefined,
+  redactionMarker: string,
+  depth: number,
+): boolean {
   let runStart = rawKey.length;
   while (runStart > 0 && /[a-z0-9_-]/i.test(rawKey[runStart - 1])) runStart -= 1;
   if (runStart === 0 || !/[;:=+\s]/.test(rawKey[runStart - 1]) || !isAssignmentSecretKey(rawKey.slice(runStart))) {
@@ -2095,7 +2124,11 @@ function scanDecidesValue(rawKey: string, scannedValue: string | undefined, reda
   index += redactionMarker.length;
   if (quote !== undefined && scannedValue.slice(index, index + quote.length).toLowerCase() === quote) index += quote.length;
   const rest = scannedValue.slice(index);
-  return rest === "" || SIBLING_ASSIGNMENT.test(rest);
+  if (rest === "") return true;
+  if (!SIBLING_ASSIGNMENT.test(rest)) return false;
+  if (depth >= MAX_DECODE_LAYERS || !PERCENT_ESCAPE.test(rest)) return true;
+  const decoded = decodeFormComponent(rest);
+  return redactParameterValue(decoded, redactionMarker, depth + 1) === decoded;
 }
 
 /**
@@ -2158,7 +2191,7 @@ function redactFormParameter(
   const valueStart = text.indexOf("=") + 1;
   if (valueStart === 0) return text;
   const rawKey = text.slice(0, valueStart - 1);
-  if (ownsCredentialValue(rawKey, depth < MAX_DECODE_LAYERS, text.slice(valueStart), redactionMarker)) {
+  if (ownsCredentialValue(rawKey, depth, text.slice(valueStart), redactionMarker)) {
     return `${rawKey}=${redactionMarker}`;
   }
   if (depth >= MAX_DECODE_LAYERS) return text;

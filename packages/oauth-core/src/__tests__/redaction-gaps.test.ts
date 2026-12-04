@@ -1863,6 +1863,9 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
     // does one after a scheme the URL matcher rejects (`1https:`).
     for (const value of [
       `see 1https://app.test/cb;authorization=%22Basic%20test-basic%22+${TAIL}?test-signature`,
+      // A URL the parser rejects (`h.test:bad`) is text too.
+      `see https://h.test:bad/cb;authorization=%22Basic%20test-basic%22+${TAIL}?test-signature`,
+      "see https://h.test:bad/cb;proxy-authorization=Basic%20test-basic?test-signature",
       "see https://app.test/cb;authorization=%22Digest%20username=test-user%22, response=test-signature statusCode=500",
       "see https://app.test/cb?authorization=Basic test-basic statusCode=500",
       "see https://app.test/cb;authorization=Basic?x test-basic",
@@ -1971,6 +1974,14 @@ describe("a raw parameter key with an inner key", () => {
         expect(redacted).not.toMatch(/test-left|test-link-token/);
         expect(redacted).toMatch(/&next=ok$/);
       }
+    }
+    // Encoded public text in a sibling field stays.
+    for (const prefix of ["/cb?", "/cb#"]) {
+      expect(redactOAuthValue(`${prefix}view;state=test-left;display=hello%20world&next=ok`))
+        .toBe(`${prefix}view;state=[REDACTED];display=hello%20world&next=ok`);
+    }
+    for (const input of ["https://h.test/?view;state=test-left;display=hello%20world&next=ok", new URL("https://h.test/?view;state=test-left;display=hello%20world&next=ok")]) {
+      expect(redactOAuthValue(input)).toBe("https://h.test/?view;state=[REDACTED];display=hello%20world&next=ok");
     }
   });
 
