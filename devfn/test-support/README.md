@@ -25,12 +25,20 @@ calls `guardTestFile` as a setup file.
   even when the child has a different working directory and no run temp variables.
   Both the recorded PID and start must match the process listing. The scope's own
   markers, records and ancestry establish ownership, including for a nested run's
-  descendants. Only then does it rule out a peer's marker or recorded launch tree
-  before using a path as evidence.
+  descendants. Only then does it rule out a peer's marker or launch record and
+  descendants of either before using a path as evidence. A parent link is discarded
+  if the child's recorded start is earlier than the parent's.
 - The launch record is private to the run's temp root and is removed with it on teardown
   or interruption. Vitest and Node subprocesses that inherit the guard preload record
-  their launches without changing the child environment. A read error other than a
-  missing record fails the check, with path-only matches reported without signalling.
+  their launches without changing the child environment. An unreadable process start
+  leaves a diagnostic record without a signalable identity. The guard fails the check
+  for its own unreadable or incomplete records and reports path-only matches without
+  signalling them. Records after a torn append can still establish ownership.
+  Private or concurrently removed sibling roots supply no peer evidence.
+  The recorder retries a failed append once and then reports the failure to stderr
+  and to teardown in the same process. If a separate launcher cannot write the
+  record, stderr is its only diagnostic and the main guard still needs independent
+  evidence to identify the child.
   A shared checkout path alone supplies no evidence. An uninstrumented launcher,
   such as a shell or a Node process
   started with a clean environment, can leave a detached descendant with no run marker,

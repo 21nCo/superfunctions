@@ -194,7 +194,10 @@ function listLinux() {
 // one process's start is the same.
 const UTC_TOOL_ENV = () => ({ ...toolEnv(), TZ: "UTC0" });
 const LSTART = String.raw`(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)`;
-const darwinStart = (lstart) => `darwin-utc:${lstart.replaceAll(/\s+/g, " ")}`;
+const DARWIN_START_PREFIX = "darwin-utc:";
+const darwinStart = (lstart) => DARWIN_START_PREFIX + lstart.replaceAll(/\s+/g, " ");
+const darwinStartTime = (start) => typeof start === "string" && start.startsWith(DARWIN_START_PREFIX)
+  ? Date.parse(`${start.slice(DARWIN_START_PREFIX.length)} UTC`) : NaN;
 // ps -o pid=,ppid=,pgid=,stat=,lstart= and, optionally, command=. stat starts with one of the states ps(1) lists,
 // or "?" for a process ps catches as it starts or exits (its command then shows only "(name)"): a
 // process that may still run, not a zombie, and a line as well formed as any other.
@@ -280,8 +283,15 @@ function ancestorsOf(pid, processes) {
 
 function descendantsOf(parents, processes) {
   if (parents.length === 0) return new Set();
+  const order = (start) => typeof start === "number" ? start : darwinStartTime(start);
+  const starts = new Map(processes.map(({ pid, started }) => [pid, order(started)]));
   const children = new Map();
-  for (const entry of processes) children.set(entry.ppid, [...(children.get(entry.ppid) ?? []), entry.pid]);
+  for (const { pid, ppid } of processes) {
+    // A split snapshot can show a PPID that has since been reused for a younger process.
+    if (starts.get(pid) < starts.get(ppid)) continue;
+    if (!children.has(ppid)) children.set(ppid, []);
+    children.get(ppid).push(pid);
+  }
   const descendants = new Set();
   for (const pending = parents.flatMap((pid) => children.get(pid) ?? []); pending.length > 0;) {
     const next = pending.pop();
@@ -491,13 +501,13 @@ function namesPathUnder(entry, roots) {
 }
 
 /**
- * A scope's marker, launch records and descendants establish ownership first. Peer markers and
- * peer launch trees then rule out ownership by path. If launch records could not be read (null),
+ * A scope's marker, launch records and descendants establish ownership first. Peer markers,
+ * launch records and their descendants then rule out ownership by path. If records are incomplete,
  * a path alone can only be reported. The guard's process, its ancestors and `excluded` processes
  * are never included, though their descendants may be.
  */
 export function attributeProcesses(processes, {
-  marker, roots, parent, run, launches, otherLaunches, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
+  marker, roots, parent, run, launches, launchesIncomplete, otherLaunches, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
 }) {
   const ancestors = ancestorsOf(process.pid, processes);
   const markers = Array.isArray(marker) ? marker : [marker];
@@ -507,11 +517,12 @@ export function attributeProcesses(processes, {
   const descendants = descendantsOf(parent === undefined ? [...recorded] : [parent, ...recorded], processes);
   const owned = [];
   const ambiguous = [];
+  const hasPeerMarker = (environment) => run && environment.some((value) => value.startsWith(`${RUN_MARKER}=`) && value !== `${RUN_MARKER}=${run}`);
   let peerTree;
   const readPeerTree = () => {
     const records = otherLaunches?.();
     if (records === null) return null;
-    const pids = matching(records).map(({ pid }) => pid);
+    const pids = processes.filter((entry) => records?.has(keyOf(entry)) || hasPeerMarker(environmentEntries(entry))).map(({ pid }) => pid);
     return new Set([...pids, ...descendantsOf(pids, processes)]);
   };
   for (const entry of processes) {
@@ -522,12 +533,12 @@ export function attributeProcesses(processes, {
       owned.push(entry);
       continue;
     }
-    if (!linked && run && environment.some((value) => value.startsWith(`${RUN_MARKER}=`) && value !== `${RUN_MARKER}=${run}`)) continue;
+    if (!linked && hasPeerMarker(environment)) continue;
     const named = namesPathUnder(entry, roots);
     if (named === undefined) continue;
     if (!linked && peerTree === undefined) peerTree = readPeerTree();
     if (!linked && peerTree?.has(entry.pid)) continue;
-    if (linked || vouch(entry) || (named === "exact" && launches !== null && peerTree !== null)) owned.push(entry);
+    if (linked || vouch(entry) || (named === "exact" && !launchesIncomplete && peerTree !== null)) owned.push(entry);
     else ambiguous.push(entry);
   }
   return { owned, ambiguous };
@@ -873,20 +884,28 @@ function processStates(pids) {
   return states;
 }
 
+const unverifiedLaunch = (pid) => `Could not verify the start of launched process ${pid}; its launch cannot establish ownership.`;
+
 /** Reads complete launch records belonging to this run and, when given, this file. */
 export function parseLaunchRecords(text, run, file) {
   const records = new Set();
-  for (const line of text.split("\n").slice(0, -1)) {
+  const notes = new Set();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
     try {
       const entry = JSON.parse(line);
-      if (typeof entry?.run !== "string" || !entry.run || (run !== undefined && entry.run !== run) || (file !== undefined && entry.file !== file)) continue;
-      const { pid, started } = entry;
-      if (!Number.isSafeInteger(pid) || pid <= 1) continue;
-      if (!(Number.isSafeInteger(started) && started >= 0) && !(typeof started === "string" && started.startsWith("darwin-utc:"))) continue;
-      records.add(keyOf(entry));
-    } catch { /* an interrupted or malformed write supplies no evidence */ }
+      if (typeof entry?.run !== "string" || !entry.run) throw new Error("Missing run");
+      if ((run !== undefined && entry.run !== run) || (file !== undefined && entry.file !== file)) continue;
+      const { pid, started, unverified } = entry;
+      if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid PID");
+      if (unverified === true) notes.add(unverifiedLaunch(pid));
+      else if ((Number.isSafeInteger(started) && started >= 0) || Number.isFinite(darwinStartTime(started))) records.add(keyOf(entry));
+      else throw new Error("Invalid process start");
+    } catch {
+      notes.add("An incomplete or malformed launch record could not establish process ownership.");
+    }
   }
-  return records;
+  return { records, notes };
 }
 
 function readLaunches(root, run, file) {
@@ -894,7 +913,7 @@ function readLaunches(root, run, file) {
     try { return parseLaunchRecords(readFileSync(path.join(root, LAUNCH_RECORD), "utf8"), run, file); }
     catch (error) { if (error?.code !== "ENOENT") throw error; }
   }
-  return new Set();
+  return { records: new Set(), notes: new Set() };
 }
 
 /** Shared temp parents can hold other runs' exact-environment children. Their records take precedence over path hints. */
@@ -907,7 +926,12 @@ function siblingLaunches(root) {
   catch (error) { if (error?.code === "ENOENT") return launches; throw error; }
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(ROOT_PREFIX) || entry.name === path.basename(root)) continue;
-    for (const identity of readLaunches(path.join(parent, entry.name))) launches.add(identity);
+    try {
+      for (const identity of readLaunches(path.join(parent, entry.name)).records) launches.add(identity);
+    } catch (error) {
+      // A shared temp directory can have private roots from other users or roots being removed.
+      if (!["EACCES", "EPERM", "ENOTDIR"].includes(error?.code)) throw error;
+    }
   }
   return launches;
 }
@@ -924,14 +948,43 @@ function launchEvidence(root, run, file) {
   };
   return {
     notes,
-    scope: () => ({
-      launches: read(() => readLaunches(root, run, file)),
-      otherLaunches: () => read(() => siblingLaunches(root)),
-    }),
+    scope: () => {
+      const stored = read(() => readLaunches(root, run, file));
+      const publicationFailures = launchPublicationFailures()?.get(root) ?? [];
+      const localNotes = publicationFailures.filter((failure) => file === undefined || failure.file === file);
+      for (const note of stored?.notes ?? []) notes.add(note);
+      for (const { note } of localNotes) notes.add(note);
+      return {
+        launches: stored?.records,
+        launchesIncomplete: !stored || stored.notes.size > 0 || localNotes.length > 0,
+        otherLaunches: () => read(() => siblingLaunches(root)),
+      };
+    },
   };
 }
 
 const RECORDED_SPAWN = Symbol.for("superfunctions.testLeakGuard.recordedSpawn");
+const launchPublicationFailures = () => ChildProcess.prototype[RECORDED_SPAWN];
+
+function publishLaunch(root, record) {
+  // A leading newline separates this record even if another writer left a partial append.
+  const line = `\n${JSON.stringify(record)}\n`;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      appendFileSync(path.join(root, LAUNCH_RECORD), line, { mode: 0o600 });
+      return;
+    } catch (error) {
+      if (attempt === 0) continue;
+      const note = `Writing a launch record failed (${error.code ?? "unknown error"}) for process ${record.pid}; its launch cannot establish ownership.`;
+      const failures = launchPublicationFailures();
+      if (!failures.has(root)) failures.set(root, []);
+      failures.get(root).push({ file: record.file, note });
+      // A separate launcher may exit before the guard can see its in-memory diagnostic.
+      try { writeSync(2, `DevFn test leak guard: ${note}\n`); } catch { /* stderr is closed */ }
+      return;
+    }
+  }
+}
 
 /** Installs in each cooperating Node launcher, including Vitest workers and inherited-env subprocesses. */
 export function installLaunchRecorder() {
@@ -950,16 +1003,16 @@ export function installLaunchRecorder() {
     const env = options.envPairs;
     if (env?.includes(`${RUN_MARKER}=${run}`) && (!file || env.includes(`${FILE_MARKER}=${file}`))) return result;
     // Read before returning the handle, while the launcher is still the child's parent and
-    // before this event loop can reap it. A failed read supplies no evidence.
-    try {
-      const state = processStates([pid]).get(pid);
-      if (state?.ppid === process.pid && !state.zombie) {
-        appendFileSync(path.join(root, LAUNCH_RECORD), `${JSON.stringify({ pid, started: state.started, run, file })}\n`, { mode: 0o600 });
-      }
-    } catch { /* unreadable ownership evidence never changes the launch result */ }
+    // before this event loop can reap it. A missing or mismatched start is never a signal target.
+    const state = processStates([pid]).get(pid);
+    if (state?.ppid === process.pid) {
+      if (!state.zombie) publishLaunch(root, { pid, started: state.started, run, file });
+    } else if (state !== null || alive(pid)) {
+      publishLaunch(root, { pid, run, file, unverified: true });
+    }
     return result;
   };
-  prototype[RECORDED_SPAWN] = true;
+  prototype[RECORDED_SPAWN] = new Map();
 }
 
 /**
@@ -1250,6 +1303,7 @@ export async function setup(project) {
     const { ambiguous } = classified;
     const notes = classify.stale ? [STALE_NOTE] : classify.failed ? [FAILED_NOTE] : [];
     notes.push(...evidence.notes);
+    launchPublicationFailures()?.delete(root);
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (leaked.size === 0 && entries.length === 0 && ambiguous.length === 0 && notes.length === 0) return;
     // The run fails even when it is exiting with success, such as through process.exit(0) or
@@ -1285,6 +1339,7 @@ export async function setup(project) {
       // Only now, whether the check passed or threw, is there nothing left for the exit cleanup to do.
       state.cleanedUp = true;
       disarm();
+      launchPublicationFailures()?.delete(root);
       if (process.env.NODE_OPTIONS === nodeOptions) {
         if (previousNodeOptions === undefined) delete process.env.NODE_OPTIONS;
         else process.env.NODE_OPTIONS = previousNodeOptions;

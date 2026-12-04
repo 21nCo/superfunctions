@@ -23,12 +23,13 @@ type Scope<T> = {
   roots: string[];
   parent?: number;
   run?: string;
-  launches?: Set<string> | null;
+  launches?: Set<string>;
+  launchesIncomplete?: boolean;
   otherLaunches?: () => Set<string> | null;
   onlyNamedPaths?: boolean;
   excluded?: (entry: T) => boolean;
   vouch?: (entry: T) => boolean;
 };
-export declare function parseLaunchRecords(text: string, run?: string, file?: string): Set<string>;
+export declare function parseLaunchRecords(text: string, run?: string, file?: string): { records: Set<string>; notes: Set<string> };
 export declare function attributeProcesses<T extends Listed>(processes: T[], scope: Scope<T>): { owned: T[]; ambiguous: T[] };
 export declare function ownedProcesses<T extends Listed>(processes: T[], scope: Scope<T>): T[];
