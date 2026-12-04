@@ -56,12 +56,35 @@ export function resolveRef(spec: JsonObject, ref: unknown, operationId: string |
  * Follows local `$ref`s (`#/components/...`) until a value without one. An external or broken reference, a cycle or a
  * value that is not an object is `CLIFN_OPENAPI_INVALID_SPEC`.
  */
-export function deref(spec: JsonObject, value: unknown, operationId: string, what: string): JsonObject {
-  const resolved = derefSchema(spec, value, operationId, what);
+export function deref(
+  spec: JsonObject,
+  value: unknown,
+  operationId: string,
+  what: string,
+  visit?: (object: JsonObject) => void
+): JsonObject {
+  const resolved = derefSchema(spec, value, operationId, what, visit);
   if (typeof resolved === "boolean") {
     throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} is not an object`, operationId);
   }
   return resolved;
+}
+
+/** The nearest Reference Object description overrides the referenced object's description. */
+export function derefWithDescription(
+  spec: JsonObject, input: unknown, operationId: string, what: string
+): { value: JsonObject; description: string | undefined } {
+  let description: string | undefined;
+  const value = deref(spec, input, operationId, what, (object) => {
+    if (description !== undefined) {
+      return;
+    }
+    const candidate = ownField(object, "description");
+    if (typeof candidate === "string") {
+      description = candidate;
+    }
+  });
+  return { value, description };
 }
 
 /**
@@ -84,10 +107,11 @@ export function derefSchema(
       throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} is not an object`, operationId);
     }
     visit?.(current);
-    if (current.$ref === undefined) {
+    const ref = ownField(current, "$ref");
+    if (ref === undefined) {
       return current;
     }
-    current = resolveRef(spec, current.$ref, operationId, what);
+    current = resolveRef(spec, ref, operationId, what);
   }
   throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", `${what} has a reference cycle`, operationId);
 }
@@ -235,8 +259,17 @@ function queryKeywords(spec: JsonObject, schema: unknown, name: string, operatio
   };
 }
 
-function queryParameter(spec: JsonObject, parameter: JsonObject, operationId: string): QueryParameter {
-  const name = parameter.name as string;
+interface ParameterFields {
+  name: string;
+  location: string;
+  schema: unknown;
+  content: unknown;
+  required: boolean;
+  description: string | undefined;
+}
+
+function queryParameter(spec: JsonObject, parameter: ParameterFields, operationId: string): QueryParameter {
+  const { name } = parameter;
   const { type, enumValues, defaultValue } = queryKeywords(spec, parameter.schema, name, operationId);
   const flag = toFlag(name);
   if (RESERVED_FLAGS.has(flag)) {
@@ -269,7 +302,7 @@ function queryParameter(spec: JsonObject, parameter: JsonObject, operationId: st
     flag,
     attribute,
     type,
-    required: parameter.required === true,
+    required: parameter.required,
   };
   if (typeof parameter.description === "string") {
     result.description = parameter.description;
@@ -315,10 +348,10 @@ export function readParameters(
   operation: JsonObject,
   operationId: string
 ): OperationParameters {
-  const merged = new Map<string, JsonObject>();
+  const merged = new Map<string, ParameterFields>();
   for (const [level, list] of [
     ["path item", ownField(pathItem, "parameters")],
-    ["operation", operation.parameters],
+    ["operation", ownField(operation, "parameters")],
   ] as const) {
     if (list === undefined) {
       continue;
@@ -329,8 +362,9 @@ export function readParameters(
     // The operation's list overrides the path item's, but one list naming a parameter twice is ambiguous.
     const declared = new Set<string>();
     for (const entry of list) {
-      const parameter = deref(spec, entry, operationId, "a parameter");
-      const { name, in: location } = parameter;
+      const { value, description } = derefWithDescription(spec, entry, operationId, "a parameter");
+      const name = ownField(value, "name");
+      const location = ownField(value, "in");
       if (typeof name !== "string" || typeof location !== "string") {
         throw new OpenApiGenerationError("CLIFN_OPENAPI_INVALID_SPEC", "a parameter has no name or location", operationId);
       }
@@ -343,7 +377,14 @@ export function readParameters(
         );
       }
       declared.add(key);
-      merged.set(key, parameter);
+      merged.set(key, {
+        name,
+        location,
+        schema: ownField(value, "schema"),
+        content: ownField(value, "content"),
+        required: ownField(value, "required") === true,
+        description,
+      });
     }
   }
 
@@ -352,8 +393,7 @@ export function readParameters(
   const flags = new Set<string>();
   const attributes = new Set<string>();
   for (const parameter of merged.values()) {
-    const name = parameter.name as string;
-    const location = parameter.in as string;
+    const { name, location } = parameter;
     if (location !== "path" && location !== "query") {
       throw new OpenApiGenerationError(
         "CLIFN_OPENAPI_UNSUPPORTED_PARAMETER",
@@ -403,6 +443,11 @@ export function readParameters(
         "CLIFN_OPENAPI_INVALID_SPEC",
         `path parameter ${match[1]} is not declared`,
         operationId
+      );
+    }
+    if (!parameter.required) {
+      throw new OpenApiGenerationError(
+        "CLIFN_OPENAPI_INVALID_SPEC", `path parameter ${match[1]} must declare required: true`, operationId
       );
     }
     derefSchema(spec, parameter.schema, operationId, `path parameter ${match[1]} schema`);

@@ -322,12 +322,13 @@ With cac, use `fromCac(cli)` and `cli.name`. Interactive checks in a real bash, 
 
 ### Commands from an OpenAPI contract
 
-`@clifn/core/openapi` (CLI-51) turns the operations you list from an OpenAPI 3.1 JSON document into commander commands that call each operation through your own client:
+`@clifn/core/openapi` (CLI-51) turns the operations you list from an OpenAPI 3.1 JSON document into Commander commands. In this example, `./api-client.js` provides the host client that makes each request.
 
 ```ts
 import { Command } from "commander";
 import { commandsFromOpenApi } from "@clifn/core/openapi";
 import spec from "./openapi.json" with { type: "json" };
+import { client } from "./api-client.js";
 
 const program = new Command("demo").option("--json", "print one JSON result document on stdout");
 

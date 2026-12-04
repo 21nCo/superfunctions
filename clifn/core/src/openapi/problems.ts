@@ -129,7 +129,9 @@ export function mapProblem(status: number, body: unknown): MappedProblem {
   const problemClass = classify(status);
   let detail = readText(body, "detail") ?? readText(body, "title") ?? problemClass.description;
   if (detail.length > MAX_PROBLEM_DETAIL_LENGTH) {
-    detail = `${detail.slice(0, MAX_PROBLEM_DETAIL_LENGTH - 1)}…`;
+    const prefix = detail.slice(0, MAX_PROBLEM_DETAIL_LENGTH - 1);
+    // A UTF-16 slice can end between the two code units of an astral character.
+    detail = `${prefix.replace(/[\uD800-\uDBFF]$/u, "")}…`;
   }
   return { code: problemClass.code, status, detail, exitCode: problemClass.exitCode };
 }

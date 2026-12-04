@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { deref, derefSchema, isObject, type JsonObject } from "./params.js";
+import { deref, derefSchema, derefWithDescription, isObject, ownField, type JsonObject } from "./params.js";
 import { OpenApiCommandError, OpenApiGenerationError } from "./problems.js";
 
 const JSON_TYPE = "application/json";
@@ -72,11 +72,12 @@ function rejectOneOf(spec: JsonObject, schema: unknown, operationId: string, see
  * schema not a `oneOf`; anything else is rejected with its named error.
  */
 export function readRequestBody(spec: JsonObject, operation: JsonObject, operationId: string): RequestBody | undefined {
-  if (operation.requestBody === undefined) {
+  const requestBody = ownField(operation, "requestBody");
+  if (requestBody === undefined) {
     return undefined;
   }
-  const body = deref(spec, operation.requestBody, operationId, "the request body");
-  const content = deref(spec, body.content, operationId, "the request body's content");
+  const { value: body, description } = derefWithDescription(spec, requestBody, operationId, "the request body");
+  const content = deref(spec, ownField(body, "content"), operationId, "the request body's content");
   const types = Object.keys(content);
   const unsupported = types.filter((type) => mediaTypeEssence(type) !== JSON_TYPE);
   if (types.length === 0 || unsupported.length > 0) {
@@ -94,8 +95,8 @@ export function readRequestBody(spec: JsonObject, operation: JsonObject, operati
     rejectOneOf(spec, media.schema, operationId, new Set());
   }
   return {
-    required: body.required === true,
-    ...(typeof body.description === "string" ? { description: body.description } : {}),
+    required: ownField(body, "required") === true,
+    ...(description === undefined ? {} : { description }),
   };
 }
 

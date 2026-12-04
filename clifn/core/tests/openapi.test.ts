@@ -9,6 +9,7 @@ import { Command, Option } from "commander";
 import { fromCommander, renderCompletion } from "../src/completion.js";
 import {
   commandsFromOpenApi,
+  MAX_PROBLEM_DETAIL_LENGTH,
   OpenApiCommandError,
   OpenApiGenerationError,
   type OpenApiBodyInput,
@@ -2241,6 +2242,18 @@ describe("commandsFromOpenApi: results and problems", () => {
     expect(h.stderr).toEqual([]);
   });
 
+  it.each(["json", "text"] as const)("bounds a %s problem without splitting a Unicode character", async (mode) => {
+    const prefix = "a".repeat(MAX_PROBLEM_DETAIL_LENGTH - 2);
+    const h = harness({ respond: () => ({ status: 403, data: { detail: `${prefix}🧪tail` } }) });
+    expect(await h.run("items", "get", "it-7", ...(mode === "json" ? ["--json"] : []))).toBe(4);
+    const expected = `${prefix}…`;
+    if (mode === "json") {
+      expect(JSON.parse(h.stdout[0]).error.detail).toBe(expected);
+    } else {
+      expect(h.stderr.join("")).toContain(expected);
+    }
+  });
+
   it("falls back to the title, then the code's description, and maps other statuses", async () => {
     const responses: OpenApiCallResponse[] = [
       { status: 404, data: { title: "No such item" } },
@@ -3145,6 +3158,60 @@ describe("commandsFromOpenApi: valid forms", () => {
       expect(program.commands, label).toEqual([]);
       expect(call, label).not.toHaveBeenCalled();
     }
+  });
+
+  it("ignores an inherited operation parameter list and inherited optional parameter metadata", async () => {
+    const spec = loadSpec();
+    const item = spec.paths["/items"];
+    const hidden = { name: "hidden", in: "query", schema: { type: "string" } };
+    delete item.get.parameters;
+    Object.setPrototypeOf(item.get, { parameters: [hidden] });
+    item.parameters = [Object.setPrototypeOf(
+      { name: "visible", in: "query", schema: { type: "string" } },
+      { required: true, description: "Inherited description", content: {} }
+    )];
+    const h = harness({ spec, include: ["listItems"] });
+    const list = findCommand(h.program, ["items", "list"]);
+    expect(list.options.map((option) => option.long)).toEqual(["--visible"]);
+    expect(list.helpInformation()).not.toContain("Inherited description");
+    expect(await h.run("items", "list", "--json")).toBe(0);
+    expect(h.calls[0]?.input.query).toEqual({});
+  });
+
+  it.each([
+    ["name", "CLIFN_OPENAPI_INVALID_SPEC"],
+    ["in", "CLIFN_OPENAPI_INVALID_SPEC"],
+    ["schema", "CLIFN_OPENAPI_UNSUPPORTED_PARAMETER"],
+  ] as const)("rejects a parameter with an inherited %s", (field, code) => {
+    const spec = loadSpec();
+    const parameter: Record<string, unknown> = { name: "extra", in: "query", schema: { type: "string" } };
+    const inherited = { [field]: parameter[field] };
+    delete parameter[field];
+    spec.paths["/items"].get.parameters.push(Object.setPrototypeOf(parameter, inherited));
+    expect(() => harness({ spec, include: ["listItems"] })).toThrow(expect.objectContaining({ code }));
+  });
+
+  it.each([false, undefined])("rejects path parameter required: %s", (required) => {
+    const spec = loadSpec();
+    spec.paths["/users/{userId}"].get.parameters[0].required = required;
+    expect(() => harness({ spec, include: ["getUser"] })).toThrow(
+      expect.objectContaining({ code: "CLIFN_OPENAPI_INVALID_SPEC", message: expect.stringContaining("required: true") })
+    );
+  });
+
+  it("uses operation-local reference descriptions in parameter and request body help", () => {
+    const spec = loadSpec();
+    const item = spec.paths["/items"];
+    spec.components.parameters.ItemLimit = item.get.parameters[1];
+    item.get.parameters[1] = { $ref: "#/components/parameters/ItemLimit", description: "Local item limit" };
+    spec.components.requestBodies.ItemInput.description = "Shared item body";
+    item.post.requestBody.description = "Local create body";
+    const h = harness({ spec, include: ["listItems", "createItem"] });
+    const list = findCommand(h.program, ["items", "list"]);
+    const create = findCommand(h.program, ["items", "create"]);
+    expect(list.helpInformation()).toContain("Local item limit");
+    expect(create.helpInformation()).toContain("Local create body");
+    expect(create.helpInformation()).not.toContain("Shared item body");
   });
 
   it.each([null, { $ref: "#/components/schemas/Missing" }])("rejects a malformed path parameter schema %j", (schema) => {
