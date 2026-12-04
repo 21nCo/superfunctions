@@ -59,7 +59,6 @@ import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   commitEventsUnavailable,
-  DatafnCommitEventsError,
   ensureCommitEventTables,
   commitEventsLogDiagnostics,
   isCommitEventsInvalid,
@@ -388,7 +387,7 @@ export async function executePush(
       }
     }
   }
-  const useCommitEventFence = !!commitEvents && hasTransaction && canProtectCommitEventDeletes(db);
+  const canTakeCommitEventFence = !!commitEvents && hasTransaction && canProtectCommitEventDeletes(db);
   if (!hasTransaction) {
     logger?.warn("Push operating in non-atomic mode (adapter does not support transactions)", {
       operation: "push",
@@ -396,28 +395,6 @@ export async function executePush(
     });
   } else {
     await changeTracking.ensureReady();
-    // DATA-54: the idempotency table too, before any write transaction
-    // stores a result in it (no DDL inside one: MySQL commits it implicitly).
-    if (useCommitEventFence && idempotencyStore.withDb) await idempotencyStore.ensureReady?.();
-    if (useCommitEventFence) {
-      try {
-        await ensureCommitEventTables(db, namespace);
-      } catch (err) {
-        const retryable = isCommitEventsUnavailable(err);
-        // DATA-54: a namespace commit events cannot key (not well-formed)
-        // is refused; anything else unexpected still throws.
-        if (!retryable && !(err instanceof DatafnCommitEventsError && err.code === "DATAFN_COMMIT_EVENTS_INVALID")) throw err;
-        // Nothing was written and nothing is stored for idempotency, so the
-        // same push can be retried when the failure was passing.
-        logger?.error("Push commit-event tables unavailable", { error: formatUnknownError(err), operation: "push", namespace });
-        return {
-          ok: false,
-          applied: [],
-          errors: [{ mutationId: "", code: "INTERNAL", message: retryable ? COMMIT_EVENTS_UNAVAILABLE_MESSAGE : (err as Error).message, path: "$", retryable }],
-          cursor: "0",
-        };
-      }
-    }
   }
   await changeTracking.ensureRevisionsReady();
 
@@ -1452,10 +1429,20 @@ export async function executePush(
       const mutationResourceSeqs: Record<string, number> = {};
       const pendingChangeEvents: number[] = [];
       // Settle replays and store their successful results under the same fence as capture.
+      const useCommitEventFence = canTakeCommitEventFence && (mut.operation !== "unrelate" || captureDeletes);
       const txIdempotency = useCommitEventFence && idempotencyStore.withDb ? idempotencyStore : null;
       let txReplay: MutationResult | null = null;
       let storedWithWrite = false;
       try {
+        if (useCommitEventFence) {
+          // Initialize durable tables before any transaction starts.
+          await ensureCommitEventTables(db, namespace);
+          try {
+            await txIdempotency?.ensureReady?.();
+          } catch (error) {
+            throw commitEventsUnavailable(error);
+          }
+        }
         await runCommitEventTransaction(db, captureDeletes, async (txAdapter) => {
           // DATA-54: the fence first, so commit-event decisions never interleave.
           if (useCommitEventFence) await takeCommitEventFence(txAdapter, namespace);

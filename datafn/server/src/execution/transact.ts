@@ -95,10 +95,11 @@ export async function executeTransaction(
   }
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
   const commitEvents = getDatafnCommitEventsConfig(plugins);
-  const useCommitEventFence = !!commitEvents && hasMutations && canProtectCommitEventDeletes(db);
   const captureDeletes = !!commitEvents && isAtomic && steps.some(({ mutation }) =>
     mutation && commitEventsWriteMayDelete(schema, commitEvents, mutation)
   );
+  const useCommitEventFence = !!commitEvents && canProtectCommitEventDeletes(db) &&
+    (captureDeletes || steps.some(({ mutation }) => mutation && mutation.operation !== "unrelate"));
   if (captureDeletes) {
     try {
       assertCommitEventDeleteSupport(db);

@@ -1213,7 +1213,9 @@ export async function executeMutation(
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
   // DATA-54: commit events installed by the host, if any.
   const commitEvents = getDatafnCommitEventsConfig(plugins);
-  const useCommitEventFence = !!commitEvents && canProtectCommitEventDeletes(db);
+  const captureDeletes = !!commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mutation);
+  const useCommitEventFence = !!commitEvents && canProtectCommitEventDeletes(db) &&
+    (mutation.operation !== "unrelate" || captureDeletes);
   let permissionDirectoryTaskId: string | null =
     prequeuedPermissionDirectoryTaskId ?? null;
   let permissionDirectoryTaskPending = Boolean(
@@ -1449,13 +1451,7 @@ export async function executeMutation(
     return result;
   }
 
-  // DATA-54: a delete's commit events must commit with it. Without a
-  // transaction they cannot, so refuse before any statement a write that
-  // can remove a watched row (any delete, since its cascade can reach one,
-  // or an unrelate of a watched join table), which could otherwise stop
-  // part way. Not stored for idempotency: the adapter or plugin may change
-  // before a retry.
-  const captureDeletes = !!commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mutation);
+  // Refuse before a nontransactional write can remove a watched row.
   if (
     captureDeletes &&
     !insideTransaction &&

@@ -8,7 +8,9 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 import * as serverExports from "../src/index.js";
 import {
+  COMMIT_EVENT_OUTBOX_TABLE,
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   datafnCommitEventsPlugin,
 } from "../src/execution/commit-events.js";
 import {
@@ -140,13 +142,27 @@ const polymorphicRelations = [
 ] as const;
 
 const routes = ["mutation", "transact", "push"] as const;
+const unrelateCases = routes.flatMap((route) => [
+  { route, storage: "no transactions" },
+  { route, storage: "unavailable outbox" },
+]);
 describe("watched unrelate routing", () => {
-  it.each(routes)("%s resolves concrete joins and refuses before an earlier unrelate can write", async (route) => {
+  it.each(unrelateCases)("$route scopes capture to the resolved join with $storage", async ({ route, storage }) => {
     const db = memoryAdapter();
-    const adapter = { ...db, transaction: undefined, capabilities: {
+    const nontransactional = storage === "no transactions";
+    const adapter = nontransactional ? { ...db, transaction: undefined, capabilities: {
       ...db.capabilities,
       transactions: { supported: false, nested: false },
-    } } as unknown as Adapter;
+    } } as unknown as Adapter : {
+      ...db,
+      internal: {
+        ...db.internal,
+        async ensureTable(table: string, columns: Parameters<Adapter["internal"]["ensureTable"]>[1]) {
+          if (table === COMMIT_EVENT_OUTBOX_TABLE) throw new Error("Test outbox unavailable");
+          return db.internal.ensureTable(table, columns);
+        },
+      },
+    };
     const [watchedTable, unwatchedTable, sharedTable] = polymorphicRelations.map((relation) => getRelationJoinTableName(relation));
     const app = await serveCleanup(adapter, [watched([watchedTable, sharedTable])], {
       schema: {
@@ -175,9 +191,10 @@ describe("watched unrelate routing", () => {
     };
 
     const refused = await send("tag", { clips: "clip:1", photos: "photo:1" });
-    expect(refused.errors).toMatchObject([{
-      code: "DFQL_UNSUPPORTED", message: COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, retryable: false,
-    }]);
+    expect(refused.errors).toMatchObject([nontransactional
+      ? { code: "DFQL_UNSUPPORTED", message: COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, retryable: false }
+      : { message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true },
+    ]);
     expect(await rowsOf(db, unwatchedTable)).toHaveLength(2);
     expect(await rowsOf(db, watchedTable)).toHaveLength(1);
     expect((await send("clip", { marks: "label:1" })).ok).toBe(true);
