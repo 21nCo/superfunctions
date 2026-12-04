@@ -779,6 +779,7 @@ interface ParseState {
   entry: object;
   pending?: unknown;
   words?: readonly string[];
+  sharedEntry?: boolean;
 }
 
 const currentParse = new AsyncLocalStorage<ParseState>();
@@ -886,6 +887,9 @@ function shadowedAt(command: object): { leaf: object; error: OpenApiCommandError
 interface RefusalCommand extends OpenApiProgramAncestor {
   readonly commands?: readonly RefusalCommand[];
   readonly _defaultCommandName?: string;
+  readonly _combineFlagAndOptionalValue?: boolean;
+  readonly _enablePositionalOptions?: boolean;
+  readonly _passThroughOptions?: boolean;
   name?(): string;
   aliases?(): readonly string[];
 }
@@ -898,74 +902,121 @@ function refusalWords(argv: unknown, parseOptions: unknown): string[] {
   return words.slice(offset).filter((word): word is string => typeof word === "string");
 }
 
-/** Follow subcommand names and aliases without assigning options, running argument parsers or invoking any hooks. */
-function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
-  command: RefusalCommand;
-  flags: readonly string[];
-} {
-  let command = entered;
-  let options = lineage(command).reverse().flatMap((member) => (member.options ?? []) as readonly GlobalOption[]);
-  const flags: string[] = [];
-  const seen = new Set<RefusalCommand>([entered]);
-  const findChild = (word: string | undefined) =>
-    word === undefined ? undefined : command.commands?.find((next) => next.name?.() === word || next.aliases?.().includes(word));
-  const descend = (child: RefusalCommand | undefined): boolean => {
-    if (child === undefined || seen.has(child)) {
-      return false;
+function refusalChild(owner: RefusalCommand, name: string | undefined): RefusalCommand | undefined {
+  return name === undefined
+    ? undefined
+    : owner.commands?.find((child) => child.name?.() === name || child.aliases?.().includes(name));
+}
+
+function refusalOptions(command: RefusalCommand): readonly GlobalOption[] {
+  return command.options ?? [];
+}
+
+/** Read option tokens without emitting events that assign values or call host parsers. */
+function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
+  const options = refusalOptions(command);
+  const typed: GlobalOption[] = [];
+  const operands: string[] = [];
+  const unknown: string[] = [];
+  const tokens = [...words];
+  let dest = operands;
+  const isOption = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
+  const findOption = (spelling: string) => options.find(({ short, long }) => short === spelling || long === spelling);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const arg = tokens[i]!;
+    if (arg === "--") {
+      dest.push(...tokens.slice(dest === unknown ? i : i + 1));
+      break;
     }
-    command = child;
-    seen.add(child);
-    options = [...options, ...((child.options ?? []) as readonly GlobalOption[])];
-    return true;
-  };
-  const optionToken = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
-  let lookForChild = true;
-  let literal = false;
-  for (let i = 0; i < words.length; i += 1) {
-    const word = words[i]!;
-    if (word === "--" && !literal) {
-      literal = true;
-      continue;
-    }
-    if (!literal && optionToken(word)) {
-      const equals = word.indexOf("=");
-      const spelling = equals === -1 ? word : word.slice(0, equals);
-      const findOption = (flag: string) => options.find(({ short, long }) => short === flag || long === flag);
-      let option = findOption(spelling);
-      let attachedValue = equals !== -1;
-      if (option === undefined && spelling[1] !== "-" && spelling.length > 2) {
-        for (let next = 1; next < spelling.length; next += 1) {
-          const short = `-${spelling[next]}`;
-          flags.push(short);
-          option = findOption(short);
-          if (option?.required || option?.optional) {
-            attachedValue = next < spelling.length - 1;
-            break;
+    if (isOption(arg)) {
+      let option = findOption(arg);
+      let attachedValue = false;
+      if (option === undefined && arg.startsWith("--") && arg.includes("=")) {
+        const long = findOption(arg.slice(0, arg.indexOf("=")));
+        if (long?.required || long?.optional) {
+          option = long;
+          attachedValue = true;
+        }
+      }
+      if (option === undefined && arg[1] !== "-" && arg.length > 2) {
+        option = findOption(arg.slice(0, 2));
+        if (option !== undefined) {
+          if (option.required || (option.optional && command._combineFlagAndOptionalValue !== false)) {
+            attachedValue = true;
+          } else {
+            typed.push(option);
+            tokens[i] = `-${arg.slice(2)}`;
+            i -= 1;
+            continue;
           }
         }
-      } else {
-        flags.push(spelling);
       }
-      if (!attachedValue && (option?.required || (option?.optional && words[i + 1] !== undefined && !optionToken(words[i + 1])))) {
-        i += 1;
-      }
-      if (option?.variadic) {
-        while (words[i + 1] !== undefined && !optionToken(words[i + 1])) {
+      if (option !== undefined) {
+        typed.push(option);
+        if (!attachedValue && (option.required || (option.optional && tokens[i + 1] !== undefined && !isOption(tokens[i + 1])))) {
           i += 1;
         }
+        if (option.variadic) {
+          while (tokens[i + 1] !== undefined && !isOption(tokens[i + 1])) {
+            i += 1;
+          }
+        }
+        continue;
       }
-      continue;
+      // Commander forwards an unknown option and subsequent operands to the selected subcommand.
+      dest = unknown;
     }
-    if (lookForChild) {
-      let child = findChild(word);
-      while (child === undefined && descend(findChild(command._defaultCommandName))) {
-        child = findChild(word);
+    if ((command._enablePositionalOptions || command._passThroughOptions) && operands.length === 0 && unknown.length === 0) {
+      if (refusalChild(command, arg)) {
+        operands.push(arg);
+        unknown.push(...tokens.slice(i + 1));
+        break;
       }
-      lookForChild = descend(child);
+      if (command._defaultCommandName) {
+        unknown.push(...tokens.slice(i));
+        break;
+      }
     }
+    if (command._passThroughOptions) {
+      dest.push(...tokens.slice(i));
+      break;
+    }
+    dest.push(arg);
   }
-  while (lookForChild && descend(findChild(command._defaultCommandName))) {
-    // Commander also dispatches the default when there is no positional operand.
+  return { operands, unknown, typed };
+}
+
+/** Follow the command's operands and forwarded options to find the refused invocation's mount. */
+function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
+  command: RefusalCommand;
+  flags: readonly GlobalOption[];
+} {
+  let command = entered;
+  let options = [...words];
+  let operands: string[] = [];
+  const flags: GlobalOption[] = [];
+  const seen = new Set<RefusalCommand>();
+  for (;;) {
+    seen.add(command);
+    const scanned = scanRefusalOptions(command, options);
+    flags.push(...scanned.typed);
+    operands.push(...scanned.operands);
+    options = scanned.unknown;
+    const explicit = refusalChild(command, operands[0]);
+    const child = explicit ?? refusalChild(command, command._defaultCommandName);
+    if (child === undefined || seen.has(child)) {
+      break;
+    }
+    if (explicit !== undefined) {
+      operands = operands.slice(1);
+    }
+    command = child;
+  }
+  // A refusal entered directly through a child still accepts the output switches declared above it.
+  for (const ancestor of lineage(entered).slice(1).reverse()) {
+    const scanned = scanRefusalOptions(ancestor as RefusalCommand, options);
+    flags.push(...scanned.typed);
+    options = scanned.unknown;
   }
   return { command, flags };
 }
@@ -976,8 +1027,9 @@ function refusalRoute(entered: RefusalCommand, words: readonly string[]): {
  */
 function refusedGlobals(
   holders: readonly OpenApiProgramAncestor[],
-  tokens: readonly string[]
+  flags: readonly GlobalOption[]
 ): { set: Globals; given: TypedGlobals } {
+  const newestFirst = [...flags].reverse();
   const read = (attribute: string): { value: boolean; typed: boolean } => {
     // optsWithGlobals gives the first ancestor that has a value precedence over descendants with the same attribute.
     for (const holder of holders) {
@@ -985,17 +1037,9 @@ function refusedGlobals(
         (typeof option.attributeName === "function" ? (option.attributeName as () => unknown).call(option) : undefined) ===
         attribute
       );
-      let last: { at: number; option: GlobalOption } | undefined;
-      for (const option of options) {
-        for (const spelling of [option.long, option.short]) {
-          const at = typeof spelling === "string" ? tokens.lastIndexOf(spelling) : -1;
-          if (at !== -1 && (last === undefined || at > last.at)) {
-            last = { at, option };
-          }
-        }
-      }
-      if (last !== undefined) {
-        return { value: last.option.negate !== true, typed: true };
+      const typed = newestFirst.find((flag) => options.includes(flag));
+      if (typed !== undefined) {
+        return { value: typed.negate !== true, typed: true };
       }
       const environment = options.find(({ envVar }) => typeof envVar === "string" && process.env[envVar] !== undefined);
       if (environment !== undefined) {
@@ -1083,20 +1127,26 @@ function invokeParse(state: ParseState, isAsync: boolean, invoke: () => unknown)
   return isAsync ? settled : result;
 }
 
+function baseMethod(program: object, key: string): { owner: object; original: PropertyDescriptor } | undefined {
+  let base: { owner: object; original: PropertyDescriptor } | undefined;
+  for (let proto = Object.getPrototypeOf(program); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    const member = Object.getOwnPropertyDescriptor(proto, key);
+    if (typeof member?.value === "function") {
+      base = { owner: proto, original: member };
+    }
+  }
+  return base;
+}
+
 /** Observe native entries before a host has a generated mount and can be guarded per instance. */
 function observeParses(program: OpenApiProgram): void {
-  for (const key of ["parse", "parseAsync", "_parseCommand"] as const) {
-    // Observe the base implementation so subclasses delegating to Commander share the observation.
-    let owner: object | undefined;
-    let original: PropertyDescriptor | undefined;
-    for (let proto = Object.getPrototypeOf(program); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
-      const member = Object.getOwnPropertyDescriptor(proto, key);
-      if (typeof member?.value === "function") {
-        owner = proto;
-        original = member;
-      }
+  for (const key of ["parse", "parseAsync", "_parseCommand", "addCommand"] as const) {
+    const base = baseMethod(program, key);
+    if (base === undefined) {
+      continue;
     }
-    if (owner === undefined || original === undefined || !original.configurable) {
+    const { owner, original } = base;
+    if (!original.configurable) {
       continue;
     }
     const method = original.value as ParseEntry;
@@ -1104,6 +1154,16 @@ function observeParses(program: OpenApiProgram): void {
       continue;
     }
     const wrapper = function (this: object, ...args: [unknown?, unknown?]): unknown {
+      if (key === "addCommand") {
+        const child = args[0] as OpenApiProgramAncestor | undefined;
+        if (child && covered.has(child)) {
+          const error = attachmentError(child, this as OpenApiProgramAncestor, child.parent);
+          if (error !== undefined) {
+            throw error;
+          }
+        }
+        return method.apply(this, args);
+      }
       const active = currentParse.getStore();
       if (key === "_parseCommand") {
         const result = method.apply(this, args);
@@ -1119,6 +1179,12 @@ function observeParses(program: OpenApiProgram): void {
       const root = rootOf(this);
       const observed = observedParses.get(root) ?? new Set<ParseState>();
       const state: ParseState = { root, entry: this, words: refusalWords(args[0], args[1]) };
+      for (const other of observed) {
+        if (lineage(state.entry).includes(other.entry) || lineage(other.entry).includes(state.entry)) {
+          other.sharedEntry = true;
+          state.sharedEntry = true;
+        }
+      }
       observed.add(state);
       observedParses.set(root, observed);
       return invokeParse(state, key === "parseAsync", () => method.apply(this, args));
@@ -1261,6 +1327,35 @@ function sealedError(): OpenApiCommandError {
   );
 }
 
+function observedFor(target: OpenApiProgramAncestor): ParseState[] {
+  const ancestors = lineage(target);
+  const root = ancestors.at(-1) as object;
+  return [...(observedParses.get(root) ?? [])].filter(({ entry }) => ancestors.includes(entry));
+}
+
+function attachmentError(command: object, target: OpenApiProgramAncestor | undefined, previous: unknown): OpenApiCommandError | undefined {
+  if (target === previous) {
+    return;
+  }
+  if (previous != null || target === undefined) {
+    return new OpenApiCommandError(
+      "CLIFN_OPENAPI_REPARENT",
+      "A command that holds generated commands already has a parent; nest it under one command only, once."
+    );
+  }
+  if (admittedParses.has(command) || observedFor(target).some(({ sharedEntry }) => sharedEntry)) {
+    return busyError();
+  }
+  if (!lineage(target).every(coverable)) {
+    return sealedError();
+  }
+  const root = rootOf(target);
+  const base = baseMethod(root, "parseAsync");
+  if (!covered.has(root) && base !== undefined && !observerMethods.has(base.original.value)) {
+    return new OpenApiCommandError("CLIFN_OPENAPI_SEALED_COMMAND", "Generate the mount with the receiving program's Commander installation before nesting it.");
+  }
+}
+
 /**
  * Takes over `parent` of `command` (commander sets it in `addCommand` and `command`, after listing the command under
  * the new parent). A command with no parent may be given one; the same parent again changes nothing. Any other change
@@ -1282,17 +1377,7 @@ function watchParent(command: Record<string, unknown>): void {
         return;
       }
       const target = typeof value === "object" && value !== null ? (value as OpenApiProgramAncestor) : undefined;
-      let error: OpenApiCommandError | undefined;
-      if (!none(parent) || target === undefined) {
-        error = new OpenApiCommandError(
-          "CLIFN_OPENAPI_REPARENT",
-          "A command that holds generated commands already has a parent; nest it under one command only, once."
-        );
-      } else if (admittedParses.has(command)) {
-        error = busyError();
-      } else if (!lineage(target).every((member) => coverable(member))) {
-        error = sealedError();
-      }
+      const error = attachmentError(command, target, parent);
       if (error !== undefined) {
         // commander listed the command under the new parent before setting it (12 to 14): undo that, structurally (D6).
         const listed = (target as { commands?: unknown } | undefined)?.commands;
@@ -1350,8 +1435,8 @@ function cover(command: OpenApiProgramAncestor, mounts: readonly CommandsFromOpe
   const root = rootOf(command);
   if (!admittedParses.has(root)) {
     const observer = currentParse.getStore();
-    const active = observedParses.get(root);
-    const admitted = observer !== undefined && active?.has(observer) ? observer : active?.values().next().value;
+    const active = observedFor(command);
+    const admitted = observer !== undefined && active.includes(observer) ? observer : active[0];
     if (admitted !== undefined) {
       admittedParses.set(root, admitted);
     }

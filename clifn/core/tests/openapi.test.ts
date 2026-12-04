@@ -1046,7 +1046,10 @@ describe("commandsFromOpenApi: one program, many runs", () => {
 
   it("routes busy output to the attempted mount and uses its group's output flags", async () => {
     for (const resetBeforeParse of [false, true]) {
-      const root = commandFor(resetBeforeParse)("root").option("--profile <name>").option("-v, --verbose");
+      const root = commandFor(resetBeforeParse)("root").option("--profile <name>")
+        .option("-v, --verbose")
+        .option("-p, --prompt [name]")
+        .combineFlagAndOptionalValue(false);
       const paused = gate();
       const mount = (name: string, isDefault = false) => {
         const stdout: string[] = [];
@@ -1072,6 +1075,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       const b = mount("secondary", true);
       a.group.option("-J, --json");
       b.group.option("-j, --json").option("--no-json");
+      b.group.parent?.option("--region <name>");
       const running = root.parseAsync(["primary", "items", "list"], { from: "user" });
       try {
         await vi.waitFor(() => expect(a.call).toHaveBeenCalledTimes(1));
@@ -1081,13 +1085,14 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         ))).toBe(2);
         const child = findCommand(b.group, ["list"]);
         expect(await busyCode(() => child.parseAsync(["--json"], { from: "user" }))).toBe(2);
-        expect(await busyCode(() => root.parseAsync(["items", "list", "-vj"], { from: "user" }))).toBe(2);
+        expect(await busyCode(() => root.parseAsync(["--region", "primary", "items", "list", "-vj"], { from: "user" }))).toBe(2);
         expect(await busyCode(() => root.parseAsync(["secondary", "items", "list", "-J"], { from: "user" }))).toBe(2);
+        expect(await busyCode(() => root.parseAsync(["secondary", "items", "list", "-pj"], { from: "user" }))).toBe(2);
         root.option("--json");
         expect(await busyCode(() => root.parseAsync(
           ["secondary", "items", "list", "--json", "--no-json"], { from: "user" }
         ))).toBe(2);
-        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY, BUSY, BUSY]);
+        expect(b.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY, BUSY, BUSY, BUSY]);
         expect(b.stderr).toHaveLength(1);
         expect(b.stderr[0]).toContain(BUSY.error.message);
         expect([a.stdout, a.stderr]).toEqual([[], []]);
@@ -1390,35 +1395,53 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     }
   });
 
-  it("refuses a competing dispatch that began before the generated mount was attached", async () => {
+  it("refuses attachment when overlapping parses have already shared the host's options", async () => {
     for (const resetBeforeParse of [false, true]) {
       const m = lateMount(resetBeforeParse, false, "detached");
       const parent = m.root.command("parent");
       const hooks = [gate(), gate()];
-      const call = gate();
-      m.pauses.push(() => call.wait);
       let entered = 0;
       m.root.hook("preSubcommand", async () => {
-        await hooks[entered++].wait;
+        const paused = hooks[entered++];
+        await paused?.wait;
         if (m.api.parent === null) parent.addCommand(m.api);
       });
-      const parse = (...args: string[]) =>
-        m.root.parseAsync(["parent", "api", "items", "list", "--json", ...args], { from: "user" });
-      const first = parse("--status", "closed");
-      const competing = busyCode(() => parse());
+      const parse = (profile: string) =>
+        m.root.parseAsync(["--profile", profile, "parent", "api", "items", "list"], { from: "user" });
+      const first = busyCode(() => parse("one"));
+      const competing = busyCode(() => parse("two"));
       try {
         await vi.waitFor(() => expect(entered).toBe(2));
         hooks[0].release();
-        await vi.waitFor(() => expect(m.calls).toHaveLength(1));
+        expect(await first).toBe(2);
+        // Even after the first parse releases, the second must not attach using shared option state.
         hooks[1].release();
         expect(await competing).toBe(2);
-        expect(m.calls.map((entry) => entry.input.query.status)).toEqual(["closed"]);
-        expect(m.stdout.map((line) => JSON.parse(line))).toEqual([BUSY]);
+        expect(m.calls).toEqual([]);
+        expect(m.api.parent).toBeNull();
+        expect(parent.commands).toEqual([]);
       } finally {
         for (const hook of hooks) hook.release();
-        call.release();
         await Promise.allSettled([first, competing]);
       }
+      expect(await code(() => parse("three"))).toBe(0);
+      expect(m.seen).toEqual(["three"]);
+    }
+  });
+
+  it("does not claim a direct host parse on a sibling when a mount attaches", async () => {
+    const m = lateMount(false, false, "detached");
+    const paused = gate();
+    const host = m.root.command("host");
+    host.action(() => paused.wait);
+    const running = host.parseAsync([], { from: "user" });
+    try {
+      m.attach();
+      expect(await code(() => m.root.parseAsync(["api", "items", "list"], { from: "user" }))).toBe(0);
+      expect(m.calls).toHaveLength(1);
+    } finally {
+      paused.release();
+      await running;
     }
   });
 
@@ -1448,12 +1471,20 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         const first = make("first");
         const second = make("second");
         second.command("noop");
+        const third = make("third");
+        const fallback = vi.fn();
+        third.command("fallback", { isDefault: true }).action(fallback);
         first.addCommand(m.api);
-        // A second listing, of the mount or of a generated group, throws and leaves both programs as they were.
+        // A rejected listing must leave both trees and their help intact, including a receiver's existing default.
         expect(thrown(() => second.addCommand(m.api)), label).toBe("CLIFN_OPENAPI_REPARENT");
         expect(thrown(() => second.addCommand(m.items)), label).toBe("CLIFN_OPENAPI_REPARENT");
+        expect(thrown(() => third.addCommand(m.api, { isDefault: true, hidden: true })), label).toBe("CLIFN_OPENAPI_REPARENT");
         expect([m.api.parent, m.items.parent], label).toEqual([first, m.api]);
         expect(second.commands.map((command) => command.name()), label).toEqual(["noop"]);
+        expect(third.commands.map((command) => command.name()), label).toEqual(["fallback"]);
+        expect(first.helpInformation(), label).toContain("api");
+        await third.parseAsync([], { from: "user" });
+        expect(fallback, label).toHaveBeenCalledOnce();
         const paused = pauseApi(m, pause);
         const running = first.parseAsync(["api", "--profile", "one", "items", "list", "--status", "closed"], { from: "user" });
         await paused.started();
