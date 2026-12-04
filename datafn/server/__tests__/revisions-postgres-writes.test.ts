@@ -245,7 +245,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     const poolOptions = { connectionString: url, max: 1, options: `-c search_path=${dbSchema}`, statement_timeout: 5_000 };
     writer = new pg.Pool(poolOptions);
     writing = new Kysely({ dialect: new PostgresDialect({ pool: writer }) });
-    await writer.query(`CREATE SCHEMA "${dbSchema}"`);
+    await toAdapter(writing).rawSql!.execute(`CREATE SCHEMA "${dbSchema}"`);
     createdSchema = true;
     await writer.query(`CREATE TABLE "${dbSchema}".attachment (
       id text primary key, "__ns" text, "objectId" text, "noteId" text
