@@ -1,0 +1,129 @@
+$ demo --help
+Usage: demo [options] [command]
+
+Options:
+  --json          print one JSON result document on stdout
+  -q, --quiet     print errors only
+  -h, --help      display help for command
+
+Commands:
+  items           Manage items
+  users           Manage users
+  help [command]  display help for command
+
+$ demo items --help
+Usage: demo items [options] [command]
+
+Manage items
+
+Options:
+  -h, --help                 display help for command
+
+Commands:
+  list [options]             List items
+  create [options]           Create an item
+  search [options]           Search items by text
+  get <itemId>               Show one item
+  update [options] <itemId>  Change an item
+  help [command]             display help for command
+
+$ demo items list --help
+Usage: demo items list [options]
+
+List items
+
+Options:
+  --status <string>  Only items with this status (choices: "open", "closed", default: "open")
+  --limit <integer>  Items per page (default: 20)
+  -h, --help         display help for command
+
+$ demo items create --help
+Usage: demo items create [options]
+
+Create an item
+
+Options:
+  --data [json]  JSON request body: <json>, @file or - for stdin (required; read from stdin when
+                 not given)
+  -h, --help     display help for command
+
+$ demo items search --help
+Usage: demo items search [options]
+
+Search items by text
+
+Options:
+  --q <string>          Text to match (required)
+  --archived <boolean>  Include archived items (choices: "true", "false", default: false)
+  --min-score <number>  Lowest match score
+  -h, --help            display help for command
+
+$ demo items get --help
+Usage: demo items get [options] <itemId>
+
+Show one item
+
+Arguments:
+  itemId      Item ID
+
+Options:
+  -h, --help  display help for command
+
+$ demo items update --help
+Usage: demo items update [options] <itemId>
+
+Change an item
+
+Arguments:
+  itemId         Item ID
+
+Options:
+  --data [json]  JSON request body: <json>, @file or - for stdin (required; read from stdin when
+                 not given)
+  -h, --help     display help for command
+
+$ demo users --help
+Usage: demo users [options] [command]
+
+Manage users
+
+Options:
+  -h, --help                 display help for command
+
+Commands:
+  list [options]             List users
+  get <userId>               Show one user
+  update [options] <userId>  Replace a user's profile
+  help [command]             display help for command
+
+$ demo users list --help
+Usage: demo users list [options]
+
+List users
+
+Options:
+  --page-size <integer>  Users per page
+  -h, --help             display help for command
+
+$ demo users get --help
+Usage: demo users get [options] <userId>
+
+Show one user
+
+Arguments:
+  userId      User ID
+
+Options:
+  -h, --help  display help for command
+
+$ demo users update --help
+Usage: demo users update [options] <userId>
+
+Replace a user's profile
+
+Arguments:
+  userId         User ID
+
+Options:
+  --data [json]  The new profile: <json>, @file or - for stdin (optional)
+  -h, --help     display help for command

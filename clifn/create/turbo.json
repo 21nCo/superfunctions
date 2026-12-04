@@ -2,8 +2,18 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/core/**", "!$TURBO_ROOT$/clifn/core/{node_modules,dist,coverage,.turbo}/**"]
+    },
+    "typecheck": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/core/**", "!$TURBO_ROOT$/clifn/core/{node_modules,dist,coverage,.turbo}/**"]
+    },
     "test": {
-      "dependsOn": ["^build", "build"]
+      "dependsOn": ["^build", "build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/core/**", "!$TURBO_ROOT$/clifn/core/{node_modules,dist,coverage,.turbo}/**"]
+    },
+    "lint": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/core/**", "!$TURBO_ROOT$/clifn/core/{node_modules,dist,coverage,.turbo}/**"]
     }
   }
 }
