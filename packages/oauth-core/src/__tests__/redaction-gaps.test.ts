@@ -1706,6 +1706,21 @@ describe("one credential extent rule for every pass", () => {
     }
   });
 
+  it("keeps folded payloads, URL structure and the next line's fields as separate spans", () => {
+    for (const eol of ["\n", "\r\n"]) {
+      expectMasked(`see authorization="Digest username=${USER},${eol}\tresponse=${PROOF}" https://example.test/`);
+      expect(redactOAuthValue(`see %74oken=%22a&code="${eol}statusCode=500 https://app.test/`)).toMatch(
+        new RegExp(`${eol}statusCode=500 https://app.test/$`),
+      );
+    }
+    expect(redactOAuthValue(`/cb;authorization=%22Basic+${BASIC}%22?statusCode=500#token=${LINK}`)).toBe(
+      "/cb;authorization=%22[REDACTED]%22?statusCode=500#token=[REDACTED]",
+    );
+    expect(redactOAuthValue("https://h.test/?x%2Ecode=test-left;view=test-right&statusCode=500")).toBe(
+      "https://h.test/?x%2Ecode=%5BREDACTED%5D&statusCode=500",
+    );
+  });
+
   it("masks the whole value of a parameter whose key names a credential", () => {
     for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
       const parameter = `${key}=test-left;view=test-right&statusCode=500`;
@@ -2020,6 +2035,7 @@ describe("linear-time redaction", () => {
       `see ${"https://h.test/#authorization = %22Basic x%22%2C ".repeat(Math.floor(ONE_MB / 51))}`,
       `note token=a${"&authorization=%22x%22".repeat(Math.floor(ONE_MB / 22))} y`,
       `https://h.test/?${"authorization=%22Digest+a%22%2Cb&".repeat(Math.floor(ONE_MB / 34))}`,
+      `https://h.test/p${";authorization=%22Basic+x%22".repeat(Math.floor(ONE_MB / 27))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

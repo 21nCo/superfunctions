@@ -672,6 +672,8 @@ interface CredentialValue {
 }
 
 const NO_DECIDED_QUOTES: ReadonlySet<number> = new Set();
+// A line break that does not fold onto an indented continuation line.
+const UNFOLDED_LINE_BREAK = /\n(?![ \t])|\r(?![\n \t])/;
 /** Schemes whose credential is one token, which no parameter list continues. */
 const TOKEN68_SCHEME = /^(?:basic|bearer|dpop|negotiate|ntlm)$/i;
 // An authorization key glued inside another credential's value.
@@ -706,18 +708,19 @@ function credentialExtent(
   value: CredentialValue,
   urlEnd = -1,
   decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
-  lineLimit?: number,
+  lineLimit?: () => number,
 ): { end: number; whitespace: string; quote: string } {
   const { end, whitespace, quote, quoteIndex, close } = value;
-  const lineEndAfter = (from: number) => lineLimit ?? lineEnd(text, from);
+  const lineEndAfter = (from: number) => lineLimit?.() ?? lineEnd(text, from);
   const lineExtent = (to: number) => ({ end: Math.max(end, to), whitespace, quote: "" });
   if (!AUTHORIZATION_KEY.test(key)) {
     const glued = gluedAuthorizationEnd(text, close === -1 ? quoteIndex + quote.length : close, end, urlEnd);
     return glued > end ? lineExtent(glued) : { end, whitespace, quote };
   }
   if (quote !== "") {
-    // A close past a line break (the next line's `"`) closes nothing.
-    if (close === -1 || /[\r\n]/.test(text.slice(quoteIndex, close))) {
+    // A close past a line break (the next line's `"`) closes nothing, unless
+    // each break folds onto an indented continuation line.
+    if (close === -1 || UNFOLDED_LINE_BREAK.test(text.slice(quoteIndex, close))) {
       return { end: lineEndAfter(quoteIndex), whitespace, quote: "" };
     }
     if (decided.has(quoteIndex) || endsAtQuoteClose(text, value)) return { end, whitespace, quote };
@@ -811,12 +814,13 @@ function readCredentialValue(text: string, valueStart: number, empty = true): Cr
 
 /**
  * Whether text is glued to a closing quote ending at `index`: anything but
- * the end, whitespace or a separator, raw or encoded (`%20`, `%2C`).
+ * the end, whitespace or a separator, raw or encoded (`%20`, `%2C`), or a URL's
+ * `?` or `#`.
  */
 function isGluedText(text: string, index: number): boolean {
   const character = text.charAt(index);
   if (character === "%") return !["20", "09", "0a", "0d", "2c", "3b", "26"].includes(text.slice(index + 1, index + 3).toLowerCase());
-  return character !== "" && !/[\s,;&+]/.test(character);
+  return character !== "" && !/[\s,;&+?#]/.test(character);
 }
 
 /**
@@ -1610,13 +1614,14 @@ class QuotedCredentials {
           ? findEncodedQuoteClose(this.value, quoteIndex + 3, quote, this.mode === "url")
           : matchCredentialValue(this.value, quoteIndex, false)?.close ?? -1;
         // In a URL or reference the payload's line ends with its parameter.
+        const valueEnd = end;
         const extent = credentialExtent(
           this.value,
           key,
           { end, whitespace: "", quote, quoteIndex, close: close < 0 || close > end ? -1 : close },
           -1,
           NO_DECIDED_QUOTES,
-          this.mode === "text" ? undefined : Math.max(end, parameterValueEnd(this.value, end, this.inFragment ? "&" : "&#")),
+          this.mode === "text" ? undefined : () => Math.max(valueEnd, parameterValueEnd(this.value, valueEnd, this.inFragment ? "&" : "&#")),
         );
         end = extent.end;
         replacementQuote = extent.quote;
@@ -1745,10 +1750,14 @@ function quotedCredentialEnd(
 
 /**
  * Where an unclosed later value opened at `quoteIndex` ends in text: read
- * unquoted to its free-text end, where an encoded quote (`%22…`) is part of
- * the text.
+ * unquoted to its free-text end on its line, where an encoded quote (`%22…`)
+ * is part of the text.
  */
 function laterTextValueEnd(value: string, quoteIndex: number, contentStart: number): number {
+  // After a raw quote, padding up to a line break leaves the value empty.
+  let padding = contentStart;
+  while (padding < value.length && (value[padding] === " " || value[padding] === "\t")) padding += 1;
+  if (contentStart - quoteIndex === 1 && (value[padding] === "\r" || value[padding] === "\n")) return contentStart;
   const start = contentStart - quoteIndex === 3 ? quoteIndex : contentStart;
   return Math.max(matchCredentialValue(value, start)?.end ?? contentStart, contentStart);
 }
@@ -1840,12 +1849,13 @@ function isParameterSecretKey(rawKey: string): boolean {
 
 /**
  * Whether a raw parameter key names its whole value a credential: the key
- * itself, or its trailing key run when no `;`, `+` or space starts a key
+ * itself, or its trailing key run, raw or decoded, when no `;`, `+` or space starts a key
  * inside the raw key (`access.token`, `x.code`; not `view;state` or
  * `status+state`, whose inner key's value the assignment scan masks).
  */
 function ownsCredentialValue(rawKey: string): boolean {
-  return isParameterSecretKey(rawKey) || (!/[;+\s]/.test(rawKey) && isCredentialParameterKey(rawKey));
+  return isParameterSecretKey(rawKey) ||
+    [rawKey, decodeFormComponent(rawKey)].some((key) => !/[;+\s]/.test(key) && isCredentialParameterKey(key));
 }
 
 /**
