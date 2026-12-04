@@ -1750,22 +1750,119 @@ describe("one credential extent rule for every pass", () => {
 describe("one final-layer key rule for userinfo and parameters", () => {
   const twice = (value: string) => encodeURIComponent(encodeURIComponent(value));
   const inner = (key: string, value: string) => `https://h.test/x?next=https://h.test&${key}=${value}&view=ok`;
+  const semicolon = (key: string) => `https://h.test/x?next=prefix;https://h.test&${key}=test-left${AT}test-right&view=ok`;
 
-  it("reads an encoded key at the last decode layer as a credential in the userinfo pass too", () => {
+  it("reads a visible key at the last decode layer as a credential in the userinfo pass too", () => {
     for (const base of ["https://app.test/cb", "/cb"]) {
-      const encoded = String(redactOAuthValue(`${base}?redirect=${twice(inner("%63ode", `test-left${AT}test-right`))}`));
-      expect(encoded).not.toMatch(/test-left|test-right/);
-      expect(encoded).toContain("%2526view%253Dok");
-      // The same as a plain key: no value byte is left as the host.
-      expect(encoded).toBe(redactOAuthValue(`${base}?redirect=${twice(inner("code", `test-left${AT}test-right`))}`));
-      // After a `;`, the authority reads the same with either key spelling.
-      const semicolon = (key: string) => `https://h.test/x?next=prefix;https://h.test&${key}=test-left${AT}test-right&view=ok`;
-      const led = String(redactOAuthValue(`${base}?redirect=${twice(semicolon("%63ode"))}`));
-      expect(led).not.toMatch(/test-left|test-right/);
-      expect(led).toBe(redactOAuthValue(`${base}?redirect=${twice(semicolon("code"))}`));
-      // Without userinfo the parameter pass masks that key in place.
-      expect(redactOAuthValue(`${base}?redirect=${twice(inner("%63ode", "test-left"))}`))
-        .toContain("%2526%252563ode%253D%255BREDACTED%255D%2526view%253Dok");
+      for (const value of [inner("code", `test-left${AT}test-right`), semicolon("code")]) {
+        const redacted = String(redactOAuthValue(`${base}?redirect=${twice(value)}`));
+        expect(redacted).not.toMatch(/test-left|test-right/);
+      }
+      expect(redactOAuthValue(`${base}?redirect=${twice(inner("code", "test-left"))}`))
+        .toContain("%2526code%253D%255BREDACTED%255D%2526view%253Dok");
+    }
+  });
+
+  it("decodes no key a third time: every pass reads a key spelled only after it as public", () => {
+    // `%252563ode` is `code` only after a third decode, beyond the two-layer budget.
+    const asPublic = (key: string, value: string) =>
+      String(redactOAuthValue(value.replace("%252563ode", "%252576iew"))).replace("%252576iew", key);
+    for (const base of ["https://app.test/cb", "/cb"]) {
+      for (const value of [inner("%63ode", `test-left${AT}test-right`), semicolon("%63ode"), inner("%63ode", "test-left")]) {
+        const input = `${base}?redirect=${twice(value)}`;
+        expect(redactOAuthValue(input)).toBe(asPublic("%252563ode", input));
+      }
+      expect(redactOAuthValue(`${base}?redirect=%252Fx%253F%252563ode%253Dtest-public%2526view%253Dok`))
+        .toBe(`${base}?redirect=%252Fx%253F%252563ode%253Dtest-public%2526view%253Dok`);
+      expect(redactOAuthValue(`${base}?redirect=%252Fx%2523%252563ode%253Dtest-public`))
+        .toBe(`${base}?redirect=%252Fx%2523%252563ode%253Dtest-public`);
+      // A key visible within the budget is still read.
+      expect(redactOAuthValue(`${base}?redirect=%2Fx%3F%2563ode%3D${CODE}`)).not.toContain(CODE);
+      expect(redactOAuthValue(`${base}?redirect=%252Fx%253Fcode%253D${CODE}`)).not.toContain(CODE);
+    }
+  });
+});
+
+describe("a quoted authorization payload's close in text and in a URL", () => {
+  const TAIL = ["test-tail", "secret"].join("-");
+  const payloads = ['"Basic test-basic"', '"Digest username=test-user"', "%22Basic test-basic%22", "%22Digest username=test-user%22"];
+
+  it("masks text glued to the close in free text to the end of its line", () => {
+    for (const key of ["authorization", "proxy-authorization"]) {
+      for (const payload of payloads) {
+        for (const glue of ["+", "?", "#", "&", ";"]) {
+          for (const lineBreak of ["\n", "\r\n"]) {
+            const redacted = String(redactOAuthValue(`see ${key}=${payload}${glue}${TAIL} more${lineBreak}statusCode=500`));
+            expect(redacted).toBe(`see ${key}=[REDACTED]${lineBreak}statusCode=500`);
+          }
+        }
+      }
+    }
+  });
+
+  it("ends the payload at its parameter in a URL, keeping the next parameter", () => {
+    for (const payload of ["%22Basic%20test-basic%22", "%22Digest%20username=test-user%22", '"Basic%20test-basic"']) {
+      for (const glue of ["+", "?", "%2B"]) {
+        for (const prefix of ["/cb?x=1&", "/cb#x=1&", "https://app.test/cb?x=1&"]) {
+          const redacted = String(redactOAuthValue(`${prefix}authorization=${payload}${glue}${TAIL}&view=ok`));
+          expect(redacted).not.toContain(TAIL);
+          expect(redacted).not.toContain("test-basic");
+          // `%2B` is data glued to the close, so only `+` and `?` end it here.
+          if (glue !== "%2B") expect(redacted).toMatch(/&view=ok$/);
+        }
+      }
+    }
+  });
+
+  it("reads a `+` or `&` glued to the close in a URL path as part of the payload", () => {
+    for (const path of [
+      `/authorization="Basic test-basic"+${TAIL}`,
+      `/authorization="Digest username=test-user"&${TAIL}`,
+      `/x;proxy-authorization=%22Digest%20username=test-user%22+${TAIL}`,
+    ]) {
+      for (const value of [`https://app.test${path}?view=ok`, new URL(`https://app.test${path}?view=ok`)]) {
+        expect(redactOAuthValue(value)).toBe(`https://app.test${path.slice(0, path.indexOf("=") + 1)}[REDACTED]?view=ok`);
+      }
+      expect(redactOAuthValue(`/cb${path.replace(" ", "%20")}?view=ok`))
+        .toBe(`/cb${path.slice(0, path.indexOf("=") + 1)}[REDACTED]?view=ok`);
+    }
+  });
+
+  it("ends a path parameter's continued payload at the query's ?", () => {
+    for (const key of ["authorization", "proxy-authorization"]) {
+      const path = `/cb;${key}=%22Digest%20username=test-user%22,%20response=test-signature`;
+      expect(redactOAuthValue(`${path}?view=ok`)).toBe(`/cb;${key}=[REDACTED]?view=ok`);
+      for (const value of [`https://app.test${path}?view=ok`, new URL(`https://app.test${path}?view=ok`)]) {
+        expect(redactOAuthValue(value)).toBe(`https://app.test/cb;${key}=[REDACTED]?view=ok`);
+      }
+      // A `?` inside the quoted payload stays masked.
+      expect(redactOAuthValue(`/cb;${key}=%22Digest%20username=test-user?x%22,%20x?view=ok`))
+        .toBe(`/cb;${key}=[REDACTED]?view=ok`);
+    }
+  });
+});
+
+describe("a raw parameter key with an inner key", () => {
+  it("masks only the inner key's value for `:` as for `;`", () => {
+    const tail = "test-left;display=public&statusCode=500";
+    for (const [value, expected] of [
+      [`https://h.test/?view:state=${tail}`, "https://h.test/?view:state=[REDACTED];display=public&statusCode=500"],
+      [`/cb?view:state=${tail}`, "/cb?view:state=[REDACTED];display=public&statusCode=500"],
+      [`/cb#view:state=${tail}`, "/cb#view:state=[REDACTED];display=public&statusCode=500"],
+    ] as const) {
+      expect(redactOAuthValue(value)).toBe(expected);
+    }
+    expect(redactOAuthValue(new URL(`https://h.test/?view:state=${tail}`)))
+      .toBe("https://h.test/?view:state=[REDACTED];display=public&statusCode=500");
+  });
+
+  it("keeps whole-value ownership for dotted, prefixed and encoded keys", () => {
+    for (const prefix of ["https://h.test/?", "/cb?", "/cb#"]) {
+      for (const key of ["access.token", "x.code", "a-token", "%74oken"]) {
+        const redacted = String(redactOAuthValue(`${prefix}${key}=test-left;view=test-right&statusCode=500`));
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toMatch(/&statusCode=500$/);
+      }
     }
   });
 });
