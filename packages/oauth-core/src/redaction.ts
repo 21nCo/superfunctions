@@ -923,8 +923,8 @@ function redactAuthorizationLines(value: string, redactionMarker: string, closeM
   ) {
     const valueStart = match.index + match[0].length;
     const credential = readUrlPartValue(value, parts, valueStart) ?? readCredentialValue(value, valueStart);
-    const lineLimit = textLineLimit(value, parts, credential);
-    const { end, whitespace, quote } = credentialExtent(value, "authorization", credential, -1, NO_DECIDED_QUOTES, lineLimit, closeMode);
+    const bounds = textValueBounds(value, parts, credential, closeMode);
+    const { end, whitespace, quote } = credentialExtent(value, "authorization", credential, -1, NO_DECIDED_QUOTES, bounds.lineLimit, bounds.closeMode);
     redacted += `${value.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
     cursor = end;
     AUTHORIZATION_ASSIGNMENT.lastIndex = Math.max(cursor, valueStart);
@@ -992,8 +992,8 @@ function scanAssignments(
       ? readUrlPartValue(text, parts, valueStart) ?? readCredentialValue(text, valueStart, false)
       : matchCredentialValue(text, valueStart);
     if (credential === undefined) continue;
-    const lineLimit = textLineLimit(text, parts, credential);
-    const { end, whitespace, quote } = credentialExtent(text, key, credential, -1, NO_DECIDED_QUOTES, lineLimit, closeMode);
+    const bounds = textValueBounds(text, parts, credential, closeMode);
+    const { end, whitespace, quote } = credentialExtent(text, key, credential, -1, NO_DECIDED_QUOTES, bounds.lineLimit, bounds.closeMode);
     redacted += `${text.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
     cursor = end;
     if (firstKeyStart === -1) firstKeyStart = keyStart;
@@ -1285,7 +1285,13 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
           ));
       const keyInRawKey = scan.firstKeyStart !== -1 &&
         (separator === -1 || scan.firstKeyStart < separator);
-      if (keyInRawKey && !ownsValue) return scan.text;
+      if (keyInRawKey && !ownsValue) {
+        // Text the scan kept that only decoding shows a credential in
+        // (`view:token:a+b;redirect=%2Fshare%23token%3D…`) ends the parameter
+        // at its first mask, so neither the raw key nor that text is emitted.
+        if (!redactsOnceDecoded(scan.text, redactionMarker, depth)) return scan.text;
+        return scan.text.slice(0, scan.text.indexOf(redactionMarker) + redactionMarker.length);
+      }
       if (ownsValue || isParameterSecretKey(rawKey, decode)) {
         const value = separator === -1 ? "" : decodeFormComponent(parameter.slice(separator + 1));
         return value === redactionMarker
@@ -1716,21 +1722,24 @@ function leavesUrlRun(text: string, from: number, to: number): boolean {
 }
 
 /**
- * The line limit for a credential value read by a text pass (`closeMode`
- * "text"). Its close is read as text, so glued text still takes the line, but
- * an encoded-quoted or unquoted value inside an embedded URL ends that line at
- * the URL part's separator (`embeddedPartLimit`). A raw quote, or a value
+ * The line limit and close mode for a credential value read by a text pass
+ * (`closeMode` "text"). An encoded-quoted or unquoted value inside an
+ * embedded URL ends its line at the URL part's separator
+ * (`embeddedPartLimit`), and in a path its close is read as the path reads it
+ * (`;view=ok` after it stays). In a query or fragment the close is read as
+ * text, so glued text (`+tail`) still takes the line. A raw quote, or a value
  * that leaves the URL's run, reads as text.
  */
-function textLineLimit(
+function textValueBounds(
   text: string,
   parts: EmbeddedUrlParts | undefined,
   credential: CredentialValue,
-): (() => number) | undefined {
-  if (parts === undefined || credential.quote.length === 1) return undefined;
+  closeMode: CloseMode,
+): { lineLimit?: () => number; closeMode: CloseMode } {
+  if (parts === undefined || credential.quote.length === 1) return { closeMode };
   const part = parts.partAt(credential.quoteIndex);
-  if (part === undefined || leavesUrlRun(text, credential.quoteIndex, credential.end)) return undefined;
-  return embeddedPartLimit(text, credential.end, part);
+  if (part === undefined || leavesUrlRun(text, credential.quoteIndex, credential.end)) return { closeMode };
+  return { lineLimit: embeddedPartLimit(text, credential.end, part), closeMode: part === "path" ? "path" : closeMode };
 }
 
 /**
@@ -2090,7 +2099,7 @@ function ownsCredentialValue(
 }
 
 // A sibling `key=` or `key:` field after an inner key's masked value (`;display=public`).
-const SIBLING_ASSIGNMENT = /^[;,+][a-z0-9_.-]+[=:]/i;
+const SIBLING_ASSIGNMENT = /^[;,+][a-z][a-z0-9_.-]*[=:]/i;
 
 /**
  * Whether the assignment scan, not the parameter key, decides a value: the raw
@@ -2125,10 +2134,14 @@ function scanDecidesValue(
   if (quote !== undefined && scannedValue.slice(index, index + quote.length).toLowerCase() === quote) index += quote.length;
   const rest = scannedValue.slice(index);
   if (rest === "") return true;
-  if (!SIBLING_ASSIGNMENT.test(rest)) return false;
-  if (depth >= MAX_DECODE_LAYERS || !PERCENT_ESCAPE.test(rest)) return true;
-  const decoded = decodeFormComponent(rest);
-  return redactParameterValue(decoded, redactionMarker, depth + 1) === decoded;
+  return SIBLING_ASSIGNMENT.test(rest) && !redactsOnceDecoded(rest, redactionMarker, depth);
+}
+
+/** Whether `text`, decoded once within the budget at `depth`, holds text that redaction masks. */
+function redactsOnceDecoded(text: string, redactionMarker: string, depth: number): boolean {
+  if (depth >= MAX_DECODE_LAYERS || !PERCENT_ESCAPE.test(text)) return false;
+  const decoded = decodeFormComponent(text);
+  return redactParameterValue(decoded, redactionMarker, depth + 1) !== decoded;
 }
 
 /**

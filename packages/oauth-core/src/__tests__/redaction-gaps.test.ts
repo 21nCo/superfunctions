@@ -1856,6 +1856,9 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
         }
       }
     }
+    // A path field after the close stays.
+    expect(redactOAuthValue("see https://app.test/cb;authorization=%22Basic%20test-basic%22;view=ok?statusCode=500 next=ok"))
+      .toBe("see https://app.test/cb;authorization=%22[REDACTED]%22;view=ok?statusCode=500 next=ok");
     // A fragment holding a credential is dropped; the text after the URL stays.
     expect(redactOAuthValue(`see https://app.test/cb#authorization=%22Basic%20test-basic%22+${TAIL}&view=ok statusCode=500`))
       .toBe("see https://app.test/cb statusCode=500");
@@ -1974,6 +1977,15 @@ describe("a raw parameter key with an inner key", () => {
         expect(redacted).not.toMatch(/test-left|test-link-token/);
         expect(redacted).toMatch(/&next=ok$/);
       }
+    }
+    // Nor does a digit-led look-alike delimit a sibling, and text the scan kept
+    // after a credential inside the raw key is decoded before it is kept.
+    expect(redactOAuthValue('/cb?view;state="test-left"+0=test-tail&next=ok')).toBe("/cb?view;state=[REDACTED]&next=ok");
+    const inKey = `view:token:state=%22test-left%22+test-tail;${redirect}&next=ok`;
+    for (const input of [`https://h.test/?${inKey}`, new URL(`https://h.test/?${inKey}`)]) {
+      const redacted = String(redactOAuthValue(input));
+      expect(redacted).not.toMatch(/test-left|test-tail|test-link-token/);
+      expect(redacted).toMatch(/&next=ok$/);
     }
     // Encoded public text in a sibling field stays.
     for (const prefix of ["/cb?", "/cb#"]) {
