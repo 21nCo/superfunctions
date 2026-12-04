@@ -1879,6 +1879,16 @@ describe("a raw parameter key with an inner key", () => {
     }
   });
 
+  it("keeps a sibling assignment after a quoted inner-key value", () => {
+    for (const quoted of ['"test-state"', "%22test-state%22"]) {
+      for (const prefix of ["/cb?", "/cb#", "https://h.test/?"]) {
+        const redacted = String(redactOAuthValue(`${prefix}view;state=${quoted};display=public&statusCode=500`));
+        expect(redacted).not.toContain("test-state");
+        expect(redacted).toMatch(/;display=public&statusCode=500$/);
+      }
+    }
+  });
+
   it("lets a key whose inner separator only decoding shows own its whole value", () => {
     for (const key of ["view%3Astate", "view%3Bstate", "view:%63ode", "view;%73tate"]) {
       expect(redactOAuthValue(`/cb?${key}=${STATE}&next=ok`)).toBe(`/cb?${key}=[REDACTED]&next=ok`);

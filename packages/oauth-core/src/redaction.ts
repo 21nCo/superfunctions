@@ -1948,12 +1948,17 @@ function ownsCredentialValue(rawKey: string, decode: boolean, value: string): bo
   return isParameterSecretKey(rawKey, decode) || (!handedOff && isCredentialParameterKey(rawKey, decode));
 }
 
-/** Whether a value opened by a quote, raw or encoded, has text after its first close. */
+/**
+ * Whether a value opened by a quote, raw or encoded, has text after its first
+ * close other than a `;` (raw or `%3B`) that leads a sibling assignment.
+ */
 function continuesAfterClose(value: string): boolean {
   const opening = /^(?:["']|%2[27])/i.exec(value)?.[0];
   if (opening === undefined) return false;
   const close = value.toLowerCase().indexOf(opening.toLowerCase(), opening.length);
-  return close === -1 || close + opening.length < value.length;
+  if (close === -1) return true;
+  const after = close + opening.length;
+  return after < value.length && value[after] !== ";" && value.slice(after, after + 3).toLowerCase() !== "%3b";
 }
 
 /**
