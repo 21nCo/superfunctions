@@ -23,6 +23,14 @@ import type { Adapter, TransactionAdapter } from "@superfunctions/db";
 import { logWithoutFailing, type DatafnLogger } from "../../logger.js";
 import type { DFQLMutation } from "./dfql.js";
 import { fkResourceFieldForRelation, htreeFkField } from "../relations/foreign-key.js";
+import {
+  commitEventRowId,
+  commitEventsCascadeCycle,
+  commitEventsCascadeUnidentified,
+  hasCommitEvents,
+  invalidCommitEvents,
+  watchesCommitEventDeletes,
+} from "../commit-events.js";
 
 // Local alias — avoids TS2709 ("Cannot use namespace as type") for the @datafn/core re-export.
 type RelationSimpleCapability = "timestamps" | "audit";
@@ -510,6 +518,29 @@ function resolveManyManyPair(
   };
 }
 
+/** Use the same endpoint and table resolution as the unrelate writer. */
+export function commitEventsWriteMayDelete(
+  schema: DatafnSchema,
+  config: { resources: readonly string[] },
+  mutation: Pick<DFQLMutation, "operation" | "resource" | "id" | "relations">,
+): boolean {
+  if (mutation.operation === "delete") return true; // Cascades can reach watched resources.
+  if (mutation.operation !== "unrelate" || !mutation.relations) return false;
+  return Object.entries(mutation.relations).some(([name, payload]) => {
+    const match = findRelation(schema, mutation.resource, name);
+    if (match?.relation.type !== "many-many") return false;
+    try {
+      return normalizeRelationPayload(payload).some((item) => {
+        const pair = resolveManyManyPair(schema, match.relation, match.direction, mutation.resource, mutation.id, item);
+        return pair !== null && config.resources.includes(pair.tableName);
+      });
+    } catch {
+      // The writer rejects a malformed payload before deleting any of its targets.
+      return false;
+    }
+  });
+}
+
 function relationDiscriminatorFields(
   relation: DatafnRelationSchema,
   pair: ReturnType<typeof resolveManyManyPair> extends infer T ? NonNullable<T> : never,
@@ -592,6 +623,15 @@ function manyManyWhere(
     }
   }
   return where;
+}
+
+/**
+ * The key of one record in the delete traversal's visited and pending sets.
+ * A resource name may contain ":", so the key is not `${resource}:${id}`,
+ * where "part" id "sub:x" and "part:sub" id "x" would collide (DATA-54).
+ */
+function recordKey(resource: string, id: string): string {
+  return JSON.stringify([resource, id]);
 }
 
 function relationDeletePolicy(
@@ -716,6 +756,8 @@ async function applyFkDeletePolicy(options: {
   deletedId: string;
   namespace: string;
   visited: Set<string>;
+  /** Records whose cascade is still running (the current path), each a `recordKey`. */
+  pending: Set<string>;
   changes: RelationMutationChange[];
   extraNullFields?: Record<string, unknown>;
   resourceField?: string;
@@ -731,6 +773,7 @@ async function applyFkDeletePolicy(options: {
     deletedId,
     namespace,
     visited,
+    pending,
     changes,
     extraNullFields,
     resourceField,
@@ -778,9 +821,34 @@ async function applyFkDeletePolicy(options: {
         });
       }
     } else if (policy === "cascade") {
+      // DATA-54: when the database cascades this relation too, deleting the
+      // deleted row makes the database remove every row this traversal
+      // skips (and what cascades from it) out of DataFn's sight. Commit
+      // events report each removed watched row, so while they are installed
+      // a skip for any reason other than the row being deleted already
+      // refuses the delete.
+      const databaseCascade =
+        (relation.integrity ?? schema.relationIntegrity ?? "application") === "database" &&
+        hasCommitEvents(adapter);
+      const requiresId = databaseCascade || watchesCommitEventDeletes(adapter, resource);
+      const relationName = relationNameFor(relation);
       for (const row of rows) {
-        const rowId = String(row.id ?? "");
-        if (!rowId) continue;
+        const rowId = requiresId ? commitEventRowId(row) : String(row.id ?? "");
+        if (!rowId) {
+          // A row without an id cannot be deleted (or reported) on its own.
+          if (requiresId) throw commitEventsCascadeUnidentified(resource, relationName);
+          continue;
+        }
+        // A row whose own cascade is still running references the deleted
+        // row (a cycle). A row that references itself is removed by its own
+        // statement.
+        if (
+          databaseCascade &&
+          pending.has(recordKey(resource, rowId)) &&
+          !(resource === deletedResource && rowId === deletedId)
+        ) {
+          throw commitEventsCascadeCycle(resource, rowId, relationName);
+        }
         const cascadeResult = await deleteRecordWithRelationPolicies({
           adapter,
           schema,
@@ -788,6 +856,7 @@ async function applyFkDeletePolicy(options: {
           id: rowId,
           namespace,
           visited,
+          pending,
           changes,
         });
         if (!cascadeResult.ok) return cascadeResult;
@@ -805,21 +874,31 @@ async function deleteRecordWithRelationPolicies(options: {
   id: string;
   namespace: string;
   visited: Set<string>;
+  pending: Set<string>;
   changes: RelationMutationChange[];
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; path: string }> {
-  const { adapter, schema, resource, id, namespace, visited, changes } = options;
-  const visitKey = `${resource}:${id}`;
+  const { adapter, schema, resource, id, namespace, visited, pending, changes } = options;
+  const visitKey = recordKey(resource, id);
   if (visited.has(visitKey)) return { ok: true };
   visited.add(visitKey);
 
-  const policyResult = await applyRelationDeletePolicies(
-    adapter,
-    schema,
-    resource,
-    id,
-    namespace,
-    visited,
-  );
+  // On the path while its own cascade runs (the root is added by the caller).
+  const alreadyPending = pending.has(visitKey);
+  pending.add(visitKey);
+  let policyResult: Awaited<ReturnType<typeof applyRelationDeletePolicies>>;
+  try {
+    policyResult = await applyRelationDeletePolicies(
+      adapter,
+      schema,
+      resource,
+      id,
+      namespace,
+      visited,
+      pending,
+    );
+  } finally {
+    if (!alreadyPending) pending.delete(visitKey);
+  }
   if (!policyResult.ok) return policyResult;
 
   await adapter.delete({
@@ -903,7 +982,7 @@ async function validateRelationDeletePolicies(
   namespace: string,
   visited: Set<string> = new Set(),
 ): Promise<{ ok: true } | { ok: false; code: string; message: string; path: string }> {
-  const visitKey = `${resource}:${id}`;
+  const visitKey = recordKey(resource, id);
   if (visited.has(visitKey)) return { ok: true };
   visited.add(visitKey);
 
@@ -1014,6 +1093,7 @@ export async function applyRelationDeletePolicies(
   id: string,
   namespace: string,
   visited: Set<string> = new Set(),
+  pending: Set<string> = new Set([recordKey(resource, id)]),
 ): Promise<
   | { ok: true; changes: RelationMutationChange[] }
   | { ok: false; code: string; message: string; path: string }
@@ -1067,14 +1147,21 @@ export async function applyRelationDeletePolicies(
         }
 
         if (policy === "detach" || policy === "cascade" || policy === "setNull") {
+          const watched = watchesCommitEventDeletes(adapter, tableName);
           for (const row of rows) {
+            const durableId = watched ? commitEventRowId(row) : undefined;
+            if (watched && durableId === undefined) {
+              throw commitEventsCascadeUnidentified(tableName, relationNameFor(relation));
+            }
             const fromId = String(row[fromCol] ?? "");
             const toId = String(row[toCol] ?? "");
-            if (!fromId || !toId) continue;
-            const fromResource = resolveEndpointResource(relation.from, fromId, schema);
-            const toResource = resolveEndpointResource(relation.to, toId, schema);
-            if (!fromResource || !toResource) continue;
-            const rowId = String(row.id ?? `${fromId}:${toId}`);
+            const fromResource = fromId && resolveEndpointResource(relation.from, fromId, schema);
+            const toResource = toId && resolveEndpointResource(relation.to, toId, schema);
+            if (!fromResource || !toResource) {
+              if (watched) invalidCommitEvents(`Cannot delete: a ${tableName} row has an invalid relation endpoint`);
+              continue;
+            }
+            const rowId = durableId ?? String(row.id ?? `${fromId}:${toId}`);
             await adapter.delete({
               model: tableName,
               where: [{ field: "id", operator: "eq", value: rowId }],
@@ -1102,6 +1189,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: fkResourcePatch(relation, "to", null),
         resourceField: endpointIsPolymorphic(relation.to)
@@ -1123,6 +1211,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: fkResourcePatch(relation, "from", null),
         resourceField: endpointIsPolymorphic(relation.from)
@@ -1144,6 +1233,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: {
           [htreePathField(relation)]: "",

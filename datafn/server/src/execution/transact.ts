@@ -8,12 +8,25 @@ import type { IdempotencyStore } from "./idempotency.js";
 import type { DFQLMutation } from "./mutation/dfql.js";
 import type { SequenceStore } from "./sync/sequence-store.js";
 import { executeMutation } from "./mutation/execute.js";
+import { commitEventsWriteMayDelete } from "./mutation/relations.js";
 import { executeQuery } from "./query/execute.js";
 import { DatafnExecutionError } from "./errors.js";
 import { DbDataStore } from "./db-store.js";
 import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
+import {
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  assertCommitEventDeleteSupport,
+  ensureCommitEventTables,
+  getDatafnCommitEventsConfig,
+  commitEventsLogDiagnostics,
+  isCommitEventsInvalid,
+  isCommitEventsUnavailable,
+  canProtectCommitEventDeletes,
+  runCommitEventTransaction,
+  takeCommitEventFence,
+} from "./commit-events.js";
 import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
@@ -81,6 +94,19 @@ export async function executeTransaction(
     };
   }
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
+  const commitEvents = getDatafnCommitEventsConfig(plugins);
+  const useCommitEventFence = !!commitEvents && hasMutations && canProtectCommitEventDeletes(db);
+  const captureDeletes = !!commitEvents && isAtomic && steps.some(({ mutation }) =>
+    mutation && commitEventsWriteMayDelete(schema, commitEvents, mutation)
+  );
+  if (captureDeletes) {
+    try {
+      assertCommitEventDeleteSupport(db);
+    } catch (error) {
+      if (!isCommitEventsInvalid(error)) throw error;
+      return { ok: false, error: { code: "INTERNAL", message: error.message, details: { path: "$", retryable: false } } };
+    }
+  }
   const needsPermissionDirectoryOutbox = Boolean(
     hasMutations &&
     multiRegionRuntime &&
@@ -284,9 +310,13 @@ export async function executeTransaction(
         await changeTracking.ensureReady();
         // DATA-41: every write inside raises a revision, so its table too.
         await changeTracking.ensureRevisionsReady();
+        if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       }
-      await (db as any).transaction(async (tx: Adapter) => {
+      await runCommitEventTransaction(db, captureDeletes, async (tx) => {
         deferredPermissionDirectorySyncs.length = 0;
+        // DATA-54: the fence first, so commit-event decisions never interleave
+        // with the steps (each step's mutation runs in this transaction).
+        if (useCommitEventFence) await takeCommitEventFence(tx, namespace);
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
           const result = await executeStep(
@@ -337,11 +367,42 @@ export async function executeTransaction(
           },
         };
       }
+      // DATA-54: a commit-event fence that could not be taken wrote
+      // nothing (the steps' idempotency records rolled back with it), so
+      // the request is retryable as it stands.
+      if (isCommitEventsUnavailable(error)) {
+        await reconcilePermissionDirectoryAfterSettlement();
+        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+            details: { path: "$", retryable: true },
+          },
+        };
+      }
+      // DATA-54: a commit-event configuration refusal (a non-InnoDB
+      // commit-event table, say) wrote nothing either. It is not retryable
+      // as the deployment stands, so it reports its own message, naming
+      // the table and engine; after the fix the same request applies.
+      if (isCommitEventsInvalid(error)) {
+        await reconcilePermissionDirectoryAfterSettlement();
+        logger?.error("Transaction failed", { error: String(error), operation: "transact", ...commitEventsLogDiagnostics(error) });
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: error.message,
+            details: { path: "$", retryable: false },
+          },
+        };
+      }
       // REL-001: Check if the adapter's transaction method signals "not supported"
       // (e.g., memory adapter has transaction() but it throws "not supported")
       // In that case, fall through to sequential execution
       const msg = error?.message || "";
-      if (msg.includes("not supported") || msg.includes("not implemented")) {
+      if (!captureDeletes && (msg.includes("not supported") || msg.includes("not implemented"))) {
         results.length = 0; // Clear any partial results
         // Fall through to sequential execution below
       } else {

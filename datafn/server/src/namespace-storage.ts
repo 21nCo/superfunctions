@@ -55,6 +55,8 @@ const INTERNAL_ROLE_BY_TABLE = {
   __datafn_seed: "seed",
   __datafn_permission_directory_outbox: "permission_directory_outbox",
   __datafn_revisions: "revisions",
+  __datafn_commit_events: "commit_events",
+  __datafn_commit_event_fences: "commit_event_fences",
 } as const satisfies Record<string, NamespaceStorageLogicalRole>;
 
 const SHARING_RESOURCE_TABLES = [

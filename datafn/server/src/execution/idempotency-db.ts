@@ -149,7 +149,13 @@ export class DbIdempotencyStore implements IdempotencyStore {
           existingResult = null;
         }
         if (!isRetryableMutationResult(existingResult)) return;
-        await this.db.internal.update("__datafn_idempotency", where, {
+        // Compare-and-set on the exact result just read: a receipt another
+        // attempt committed in between (a success that committed with its
+        // write) is never replaced by this retryable record.
+        await this.db.internal.update("__datafn_idempotency", [
+          ...where,
+          { field: "result", op: "eq" as const, value: existing.result },
+        ], {
           result: JSON.stringify(result),
           created_at: new Date().toISOString(),
         });
