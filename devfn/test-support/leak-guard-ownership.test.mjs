@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { attributeProcesses, parseLaunchRecords, RUN_MARKER } from "./leak-guard.mjs";
+import { attributeProcesses, parseLaunchRecords, FILE_MARKER, RUN_MARKER } from "./leak-guard.mjs";
 
 const run = "test-run";
 const file = "test-file";
@@ -45,4 +45,25 @@ test("file attribution requires a matching file record and Darwin start", () => 
   assert.deepEqual(attributeProcesses([owned, otherFile, replacement], {
     roots: [], run, launches: parseLaunchRecords(records, run, file),
   }), { owned: [owned], ambiguous: [] });
+});
+
+test("the scope's links beat peer evidence, and a peer launch tree beats path hints", () => {
+  const parent = snapshot(221, 1200);
+  const peerMarker = `${RUN_MARKER}=other-run`;
+  const directChild = snapshot(222, 1201, { ppid: parent.pid, environment: peerMarker, cwd: "/run-a" });
+  const ownLaunch = snapshot(223, 1202, { environment: peerMarker });
+  const launchChild = snapshot(224, 1203, { ppid: ownLaunch.pid, environment: peerMarker });
+  const marker = `${FILE_MARKER}=${file}`;
+  const marked = snapshot(225, 1204, { environment: `${peerMarker} ${marker}` });
+  const peerLaunch = snapshot(226, 1205);
+  const peerChild = snapshot(227, 1206, { ppid: peerLaunch.pid, cwd: "/run-a" });
+  const signals = [directChild, ownLaunch, launchChild, marked];
+  const processes = [parent, ...signals, peerLaunch, peerChild];
+  const scope = {
+    roots: ["/run-a"], run, marker, parent: parent.pid, launches: parseLaunchRecords(line(ownLaunch), run),
+    otherLaunches: () => parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })),
+  };
+
+  assert.deepEqual(attributeProcesses(processes, scope), { owned: signals, ambiguous: [] });
+  assert.deepEqual(attributeProcesses(processes, { ...scope, onlyNamedPaths: true }), { owned: [directChild], ambiguous: [] });
 });

@@ -23,13 +23,16 @@ calls `guardTestFile` as a setup file.
   run's own process. A cooperating Node launcher also records the PID and process start
   of a child launched without the scope's marker. This allows cleanup after reparenting
   even when the child has a different working directory and no run temp variables.
-  Both the recorded PID and start must match the process listing. A sibling run's
-  marker or matching launch record in the shared temp parent takes precedence over
-  a path hint.
+  Both the recorded PID and start must match the process listing. The scope's own
+  markers, records and ancestry establish ownership, including for a nested run's
+  descendants. Only then does it rule out a peer's marker or recorded launch tree
+  before using a path as evidence.
 - The launch record is private to the run's temp root and is removed with it on teardown
   or interruption. Vitest and Node subprocesses that inherit the guard preload record
-  their launches without changing the child environment. A shared checkout path alone
-  supplies no evidence. An uninstrumented launcher, such as a shell or a Node process
+  their launches without changing the child environment. A read error other than a
+  missing record fails the check, with path-only matches reported without signalling.
+  A shared checkout path alone supplies no evidence. An uninstrumented launcher,
+  such as a shell or a Node process
   started with a clean environment, can leave a detached descendant with no run marker,
   recorded identity, remaining ancestry or run-specific path. The guard leaves that
   descendant alone. DEV-80 tracks ownership for that case.

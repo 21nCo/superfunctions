@@ -492,6 +492,25 @@ describe.skipIf(process.platform === "win32")("DevFn test leak guard", { timeout
     expect(existsSync(recorded.root)).toBe(false);
   });
 
+  it.each([["teardown", false], ["interruption", true]])("reports an unreadable launch record during %s", async (_, interrupted) => {
+    // A directory in place of the record file makes the read fail even when CI runs as root.
+    const { dir, record } = project(`test("cannot read the launch record", async () => {
+  const root = process.env.SFN_TEST_LEAK_GUARD_ROOT;
+  mkdirSync(path.join(root, ".leak-guard-launches"));
+  ${interrupted ? "record({}); await new Promise(() => {});" : `record({ pid: ${orphanProcess("root")} });`}
+}, 25_000);`);
+    const { code, output, recorded } = await runProject(dir, record, interrupted ? "signal" : undefined);
+    expect(code, output).not.toBe(0);
+    const runReport = interrupted ? "This interrupted test run left these behind." : `This test run (temp root ${recorded.root}) left these behind.`;
+    expect(output).toContain(runReport);
+    expect(output.slice(output.indexOf(runReport))).toContain("Reading launch records failed (EISDIR)");
+    if (!interrupted) {
+      expect(output).toContain(`DevFn test leak guard: ${path.join(dir, "fixture.test.mjs")} left these behind.\nReading launch records failed (EISDIR)`);
+      expect(alive(recorded.pid!)).toBe(true);
+    }
+    expect(existsSync(recorded.root)).toBe(false);
+  });
+
   it("lets a process it can only report exit by itself within the same grace as one it would stop", async () => {
     // Each names a temp folder cut short at a space, which a macOS listing cannot tell from the folder itself, and exits within 2 s.
     const { dir, record } = project(`test("leaves short-lived processes naming the file's folder and the run's root", () => {
@@ -1065,8 +1084,10 @@ child.unref();
 process.stdout.write(String(child.pid));
 `);
 
+    // Testing's build graph includes processes via core. Use that workspace output from the
+    // temporary project, which has no package resolution back into the checkout.
     const supervisorEntry = new URL("../../processes/dist/index.js", import.meta.url).href;
-    const fixtureProject = (name: string, finish: string) => project(`
+    const fixtureProject = (name: string, finish: string, timeout = 25_000) => project(`
 const { ProcessSupervisor } = await import(${JSON.stringify(supervisorEntry)});
 test("verifies the lifecycle and exact child environment", async () => {
   const supervisor = new ProcessSupervisor();
@@ -1092,11 +1113,12 @@ test("verifies the lifecycle and exact child environment", async () => {
   record({ pid, dir: rootEntry, supervisorStatus });
   writeFileSync(keysFile + ".ready", "");
   ${finish}
-}, 25_000);
+}, ${timeout});
 `);
 
     const normal = fixtureProject("normal", `await expect.poll(() => existsSync(${JSON.stringify(path.join(shared, "interrupt.keys.ready"))}), { timeout: 10_000 }).toBe(true);`);
-    const interrupted = fixtureProject("interrupt", "await new Promise(() => {});");
+    // The outer test waits for its peer's full teardown before interrupting this fixture.
+    const interrupted = fixtureProject("interrupt", "await new Promise(() => {});", 75_000);
     const env = { TMPDIR: shared, TMP: shared, TEMP: shared };
     const finished = runProject(normal.dir, normal.record, undefined, { env });
     let peerSurvived = false;

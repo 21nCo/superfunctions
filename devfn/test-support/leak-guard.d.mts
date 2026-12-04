@@ -19,12 +19,13 @@ export declare function classifyValue(raw: string, root: string): { kind: "exact
 export declare function pathsNamedUnder(text: string, root: string, options?: { separated?: boolean; environment?: boolean }): string[];
 type Listed = { pid: number; ppid: number; started?: number | string; command: string; environment: string; cwd?: string; argv?: string; separated?: boolean };
 type Scope<T> = {
-  marker?: string;
+  marker?: string | string[];
   roots: string[];
   parent?: number;
   run?: string;
-  launches?: Set<string>;
-  otherLaunches?: () => Set<string>;
+  launches?: Set<string> | null;
+  otherLaunches?: () => Set<string> | null;
+  onlyNamedPaths?: boolean;
   excluded?: (entry: T) => boolean;
   vouch?: (entry: T) => boolean;
 };
