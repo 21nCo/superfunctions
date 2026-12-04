@@ -1130,8 +1130,8 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     if (mount === "early") {
       root.addCommand(api);
     }
-    const [items] = commandsFromOpenApi(loadSpec(), {
-      program: api,
+    const generate = (program: Command) => commandsFromOpenApi(loadSpec(), {
+      program,
       include: ["Items"],
       call: async (operationId, input) => {
         calls.push({ operationId, input });
@@ -1142,6 +1142,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       stdin: terminalStdin(),
       runnerOptions: { stdout: (text) => stdout.push(text), stderr: (text) => stderr.push(text) },
     });
+    const [items] = generate(api);
     const attach = (): void => {
       root.addCommand(api);
     };
@@ -1152,7 +1153,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     const words = (...rest: string[]): string[] => (outer ? ["root", ...rest] : rest);
     const group = items as Command;
     const list = findCommand(group, ["list"]);
-    return { top, root, api, items: group, list, calls, stdout, stderr, seen, pauses, words, attach };
+    return { top, root, api, items: group, list, calls, stdout, stderr, seen, pauses, words, attach, generate };
   }
 
   /** Runs `parse` and returns the exit code it set. */
@@ -1395,37 +1396,75 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     }
   });
 
-  it("refuses attachment when overlapping parses have already shared the host's options", async () => {
+  it.each(["attach", "generate"] as const)(
+    "refuses to %s a mount when overlapping parses have already shared the host's options",
+    async (via) => {
+      for (const resetBeforeParse of [false, true]) {
+        const m = lateMount(resetBeforeParse, false, "detached");
+        const parent = m.root.command("parent");
+        const hooks = [gate(), gate()];
+        let entered = 0;
+        const mount = via === "attach" ? () => parent.addCommand(m.api) : () => m.generate(parent);
+        const route = via === "attach" ? ["parent", "api"] : ["parent"];
+        m.root.hook("preSubcommand", async () => {
+          const paused = hooks[entered++];
+          await paused?.wait;
+          if (parent.commands.length === 0) mount();
+        });
+        const parse = (profile: string) =>
+          m.root.parseAsync(["--profile", profile, ...route, "items", "list"], { from: "user" });
+        const first = busyCode(() => parse("one"));
+        const competing = busyCode(() => parse("two"));
+        try {
+          await vi.waitFor(() => expect(entered).toBe(2));
+          hooks[0].release();
+          expect(await first).toBe(2);
+          // Even after the first parse releases, the second must not attach using shared option state.
+          hooks[1].release();
+          expect(await competing).toBe(2);
+          expect(m.calls).toEqual([]);
+          expect(m.api.parent).toBeNull();
+          expect(parent.commands).toEqual([]);
+        } finally {
+          for (const hook of hooks) hook.release();
+          await Promise.allSettled([first, competing]);
+        }
+        expect(await code(() => parse("three"))).toBe(0);
+        expect(m.seen).toEqual(["three"]);
+      }
+    }
+  );
+
+  it("refuses a late attachment after a direct descendant changes an admitted parse's host options", async () => {
     for (const resetBeforeParse of [false, true]) {
       const m = lateMount(resetBeforeParse, false, "detached");
-      const parent = m.root.command("parent");
-      const hooks = [gate(), gate()];
-      let entered = 0;
-      m.root.hook("preSubcommand", async () => {
-        const paused = hooks[entered++];
-        await paused?.wait;
-        if (m.api.parent === null) parent.addCommand(m.api);
+      m.generate(m.root);
+      m.root.enablePositionalOptions();
+      const host = m.root.command("host").option("--region <name>");
+      const parent = host.command("parent");
+      const gates = [gate(), gate()];
+      const regions: unknown[] = [];
+      host.hook("preSubcommand", async () => {
+        const paused = gates[regions.length];
+        regions.push(host.opts().region);
+        await paused.wait;
+        parent.addCommand(m.api);
       });
-      const parse = (profile: string) =>
-        m.root.parseAsync(["--profile", profile, "parent", "api", "items", "list"], { from: "user" });
-      const first = busyCode(() => parse("one"));
-      const competing = busyCode(() => parse("two"));
+      const words = (region: string) => ["--region", region, "parent", "api", "items", "list"];
+      const first = busyCode(() => m.root.parseAsync(["host", ...words("first")], { from: "user" }));
+      await vi.waitFor(() => expect(regions).toEqual(["first"]));
+      const competing = busyCode(() => host.parseAsync(words("second"), { from: "user" }));
       try {
-        await vi.waitFor(() => expect(entered).toBe(2));
-        hooks[0].release();
-        expect(await first).toBe(2);
-        // Even after the first parse releases, the second must not attach using shared option state.
-        hooks[1].release();
-        expect(await competing).toBe(2);
+        await vi.waitFor(() => expect(regions).toEqual(["first", "second"]));
+        gates[0].release();
+        gates[1].release();
+        await Promise.all([first, competing]);
         expect(m.calls).toEqual([]);
-        expect(m.api.parent).toBeNull();
         expect(parent.commands).toEqual([]);
       } finally {
-        for (const hook of hooks) hook.release();
+        for (const paused of gates) paused.release();
         await Promise.allSettled([first, competing]);
       }
-      expect(await code(() => parse("three"))).toBe(0);
-      expect(m.seen).toEqual(["three"]);
     }
   });
 

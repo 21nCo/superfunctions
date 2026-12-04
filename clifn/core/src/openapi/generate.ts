@@ -890,6 +890,7 @@ interface RefusalCommand extends OpenApiProgramAncestor {
   readonly _combineFlagAndOptionalValue?: boolean;
   readonly _enablePositionalOptions?: boolean;
   readonly _passThroughOptions?: boolean;
+  readonly optionsGroup?: unknown;
   name?(): string;
   aliases?(): readonly string[];
 }
@@ -921,6 +922,12 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
   const tokens = [...words];
   let dest = operands;
   const isOption = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
+  // Commander 14 introduces optionsGroup and accepts negative number values unless an ancestor owns a numeric flag.
+  const numericValues = typeof command.optionsGroup === "function" && lineage(command).every(
+    (member) => !refusalOptions(member).some(({ short }) => typeof short === "string" && /^-\d$/.test(short))
+  );
+  const isNegative = (word: string): boolean => numericValues && /^-(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/.test(word);
+  const isValue = (word: string | undefined): boolean => word !== undefined && (!isOption(word) || isNegative(word));
   const findOption = (spelling: string) => options.find(({ short, long }) => short === spelling || long === spelling);
   for (let i = 0; i < tokens.length; i += 1) {
     const arg = tokens[i]!;
@@ -953,18 +960,20 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
       }
       if (option !== undefined) {
         typed.push(option);
-        if (!attachedValue && (option.required || (option.optional && tokens[i + 1] !== undefined && !isOption(tokens[i + 1])))) {
+        if (!attachedValue && (option.required || (option.optional && isValue(tokens[i + 1])))) {
           i += 1;
         }
         if (option.variadic) {
-          while (tokens[i + 1] !== undefined && !isOption(tokens[i + 1])) {
+          while (isValue(tokens[i + 1])) {
             i += 1;
           }
         }
         continue;
       }
       // Commander forwards an unknown option and subsequent operands to the selected subcommand.
-      dest = unknown;
+      if (command.commands?.length || !isNegative(arg)) {
+        dest = unknown;
+      }
     }
     if ((command._enablePositionalOptions || command._passThroughOptions) && operands.length === 0 && unknown.length === 0) {
       if (refusalChild(command, arg)) {
@@ -1100,13 +1109,22 @@ async function reportRefusal(
 
 /** Keep an invocation alive until the native parse and its descendant dispatches finish. */
 function invokeParse(state: ParseState, isAsync: boolean, invoke: () => unknown): unknown {
+  const observed = observedParses.get(state.root) ?? new Set<ParseState>();
+  const entryLineage = lineage(state.entry);
+  for (const other of observed) {
+    if (entryLineage.includes(other.entry) || lineage(other.entry).includes(state.entry)) {
+      other.sharedEntry = true;
+      state.sharedEntry = true;
+    }
+  }
+  observed.add(state);
+  observedParses.set(state.root, observed);
   const finish = (): void => {
     if (admittedParses.get(state.root) === state) {
       admittedParses.delete(state.root);
     }
-    const observed = observedParses.get(state.root);
-    observed?.delete(state);
-    if (observed?.size === 0) {
+    observed.delete(state);
+    if (observed.size === 0) {
       observedParses.delete(state.root);
     }
   };
@@ -1177,16 +1195,7 @@ function observeParses(program: OpenApiProgram): void {
         return method.apply(this, args);
       }
       const root = rootOf(this);
-      const observed = observedParses.get(root) ?? new Set<ParseState>();
       const state: ParseState = { root, entry: this, words: refusalWords(args[0], args[1]) };
-      for (const other of observed) {
-        if (lineage(state.entry).includes(other.entry) || lineage(other.entry).includes(state.entry)) {
-          other.sharedEntry = true;
-          state.sharedEntry = true;
-        }
-      }
-      observed.add(state);
-      observedParses.set(root, observed);
       return invokeParse(state, key === "parseAsync", () => method.apply(this, args));
     };
     Object.defineProperty(owner, key, { ...original, value: wrapper });
@@ -1687,6 +1696,9 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
   const created: TProgram[] = [];
   if (groups.size === 0) {
     return created;
+  }
+  if (observedFor(options.program).some(({ sharedEntry }) => sharedEntry)) {
+    throw busyError();
   }
   observeParses(options.program);
   try {
