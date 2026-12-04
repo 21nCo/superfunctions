@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { createDatafnServer } from "../../../server.js";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import type { DatafnSchema } from "../../../core-types.js";
 import type { SearchProvider } from "../../../search-provider.js";
+import { createMemorySearchProvider } from "../../../testing.js";
+import { REVISIONS_TABLE } from "../../revisions.js";
 
 const schema: DatafnSchema = {
   version: 1,
@@ -65,6 +67,9 @@ describe("TV-HOOK-001: search index updated on successful insert mutation", () =
     expect(provider.updateIndices).toHaveBeenCalledWith(
       expect.objectContaining({ resource: "tasks", operation: "upsert" }),
     );
+    const [call] = vi.mocked(provider.updateIndices).mock.calls[0];
+    expect(call.records[0]).not.toHaveProperty("revision");
+    expect(call).not.toHaveProperty("revisions");
   });
 
   it("calls updateIndices with upsert on successful merge", async () => {
@@ -112,6 +117,9 @@ describe("TV-HOOK-002: search index updated on successful delete mutation", () =
     expect(provider.updateIndices).toHaveBeenCalledWith(
       expect.objectContaining({ resource: "tasks", operation: "delete" }),
     );
+    const [call] = vi.mocked(provider.updateIndices).mock.calls[0];
+    expect(call.records[0]).not.toHaveProperty("revision");
+    expect(call).not.toHaveProperty("revisions");
   });
 });
 
@@ -252,5 +260,181 @@ describe("TV-DISP-001: searchProvider.dispose is called on server.close()", () =
     await server.close();
 
     expect(provider.dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+function pause() {
+  let reached!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { reached = resolve; });
+  const resumed = new Promise<void>((resolve) => { resume = resolve; });
+  return {
+    paused,
+    resume,
+    wait() {
+      reached();
+      return resumed;
+    },
+  };
+}
+
+describe("committed search revisions", () => {
+  const id = "revision-task";
+  const resource = "tasks";
+  const initial = "Initial title";
+  const older = "Earlier title";
+  const newer = "Latest title";
+  let db: ReturnType<typeof memoryAdapter>;
+  let server: Awaited<ReturnType<typeof createDatafnServer>>;
+  let provider: SearchProvider;
+  let updateIndices: ReturnType<typeof vi.fn<SearchProvider["updateIndices"]>>;
+  let nextMutation: number;
+
+  const mutate = async (operation: "insert" | "merge" | "delete", title?: string, guard?: object) => {
+    const body = await postMutation(server, {
+      resource,
+      id,
+      version: "1",
+      clientId: "search-client",
+      mutationId: String(++nextMutation),
+      operation,
+      ...(title !== undefined ? { record: { title } } : {}),
+      ...(guard ? { if: guard } : {}),
+    });
+    expect(body.result).toMatchObject({ ok: true });
+    return body.result.rev as number | undefined;
+  };
+
+  const delayNextDelivery = () => {
+    const delivery = pause();
+    updateIndices.mockImplementationOnce(async (params) => {
+      await delivery.wait();
+      await provider.updateIndices(params);
+    });
+    return delivery;
+  };
+
+  beforeEach(async () => {
+    const memory = memoryAdapter();
+    // Put test pauses outside the memory adapter's operation queue so another
+    // request can finish while the first has a revision update in flight.
+    db = { ...memory, internal: { ...memory.internal } };
+    await db.initialize();
+    provider = createMemorySearchProvider();
+    updateIndices = vi.fn(provider.updateIndices);
+    server = await createDatafnServer({
+      allowUnknownResources: true,
+      schema,
+      database: db,
+      revisions: { enabled: true },
+      searchProvider: { ...provider, updateIndices },
+    });
+    nextMutation = 0;
+    expect(await mutate("insert", initial)).toBe(1);
+    updateIndices.mockClear();
+  });
+
+  afterEach(async () => {
+    await server.close();
+  });
+
+  it.each([
+    { operation: "merge", title: newer, matches: [id] },
+    { operation: "delete", title: undefined, matches: [] },
+  ] as const)("keeps a newer $operation when the older upsert arrives last", async ({ operation, title, matches }) => {
+    const delivery = delayNextDelivery();
+    const first = mutate("merge", older);
+    try {
+      await Promise.race([delivery.paused, first]);
+      expect(await mutate(operation, title)).toBe(3);
+    } finally {
+      delivery.resume();
+      expect(await first).toBe(2);
+    }
+
+    const [firstCall, secondCall] = updateIndices.mock.calls.map(([params]) => params);
+    expect(firstCall.records).toMatchObject([{ id, title: older, revision: 2 }]);
+    if (operation === "delete") {
+      expect(secondCall).toMatchObject({ operation, revisions: { [id]: 3 } });
+    } else {
+      expect(secondCall.records).toMatchObject([{ id, title: newer, revision: 3 }]);
+    }
+    await expect(provider.search({ resource, query: older })).resolves.toEqual([]);
+    await expect(provider.search({ resource, query: newer })).resolves.toEqual(matches);
+  });
+
+  it("keeps the guarded write's own row and revision when a later commit precedes its callback", async () => {
+    const afterCommit = pause();
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementationOnce(async (fn, options) => {
+      const result = await transaction(fn, options);
+      await afterCommit.wait();
+      return result;
+    });
+    const first = mutate("merge", older, { title: initial });
+    try {
+      await Promise.race([afterCommit.paused, first]);
+      expect(updateIndices).not.toHaveBeenCalled();
+      expect(await mutate("merge", newer)).toBe(3);
+    } finally {
+      afterCommit.resume();
+      expect(await first).toBe(2);
+    }
+    expect(updateIndices.mock.calls.map(([params]) => params.records)).toMatchObject([
+      [{ title: newer, revision: 3 }],
+      [{ title: older, revision: 2 }],
+    ]);
+  });
+
+  it("ignores a delayed tombstone after the record is recreated", async () => {
+    const delivery = delayNextDelivery();
+    const first = mutate("delete");
+    try {
+      await Promise.race([delivery.paused, first]);
+      expect(await mutate("delete")).toBeUndefined();
+      expect(updateIndices).toHaveBeenCalledTimes(1);
+      expect(await mutate("insert", newer)).toBe(3);
+    } finally {
+      delivery.resume();
+      expect(await first).toBe(2);
+    }
+    await expect(provider.search({ resource, query: newer })).resolves.toEqual([id]);
+  });
+
+  it.each([
+    { fault: "CAS conflict", firstRevision: 3, firstTitle: newer, secondRevision: 2 },
+    { fault: "lost acknowledgement", firstRevision: 2, firstTitle: older, secondRevision: 3 },
+  ] as const)("keeps revision and row paired after a nontransactional $fault", async (
+    { fault, firstRevision, firstTitle, secondRevision },
+  ) => {
+    const revisionWrite = pause();
+    db.capabilities.transactions.supported = false;
+    const update = db.internal.update.bind(db.internal);
+    let intercepted = false;
+    vi.spyOn(db.internal, "update").mockImplementation(async (table, where, data) => {
+      if (table === REVISIONS_TABLE && !intercepted) {
+        intercepted = true;
+        if (fault === "lost acknowledgement") {
+          await update(table, where, data);
+          await revisionWrite.wait();
+          throw new Error("Test revision acknowledgement lost");
+        }
+        await revisionWrite.wait();
+      }
+      return update(table, where, data);
+    });
+    const first = mutate("merge", older);
+    try {
+      await Promise.race([revisionWrite.paused, first]);
+      expect(await mutate("merge", newer)).toBe(secondRevision);
+    } finally {
+      revisionWrite.resume();
+      expect(await first).toBe(firstRevision);
+    }
+    expect(updateIndices.mock.calls.map(([params]) => params.records)).toMatchObject([
+      [{ title: newer, revision: secondRevision }],
+      [{ title: firstTitle, revision: firstRevision }],
+    ]);
+    await expect(provider.search({ resource, query: newer })).resolves.toEqual([id]);
   });
 });

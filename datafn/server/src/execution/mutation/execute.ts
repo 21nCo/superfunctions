@@ -53,7 +53,15 @@ import {
   recordWriteChangesWithRetry,
   type ChangeEntryInput,
 } from "../sync/change-tracking.js";
-import { issuesRevisions, recordedRevision, recordIdMismatch, withWriteEvidence } from "../revisions.js";
+import {
+  captureRevisionSnapshot,
+  issuesRevisions,
+  recordedRevision,
+  recordIdMismatch,
+  revisionsEnabled,
+  tracksRevisions,
+  withWriteEvidence,
+} from "../revisions.js";
 import {
   applyRelationInheritanceForRelate,
   applyRelationInheritanceForShare,
@@ -83,35 +91,48 @@ type InternalMutationResult = MutationResult & {
 
 const SEARCH_UPSERT_OPS = new Set(["insert", "merge", "replace", "trash", "restore", "archive", "unarchive"]);
 
+function updatesSearchIndex(mutation: DFQLMutation): boolean {
+  return mutation.operation === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
+}
+
 async function tryUpdateSearchIndex(
   searchProvider: SearchProvider,
   mutation: DFQLMutation,
   db: Adapter,
   namespace: string | undefined,
+  snapshot?: ReturnType<typeof captureRevisionSnapshot>,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<void> {
   const op = mutation.operation === "delete" ? "delete" : "upsert";
-  const shouldIndex = op === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
-  if (!shouldIndex) return;
+  if (!updatesSearchIndex(mutation)) return;
   try {
-    const storedRecord =
-      op === "upsert"
+    // A no-op or a superseded write can have no usable revision. An
+    // unversioned fallback could overwrite a newer document or tombstone.
+    if (snapshot && (snapshot.revision === undefined || (op === "upsert" && !snapshot.record))) return;
+    const storedRecord = snapshot
+      ? snapshot.record
+      : op === "upsert"
         ? await db.findOne({
             model: mutation.resource,
             where: [{ field: "id", operator: "eq", value: mutation.id }],
             namespace,
           })
         : null;
-    const record = storedRecord ?? { id: mutation.id, ...(mutation.record || {}) };
+    const record = storedRecord ?? (snapshot
+      ? { id: mutation.id }
+      : { id: mutation.id, ...(mutation.record || {}) });
+    const revision = snapshot?.revision;
     await searchProvider.updateIndices({
       resource: mutation.resource,
       records: [{
         ...record,
         __ns: namespace,
         ...(multiRegionRuntime?.regionId ? { __region: multiRegionRuntime.regionId } : {}),
+        ...(op === "upsert" && revision !== undefined ? { revision } : {}),
       }],
       operation: op,
+      ...(op === "delete" && revision !== undefined ? { revisions: { [mutation.id]: revision } } : {}),
     });
   } catch (e) {
     logger?.error("Search index update failed (non-fatal)", {
@@ -1186,6 +1207,21 @@ export async function executeMutation(
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
+  const versionSearchWrites = searchProvider && updatesSearchIndex(mutation) &&
+    revisionsEnabled(schema) && tracksRevisions(mutation.resource, schema);
+  let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
+  const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
+    const writeDb = withWriteEvidence(adapter, inTransaction);
+    if (versionSearchWrites) {
+      searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
+    }
+    return writeDb;
+  };
+  const updateSearchAfterCommit = async () => {
+    if (searchProvider && !insideTransaction) {
+      await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, searchSnapshot, logger, multiRegionRuntime);
+    }
+  };
   let permissionDirectoryTaskId: string | null =
     prequeuedPermissionDirectoryTaskId ?? null;
   let permissionDirectoryTaskPending = Boolean(
@@ -1453,7 +1489,7 @@ export async function executeMutation(
       await changeTracking.ensureRevisionsReady();
       await (db as any).transaction(async (txAdapter: Adapter) => {
         // DATA-41: the write's own statements decide which revisions it raises.
-        const txDb = withWriteEvidence(txAdapter, true);
+        const txDb = trackWrite(txAdapter, true);
         // DI-002: Re-read record inside transaction to prevent TOCTOU
         const guardResult = await evaluateGuard(
           txDb,
@@ -1540,8 +1576,8 @@ export async function executeMutation(
         // directory entry from settled outer-adapter state as compensation.
         await syncPermissionDirectoryAfterCommit(db);
       }
-      if (searchProvider && (txMutationResult as MutationResult).ok) {
-        await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
+      if ((txMutationResult as MutationResult).ok) {
+        await updateSearchAfterCommit();
       }
       if (mutation.clientId && mutation.mutationId) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
@@ -1598,7 +1634,7 @@ export async function executeMutation(
       await changeTracking.ensureReady();
       await changeTracking.ensureRevisionsReady();
       await (db as any).transaction(async (txAdapter: Adapter) => {
-        const txDb = withWriteEvidence(txAdapter, true);
+        const txDb = trackWrite(txAdapter, true);
         txMutationResult = await executeMutationCore(
           mutation,
           txDb,
@@ -1642,8 +1678,8 @@ export async function executeMutation(
       } else if (mutation.operation === "unshare") {
         await syncPermissionDirectoryAfterCommit(db);
       }
-      if (searchProvider && (txMutationResult as MutationResult).ok) {
-        await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
+      if ((txMutationResult as MutationResult).ok) {
+        await updateSearchAfterCommit();
       }
       if (mutation.clientId && mutation.mutationId) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
@@ -1670,7 +1706,7 @@ export async function executeMutation(
     if (!insideTransaction) {
       await changeTracking.ensureRevisionsReady();
     }
-    const writeDb = withWriteEvidence(db, insideTransaction);
+    const writeDb = trackWrite(db, insideTransaction);
     result = await executeMutationCore(
       mutation,
       writeDb,
@@ -1753,8 +1789,8 @@ export async function executeMutation(
     }
   }
 
-  if (searchProvider && result.ok) {
-    await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
+  if (result.ok) {
+    await updateSearchAfterCommit();
   }
 
   // Store for idempotency only when IDs were provided
