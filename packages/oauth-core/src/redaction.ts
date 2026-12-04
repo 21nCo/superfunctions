@@ -1725,10 +1725,9 @@ function leavesUrlRun(text: string, from: number, to: number): boolean {
  * The line limit and close mode for a credential value read by a text pass
  * (`closeMode` "text"). An encoded-quoted or unquoted value inside an
  * embedded URL ends its line at the URL part's separator
- * (`embeddedPartLimit`), and in a path its close is read as the path reads it
- * (`;view=ok` after it stays). In a query or fragment the close is read as
- * text, so glued text (`+tail`) still takes the line. A raw quote, or a value
- * that leaves the URL's run, reads as text.
+ * (`embeddedPartLimit`). Its close is read as text, so glued text (`+tail`,
+ * `;tail`, `%3Btail`) still takes the line up to that separator. A raw
+ * quote, or a value that leaves the URL's run, reads as text.
  */
 function textValueBounds(
   text: string,
@@ -1739,7 +1738,7 @@ function textValueBounds(
   if (parts === undefined || credential.quote.length === 1) return { closeMode };
   const part = parts.partAt(credential.quoteIndex);
   if (part === undefined || leavesUrlRun(text, credential.quoteIndex, credential.end)) return { closeMode };
-  return { lineLimit: embeddedPartLimit(text, credential.end, part), closeMode: part === "path" ? "path" : closeMode };
+  return { lineLimit: embeddedPartLimit(text, credential.end, part), closeMode };
 }
 
 /**

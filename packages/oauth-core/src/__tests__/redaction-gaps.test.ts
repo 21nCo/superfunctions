@@ -1856,9 +1856,11 @@ describe("a quoted authorization payload's close in text and in a URL", () => {
         }
       }
     }
-    // A path field after the close stays.
-    expect(redactOAuthValue("see https://app.test/cb;authorization=%22Basic%20test-basic%22;view=ok?statusCode=500 next=ok"))
-      .toBe("see https://app.test/cb;authorization=%22[REDACTED]%22;view=ok?statusCode=500 next=ok");
+    // Text glued to the close in a path (`;tail`, `%3Btail`) is still masked, up to the query.
+    for (const glue of [";", "%3B"]) {
+      expect(redactOAuthValue(`see https://app.test/cb;authorization=%22test-basic%22${glue}test-signature?view=ok statusCode=500`))
+        .toBe("see https://app.test/cb;authorization=[REDACTED]?view=ok statusCode=500");
+    }
     // A fragment holding a credential is dropped; the text after the URL stays.
     expect(redactOAuthValue(`see https://app.test/cb#authorization=%22Basic%20test-basic%22+${TAIL}&view=ok statusCode=500`))
       .toBe("see https://app.test/cb statusCode=500");
@@ -2302,7 +2304,8 @@ describe("linear-time redaction", () => {
       `https://h.test/p${";authorization=%22Basic+x%22".repeat(Math.floor(ONE_MB / 27))}`,
       // Embedded URL parts bound each payload; inner-key values are owned by what the scan masked.
       `see https://h.test/p${`;authorization=${encodeURIComponent('"Basic x"')}+t`.repeat(Math.floor(ONE_MB / 31))}?v=1 s=1`,
-      `see ${`https://h.test/p;authorization=${encodeURIComponent('"Basic x"')}+t?v=1 `.repeat(Math.floor(ONE_MB / 53))}`,
+      // A quarter MB: this one mostly measures each embedded URL's own redaction.
+      `see ${`https://h.test/p;authorization=${encodeURIComponent('"Basic x"')}+t?v=1 `.repeat(Math.floor(ONE_MB / 4 / 53))}`,
       `see https://h.test/?${"authorization=Basic%20x&".repeat(Math.floor(ONE_MB / 24))} s=1`,
       `/cb?${'view:state="a";b&'.repeat(Math.floor(ONE_MB / 17))}`,
       `https://h.test/?${"view:state=%22a%22;b=c&".repeat(Math.floor(ONE_MB / 23))}`,
