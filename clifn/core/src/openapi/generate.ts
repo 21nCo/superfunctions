@@ -974,7 +974,8 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
         if (!attachedValue && (option.required || (option.optional && isValue(tokens[i + 1])))) {
           i += 1;
         }
-        if (option.variadic) {
+        // An attached value does not activate Commander's variadic collection of following tokens.
+        if (option.variadic && !attachedValue) {
           while (isValue(tokens[i + 1])) {
             i += 1;
           }
@@ -1233,6 +1234,10 @@ function observeParses(program: OpenApiProgram): void {
       }
       const active = currentParse.getStore();
       if (key === "_parseCommand") {
+        if (active?.entry === this && active.words === undefined && Array.isArray(args[1])) {
+          // Commander already interpreted argv and the parse options for this entry.
+          active.words = args[1].filter((word): word is string => typeof word === "string");
+        }
         const result = method.apply(this, args);
         if (active?.entry === this) {
           active.pending = result;
@@ -1244,7 +1249,7 @@ function observeParses(program: OpenApiProgram): void {
         return method.apply(this, args);
       }
       const root = rootOf(this);
-      const state: ParseState = { root, entry: this, words: refusalWords(args[0], args[1]) };
+      const state: ParseState = { root, entry: this };
       return invokeParse(state, key === "parseAsync", () => method.apply(this, args));
     };
     Object.defineProperty(owner, key, { ...original, value: wrapper });

@@ -859,6 +859,25 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     expect(h.calls.map((call) => call.input.params.userId)).toEqual(["u-2"]);
   });
 
+  it.each(["parse", "parseAsync"] as const)(
+    "leaves parse option reads to Commander for an unrelated host's %s",
+    async (entry) => {
+      harness(); // Initialize OpenAPI support for this Commander installation.
+      const host = new Command("unrelated").exitOverride();
+      const action = vi.fn();
+      host.command("status").action(action);
+      const readFrom = vi.fn(() => "user" as const);
+      const parsed = host[entry](["status"], {
+        get from() {
+          return readFrom();
+        },
+      });
+      expect(await parsed).toBe(host);
+      expect(readFrom).toHaveBeenCalledOnce();
+      expect(action).toHaveBeenCalledOnce();
+    }
+  );
+
   it("leaves the running parse's own exit code once it settles, whatever a refused line showed meanwhile", async () => {
     for (const resetBeforeParse of [false, true]) {
       const parseCode = async (h: Harness, words: string[]): Promise<unknown> => {
@@ -1082,6 +1101,7 @@ describe("commandsFromOpenApi: one program, many runs", () => {
       const root = commandFor(resetBeforeParse)("root").option("--profile <name>")
         .option("-v, --verbose")
         .option("-p, --prompt [name]")
+        .option("-R, --regions <names...>")
         .combineFlagAndOptionalValue(false);
       const paused = gate();
       const mount = (name: string, isDefault = false) => {
@@ -1147,6 +1167,14 @@ describe("commandsFromOpenApi: one program, many runs", () => {
         expect(b.stderr).toHaveLength(1);
         expect(b.stderr[0]).toContain(BUSY.error.message);
         expect([a.stdout, a.stderr]).toEqual([[], []]);
+        // Commander consumes only the attached value and still sees the explicit mount after it.
+        for (const flag of ["--regions=one", "-Rone"]) {
+          const argv = [flag, "primary", "items", "list", "--json"];
+          expect(await busyCode(() => root.parseAsync(argv, { from: "user" }))).toBe(2);
+        }
+        expect(a.stdout.map((line) => JSON.parse(line))).toEqual([BUSY, BUSY]);
+        expect(b.stdout).toHaveLength(6);
+        expect(b.stderr).toHaveLength(1);
         expect(b.call).not.toHaveBeenCalled();
         expect(a.updateCheck.notice).not.toHaveBeenCalled();
         expect(a.updateCheck.discard).not.toHaveBeenCalled();
