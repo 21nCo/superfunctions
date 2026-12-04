@@ -3938,6 +3938,7 @@ async function applyVerificationState(
   let timestamp = toIsoString(deps.now());
   let liveStateSuperseded = false;
   let providerStateRaced: { priceId: string } | undefined;
+  let entitlementBaseline: EntitlementReadBaseline | undefined;
   // A read is superseded by an event newer than its start; a committed mutation only by one after its commit.
   const supersededBefore = input.committedAt ?? input.liveStateObservedAt;
   // The provider change this call applies, which keys its cancellation: the same across the write's retries.
@@ -3990,6 +3991,7 @@ async function applyVerificationState(
       isProviderEventOlderThanSubscription(baseSubscription, input.liveStateObservedAt)
         ? { priceId: baseSubscription.priceId }
         : undefined;
+    entitlementBaseline = await captureEntitlementReadBaseline(deps, input.billingAccount.id);
     timestamp = nextSubscriptionUpdatedAt(deps.now(), baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
       const linked = linkLiveReadReferences(baseSubscription, input, timestamp);
@@ -4131,7 +4133,7 @@ async function applyVerificationState(
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
-  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
+  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id, entitlementBaseline);
   if (!recordLifecycle) {
     return {
       checkoutSession: checkoutSession ?? input.checkoutSession,
@@ -4482,30 +4484,46 @@ function snapshotFromSource(
   };
 }
 
+type EntitlementReadBaseline = { snapshotUpdatedAt: string; subscriptions: BillFnSubscription[] };
+
+/** A grant-backed read can fall back to paid state. Capture that state before changing a subscription. */
+async function captureEntitlementReadBaseline(
+  deps: ServiceDeps,
+  billingAccountId: string
+): Promise<EntitlementReadBaseline | undefined> {
+  const stored = await findEntitlementSnapshot(deps, billingAccountId);
+  if (!stored || !isGrantSnapshot(stored)) {
+    return undefined;
+  }
+  return {
+    snapshotUpdatedAt: stored.updatedAt,
+    subscriptions: await listProjectionSubscriptions(deps, billingAccountId)
+  };
+}
+
 async function readEntitlementProjection(
   deps: ServiceDeps,
   billingAccountId: string,
   stored: BillFnEntitlementSnapshot | null,
   readGrants: () => Promise<BillFnEntitlementGrant[]>
 ) {
-  // A persisted grant can end without a subscription write. Recover the current fallback from the sources.
-  // Legacy paid snapshots still stand until a write or an explicit recompute.
-  const grantBacked = isGrantSnapshot(stored);
-  const subscriptions = grantBacked ? await listProjectionSubscriptions(deps, billingAccountId) : [];
+  const subscriptions = isGrantSnapshot(stored) ? await listProjectionSubscriptions(deps, billingAccountId) : [];
   const grants = await readGrants();
-  if (isEntitledPaidSnapshot(stored)) {
-    return { entitlements: stored, grants };
-  }
-  const source = selectEntitlementSource(deps.catalog, subscriptions, grants);
-  return { entitlements: entitlementReadSnapshot(billingAccountId, stored, source), grants };
+  return { entitlements: entitlementReadSnapshot(deps.catalog, billingAccountId, stored, subscriptions, grants), grants };
 }
 
 function entitlementReadSnapshot(
+  catalog: BillFnCatalog,
   billingAccountId: string,
   stored: BillFnEntitlementSnapshot | null,
-  source: EntitlementSource | undefined
+  subscriptions: BillFnSubscription[],
+  grants: BillFnEntitlementGrant[]
 ): BillFnEntitlementSnapshot | null {
+  if (isEntitledPaidSnapshot(stored)) {
+    return stored;
+  }
   const grantBacked = isGrantSnapshot(stored);
+  const source = selectEntitlementSource(catalog, grantBacked ? subscriptions : [], grants);
   if (!source) {
     return stored && grantBacked ? inactiveSnapshot(stored, stored.updatedAt) : stored;
   }
@@ -4532,15 +4550,23 @@ function inactiveSnapshot(existing: BillFnEntitlementSnapshot, timestamp: string
   };
 }
 
-async function projectSubscriptionEntitlements(deps: ServiceDeps, billingAccountId: string) {
-  const snapshot = await upsertEntitlements(deps, billingAccountId);
+async function projectSubscriptionEntitlements(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  baseline?: EntitlementReadBaseline
+) {
+  const snapshot = await upsertEntitlements(deps, billingAccountId, baseline);
   if (!snapshot) {
     throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'No entitlement source for the subscription account' });
   }
   return snapshot;
 }
 
-async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+async function upsertEntitlements(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  baseline?: EntitlementReadBaseline
+): Promise<BillFnEntitlementSnapshot | null> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     // Read the snapshot version before its sources. Even a write that leaves the winner unchanged advances
     // this version: a racing projection that missed the latest source state must lose its CAS and reselect.
@@ -4556,14 +4582,10 @@ async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): 
       ? snapshotFromSource(billingAccountId, source, existing, timestamp)
       : inactiveSnapshot(existing!, timestamp);
 
-    let previous = existing;
-    if (!isEntitledPaidSnapshot(existing)) {
-      // A grant can already be effective (or ended) without a snapshot write. Use the read fallback,
-      // excluding an entitled subscription taking over now so that its activation still reports a change.
-      const useGrantsOnly = source?.subscriptionId && (source.status !== 'inactive' || !isGrantSnapshot(existing));
-      const readSource = useGrantsOnly ? selectEntitlementSource(deps.catalog, [], grants) : source;
-      previous = entitlementReadSnapshot(billingAccountId, existing, readSource);
-    }
+    // A newer snapshot invalidates the captured fallback. Use the current sources for that version.
+    const previousSubscriptions =
+      baseline && existing?.updatedAt === baseline.snapshotUpdatedAt ? baseline.subscriptions : subscriptions;
+    const previous = entitlementReadSnapshot(deps.catalog, billingAccountId, existing, previousSubscriptions, grants);
     const events: LifecycleEventInput[] = [];
     if (previous && sameEntitlementValues(previous, snapshot)) {
       snapshot.effectiveAt = previous.effectiveAt;

@@ -673,6 +673,43 @@ describe('account entitlement projection', () => {
     ]);
   });
 
+  it.each([
+    { priorSubscription: false, nextStatus: 'expired', entitlementStatus: 'inactive' },
+    { priorSubscription: true, nextStatus: 'active', entitlementStatus: 'active' }
+  ] as const)('reports the previous read after a persisted grant expires before a $nextStatus checkout', async ({
+    priorSubscription,
+    nextStatus,
+    entitlementStatus
+  }) => {
+    const env = setup({ catalog: projectionCatalog });
+    if (priorSubscription) {
+      env.providerState.status = 'expired';
+      await env.subscribe(secondary.planKey);
+    }
+    await env.trial(14 * DAY);
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    env.advance(15 * DAY);
+    const read = await env.billfn.getEntitlements(env.subject);
+    if (!read.ok || !read.data.entitlements) throw new Error('expected entitlement fallback');
+    const previous = read.data.entitlements;
+    expect(previous.status).toBe('inactive');
+    env.delivered.length = 0;
+
+    env.providerState.status = nextStatus;
+    const { entitlements } = await env.subscribe(secondary.planKey);
+
+    expect(entitlements).toMatchObject({ planKey: secondary.planKey, status: entitlementStatus });
+    expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
+      expect.objectContaining({
+        cause: 'subscription',
+        previousPlanKey: previous.planKey,
+        previousStatus: previous.status,
+        planKey: secondary.planKey,
+        status: entitlementStatus
+      })
+    ]);
+  });
+
   it.each([false, true])('projects catalog precedence for both event orders (preferred last: %s)', async (preferredLast) => {
     const env = setup({ catalog: projectionCatalog });
     env.providerState.status = 'expired';
