@@ -118,12 +118,19 @@ export function checkResponses(spec: JsonObject, operation: JsonObject, operatio
     }
     const isError = status === "default" || /^[45]/.test(status);
     const content = deref(spec, response.content, operationId, `response ${status}'s content`);
-    for (const type of Object.keys(content)) {
+    for (const [type, media] of Object.entries(content)) {
       const essence = mediaTypeEssence(type);
       if (essence !== JSON_TYPE && !(isError && essence === PROBLEM_TYPE)) {
         throw new OpenApiGenerationError(
           "CLIFN_OPENAPI_UNSUPPORTED_CONTENT_TYPE",
           `response ${status} content ${type} is not supported`,
+          operationId
+        );
+      }
+      if (!isObject(media)) {
+        throw new OpenApiGenerationError(
+          "CLIFN_OPENAPI_INVALID_SPEC",
+          `response ${status} content ${type} is not a media type object`,
           operationId
         );
       }

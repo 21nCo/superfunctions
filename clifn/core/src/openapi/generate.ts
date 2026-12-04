@@ -1050,7 +1050,9 @@ function refusedGlobals(
       if (typed !== undefined) {
         return { value: typed.negate !== true, typed: true };
       }
-      const environment = options.find(({ envVar }) => typeof envVar === "string" && process.env[envVar] !== undefined);
+      const environment = [...options].reverse().find(
+        ({ envVar }) => typeof envVar === "string" && process.env[envVar] !== undefined
+      );
       if (environment !== undefined) {
         return { value: environment.negate !== true, typed: false };
       }
@@ -1097,6 +1099,16 @@ async function reportRefusal(
     ...runnerOptionsFor(refusedGlobals(lineage(route.command).reverse(), route.flags), options),
     updateCheck: undefined,
   };
+  const onDiagnostics = runnerOptions.onDiagnostics;
+  if (error.code === "CLIFN_OPENAPI_BUSY" && onDiagnostics !== undefined) {
+    runnerOptions.onDiagnostics = (diagnostics) => {
+      try {
+        onDiagnostics.call(runnerOptions, diagnostics);
+      } catch {
+        // The attempted invocation still reports its busy message through the mount.
+      }
+    };
+  }
   const exitCode = await runAction(
     () => {
       throw error;

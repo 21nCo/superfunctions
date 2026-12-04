@@ -803,6 +803,32 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     expect(sticky.calls.map((call) => call.input.params.userId)).toEqual(["u-1", "u-2"]);
   });
 
+  it("reports a text refusal when the later JSON environment switch disables JSON and diagnostics throws", async () => {
+    const onDiagnostics = vi.fn(() => {
+      throw new Error("test diagnostic failure");
+    });
+    const h = harness({ runnerOptions: { onDiagnostics } });
+    h.program.options.find(({ long }) => long === "--json")!.env("CLIFN_TEST_ENABLE_JSON");
+    h.program.addOption(new Option("--no-json").env("CLIFN_TEST_DISABLE_JSON"));
+    vi.stubEnv("CLIFN_TEST_ENABLE_JSON", "1");
+    vi.stubEnv("CLIFN_TEST_DISABLE_JSON", "1");
+    const paused = gate();
+    h.program.command("status").action(() => paused.wait);
+    const running = h.program.parseAsync(["status"], { from: "user" });
+    try {
+      expect(await busyCode(() => h.program.parseAsync(["items", "list"], { from: "user" }))).toBe(2);
+      expect(h.stdout).toEqual([]);
+      expect(h.stderr).toHaveLength(1);
+      expect(h.stderr[0]).toContain(BUSY.error.message);
+      expect(onDiagnostics).toHaveBeenCalledOnce();
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      paused.release();
+      await running;
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses a host command that overlaps a generated one, and a generated one that overlaps a host command", async () => {
     const h = harness();
     const status: string[] = [];
@@ -2526,6 +2552,14 @@ describe("commandsFromOpenApi: unsupported forms", () => {
       },
       ["updateUser"],
       "CLIFN_OPENAPI_UNSUPPORTED_CONTENT_TYPE",
+    ],
+    [
+      "a malformed JSON response media type",
+      (spec) => {
+        spec.paths["/items"].get.responses["200"].content["application/json"] = null;
+      },
+      ["listItems"],
+      "CLIFN_OPENAPI_INVALID_SPEC",
     ],
     ["a text/plain response", () => undefined, ["getHealth"], "CLIFN_OPENAPI_UNSUPPORTED_CONTENT_TYPE"],
     [
