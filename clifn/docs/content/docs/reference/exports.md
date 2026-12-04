@@ -20,6 +20,7 @@ description: Map CliFn subpaths to their public functions, types, and errors.
 | `/terminal` | `resolveTerminal`, `resolveRunnerOptions`, `TerminalState`, `RunnerFlags`, `ResolvedRunnerOptions` | Colour, interactivity and CI rules; global flags to runner options |
 | `/update-check` | `startUpdateCheck`, `UpdateCheck`, `UpdateCheckOptions`, `UpdateCheckFetch` | Cached, non-blocking npm `latest` check with a stderr notice |
 | `/completion` | `renderCompletion`, `fromCommander`, `fromCac`, `completionInstructions`, `CompletionSpec`, `CompletionResult`, `CompletionError` | bash, zsh and fish completion scripts from a commander or cac program or a hand-written spec |
+| `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallResponse`, `OpenApiGenerationError`, `OpenApiCommandError` | commander commands generated from an OpenAPI 3.1 contract, calling a host-supplied client |
 | `/client` | `createApiClient`, `ApiClient`, `ApiClientConfig`, `ApiRequestOptions`, `ApiResponse`, HTTP errors | Authenticated HTTP requests |
 | `/ui` | `ui`, `Spinner` | Compatibility terminal helpers |
 | `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError` | One-document JSON pipes |

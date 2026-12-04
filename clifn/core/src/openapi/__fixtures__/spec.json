@@ -1,0 +1,148 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Demo API", "version": "1.0.0" },
+  "tags": [
+    { "name": "Items", "description": "Manage items" },
+    { "name": "Users", "description": "Manage users" },
+    { "name": "System", "description": "Service status" }
+  ],
+  "paths": {
+    "/items": {
+      "get": {
+        "operationId": "listItems",
+        "tags": ["Items"],
+        "summary": "List items",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only items with this status",
+            "schema": { "type": "string", "enum": ["open", "closed"], "default": "open" }
+          },
+          { "name": "limit", "in": "query", "description": "Items per page", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "Items", "content": { "application/json": { "schema": { "type": "array" } } } },
+          "403": { "$ref": "#/components/responses/Problem" }
+        }
+      },
+      "post": {
+        "operationId": "createItem",
+        "tags": ["Items"],
+        "summary": "Create an item",
+        "requestBody": { "$ref": "#/components/requestBodies/ItemInput" },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "422": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/items/search": {
+      "get": {
+        "operationId": "searchItems",
+        "tags": ["Items"],
+        "summary": "Search items by text",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "description": "Text to match", "schema": { "type": "string" } },
+          { "name": "archived", "in": "query", "description": "Include archived items", "schema": { "type": "boolean", "default": false } },
+          { "name": "minScore", "in": "query", "description": "Lowest match score", "schema": { "type": "number" } }
+        ],
+        "responses": {
+          "200": { "description": "Matches", "content": { "application/json": { "schema": { "type": "array" } } } }
+        }
+      }
+    },
+    "/items/{itemId}": {
+      "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
+      "get": {
+        "operationId": "getItem",
+        "tags": ["Items"],
+        "summary": "Show one item",
+        "responses": {
+          "200": { "description": "The item", "content": { "application/json; charset=utf-8": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" }
+        }
+      },
+      "patch": {
+        "operationId": "updateItem",
+        "tags": ["Items"],
+        "summary": "Change an item",
+        "requestBody": { "$ref": "#/components/requestBodies/ItemInput" },
+        "responses": {
+          "200": { "description": "The item", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+          "422": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "operationId": "listUsers",
+        "tags": ["Users"],
+        "summary": "List users",
+        "parameters": [{ "name": "pageSize", "in": "query", "description": "Users per page", "schema": { "type": "integer" } }],
+        "responses": {
+          "200": { "description": "Users", "content": { "application/json": { "schema": { "type": "array" } } } }
+        }
+      }
+    },
+    "/users/{userId}": {
+      "get": {
+        "operationId": "getUser",
+        "tags": ["Users"],
+        "summary": "Show one user",
+        "parameters": [{ "name": "userId", "in": "path", "required": true, "description": "User ID", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The user", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "default": { "$ref": "#/components/responses/Problem" }
+        }
+      },
+      "put": {
+        "operationId": "updateUser",
+        "tags": ["Users"],
+        "summary": "Replace a user's profile",
+        "parameters": [{ "name": "userId", "in": "path", "required": true, "description": "User ID", "schema": { "type": "string" } }],
+        "requestBody": {
+          "description": "The new profile",
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": {
+          "204": { "description": "Replaced" }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": ["System"],
+        "summary": "Service health",
+        "responses": { "200": { "description": "Health", "content": { "text/plain": { "schema": { "type": "string" } } } } }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "ItemId": { "name": "itemId", "in": "path", "required": true, "description": "Item ID", "schema": { "type": "string" } }
+    },
+    "requestBodies": {
+      "ItemInput": {
+        "required": true,
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemInput" } } }
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "A problem",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "Item": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+      "ItemInput": { "type": "object", "properties": { "name": { "type": "string" } } },
+      "Problem": {
+        "type": "object",
+        "properties": { "type": { "type": "string" }, "title": { "type": "string" }, "status": { "type": "integer" }, "detail": { "type": "string" } }
+      }
+    }
+  }
+}
