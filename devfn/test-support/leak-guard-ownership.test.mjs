@@ -26,7 +26,7 @@ test("the current identity of an exact-environment orphan links it to its run", 
 
   const result = attributeProcesses(processes, {
     roots: ["/run-a"], run, launches: parseLaunchRecords(records, run).records,
-    otherLaunches: () => parseLaunchRecords(line({ ...otherLaunch, run: "other-run" })),
+    otherLaunches: () => parseLaunchRecords(line({ ...otherLaunch, run: "other-run" })).records,
   });
   assert.deepEqual(result.owned.map(({ pid }) => pid), [owned.pid, descendant.pid]);
   assert.equal(result.ambiguous.length, 0);
@@ -66,11 +66,17 @@ test("the scope's links beat peer evidence, and a peer launch tree beats path hi
   const processes = [parent, ...signals, peerLaunch, peerChild, peerMarked, peerMarkedChild, olderChild];
   const scope = {
     roots: ["/run-a"], run, marker, parent: parent.pid, launches: parseLaunchRecords(line(ownLaunch), run).records,
-    otherLaunches: () => ({ records: parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })).records }),
+    otherLaunches: () => parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })).records,
   };
 
   assert.deepEqual(attributeProcesses(processes, scope), { owned: signals, ambiguous: [] });
   assert.deepEqual(attributeProcesses(processes, { ...scope, onlyNamedPaths: true }), { owned: [directChild], ambiguous: [] });
+  assert.deepEqual(attributeProcesses(processes, {
+    ...scope,
+    readAncestry: () => new Map(processes.map((entry) => [
+      entry.pid, entry === peerLaunch ? { ...entry, started: peerChild.started + 1 } : entry,
+    ])),
+  }), { owned: signals, ambiguous: [peerChild] });
 });
 
 test("unverified and torn launches fail attribution without hiding a subsequent verified launch", () => {
@@ -84,7 +90,7 @@ test("unverified and torn launches fail attribution without hiding a subsequent 
   assert.match([...notes].join("\n"), new RegExp(`Could not verify the start of launched process ${unverified.pid}`));
   assert.match([...notes].join("\n"), /incomplete or malformed launch record/);
   assert.deepEqual(attributeProcesses([unverified, torn, verified], {
-    roots: ["/run-a"], run, launches: records, launchesIncomplete: notes.size > 0,
+    roots: ["/run-a"], run, launches: records,
   }), { owned: [verified], ambiguous: [unverified] });
 });
 
@@ -99,16 +105,28 @@ test("only the owning file and the run see a file's bad records", () => {
   assert.equal(parseLaunchRecords(text, run).notes.size, 2);
 });
 
-test("incomplete peer records preserve exclusions and make path hints report-only", () => {
+test("a working directory inside the run is report-only without its own evidence", () => {
   const peer = snapshot(261, 1200, { cwd: "/run-a" });
   const unknown = snapshot(262, 1201, { cwd: "/run-a" });
   const own = snapshot(263, 1202);
-  const peerRecords = parseLaunchRecords(line(peer) + line({ ...unknown, unverified: true }));
+  const peerRecords = parseLaunchRecords(line(peer));
 
   assert.deepEqual(attributeProcesses([peer, unknown, own], {
     roots: ["/run-a"], run, launches: parseLaunchRecords(line(own), run).records,
-    otherLaunches: () => ({ records: peerRecords.records, incomplete: peerRecords.notes.size > 0 }),
+    otherLaunches: () => peerRecords.records,
   }), { owned: [own], ambiguous: [unknown] });
+});
+
+test("directory cleanup accepts a run marker and honors a different file's marker", () => {
+  const marker = `${RUN_MARKER}=${run}`;
+  const pathNamed = { cwd: undefined, command: "node /run-a/server.mjs" };
+  const marked = snapshot(265, "darwin-utc:Fri Dec 4 10:00:00 2026", { ...pathNamed, environment: marker });
+  const otherFile = snapshot(266, marked.started, { ...pathNamed, environment: `${marker} ${FILE_MARKER}=other-file` });
+  const unknown = snapshot(267, marked.started, pathNamed);
+
+  assert.deepEqual(attributeProcesses([marked, otherFile, unknown], {
+    roots: ["/run-a"], marker, run, file, onlyNamedPaths: true,
+  }), { owned: [marked], ambiguous: [unknown] });
 });
 
 test("descent cannot transfer ownership across a recycled or equal-start link", () => {

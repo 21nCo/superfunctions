@@ -17,40 +17,29 @@ calls `guardTestFile` as a setup file.
   test file a folder inside it. `TMPDIR`, `TMP` and `TEMP` point there, so DevFn and the
   processes it starts create their temp files there too. The names are short because a
   Unix socket path in `TMPDIR` has room for about 103 bytes on macOS.
-- A process belongs to a file or run when its command, working directory or environment
-  names that folder or a directory registered with `guardDirectory`, when it inherited the
-  file's or run's marker variable, or when it descends from the file's worker process or the
-  run's own process. A cooperating Node launcher also records the PID and process start
+- A process belongs to a file or run when it inherited the scope's marker or has verified
+  ancestry to its worker, runner or recorded launch. A cooperating Node launcher records the PID and process start
   of a child launched without the scope's marker. This allows cleanup after reparenting
   even when the child has a different working directory and no run temp variables.
   Both the recorded PID and start must match the process listing. The scope's own
   markers, records and ancestry establish ownership, including for a nested run's
-  descendants. Only then does it rule out a peer's marker or launch record and
-  descendants of either before using a path as evidence. Before accepting descent as
-  ownership, the guard checks the starts and parent links again. Equal start ticks
-  alone cannot verify descent.
-- The launch record is private to the run's temp root and is removed with it on teardown
-  or interruption. Vitest and Node subprocesses that inherit the guard preload record
-  their launches without changing the child environment. An unreadable process start
-  leaves a diagnostic record without a signalable identity. The guard fails the check
-  for its own unreadable or incomplete records and reports path-only matches without
-  signalling them. Records after a torn append can still establish ownership.
-  The guard retries reads of its own launch records before reporting an error and
-  checks again during teardown before deleting a store it could not read. A file
-  reports records for its token. The run reports malformed lines with no file token.
-  Peer runs with the same temp parent can share exact-path exclusions through their
-  records. Unreadable or incomplete stores for peers of the same user leave path-only
-  matches reportable but unsafe to signal. Roots owned by a different user and
-  concurrently removed roots supply no evidence. A peer that uses a different temp
-  parent and leaves an unmarked child has no discoverable record. If that child
-  names this run's private temp root or a registered directory by an exact path, the
-  guard can still attribute it by that path. Independent runs should use disjoint
-  registered directories.
-  The recorder retries a failed append once and then reports the failure to stderr
-  and to teardown in the same process. If a separate launcher cannot write the
-  record, stderr is its only diagnostic and the main guard still needs independent
-  evidence to identify the child.
-  A shared checkout path alone supplies no evidence. An uninstrumented launcher,
+  descendants. The guard suppresses reports for a peer's markers, matching launch
+  records in the shared temp parent, and verified descendants of either. Before using
+  a parent link, it checks both process starts and the current parent ID. Equal start
+  ticks cannot verify descent. A path under a run root or registered directory, including
+  an exact working directory, can flag an unresolved process for reporting.
+- Vitest and Node subprocesses that inherit the guard preload record their launches
+  without changing the child environment. An unreadable process start records a
+  diagnostic without a signalable identity. A failed append is retried once, then the
+  guard writes a separate failure record under the same run root and reports to stderr.
+  If the run root is unwritable, a separate launcher's diagnostic can only reach
+  teardown through its stderr. A launcher in the guard process also keeps the diagnostic
+  in memory. A torn append cannot hide a later record.
+  The guard restores owner access on its own evidence and retries reads. If a read
+  keeps failing, teardown fails and preserves the root for inspection instead of erasing
+  the launch records. File checks report launch diagnostics with their file token, and
+  the run check reports malformed lines that cannot be attributed to a file.
+  A shared checkout supplies no ownership evidence. An uninstrumented launcher,
   such as a shell or a Node process
   started with a clean environment, can leave a detached descendant with no run marker,
   recorded identity, remaining ancestry or run-specific path. The guard leaves that
@@ -82,14 +71,10 @@ calls `guardTestFile` as a setup file.
   `:`. An argument `<root>:x` or `<root> x` is never under the root there. On macOS, the
   `ps` listing joins arguments with spaces and cannot show where one with a space, quote or
   `:` in it starts or ends (`node /x <root>/y` may be one argument `/x <root>/y`), whether or
-  not such a path exists. So there a process whose only link to the run is a path in its
-  command or environment fails the run and is listed, but is never signalled: the guard
-  signals it only with independent evidence such as a matching launch record, marker,
-  working directory or descent from a verified parent. Shell punctuation such as `;`,
+  not such a path exists. On either platform the guard reports a process that only
+  names a private temp path and leaves it running. Shell punctuation such as `;`,
   `,`, `(`, `&`, `|` or `<`, like `-`, `.`, `[` or a non-ASCII letter, can be part of a
-  file name, so `/x/repo;other` is not under `/x/repo`. A process a shell started that way
-  is still attributed by its marker, working directory or parent. The same rule decides
-  which processes the guard owns and may signal.
+  file name, so `/x/repo;other` is not under `/x/repo`.
 - When the run is interrupted (Ctrl-C, or turbo cancelling the task after a sibling
   failed), it stops what the run started, including processes running from directories
   registered with `guardDirectory`, and removes those directories and the temp root as the
@@ -183,8 +168,8 @@ platforms it checks only temp entries, and says so.
 ## Temp directories
 
 `temporaryDirectories(afterEach)` returns a function that creates a temp directory and
-removes it after each test, first stopping any process still running from it. Use it for
-a directory a test creates, so a failing or timed-out test cleans up as well.
+removes it after each test. It first stops verified test processes that name the
+directory. It reports matches whose ownership it could not verify and leaves them running.
 
 ```ts
 import { afterEach } from "vitest";

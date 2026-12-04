@@ -8,11 +8,9 @@
 // process and temp entry the file or run left behind and fails, then stops those
 // processes and removes the folders so a failing run leaves nothing behind either.
 //
-// A process belongs to a file or the run when its command line, working directory or
-// environment names a path under that file's folder, the run's root or a directory a test
-// registered with guardDirectory, when it inherited the file's or run's marker variable, or
-// when it descends from the file's worker or the run's own process, or when its PID and
-// start match a launch recorded by this run. The shared checkout is not ownership evidence.
+// A process belongs to a file or run when it inherited its marker, has verified descent
+// from its worker, runner or recorded launch, or matches a recorded PID and start. Paths
+// under a private temp root or registered directory can flag a process for reporting.
 //
 // Node built-ins only: DevFn packages also install and test on their own, without the
 // workspace's node_modules.
@@ -41,7 +39,9 @@ const DIRECTORY_RECORD = ".leak-guard-directories";
 const LOCK_RECORD = ".leak-guard-locks";
 const FOLDER_RECORD = ".leak-guard-folders";
 const LAUNCH_RECORD = ".leak-guard-launches";
-const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, LAUNCH_RECORD].includes(name);
+const LAUNCH_FAILURE_PREFIX = ".leak-guard-launch-failure-";
+const isLaunchFailure = (name) => name.startsWith(LAUNCH_FAILURE_PREFIX) && /^\d+-[0-9a-f]{16}$/.test(name.slice(LAUNCH_FAILURE_PREFIX.length));
+const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, LAUNCH_RECORD].includes(name) || isLaunchFailure(name);
 // Entries a tool creates in TMPDIR for its own reuse rather than for a test: Node's compile
 // cache and tsx's per-user cache, which the tsx loader that runs TypeScript fixtures names
 // exactly so. Any other entry, such as a test's own mkdtemp("tsx-") folder, is a leftover.
@@ -305,6 +305,20 @@ function descendantsOf(parents, processes, acceptsLink) {
   return descendants;
 }
 
+function verifiedDescendants(parents, possible, processes, readAncestry) {
+  if (possible.size === 0) return new Set();
+  let states;
+  return descendantsOf(parents, processes, (child, parent) => {
+    // Equal starts cannot order a link. Re-read the tree to rule out a recycled
+    // parent or a child that reparented during the listing.
+    if (!possible.has(child.pid) || !(startOrder(child.started) > startOrder(parent.started))) return false;
+    if (!readAncestry) return true;
+    states ??= readAncestry([...parents, ...possible]);
+    return identityOf(parent, states)?.same && identityOf(child, states)?.same &&
+      states.get(child.pid).ppid === parent.pid;
+  });
+}
+
 // How the guard reads a path out of a command line or environment. Linux's /proc keeps each
 // argument and variable whole, NUL-separated, so a path is a whole argument, after a `KEY=` or
 // `--option=` prefix and `file://`, or a whole variable's value, which only a variable known to
@@ -488,29 +502,21 @@ export function pathsNamedUnder(text, root, options) {
  * certain or in a space-joined listing, or undefined.
  */
 function namesPathUnder(entry, roots) {
-  let found;
-  for (const root of roots) {
-    const cwd = entry.cwd === undefined ? NONE : classifyValue(entry.cwd, root);
-    if (cwd.kind === "exact") return "exact";
-    if (cwd.kind === "ambiguous") found = "ambiguous";
-    const named = [
-      ...namedPaths(entry.argv ?? entry.command, root, { separated: entry.separated }),
-      ...namedPaths(entry.environment, root, { separated: entry.separated, environment: true }),
-    ];
-    if (named.some(({ ambiguous }) => !ambiguous)) return "exact";
-    if (named.length > 0) found = "ambiguous";
-  }
-  return found;
+  return roots.some((root) =>
+    (entry.cwd !== undefined && classifyValue(entry.cwd, root).kind !== "none") ||
+    namedPaths(entry.argv ?? entry.command, root, { separated: entry.separated }).length > 0 ||
+    namedPaths(entry.environment, root, { separated: entry.separated, environment: true }).length > 0
+  );
 }
 
 /**
- * A scope's marker, launch records and descendants establish ownership first. Peer markers,
- * launch records and their descendants then rule out ownership by path. If records are incomplete,
- * a path alone can only be reported. The guard's process, its ancestors and `excluded` processes
+ * A scope's marker, launch records and verified descendants establish ownership. Peer
+ * markers, launch records and verified descendants suppress unrelated reports. A path
+ * alone can only be reported. The guard's process, its ancestors and `excluded` processes
  * are never included, though their descendants may be.
  */
 export function attributeProcesses(processes, {
-  marker, roots, parent, run, launches, launchesIncomplete, otherLaunches, readAncestry, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
+  marker, roots, parent, run, file, launches, otherLaunches, readAncestry, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
 }) {
   const ancestors = ancestorsOf(process.pid, processes);
   const markers = Array.isArray(marker) ? marker : [marker];
@@ -521,43 +527,35 @@ export function attributeProcesses(processes, {
   for (const entry of processes) if (hasMarker(entry)) direct.add(entry.pid);
   const parents = parent === undefined ? recorded : [parent, ...recorded];
   const possible = descendantsOf(parents, processes);
-  let states;
   const confirmed = processes.some((entry) => possible.has(entry.pid) && !direct.has(entry.pid) && !outsideScope(entry) && !excluded(entry))
-    ? descendantsOf(parents, processes, (child, parentEntry) => {
-        // Equal starts cannot order a link. Re-read the candidate tree once to rule out
-        // a parent recycled during the listing, or a child that has since reparented.
-        if (!possible.has(child.pid) || !(startOrder(child.started) > startOrder(parentEntry.started))) return false;
-        if (!readAncestry) return true;
-        states ??= readAncestry([...parents, ...possible]);
-        return identityOf(parentEntry, states)?.same && identityOf(child, states)?.same &&
-          states.get(child.pid).ppid === parentEntry.pid;
-      })
+    ? verifiedDescendants(parents, possible, processes, readAncestry)
     : new Set();
   const owned = [];
   const ambiguous = [];
   const hasPeerMarker = (environment) => run && environment.some((value) => value.startsWith(`${RUN_MARKER}=`) && value !== `${RUN_MARKER}=${run}`);
   let peerTree;
   const readPeerTree = () => {
-    const peer = otherLaunches?.();
-    const records = peer?.records;
+    const records = otherLaunches?.();
     const pids = processes.filter((entry) => records?.has(keyOf(entry)) || hasPeerMarker(environmentEntries(entry))).map(({ pid }) => pid);
-    return { pids: new Set([...pids, ...descendantsOf(pids, processes)]), incomplete: peer?.incomplete };
+    return new Set([...pids, ...verifiedDescendants(pids, descendantsOf(pids, processes), processes, readAncestry)]);
   };
   for (const entry of processes) {
     if (outsideScope(entry) || excluded(entry)) continue;
     const environment = environmentEntries(entry);
+    const otherFile = file && environment.some((value) => value.startsWith(`${FILE_MARKER}=`) && value !== `${FILE_MARKER}=${file}`);
+    if (onlyNamedPaths && otherFile) continue;
     const linked = direct.has(entry.pid) || confirmed.has(entry.pid);
     if (linked && !onlyNamedPaths) {
       owned.push(entry);
       continue;
     }
-    if (!linked && hasPeerMarker(environment)) continue;
+    if (!linked && (otherFile || hasPeerMarker(environment))) continue;
     const named = namesPathUnder(entry, roots);
     const uncertainAncestry = possible.has(entry.pid) && !linked;
-    if (named === undefined && (onlyNamedPaths || !uncertainAncestry)) continue;
+    if (!named && (onlyNamedPaths || !uncertainAncestry)) continue;
     if (!linked && peerTree === undefined) peerTree = readPeerTree();
-    if (!linked && peerTree?.pids.has(entry.pid)) continue;
-    if (linked || vouch(entry) || (named === "exact" && !uncertainAncestry && !launchesIncomplete && !peerTree?.incomplete)) owned.push(entry);
+    if (!linked && peerTree?.has(entry.pid)) continue;
+    if (linked || vouch(entry)) owned.push(entry);
     else ambiguous.push(entry);
   }
   return { owned, ambiguous };
@@ -581,14 +579,14 @@ export async function stopProcessesUnder(directories, sinceMs = 0) {
   const root = process.env[ROOT_VARIABLE];
   const file = process.env[FILE_MARKER];
   const evidence = launchEvidence(root, run, file);
-  const marker = file ? `${FILE_MARKER}=${file}` : run ? `${RUN_MARKER}=${run}` : undefined;
+  const marker = [run && `${RUN_MARKER}=${run}`, file && `${FILE_MARKER}=${file}`].filter(Boolean);
   const parent = file && process.env[MAIN_PID_VARIABLE] === String(process.pid) ? undefined : process.pid;
   const classify = () => {
+    const launchScope = evidence.scope();
     const listed = listProcesses(sinceMs);
     if (!listed) return listed;
     return attributeProcesses(listed, {
-      roots, run, parent, marker, onlyNamedPaths: true,
-      ...evidence.scope(),
+      roots, run, file, parent, marker, onlyNamedPaths: true, ...launchScope,
     });
   };
   let listed = classify();
@@ -598,9 +596,9 @@ export async function stopProcessesUnder(directories, sinceMs = 0) {
     if (next) listed = next;
     return next?.owned;
   };
-  const stopped = listed?.owned.length ? await stopProcesses(listed.owned, find) : [];
-  if (evidence.notes.size > 0) throw new Error([...evidence.notes].join("\n"));
-  return stopped.concat(listed?.ambiguous ?? []);
+  const unstopped = listed?.owned.length ? await stopProcesses(listed.owned, find) : [];
+  const ambiguous = listed?.ambiguous ?? [];
+  return { unstopped, ambiguous, notes: evidence.reportNotes(ambiguous) };
 }
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
@@ -909,11 +907,15 @@ function processStates(pids) {
 }
 
 const unverifiedLaunch = (pid) => `Could not verify the start of launched process ${pid}; its launch cannot establish ownership.`;
+const failedPublication = ({ pid, errorCode }) => `Writing a launch record failed (${errorCode ?? "unknown error"}) for process ${pid}; its launch cannot establish ownership.`;
+const malformedLaunch = "An incomplete or malformed launch record could not establish process ownership.";
+const accessDenied = (error) => ["EACCES", "EPERM"].includes(error?.code);
 
 /** Reads complete launch records belonging to this run and, when given, this file. */
-export function parseLaunchRecords(text, run, file) {
+export function parseLaunchRecords(text, run, file, publicationFailure = false) {
   const records = new Set();
   const notes = new Set();
+  if (publicationFailure && file === undefined && !text.trim()) notes.add(malformedLaunch);
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let entry;
@@ -923,78 +925,108 @@ export function parseLaunchRecords(text, run, file) {
       if ((run !== undefined && entry.run !== run) || (file !== undefined && entry.file !== file)) continue;
       const { pid, started, unverified } = entry;
       if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid PID");
-      if (unverified === true) notes.add(unverifiedLaunch(pid));
+      if (publicationFailure) notes.add(failedPublication(entry));
+      else if (unverified === true) notes.add(unverifiedLaunch(pid));
       else if ((Number.isSafeInteger(started) && started >= 0) || Number.isFinite(darwinStartTime(started))) records.add(keyOf(entry));
       else throw new Error("Invalid process start");
     } catch {
       if (file === undefined || entry?.file === file) {
-        notes.add("An incomplete or malformed launch record could not establish process ownership.");
+        notes.add(malformedLaunch);
       }
     }
   }
   return { records, notes };
 }
 
-function readLaunches(root, run, file, tries = 1) {
-  if (root) {
-    const store = path.join(root, LAUNCH_RECORD);
-    for (let attempt = 1; ; attempt += 1) {
-      try { return parseLaunchRecords(readFileSync(store, "utf8"), run, file); }
-      catch (error) {
-        if (error?.code === "ENOENT") break;
-        if (attempt >= tries) throw error;
-      }
-    }
-  }
-  return { records: new Set(), notes: new Set() };
+/** Repair permissions on guard-owned evidence only. */
+function restoreOwnerAccess(target, isDirectory) {
+  try {
+    const stat = lstatSync(target);
+    if (stat.uid !== process.geteuid() || !(isDirectory ? stat.isDirectory() : stat.isFile())) return;
+    const mode = stat.mode & 0o7777;
+    const restored = mode | (isDirectory ? 0o700 : 0o600);
+    if (restored !== mode) chmodSync(target, restored);
+  } catch { /* the evidence read reports errors that persist */ }
 }
 
-/** Shared temp parents can hold other runs' exact-environment children. Their records take precedence over path hints. */
-function siblingLaunches(root) {
-  const result = { records: new Set(), incomplete: false };
+/** Shared temp parents can hold peer launch records. Those identities suppress path-only reports. */
+function siblingLaunches(root, notes) {
+  const result = new Set();
   if (!root) return result;
   const parent = path.dirname(root);
+  const reportReadError = (target, error) => {
+    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) {
+      notes.add(`Reading peer launch records at ${target} failed (${error.code ?? "unknown error"}).`);
+    }
+  };
   let entries;
   try { entries = readdirSync(parent, { withFileTypes: true }); }
-  catch (error) { return { ...result, incomplete: !["ENOENT", "ENOTDIR"].includes(error?.code) }; }
+  catch (error) { reportReadError(parent, error); return result; }
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(ROOT_PREFIX) || entry.name === path.basename(root)) continue;
     const sibling = path.join(parent, entry.name);
+    const store = path.join(sibling, LAUNCH_RECORD);
     try {
       const status = lstatSync(sibling);
       if (!status.isDirectory() || status.uid !== process.geteuid()) continue;
-      const { records, notes } = readLaunches(sibling);
-      for (const identity of records) result.records.add(identity);
-      if (notes.size > 0) result.incomplete = true;
+      const { records } = parseLaunchRecords(readFileSync(store, "utf8"));
+      for (const identity of records) result.add(identity);
     } catch (error) {
-      // A peer root can disappear between the directory, stat and record reads.
-      if (!["ENOENT", "ENOTDIR"].includes(error?.code)) result.incomplete = true;
+      reportReadError(store, error);
     }
   }
   return result;
 }
 
-/** A failed read leaves path-only ownership unresolved for that listing and fails the check. */
+/** A failed read fails the check. Keep verified records usable when another read failed. */
 function launchEvidence(root, run, file) {
   const notes = new Set();
+  const peerNotes = new Set();
   const evidence = {
-    notes,
     unreadable: false,
+    hadReadFailure: false,
+    reportNotes: (ambiguous) => [...notes, ...(ambiguous.length > 0 ? peerNotes : [])],
     scope: () => {
-      let stored;
-      try { stored = readLaunches(root, run, file, IDENTITY_TRIES); }
-      catch (error) {
-        notes.add(`${LAUNCH_READ_NOTE} (${error.code ?? "unknown error"}): the guard could not verify all process ownership.`);
+      evidence.unreadable = false;
+      peerNotes.clear();
+      const read = (target, reader, isDirectory = false) => {
+        for (let attempt = 1; ; attempt += 1) {
+          try { return reader(target); } catch (error) {
+            if (error?.code === "ENOENT") return undefined;
+            evidence.hadReadFailure = true;
+            if (attempt === IDENTITY_TRIES) {
+              notes.add(`${LAUNCH_READ_NOTE} (${error.code ?? "unknown error"}) at ${target}: the guard could not verify all process ownership.`);
+              evidence.unreadable = true;
+              return undefined;
+            }
+            if (accessDenied(error)) {
+              restoreOwnerAccess(root, true);
+              if (!isDirectory) restoreOwnerAccess(target, false);
+            }
+          }
+        }
+      };
+      let launches;
+      if (root) {
+        const contents = (target) => readFileSync(target, "utf8");
+        const text = read(path.join(root, LAUNCH_RECORD), contents);
+        if (text !== undefined) {
+          const stored = parseLaunchRecords(text, run, file);
+          launches = stored.records;
+          for (const note of stored.notes) notes.add(note);
+        }
+        for (const name of (read(root, readdirSync, true) ?? []).filter(isLaunchFailure)) {
+          const failure = read(path.join(root, name), contents);
+          if (failure === undefined) continue;
+          for (const note of parseLaunchRecords(failure, run, file, true).notes) notes.add(note);
+        }
       }
-      evidence.unreadable = !stored;
-      const publicationFailures = launchPublicationFailures()?.get(root) ?? [];
-      const localNotes = publicationFailures.filter((failure) => file === undefined || failure.file === file);
-      for (const note of stored?.notes ?? []) notes.add(note);
-      for (const { note } of localNotes) notes.add(note);
+      for (const failure of launchPublicationFailures()?.get(root) ?? []) {
+        if (file === undefined || failure.file === file) notes.add(failedPublication(failure));
+      }
       return {
-        launches: stored?.records,
-        launchesIncomplete: !stored || stored.notes.size > 0 || localNotes.length > 0,
-        otherLaunches: () => siblingLaunches(root),
+        launches,
+        otherLaunches: () => siblingLaunches(root, peerNotes),
         readAncestry: processStates,
       };
     },
@@ -1014,12 +1046,15 @@ function publishLaunch(root, record) {
       return;
     } catch (error) {
       if (attempt === 0) continue;
-      const note = `Writing a launch record failed (${error.code ?? "unknown error"}) for process ${record.pid}; its launch cannot establish ownership.`;
+      const failure = { pid: record.pid, run: record.run, file: record.file, errorCode: error.code };
       const failures = launchPublicationFailures();
       if (!failures.has(root)) failures.set(root, []);
-      failures.get(root).push({ file: record.file, note });
-      // A separate launcher may exit before the guard can see its in-memory diagnostic.
-      try { writeSync(2, `DevFn test leak guard: ${note}\n`); } catch { /* stderr is closed */ }
+      failures.get(root).push(failure);
+      try {
+        const name = `${LAUNCH_FAILURE_PREFIX}${record.pid}-${newToken()}`;
+        writeFileSync(path.join(root, name), JSON.stringify(failure), { flag: "wx", mode: 0o600 });
+      } catch { /* if the root itself cannot be written, only local diagnostics remain */ }
+      try { writeSync(2, `DevFn test leak guard: ${failedPublication(failure)}\n`); } catch { /* stderr is closed */ }
       return;
     }
   }
@@ -1273,9 +1308,15 @@ export async function setup(project) {
   const roots = () => [...rootAliases, ...runDirectories().flatMap(pathAliases)];
   // The run's own pool workers and Vite's esbuild are excluded, but not what tests started from them.
   const evidence = launchEvidence(root, value);
-  const scope = (directories, excluded) => ({
-    marker, roots: directories, parent: process.pid, run: value, ...evidence.scope(), excluded,
-  });
+  const listRun = (directories, excluded) => {
+    const launchScope = evidence.scope();
+    const listing = listProcesses(startedAt);
+    return listing && attributeProcesses(listing, {
+      marker, roots: directories, parent: process.pid, run: value, ...launchScope, excluded,
+    });
+  };
+  const canRemoveRoot = (classify) =>
+    !evidence.unreadable && !(evidence.hadReadFailure && (classify.failed || classify.stale));
 
   // Shared by the exit cleanup and the teardown. The exit cleanup stays armed until the teardown
   // has finished, so a run interrupted during the teardown (turbo cancelling a package while it
@@ -1297,10 +1338,7 @@ export async function setup(project) {
     // The run is ending, so its own pool workers, which a hung test may keep alive, go too.
     // If a listing fails, recheck the last one that succeeded.
     // A run interrupted during its teardown starts from what the teardown last listed.
-    const classify = keepingLast(() => {
-      const listing = listProcesses(startedAt);
-      return listing && attributeProcesses(listing, scope(allRoots));
-    }, () => state.listed);
+    const classify = keepingLast(() => listRun(allRoots), () => state.listed);
     let classified = { owned: [], ambiguous: [] };
     const find = () => attempt(() => {
       classified = classify() ?? classified;
@@ -1318,7 +1356,7 @@ export async function setup(project) {
     for (let round = 0, pending = find(); round < EXIT_ROUNDS; round += 1) {
       for (const entry of pending) owned.set(keyOf(entry), entry);
       const targets = [...pending, ...reach().filter((entry) => !owned.has(keyOf(entry)))];
-      if (targets.length === 0 && !evidence.unreadable) break;
+      if (targets.length === 0 && canRemoveRoot(classify)) break;
       if (targets.length > 0) {
         attempt(() => signalAll(targets, "SIGKILL", state.held));
         sleepSync(100);
@@ -1330,7 +1368,9 @@ export async function setup(project) {
     const locks = attempt(() => removeAbandonedLocks(root, { graceMs: 1_000, ending: process.pid })) ?? [];
     // What is left is listed before it is removed, so a temp entry alone also fails the run.
     const leftovers = attempt(() => [...runLeftovers(root), ...directories.filter((directory) => existsSync(directory))]) ?? [];
-    const unremoved = [...directories, root].filter((directory) => attempt(() => removeTree(directory)) !== true);
+    const unremoved = directories.filter((directory) => attempt(() => removeTree(directory)) !== true);
+    const preserveRoot = !canRemoveRoot(classify);
+    if (!preserveRoot && attempt(() => removeTree(root)) !== true) unremoved.push(root);
     if (runnerTemp) attempt(() => removeTree(runnerTemp));
     // A process signalAll could not tell was still the one listed, or still in its group, was never signalled.
     // Held as well is what an interrupted teardown's stop had left or held back.
@@ -1339,9 +1379,10 @@ export async function setup(project) {
     const leaked = new Map(state.found.processes);
     for (const entry of [...owned.values(), ...unstopped]) if (!isRunnerChild(entry)) leaked.set(keyOf(entry), entry);
     const entries = [...new Set([...state.found.entries, ...leftovers]), ...locks.map(describeLock), ...unremoved.map((directory) => `${directory}, which could not be removed`)];
+    if (preserveRoot) entries.push(`${root}, the run's temp root, retained because launch records could not be fully checked`);
     const { ambiguous } = classified;
     const notes = classify.stale ? [STALE_NOTE] : classify.failed ? [FAILED_NOTE] : [];
-    notes.push(...evidence.notes);
+    notes.push(...evidence.reportNotes(ambiguous));
     launchPublicationFailures()?.delete(root);
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (leaked.size === 0 && entries.length === 0 && ambiguous.length === 0 && notes.length === 0) return;
@@ -1391,9 +1432,8 @@ export async function setup(project) {
     const found = (processes) => { for (const entry of processes) state.found.processes.set(keyOf(entry), entry); return processes; };
     const notes = [];
     const classify = keepingLast(() => {
-      const listing = listProcesses(startedAt);
-      if (!listing) return undefined;
-      const classified = attributeProcesses(listing, scope(roots(), isRunnerChild));
+      const classified = listRun(roots(), isRunnerChild);
+      if (!classified) return undefined;
       found(classified.owned);
       state.listed = classified;
       return classified;
@@ -1407,7 +1447,7 @@ export async function setup(project) {
     let { owned, unstopped, reported } = await stopAndReport(classify, settled, state.held);
     // If every store read failed, make a final attempt while the records still exist.
     // Keep the diagnostic even if the evidence becomes readable and cleanup succeeds.
-    if (evidence.unreadable) {
+    if (!canRemoveRoot(classify)) {
       const recovered = await stopAndReport(classify, classify(), state.held);
       owned = [...new Map([...owned, ...recovered.owned].map((entry) => [keyOf(entry), entry])).values()];
       ({ unstopped, reported } = recovered);
@@ -1416,7 +1456,8 @@ export async function setup(project) {
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (classify.stale) notes.push(STALE_NOTE);
     if (classify.failed) notes.push(FAILED_NOTE);
-    notes.push(...evidence.notes);
+    const launchNotes = evidence.reportNotes(ambiguous);
+    notes.push(...launchNotes);
     // Every test has finished, so a lock this run's processes still hold, this one included, is abandoned.
     const locks = removeAbandonedLocks(root, { graceMs: STOP_GRACE_MS, ending: process.pid });
     for (const lock of locks) state.found.entries.add(describeLock(lock));
@@ -1433,9 +1474,12 @@ export async function setup(project) {
     for (const container of containers) entries.push(`compose container ${container.name} (${container.id}) for ${container.directory}`);
     for (const entry of entries) state.found.entries.add(entry);
     // A root the guard cannot remove stays in the temp folder, so it fails the run like any other leftover.
-    const rootRemoved = removeTree(root);
-    if (!rootRemoved) entries.push(`${root}, the run's temp root, which could not be removed`);
-    if (owned.length > 0 || entries.length > 0 || unstopped.length > 0 || ambiguous.length > 0 || classify.stale || classify.failed || evidence.notes.size > 0) {
+    if (!canRemoveRoot(classify)) {
+      entries.push(`${root}, the run's temp root, retained because launch records could not be fully checked`);
+    } else if (!removeTree(root)) {
+      entries.push(`${root}, the run's temp root, which could not be removed`);
+    }
+    if (owned.length > 0 || entries.length > 0 || unstopped.length > 0 || ambiguous.length > 0 || classify.stale || classify.failed || launchNotes.length > 0) {
       // Failing here ends Vitest's close before it removes its own folder, so remove it now.
       if (runnerTemp) removeTree(runnerTemp);
       throw new Error(report(`This test run (temp root ${root})`, owned, entries, notes, { ambiguous }));
@@ -1751,7 +1795,7 @@ export function guardTestFile({ beforeEach, afterEach, afterAll }) {
   const evidence = launchEvidence(root, run, value);
   const scope = () => ({
     marker, roots: [...folderRoots, ...guardedDirectories().flatMap(pathAliases)], parent: worker,
-    run, ...evidence.scope(),
+    run, file: value, ...evidence.scope(),
   });
 
   let before;
@@ -1781,7 +1825,11 @@ export function guardTestFile({ beforeEach, afterEach, afterAll }) {
     }
   }, 60_000);
   afterAll(async (suite) => {
-    const classify = keepingLast(() => { const listing = listProcesses(startedAt); return listing && attributeProcesses(listing, scope()); });
+    const classify = keepingLast(() => {
+      const fileScope = scope();
+      const listing = listProcesses(startedAt);
+      return listing && attributeProcesses(listing, fileScope);
+    });
     // Ambiguous processes, which the guard only reports, get the same while to exit as owned ones.
     const settled = await settle(classify, FILE_GRACE_MS) ?? { owned: [], ambiguous: [] };
     const { owned, unstopped, reported } = await stopAndReport(classify, settled, held);
@@ -1794,7 +1842,7 @@ export function guardTestFile({ beforeEach, afterEach, afterAll }) {
       entries.push(directory);
       removeTree(directory);
     }
-    const notes = [...evidence.notes];
+    const notes = evidence.reportNotes(ambiguous);
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (classify.stale) notes.push(STALE_NOTE);
     if (classify.failed) notes.push(FAILED_NOTE);
