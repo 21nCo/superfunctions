@@ -998,6 +998,24 @@ async function refuse(root: object, entered: unknown, argv: unknown, error: Open
   }
 }
 
+/** Admit a public parse or a dispatch that entered before its command tree was covered. */
+function admit(state: ParseState, entry: unknown): () => void {
+  state.busy = true;
+  state.entry = entry;
+  state.pending = undefined;
+  state.refusal = undefined;
+  return () => {
+    const { refusal } = state;
+    state.busy = false;
+    state.entry = undefined;
+    state.pending = undefined;
+    state.refusal = undefined;
+    if (refusal !== undefined && refusal.write === exitWrites && process.exitCode === refusal.wrote) {
+      writeExitCode(refusal.replaced);
+    }
+  };
+}
+
 /** Wraps `parse` or `parseAsync` of `command` so a call passes the boundary of the root the command has. */
 function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync"): void {
   const entry = command[key];
@@ -1016,26 +1034,11 @@ function guardEntry(command: Record<string, unknown>, key: "parse" | "parseAsync
         const refused = refuse(root, this, argv, error);
         return isAsync ? refused.then(() => this) : this;
       }
-      state.busy = true;
-      state.entry = this;
-      state.pending = undefined;
-      state.refusal = undefined;
-      // Before commander parses or runs a hook, so every hook and action of this parse sees only its own flags.
-      resetLeaves(leavesUnder(root));
-      const release = (): void => {
-        const { refusal } = state;
-        state.busy = false;
-        state.entry = undefined;
-        state.pending = undefined;
-        state.refusal = undefined;
-        // A refusal this parse overlapped leaves its exit code as it was, unless anything here wrote one since. A host
-        // write of the same value cannot be told apart (a host's own write is not observable), so it is undone too.
-        if (refusal !== undefined && refusal.write === exitWrites && process.exitCode === refusal.wrote) {
-          writeExitCode(refusal.replaced);
-        }
-      };
+      const release = admit(state, this);
       let result: unknown;
       try {
+        // Reset before Commander parses or runs a hook, since every hook sees the generated command's values.
+        resetLeaves(leavesUnder(root));
         result = (entry as ParseEntry).call(this, argv, parseOptions);
       } catch (error) {
         release();
@@ -1077,23 +1080,39 @@ function trackDispatch(command: Record<string, unknown>): void {
     writable: true,
     value: function trackedParseCommand(this: unknown, ...rest: unknown[]): unknown {
       const self = this as object;
-      const shadowed = shadowedAt(self);
+      const root = rootOf(self);
+      const state = stateOf(root);
+      // A listener or hook might have attached this tree after the public parse started.
+      const release = state.busy ? undefined : admit(state, self);
       let result: unknown;
-      if (shadowed === undefined) {
-        result = (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
-      } else {
-        // Not parsed: its output mode is what the commands above it have parsed in this run.
-        const leaf = shadowed.leaf as OpenApiProgram;
-        const plan = leafPlans.get(leaf) as OperationPlan;
-        const parent = (self as OpenApiProgramAncestor).parent as OpenApiProgram | null | undefined;
-        const invocation = {
-          ...captureInvocation(leaf, plan, [], {}),
-          ...parsedGlobals(parent ?? (self as OpenApiProgram)),
-        };
-        result = runOperation(plan, invocation, (mountsBelow.get(leaf) ?? [])[0] as CommandsFromOpenApiOptions, shadowed.error);
+      try {
+        if (release !== undefined) {
+          resetLeaves(leavesUnder(root));
+        }
+        const shadowed = shadowedAt(self);
+        if (shadowed === undefined) {
+          result = (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
+        } else {
+          // Use the output options already parsed by the commands above the conflict.
+          const leaf = shadowed.leaf as OpenApiProgram;
+          const plan = leafPlans.get(leaf) as OperationPlan;
+          const parent = (self as OpenApiProgramAncestor).parent as OpenApiProgram | null | undefined;
+          const invocation = {
+            ...captureInvocation(leaf, plan, [], {}),
+            ...parsedGlobals(parent ?? (self as OpenApiProgram)),
+          };
+          result = runOperation(plan, invocation, (mountsBelow.get(leaf) ?? [])[0] as CommandsFromOpenApiOptions, shadowed.error);
+        }
+      } catch (error) {
+        release?.();
+        throw error;
       }
-      const state = states.get(rootOf(this));
-      if (state !== undefined && state.busy && state.entry === this) {
+      if (release !== undefined) {
+        if (isThenable(result)) {
+          return Promise.resolve(result).finally(release);
+        }
+        release();
+      } else if (state.entry === this) {
         state.pending = result;
       }
       return result;
@@ -1207,8 +1226,8 @@ function watchParent(command: Record<string, unknown>): void {
  *   reaches the claimer (a host command, `--help`, another mount or group) runs as usual.
  * - A sync `parse()` holds the root busy until what it dispatched settles.
  *
- * Out of contract: a host that lists a command by writing `commands` or `parent` itself, and a parse entered through a
- * host command that was outside every covered lineage when it started.
+ * A parse already underway when a host attaches the mount is admitted on its first covered dispatch. A host that
+ * writes `commands` or `parent` directly is outside the supported attachment API.
  */
 function cover(command: OpenApiProgramAncestor, mounts: readonly CommandsFromOpenApiOptions[]): void {
   for (const member of lineage(command)) {

@@ -1160,6 +1160,63 @@ describe("commandsFromOpenApi: one program, many runs", () => {
     return { hooks, actions, release, started, kept };
   }
 
+  it.each(["listener", "ancestor hook"] as const)(
+    "admits an in-flight parse when it reaches a mount attached by a %s",
+    async (via) => {
+      for (const resetBeforeParse of [false, true]) {
+        const m = lateMount(resetBeforeParse, false, "detached");
+        const paused = gate();
+        const profiles: unknown[] = [];
+        const parseRegion = vi.fn((region: string) => region);
+        m.api.addOption(new Option("--region <name>").argParser(parseRegion));
+        m.api.hook("preSubcommand", async () => {
+          profiles.push(m.root.opts().profile, m.root.getOptionValueSource("profile"));
+          if (profiles.length === 2) {
+            await paused.wait;
+            profiles.push(m.root.opts().profile, m.root.getOptionValueSource("profile"));
+          }
+        });
+        if (via === "listener") {
+          m.root.option("--attach").once("option:attach", m.attach);
+        } else {
+          // Commander resolves the immediate child before running its hook.
+          const parent = commandFor(resetBeforeParse)("parent");
+          m.root.addCommand(parent);
+          m.root.hook("preSubcommand", () => {
+            if (m.api.parent === null) parent.addCommand(m.api);
+          });
+        }
+        const line = via === "listener" ? ["--attach", "api"] : ["parent", "api"];
+        const running = m.root.parseAsync(
+          [...line, "--profile", "one", "--region", "first", "items", "list", "--status", "closed"],
+          { from: "user" }
+        );
+        try {
+          await vi.waitFor(() => expect(profiles).toEqual(["one", "cli"]));
+          expect(await code(() => m.root.parseAsync(
+            [...line, "--profile", "two", "--region", "second", "items", "list", "--json"],
+            { from: "user" }
+          ))).toBe(2);
+          expect(await code(() => m.api.parseAsync(["--region", "second", "items", "list"], { from: "user" }))).toBe(2);
+          expect(parseRegion).toHaveBeenCalledExactlyOnceWith("first", undefined);
+          expect(m.root.opts().profile).toBe("one");
+          expect(m.root.getOptionValueSource("profile")).toBe("cli");
+          expect(m.api.opts().region).toBe("first");
+          expect(m.api.getOptionValueSource("region")).toBe("cli");
+          expect(m.calls).toHaveLength(0);
+        } finally {
+          paused.release();
+          await running;
+        }
+        expect(profiles).toEqual(["one", "cli", "one", "cli"]);
+        expect(m.seen).toEqual(["one"]);
+        expect(m.calls[0]?.input.query).toEqual({ status: "closed", limit: 20 });
+        expect(await code(() => m.api.parseAsync(["--region", "third", "items", "list"], { from: "user" }))).toBe(0);
+        expect(m.calls.at(-1)?.input.query).toEqual({ status: "open", limit: 20 });
+      }
+    }
+  );
+
   /** The `code` of what `act` throws, or undefined when it returns. */
   function thrown(act: () => unknown): unknown {
     try {
