@@ -180,6 +180,18 @@ export interface DatafnPublicLinksPlugin<TSession = unknown> extends DatafnPlugi
     token: string | null | undefined
   ): Promise<DatafnPublicLinkPrincipal | null>;
   authorize(input: DatafnPublicLinkAuthorizationInput): boolean | undefined;
+  /**
+   * DATA-98: removes every public link of a namespace, its directory entry
+   * first, and returns the rows removed by model. `database` is the
+   * namespace-scoped adapter. Called by `DatafnServer.eraseNamespace`; an
+   * absent public-link table (`whenTableExists`, given that model) holds
+   * nothing to erase.
+   */
+  eraseNamespace?(input: {
+    database: Adapter;
+    namespace: string;
+    whenTableExists?: <T>(model: string, work: () => Promise<T>, empty: T) => Promise<T>;
+  }): Promise<Record<string, number>>;
   routes(input: {
     database: Adapter;
     crossNamespaceDatabase?: Adapter;
@@ -328,6 +340,28 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
     },
     readToken(request) {
       return readDatafnPublicLinkToken(request, tokenHeader);
+    },
+    async eraseNamespace({ database, namespace, whenTableExists = (_model, work) => work() }) {
+      if (config.directory) {
+        const links = await whenTableExists(modelName, () => database.findMany<DatafnPublicLinkRecord>({
+          model: modelName,
+          where: [],
+          namespace,
+          select: ["id"],
+        }), []);
+        for (const link of links) {
+          if (typeof link.id === "string") {
+            await config.directory.delete(publicLinkDirectoryKey(link.id));
+          }
+        }
+      }
+      return {
+        [modelName]: await whenTableExists(
+          modelName,
+          () => database.deleteMany({ model: modelName, where: [], namespace }),
+          0,
+        ),
+      };
     },
     principalId(linkId) {
       return `${principalPrefix}${linkId}`;

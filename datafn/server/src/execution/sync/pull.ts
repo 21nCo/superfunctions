@@ -18,6 +18,7 @@ import {
 import { readRowRevision, withoutRowRevision } from "@datafn/core";
 import { isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
 import {
+  adapterPrincipalStore,
   canonicalizeActorPrincipal,
   resolveEffectivePrincipals,
 } from "../auth/principal-resolver.js";
@@ -26,11 +27,19 @@ const GLOBAL_PERMISSIONS_RESOURCE = "__datafn_permissions_global";
 const PRINCIPAL_MEMBERSHIPS_RESOURCE = "__datafn_principal_memberships";
 const PRINCIPAL_HIERARCHY_RESOURCE = "__datafn_principal_hierarchy";
 const ACTOR_FEED_CURSOR_KEY = "__datafn_actor_feed__";
+/**
+ * DATA-98: one change per actor that a namespace erase took access from:
+ * record `{ actorId, lostGrants }`, the grants of this namespace the actor
+ * held through an erased principal. Only that actor's pull acts on it, and it
+ * is never returned as data.
+ */
+export const ACTOR_REVOCATIONS_RESOURCE = "__datafn_actor_revocations";
 
 const ACTOR_FEED_RESOURCES = [
   GLOBAL_PERMISSIONS_RESOURCE,
   PRINCIPAL_MEMBERSHIPS_RESOURCE,
   PRINCIPAL_HIERARCHY_RESOURCE,
+  ACTOR_REVOCATIONS_RESOURCE,
 ] as const;
 
 export interface ActorFeedEntry {
@@ -146,10 +155,6 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function isGrantActive(row: Record<string, unknown>): boolean {
-  return row.revokedAt === undefined || row.revokedAt === null;
-}
-
 function isGlobalCursorPull(request: PullRequest): request is PullRequestGlobalCursor {
   return "cursor" in request && typeof (request as PullRequestGlobalCursor).cursor === "string";
 }
@@ -226,42 +231,7 @@ async function resolveActorPrincipals(
   const resolved = await resolveEffectivePrincipals({
     namespace,
     actorId,
-    store: {
-      getDirectMemberships: async ({ namespace: actorNs, actorId: actor }) => {
-        const rows = await db.findMany({
-          model: PRINCIPAL_MEMBERSHIPS_RESOURCE,
-          where: [{ field: "actorId", operator: "eq", value: actor }],
-          namespace: actorNs,
-        });
-        return rows
-          .map((row) => row as Record<string, unknown>)
-          .filter((row) => isGrantActive(row))
-          .map((row) => normalizeNonEmptyString(row.principalId))
-          .filter((value): value is string => value !== null);
-      },
-      getHierarchyParents: async ({ namespace: actorNs, principalIds }) => {
-        const edges: Array<{ principalId: string; parentPrincipalId: string }> = [];
-        for (const principalId of principalIds) {
-          const rows = await db.findMany({
-            model: PRINCIPAL_HIERARCHY_RESOURCE,
-            where: [{ field: "principalId", operator: "eq", value: principalId }],
-            namespace: actorNs,
-          });
-          for (const row of rows) {
-            const edge = row as Record<string, unknown>;
-            if (!isGrantActive(edge)) {
-              continue;
-            }
-            const p = normalizeNonEmptyString(edge.principalId);
-            const parent = normalizeNonEmptyString(edge.parentPrincipalId);
-            if (p && parent) {
-              edges.push({ principalId: p, parentPrincipalId: parent });
-            }
-          }
-        }
-        return edges;
-      },
-    },
+    store: adapterPrincipalStore(db),
   });
   return resolved.effectivePrincipals;
 }
@@ -538,6 +508,37 @@ async function buildActorFeedEffects(params: {
 
   for (const change of orderedFeed) {
     latestFeedSeq = Math.max(latestFeedSeq, change.serverSeq);
+
+    if (change.resource === ACTOR_REVOCATIONS_RESOURCE) {
+      // DATA-98: written after the erased rows are gone, so the access these
+      // grants gave is already lost; each revokes only what the actor cannot
+      // see now.
+      const record = (change.record ?? {}) as Record<string, unknown>;
+      if (normalizeNonEmptyString(record.actorId) !== params.actorId || !Array.isArray(record.lostGrants)) {
+        continue;
+      }
+      for (const grant of record.lostGrants.map(parsePermissionGrantRecord)) {
+        if (!grant) continue;
+        actorFeed.push({
+          serverSeq: change.serverSeq,
+          type: "permission_revoked",
+          principalId: grant.principalId,
+          resourceType: grant.resourceType,
+          resourceId: grant.resourceId,
+        });
+        visibilityChanges.push(
+          ...(await materializeRevokeTombstones(
+            params.db,
+            params.schema,
+            params.actorId,
+            grant,
+            params.requestedResources,
+            change.serverSeq,
+          )),
+        );
+      }
+      continue;
+    }
 
     if (change.resource === GLOBAL_PERMISSIONS_RESOURCE) {
       const permission = change.record

@@ -7,7 +7,8 @@ export type DataFnEventType =
   | 'datafn.rate_limited'
   | 'datafn.request.failed'
   | 'datafn.retention.pruned'
-  | 'datafn.retention.prune_failed';
+  | 'datafn.retention.prune_failed'
+  | 'datafn.namespace.erased';
 
 export type DataFnAction = DatafnRequestAction;
 
@@ -43,6 +44,19 @@ export interface DataFnRetentionPrunedMetadata extends Record<string, unknown> {
 export interface DataFnRetentionPruneFailedMetadata extends Record<string, unknown> {
   mode: 'startup' | 'periodic';
   error: string;
+}
+
+export interface DataFnNamespaceErasedMetadata extends Record<string, unknown> {
+  namespace: string;
+  /** Rows removed per model or internal table. */
+  deleted: Record<string, number>;
+  total: number;
+  /** Id-only delete changes recorded for the namespace's clients. */
+  tombstones: number;
+  /** Permission-directory tasks left for their drainer. */
+  pendingDirectoryTasks: number;
+  /** Erase plan parts whose rows are still there: non-zero means the erase is incomplete. */
+  pendingPlanParts: number;
 }
 
 export type DataFnAuthorizationDeniedEvent = ObservationEvent<
@@ -81,6 +95,12 @@ export type DataFnRetentionPruneFailedEvent = ObservationEvent<
   DataFnRetentionPruneFailedMetadata
 >;
 
+export type DataFnNamespaceErasedEvent = ObservationEvent<
+  'datafn',
+  'datafn.namespace.erased',
+  DataFnNamespaceErasedMetadata
+>;
+
 export interface DataFnEventMap {
   'datafn.authorization.denied': DataFnAuthorizationDeniedEvent;
   'datafn.payload.rejected': DataFnPayloadRejectedEvent;
@@ -88,6 +108,7 @@ export interface DataFnEventMap {
   'datafn.request.failed': DataFnRequestFailedEvent;
   'datafn.retention.pruned': DataFnRetentionPrunedEvent;
   'datafn.retention.prune_failed': DataFnRetentionPruneFailedEvent;
+  'datafn.namespace.erased': DataFnNamespaceErasedEvent;
 }
 
 export type DataFnEvent = DataFnEventMap[DataFnEventType];
