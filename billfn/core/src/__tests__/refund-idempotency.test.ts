@@ -454,7 +454,8 @@ describe('refund idempotency keys', () => {
   });
 
   it('requires a subscription for a fresh refund of a charge shared by two providers', async () => {
-    const env = await setup();
+    const authorize = vi.fn(() => true);
+    const env = await setup([SUBJECT], { auth: { resolveSubject: () => SUBJECT }, refunds: { authorize } });
     const [subscription] = await env.rows<BillFnSubscription>('subscriptions');
     const input = { subject: SUBJECT, providerChargeId: env.charge, mode: 'custom' as const, amount: 100 };
     const first = await env.billfn.refundCharge({ ...input, idempotencyKey: 'original-refund' });
@@ -476,10 +477,16 @@ describe('refund idempotency keys', () => {
       namespace: 'billfn'
     });
 
-    const authorize = vi.fn();
-    await expect(env.billfn.refundCharge({ ...input, idempotencyKey: 'fresh-refund' }, { authorize })).rejects.toMatchObject({
-      code: 'BILLFN_CONFLICT',
-      details: { reason: 'refund_charge_ambiguous' }
+    const response = await env.billfn.router.handle(
+      new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ providerChargeId: env.charge, mode: 'custom', amount: 100, idempotencyKey: 'fresh-refund' })
+      })
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'BILLFN_CONFLICT', details: { reason: 'refund_charge_ambiguous' } }
     });
     expect(authorize).not.toHaveBeenCalled();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
