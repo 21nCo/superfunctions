@@ -289,6 +289,13 @@ async function bootstrap() {
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS filefn_files_tenant_idx ON filefn_files(tenant_id)`,
   );
+  // Built-in list reads for `GET /`, matching getSchema().
+  await db.execute(
+    sql`CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files(tenant_id, visibility, updated_at, file_id)`,
+  );
+  await db.execute(
+    sql`CREATE INDEX IF NOT EXISTS filefn_files_owner_list_idx ON filefn_files(owner_id, tenant_id, updated_at, file_id)`,
+  );
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS filefn_versions_file_idx ON filefn_file_versions(file_id)`,
   );

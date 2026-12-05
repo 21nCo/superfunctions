@@ -2718,8 +2718,9 @@ auth: {
 
 Every unauthenticated caller is the same principal, `anonymous`, so FileFn treats an anonymous upload as owned by nobody:
 
-- an unauthenticated caller can upload, but owns nothing: it has no owner's access to what was uploaded (a `public` upload stays readable and listable by anyone; under the default authorizer, a private one needs a read grant made to the principal `anonymous`), it cannot replace or delete it (the default authorizer decides writes and deletes by ownership; only a configured `authorizer` can allow more), and it can never create, list or revoke share links or grants, even with a `canShare` grant;
-- the file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
+- An unauthenticated caller can upload. A public upload is readable by URL and appears in built-in lists for its tenant scope. A private upload can be read by ID through a grant to `anonymous` and is excluded from built-in guest lists.
+- Ownership controls replacement and deletion under the default authorizer. A configured `authorizer` can allow those operations. Unauthenticated callers cannot create, list or revoke share links or grants, even with a `canShare` grant.
+- The file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
 
 Use anonymous mode for public drop-offs. For uploads people should manage afterwards, configure `auth.resolveSession`.
 
@@ -3110,33 +3111,55 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 
 - `public` — anyone with the file URL can download.
 - `private` — only the owner (or a principal with a matching grant) can download.
-- `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
-
-It does **not** control listing — `GET /` always lists files visible to the current principal, regardless of visibility.
+- `shared` — the same access as `private`, with additional read access in the file's tenant under the built-in rules.
 
 ## Public
 
-Public files have download URLs that don't require authentication. The actual transport depends on the storage adapter:
+The storage adapter determines how it serves public files and whether the download URL requires a FileFn session.
 
-- S3 / GCS / Azure / R2 with public buckets — the download URL is the bucket URL (or a CDN URL on top).
-- Adapters with private buckets — the URL is a long-lived signed URL.
-- Local / proxy — the URL hits filefn's `/proxy/files/:fileId/download`, which streams from storage.
+- S3, GCS, Azure or R2 with public buckets use a bucket or CDN URL, which needs no FileFn session.
+- Adapters with private buckets use a signed URL, which needs no FileFn session.
+- Local and proxy adapters stream the bytes from storage through `/proxy/files/:fileId/download`. This route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
 
-`public` does not skip the policy check on upload. A 5 GB file uploaded under `public-image` still has to fit `maxSizeBytes`.
+Upload policy checks still apply to public files. A 5 GB file uploaded under `public-image` must still fit `maxSizeBytes`.
 
 ## Private
 
-Private files require:
+Under the built-in rules, any of these allows access to a private file.
 
-- a session cookie / bearer token that resolves to the file's `ownerId`
-- or a matching grant (when grants are enabled)
-- or a valid share-link token
+- A session cookie or bearer token whose authenticated principal ID matches the file's owner ID. This ownership check applies across tenants.
+- A matching read grant.
+- A valid share-link token presented to the share-link download endpoint.
 
-`/:fileId/download` returns `FILEFN_FORBIDDEN` for any other caller.
+`/:fileId/download` returns `FILEFN_FORBIDDEN` when a caller fails the file read check.
 
 ## Shared
 
-`shared` enforces the same rules as `private`. The label exists for clients that want to surface "this file is shareable" in their UI without re-deriving it from grants. The kernel does not branch on `shared` differently from `private`.
+Shared files allow the same access as private files. The built-in read rules also allow a caller in the file's tenant to download a shared file. Clients can use the label to show that a file is shareable.
+
+## Listing
+
+When the host omits the `authorizer` option, `GET /` uses the built-in read rules. It sorts by descending `updatedAt` and then ascending file ID, using the database's collation. SQLite, D1, the memory adapter and a Postgres `C` collation put `file_B` before `file_a`. A Postgres locale collation such as `en_US` puts `file_a` first. The built-in rules include the following files.
+
+- public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
+- the caller's own files in their tenant (a guest owns nothing);
+- files named by the caller's unexpired read grants, including tenant grants.
+
+A caller without a tenant matches files without one. A guest (no principal or the shared `anonymous` principal) lists only public files in that tenant scope. Shared files and files granted to a guest remain readable by ID under the read rules. A public file in another tenant remains downloadable by its URL. The proxy download route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
+
+FileFn queries about one page of rows per built-in rule. It queries grant candidates in chunks of up to 90 file IDs and loads more rows as needed. It checks grants again after reading the file rows, so a revoked grant cannot by itself put a file in the page. It merges rows in database order, asking the database to order tied heads or heads with different timestamp forms when needed.
+
+If the store matches a row that FileFn's exact rules reject, or a grant is revoked, FileFn skips the row. At `listScanLimit` rejected rows (default 500), the page ends early. With a `listCursorKey`, FileFn returns a cursor that resumes after the rejected row even if that row has since been deleted. Without a key, a short page can continue from its last listed file. An empty page without a key ends pagination because it has no authorized position to return.
+
+Set `listCursorKey` to a secret of at least 32 bytes on each instance serving the same list. A sealed cursor starts with `lc1.` and uses AES-256-GCM to protect the position and bind it to the caller's principal and tenant. A modified cursor, a different caller, or a rotated key causes listing to start over. Follow `nextCursor` even after a short or empty page.
+
+`getSchema()` version 2 adds indexes for these reads (`<namespace>_files_tenant_list_idx` and `<namespace>_files_owner_list_idx`). To add the indexes to an existing database, run `superfunctions generate` and apply the migration. The SQLite, D1 and Postgres indexes serve the keyset order. MySQL's generated text-prefix indexes can require a sort of matching rows.
+
+Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologically. The database collation determines the relative order of other stored timestamp forms, including Python's `2026-03-20T12:00:00.123456+00:00` and `2026-03-20T12:00:00+00:00`. A continuation uses the stored values, so it advances in the same order as the query.
+
+Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
+
+Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. That path evaluates the files and the caller's grants before sorting and paging.
 
 ## How visibility resolves at request time
 
@@ -3144,20 +3167,20 @@ Private files require:
 flowchart TD
   A[Request: GET /:fileId/download] --> B{visibility}
   B -- public --> R[200 + storage URL]
-  B -- private/shared --> C{principalId matches ownerId?}
+  B -- private/shared --> C{authenticated principal ID matches the file owner ID?}
   C -- yes --> R
-  C -- no --> D{grants enabled?}
-  D -- no --> Forbidden[403 FORBIDDEN]
-  D -- yes --> E{matching grant with canRead?}
+  C -- no --> D{shared file in the caller's tenant?}
+  D -- yes --> R
+  D -- no --> E{matching grant with canRead?}
   E -- yes --> R
-  E -- no --> Forbidden
+  E -- no --> Forbidden[403 FILEFN_FORBIDDEN]
 ```
 
 Share-link downloads bypass the principal/grant check by carrying their own token.
 
 ## Implementation note
 
-Visibility flows through the `Authorizer` interface. The default authorizer (`createDefaultAuthorizer`) implements the table above. Replace it (`composeAuthorizers`, custom `AuthorizerStrategy`) when you want richer rules — e.g. tenant-wide read for org admins.
+The diagram shows the built-in download rules. Supply an `Authorizer` to add rules such as tenant-wide reads for org admins. Use `createDefaultAuthorizer` for role-aware authorization, or compose your own strategies with `composeAuthorizers`.
 
 ## Picking the right visibility
 
@@ -3641,18 +3664,7 @@ See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overv
 
 ## Enabling
 
-Grants are wired through the `Authorizer`. The default authorizer (`createDefaultAuthorizer`) reads from `filePermissions` automatically when grants exist on a file. To explicitly opt in, configure:
-
-```ts
-import { createDefaultAuthorizer } from "@filefn/server";
-
-const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
-
-const fileFn = createFileFn({
-  db, storage,
-  authorizer,
-});
-```
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded file listing. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing).
 
 ## Routes
 
@@ -8287,6 +8299,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. Schema version 2 adds two list indexes. Run `superfunctions generate` and apply the migration. `@filefn/server` and `filefn` 0.8.0.
 - **Breaking (Python `filefn` 0.3.0):** the Python package needs Python 3.11 or later and Pillow 13.0.0 or later, the first Pillow release without known image decoder advisories. Python processing refuses a source over `max_file_bytes` (50 MiB by default) while reading it, an image over 100,000,000 pixels from its header, and a PDF over `PdfPreviewConfig.maxPages` (100 by default), or one whose page count needs more work than the bounded preflight allows, before rasterizing it. An encrypted PDF reaches that opener only when FileFn has checked that it uses the `/Standard` security handler with supported crypt filters for both its streams and its strings and opens with an empty user password (revisions 2 to 5 with the standard library; revision 6, AES-256, only with the optional `filefn[pdf]` extra, which installs `cryptography` and also checks a revision 5 or 6 file's `/Perms`). Every other encrypted PDF gets a placeholder preview and is never opened. The opener's own work to count such a PDF's pages is bounded by the opener, not by FileFn; the source size cap, the page ceiling before any page loads and the pixel ceiling still apply. A job's artifacts are held in memory until every processor has run; together their data may hold at most `max_artifact_bytes` (alias `maxArtifactBytes`, 200 MiB by default), and a job over it is refused the same way. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores no artifact from any processor of the job, and is terminal: `run_processing` lists it under `rejections` with `retryable` false and emits `processing.failed`. Artifact `metadata` a processor returns must now be plain JSON (a `dict` with string keys, `list` or `tuple`, `str`, `int`, finite `float`, `bool` or `None`), nested at most 32 levels, with at most 10,000 values, 1,048,576 characters and `int`s of at most 4,300 digits; before, it was stored as given. Other metadata, such as a `datetime`, `Decimal`, `set` or `bytes` value, fails that processor alone: it is listed under `errors` and none of its artifacts is stored. Like any other processor failure it leaves the job retryable only when nothing refused the input: a refusal by any processor or by the source read still makes the job terminal. Convert such values in the processor (for example a `datetime` to an ISO 8601 string).
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
@@ -8396,9 +8409,11 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path. |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
-Default authorizer reads `filefn_file_permissions` and respects ownership.
+Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
 
 ## Quota
 
@@ -9558,7 +9573,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | default | Permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
