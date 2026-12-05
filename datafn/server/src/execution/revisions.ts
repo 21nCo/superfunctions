@@ -376,7 +376,6 @@ interface RecordEvidence {
 const writeLogs = new WeakMap<object, WriteEvent[]>();
 
 interface RevisionSnapshot {
-  transactional: boolean;
   /** The row sampled during a nontransactional raise, or null for a tombstone. */
   record?: Record<string, unknown> | null;
   revision?: number;
@@ -393,9 +392,8 @@ export function captureRevisionSnapshot(
   db: Adapter,
   resource: string,
   id: string,
-  transactional: boolean,
 ): RevisionSnapshot {
-  const snapshot: RevisionSnapshot = { transactional };
+  const snapshot: RevisionSnapshot = {};
   revisionSnapshots.set(db, { resource, id, snapshot });
   return snapshot;
 }

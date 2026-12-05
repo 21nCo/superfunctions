@@ -106,7 +106,7 @@ async function tryUpdateSearchIndex(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<void> {
-  const op = mutation.operation === "delete" ? "delete" : "upsert";
+  let op: "delete" | "upsert" = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
   try {
     const { resource, id } = mutation;
@@ -120,19 +120,21 @@ async function tryUpdateSearchIndex(
     if (!snapshot) {
       if (op === "upsert") stored = await readRecord();
     } else if (revision === undefined || stored === undefined) {
-      // Atomic writes allow a fresh read bracketed by the revision. This
-      // also repairs a missed delivery when a retry changed nothing. For
-      // split writes, an upsert needs the sample from its own raise.
-      if (op === "upsert" && !snapshot.transactional) return;
+      // Read the current state for retries and superseding commits. On split
+      // writes a writer raises the revision after changing the row, so the
+      // first revision read cannot be newer than the row we subsequently read.
       const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
       const before = await readRevision();
-      if (!before || before.deleted !== (op === "delete") ||
-          (revision !== undefined && revision !== before.rev)) return;
       stored = await readRecord();
       const after = await readRevision();
-      if (before.rev !== after?.rev || before.deleted !== after.deleted ||
-          before.deleted === Boolean(stored)) return;
-      revision = before.rev;
+      if (before?.rev !== after?.rev || before?.deleted !== after?.deleted) return;
+      if (before) {
+        if (before.deleted === Boolean(stored)) return;
+        op = before.deleted ? "delete" : "upsert";
+      } else if (Boolean(stored) !== (op === "upsert")) {
+        return;
+      }
+      revision = before?.rev;
     }
     const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
     await searchProvider.updateIndices({
@@ -1236,7 +1238,7 @@ export async function executeMutation(
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
     const writeDb = withWriteEvidence(adapter, inTransaction);
     if (versionSearchWrites) {
-      searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id, inTransaction);
+      searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
     }
     return writeDb;
   };

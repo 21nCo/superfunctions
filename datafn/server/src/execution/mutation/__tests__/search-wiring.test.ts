@@ -31,8 +31,8 @@ function makeProvider(overrides: Partial<SearchProvider> = {}): SearchProvider {
   };
 }
 
-async function postMutation(server: any, body: object): Promise<any> {
-  const req = new Request("http://localhost/datafn/mutation", {
+async function postMutation(server: any, body: object, endpoint = "mutation"): Promise<any> {
+  const req = new Request(`http://localhost/datafn/${endpoint}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -399,7 +399,11 @@ describe("committed search revisions", () => {
     await expect(provider.search({ resource, query: newer })).resolves.toEqual(matches);
   });
 
-  it.each(["before", "during"] as const)("skips a guarded upsert superseded %s its search read", async (when) => {
+  it.each([
+    { when: "before", operation: "merge", expected: "upsert" },
+    { when: "before", operation: "delete", expected: "delete" },
+    { when: "during", operation: "merge", expected: "upsert" },
+  ] as const)("indexes a $operation committed $when a guarded upsert's search read", async ({ when, operation, expected }) => {
     const searchRead = pause();
     const transaction = db.transaction.bind(db);
     vi.spyOn(db, "transaction").mockImplementationOnce(async (fn, options) => {
@@ -419,13 +423,29 @@ describe("committed search revisions", () => {
     try {
       await Promise.race([searchRead.paused, first]);
       expect(updateIndices).not.toHaveBeenCalled();
-      expect(await mutate("merge", newer)).toBe(3);
+      if (when === "before") {
+        const response = await postMutation(server, { steps: [{
+          resource, id, operation, version: "1",
+          clientId: "search-client", mutationId: String(++nextMutation),
+          ...(operation === "merge" ? { record: { title: newer } } : {}),
+        }] }, "transact");
+        expect(response.result).toMatchObject({ ok: true });
+        expect(updateIndices).not.toHaveBeenCalled();
+      } else {
+        expect(await mutate(operation, newer)).toBe(3);
+      }
     } finally {
       searchRead.resume();
       expect(await first).toBe(2);
     }
     expect(updateIndices).toHaveBeenCalledTimes(1);
-    expect(updateIndices.mock.calls[0][0].records).toMatchObject([{ title: newer, revision: 3 }]);
+    expect(updateIndices.mock.calls[0][0]).toMatchObject({
+      operation: expected,
+      records: [operation === "merge" ? { id, title: newer, revision: 3 } : { id }],
+      revisions: { [id]: 3 },
+    });
+    await expect(provider.search({ resource, query: initial })).resolves.toEqual([]);
+    await expect(provider.search({ resource, query: newer })).resolves.toEqual(operation === "merge" ? [id] : []);
   });
 
   it("repairs a missed tombstone on a fresh delete and rejects it after recreation", async () => {
@@ -445,7 +465,8 @@ describe("committed search revisions", () => {
     await expect(provider.search({ resource, query: newer })).resolves.toEqual([id]);
   });
 
-  it("repairs a failed restore delivery on a fresh no-op restore", async () => {
+  it.each([true, false])("repairs a failed restore delivery on a fresh no-op restore (transactions: %s)", async (transactional) => {
+    db.capabilities.transactions.supported = transactional;
     await mutate("trash");
     updateIndices.mockRejectedValueOnce(new Error("Search provider down"));
     expect(await mutate("restore")).toBe(3);
@@ -455,6 +476,17 @@ describe("committed search revisions", () => {
       records: [{ id, trashedAt: null, revision: 3 }],
       revisions: { [id]: 3 },
     });
+  });
+
+  it("delivers an unversioned delete for an absent legacy record", async () => {
+    const legacy = { id: "legacy-task", title: "Legacy title", __ns: "datafn" };
+    await provider.updateIndices({ resource, operation: "upsert", records: [legacy] });
+    const response = await postMutation(server, { resource, id: legacy.id, version: "1", operation: "delete" });
+    expect(response.result).toMatchObject({ ok: true });
+    expect(updateIndices).toHaveBeenCalledExactlyOnceWith({
+      resource, operation: "delete", records: [{ id: legacy.id, __ns: "datafn" }],
+    });
+    await expect(provider.search({ resource, query: legacy.title })).resolves.toEqual([]);
   });
 
   it.each(["stale snapshot", "read failure"] as const)(
