@@ -2291,14 +2291,21 @@ describe("commandsFromOpenApi: cursor paging", () => {
     { flags: [], stdout: "id\n--\n1 \n" },
     { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
   ])("keeps successful capped output with quiet or failing stderr ($flags)", async ({ flags, stdout }) => {
-    const stderr = vi.fn(() => { throw new Error("stderr unavailable"); });
-    const h = paged({ runnerOptions: { stderr } });
-    const args = [...command, "--all", "--max-pages", "1", ...flags];
-    expect(await h.run(...args)).toBe(0);
-    expect(stderr).toHaveBeenCalledTimes(1);
-    expect(await h.run(...args, "--quiet")).toBe(0);
-    expect(stderr).toHaveBeenCalledTimes(1);
-    expect(h.stdout).toEqual([stdout, stdout]);
+    const writeFailure = () => { throw new Error("stderr unavailable"); };
+    const rejectWrite = vi.fn((_resolve: unknown, reject: (error: Error) => void) => {
+      reject(new Error("stderr unavailable"));
+    });
+    for (const write of [writeFailure, () => ({ then: rejectWrite })]) {
+      const stderr = vi.fn(write);
+      const h = paged({ runnerOptions: { stderr } });
+      const args = [...command, "--all", "--max-pages", "1", ...flags];
+      expect(await h.run(...args)).toBe(0);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(await h.run(...args, "--quiet")).toBe(0);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(h.stdout).toEqual([stdout, stdout]);
+    }
+    expect(rejectWrite).toHaveBeenCalledTimes(1);
   });
 
   it.each([

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { classifyRunnerError } from "../errors.js";
+import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
 import { resolveRunnerOptions } from "../terminal.js";
 import { checkResponses, isExtension, readBody, readRequestBody, type BodyInput, type RequestBody } from "./body.js";
@@ -545,6 +546,18 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
+async function writePageLimitWarning(maxPages: number, json: boolean, stderr: (text: string) => void): Promise<void> {
+  const message = `Reached --max-pages (${maxPages}) with more pages available.`;
+  try {
+    const line = json
+      ? serializeJson({ level: "warn", message, details: { maxPages } })
+      : `Warning: ${message}`;
+    await stderr(`${line}\n`);
+  } catch {
+    // The notice is advisory, so its writer cannot change the command's result.
+  }
+}
+
 /** The output-mode globals of one run. */
 interface Globals {
   json: boolean;
@@ -701,24 +714,12 @@ async function runOperation(
 
   // The check was discarded above or is left to the runner, which writes the notice after a text-mode run.
   const exitCode = await runAction(
-    (_input: undefined, { output }) => {
+    (_input: undefined) => {
       if (outcome.kind === "error") {
         throw outcome.error;
       }
       if (!json) {
         writeTextResult(outcome.data, runnerOptions.stdout);
-      }
-      if (!quiet && outcome.truncatedAt !== undefined) {
-        const message = `Reached --max-pages (${outcome.truncatedAt}) with more pages available.`;
-        if (json) {
-          output.warn(message, { maxPages: outcome.truncatedAt });
-        } else {
-          try {
-            stderr(`Warning: ${message}\n`);
-          } catch {
-            // The notice is advisory, so its writer cannot change the command's result.
-          }
-        }
       }
       return { data: outcome.data ?? null };
     },
@@ -727,6 +728,9 @@ async function runOperation(
   );
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for bad --data) applies, as in JSON mode.
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
+  if (exitCode === 0 && !quiet && outcome.kind === "data" && outcome.truncatedAt !== undefined) {
+    void writePageLimitWarning(outcome.truncatedAt, json, stderr);
+  }
 }
 
 /** Order of exit-code writes so a failed conflict report can only replace its own write. */
