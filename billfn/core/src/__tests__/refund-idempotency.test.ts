@@ -453,6 +453,54 @@ describe('refund idempotency keys', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it('requires a subscription for a fresh refund of a charge shared by two providers', async () => {
+    const authorize = vi.fn(() => true);
+    const env = await setup([SUBJECT], { auth: { resolveSubject: () => SUBJECT }, refunds: { authorize } });
+    const [subscription] = await env.rows<BillFnSubscription>('subscriptions');
+    const input = { subject: SUBJECT, providerChargeId: env.charge, mode: 'custom' as const, amount: 100 };
+    const first = await env.billfn.refundCharge({ ...input, idempotencyKey: 'original-refund' });
+    if (!first.ok || !subscription) {
+      throw new Error('expected a refund of the original subscription');
+    }
+    expect(first.data.refund.subscriptionId).toBe(subscription.id);
+
+    await env.db.create({
+      model: 'subscriptions',
+      data: {
+        ...subscription,
+        id: 'apple-subscription',
+        provider: 'apple',
+        providerSubscriptionId: 'apple-original-transaction',
+        status: 'canceled',
+        updatedAt: '2026-11-30T10:00:00.000Z'
+      },
+      namespace: 'billfn'
+    });
+
+    const response = await env.billfn.router.handle(
+      new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ providerChargeId: env.charge, mode: 'custom', amount: 100, idempotencyKey: 'fresh-refund' })
+      })
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'BILLFN_CONFLICT', details: { reason: 'refund_charge_ambiguous' } }
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(await env.refunds()).toHaveLength(1);
+
+    const replay = await env.billfn.refundCharge({ ...input, idempotencyKey: 'original-refund' });
+    expect(replay.ok && replay.data.refund).toMatchObject({ id: first.data.refund.id, subscriptionId: subscription.id });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+
+    const explicit = await env.billfn.refundCharge({ ...input, subscriptionId: subscription.id, idempotencyKey: 'fresh-refund' });
+    expect(explicit.ok && explicit.data.refund).toMatchObject({ provider: 'dodo', subscriptionId: subscription.id });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['empty', ''],
     ['longer than 200 characters', 'k'.repeat(201)],
