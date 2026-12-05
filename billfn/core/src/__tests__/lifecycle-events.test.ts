@@ -6,13 +6,14 @@ import { GRANT_SWEEP_RUN_LIMIT, LIFECYCLE_CLAIM_LEASE_MS, LIFECYCLE_INLINE_DELIV
 import type {
   BillingInterval,
   BillFnCatalog,
-  BillFnEntitlementSnapshot,
+  BillFnCreateGrantRequest,
   BillFnLifecycleEvent,
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
   BillFnProviderAdapter,
   SubscriptionStatus
 } from '../types.js';
+import { findEntitlementSnapshot } from './helpers.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -126,6 +127,14 @@ function setup(options: {
     onEvent
   });
   const subject = { principalId: PRINCIPAL };
+  const createGrant = (kind: BillFnCreateGrantRequest['kind'], expiresInMs: number, planKey = 'nucleus') =>
+    billfn.services.grants.create({
+      billingAccountId: ACCOUNT,
+      subject,
+      planKey,
+      kind,
+      expiresAt: new Date(clock.current.getTime() + expiresInMs).toISOString()
+    });
   return {
     db,
     billfn,
@@ -157,21 +166,17 @@ function setup(options: {
         rawBody: JSON.stringify({ id, providerSubscriptionId, status, occurredAt: clock.current.toISOString() })
       });
     },
-    snapshot() {
-      return db.findOne<BillFnEntitlementSnapshot>({
-        model: 'entitlementSnapshots',
-        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
-        namespace: 'billfn'
-      });
+    snapshot: () => findEntitlementSnapshot(db, ACCOUNT),
+    async effective() {
+      const result = await billfn.getEntitlements(subject);
+      if (!result.ok || !result.data.entitlements) throw new Error('expected effective entitlements');
+      return result.data.entitlements;
     },
-    trial(expiresInMs: number) {
-      return billfn.services.grants.create({
-        billingAccountId: ACCOUNT,
-        subject,
-        planKey: 'nucleus',
-        kind: 'trial',
-        expiresAt: new Date(clock.current.getTime() + expiresInMs).toISOString()
-      });
+    trial: (expiresInMs: number) => createGrant('trial', expiresInMs),
+    async comp(expiresInMs: number, planKey?: string) {
+      const result = await createGrant('comp', expiresInMs, planKey);
+      if (!result.ok) throw new Error('expected comp');
+      return result.data.grant;
     },
     /** Syncs the subscription through a reconciliation job, which also reaches one that ended; its final status. */
     async syncJob(subscriptionId: string) {
@@ -621,8 +626,7 @@ describe('account entitlement projection', () => {
     });
     expect(before?.expiresAt).toBeNull();
     expect(lifetime.entitlements.expiresAt).toBeUndefined();
-    const read = await env.billfn.getEntitlements(env.subject);
-    expect(read.ok && read.data.entitlements?.expiresAt).toBeUndefined();
+    expect((await env.effective()).expiresAt).toBeUndefined();
     const recomputed = await env.billfn.recomputeEntitlements(ACCOUNT);
     expect(recomputed?.expiresAt).toBeUndefined();
 
@@ -663,8 +667,7 @@ describe('account entitlement projection', () => {
       } else {
         expect(await env.snapshot()).toMatchObject({ planKey: primary.planKey, status: 'inactive' });
       }
-      const read = await env.billfn.getEntitlements(env.subject);
-      expect(read.ok && read.data.entitlements).toMatchObject({
+      expect(await env.effective()).toMatchObject({
         status: 'trialing', sourceEventId: `grant:${grant.data.grant.id}`
       });
       expect(env.ofType('entitlement.changed').map((event) => event.data.cause)).toEqual(['grant.started']);
@@ -696,13 +699,7 @@ describe('account entitlement projection', () => {
     const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
     const env = setup({ db, catalog: projectionCatalog });
     const paid = await env.subscribe(secondary.planKey);
-    const comp = change.startsWith('comp') && await env.billfn.services.grants.create({
-      billingAccountId: ACCOUNT,
-      planKey: primary.planKey,
-      kind: 'comp',
-      expiresAt: new Date(env.clock.current.getTime() + 2 * MINUTE).toISOString()
-    });
-    if (comp && !comp.ok) throw new Error('expected comp');
+    const comp = change.startsWith('comp') ? await env.comp(2 * MINUTE, primary.planKey) : undefined;
     env.delivered.length = 0;
     env.advance(MINUTE);
 
@@ -711,7 +708,7 @@ describe('account entitlement projection', () => {
       if (change.startsWith('comp expired')) {
         env.advance(MINUTE);
       } else if (comp) {
-        await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.data.grant.id });
+        await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.id });
       } else {
         await env.trial(14 * DAY);
       }
@@ -724,8 +721,7 @@ describe('account entitlement projection', () => {
       status: 'inactive',
       sourceEventId: expect.stringMatching(paid.subscriptionId)
     });
-    const read = await env.billfn.getEntitlements(env.subject);
-    expect(read.ok && read.data.entitlements).toMatchObject({ planKey, status });
+    expect(await env.effective()).toMatchObject({ planKey, status });
     const projectionEvents = env.ofType('entitlement.changed').filter(({ data }) =>
       data.cause === 'subscription' || data.cause === 'projection'
     );
@@ -743,14 +739,10 @@ describe('account entitlement projection', () => {
   it('serves the inactive paid plan when a comp is revoked during the first snapshot insert', async () => {
     const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
     const env = setup({ db, catalog: projectionCatalog });
-    const comp = await env.billfn.services.grants.create({
-      billingAccountId: ACCOUNT, subject: env.subject, planKey: primary.planKey, kind: 'comp',
-      expiresAt: new Date(env.clock.current.getTime() + DAY).toISOString()
-    });
-    if (!comp.ok) throw new Error('expected comp');
+    const comp = await env.comp(DAY, primary.planKey);
     expect(await env.snapshot()).toBeNull();
     faults.raceSnapshot = async () => {
-      await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.data.grant.id });
+      await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.id });
     };
     env.providerState.status = 'expired';
     const paid = await env.subscribe(secondary.planKey);
@@ -759,8 +751,7 @@ describe('account entitlement projection', () => {
       planKey: secondary.planKey, status: 'inactive', sourceEventId: expect.stringMatching(paid.subscriptionId)
     };
     expect(await env.snapshot()).toMatchObject(fallback);
-    const read = await env.billfn.getEntitlements(env.subject);
-    expect(read.ok && read.data.entitlements).toMatchObject(fallback);
+    expect(await env.effective()).toMatchObject(fallback);
     expect(paid.entitlements).toMatchObject(fallback);
   });
 
@@ -769,8 +760,7 @@ describe('account entitlement projection', () => {
     const env = setup({ generateId: (prefix) => `${prefix === 'sub' ? 'grant:' : ''}${prefix}_${++sequence}` });
     const { subscriptionId } = await env.subscribe();
     expect(subscriptionId).toMatch(/^grant:/);
-    const read = await env.billfn.getEntitlements(env.subject);
-    expect(read.ok && read.data.entitlements).toMatchObject({
+    expect(await env.effective()).toMatchObject({
       status: 'active', features: primary.features, limits: primary.limits
     });
     await env.billfn.syncSubscription({ subject: env.subject });
@@ -782,27 +772,22 @@ describe('account entitlement projection', () => {
     const env = setup({ catalog: projectionCatalog });
     env.providerState.status = 'expired';
     const paid = await env.subscribe(secondary.planKey);
-    const comp = await env.billfn.services.grants.create({
-      billingAccountId: ACCOUNT, planKey: primary.planKey, kind: 'comp',
-      expiresAt: new Date(env.clock.current.getTime() + DAY).toISOString()
-    });
-    if (!comp.ok) throw new Error('expected comp');
+    const comp = await env.comp(DAY, primary.planKey);
     await env.billfn.recomputeEntitlements(ACCOUNT);
     expect(await env.snapshot()).toMatchObject({
       planKey: secondary.planKey, status: 'inactive', sourceEventId: paid.entitlements.sourceEventId
     });
     if (end === 'revoke') {
       env.advance(MINUTE);
-      await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.data.grant.id });
+      await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.id });
     } else {
       env.advance(DAY);
     }
-    const read = await env.billfn.getEntitlements(env.subject);
     const values = {
       planKey: secondary.planKey, status: 'inactive', features: secondary.features, limits: secondary.limits,
       sourceEventId: paid.entitlements.sourceEventId
     };
-    expect(read.ok && read.data.entitlements).toMatchObject(values);
+    expect(await env.effective()).toMatchObject(values);
     const eventCount = env.ofType('entitlement.changed').length;
     expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(values);
     expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
@@ -819,9 +804,7 @@ describe('account entitlement projection', () => {
       const other = interruption === 'another provider event' ? await env.subscribe() : undefined;
       await env.trial(14 * DAY);
       await env.billfn.recomputeEntitlements(ACCOUNT);
-      const read = await env.billfn.getEntitlements(env.subject);
-      if (!read.ok || !read.data.entitlements) throw new Error('expected grant entitlements');
-      const previous = read.data.entitlements;
+      const previous = await env.effective();
       expect(previous).toMatchObject({ planKey: primary.planKey, status: 'trialing' });
       env.delivered.length = 0;
       env.advance(MINUTE);
@@ -885,9 +868,7 @@ describe('account entitlement projection', () => {
     await env.trial(14 * DAY);
     await env.billfn.recomputeEntitlements(ACCOUNT);
     env.advance(15 * DAY);
-    const read = await env.billfn.getEntitlements(env.subject);
-    if (!read.ok || !read.data.entitlements) throw new Error('expected entitlement fallback');
-    const previous = read.data.entitlements;
+    const previous = await env.effective();
     expect(previous).toMatchObject(priorSubscription
       ? { planKey: secondary.planKey, status: 'inactive', features: secondary.features, limits: secondary.limits }
       : { planKey: primary.planKey, status: 'inactive', features: {}, limits: {} });

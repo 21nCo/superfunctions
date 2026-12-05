@@ -9,6 +9,7 @@ import type {
   BillFnProviderAdapter,
   SubscriptionStatus
 } from '../types.js';
+import { findEntitlementSnapshot } from './helpers.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -149,13 +150,7 @@ function setup(db: Adapter = memoryAdapter({ debug: false })) {
       if (!response.ok) throw new Error('expected entitlements');
       return response.data;
     },
-    snapshot() {
-      return db.findOne({
-        model: 'entitlementSnapshots',
-        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
-        namespace: 'billfn'
-      });
-    },
+    snapshot: () => findEntitlementSnapshot(db, ACCOUNT),
     async subscribe(status: SubscriptionStatus = 'active') {
       providerState.status = status;
       const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval: 'month' });
@@ -308,6 +303,17 @@ describe('entitlement grants', () => {
     expect((await env.entitlements()).entitlements).toMatchObject(fallback);
     expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(fallback);
     expect(await env.snapshot()).toBeNull();
+  });
+
+  it('serves a trial on an earlier catalog plan over a comp that expires later', async () => {
+    const env = setup();
+    const trial = await env.grant();
+    const comp = await env.grant({ kind: 'comp', planKey: 'memotron', expiresAt: env.days(365) });
+    if (!trial.ok || !comp.ok) throw new Error('expected both grants');
+
+    const winner = { planKey: 'nucleus', status: 'trialing', grant: { kind: 'trial', id: trial.data.grant.id } };
+    expect((await env.entitlements()).entitlements).toMatchObject(winner);
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(winner);
   });
 
   it('revokes a comp, refuses to revoke a trial, and keeps one active comp at a time', async () => {
