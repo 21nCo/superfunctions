@@ -44,6 +44,7 @@ interface HarnessOptions {
   cwd?: string;
   spec?: unknown;
   include?: string[];
+  paging?: Parameters<typeof commandsFromOpenApi>[1]["paging"];
   runnerOptions?: RunnerOptions;
   /** Build the host with commander's allowExcessArguments(false), as the cliFn starter does. */
   strictExcess?: boolean;
@@ -118,6 +119,7 @@ function harness(options: HarnessOptions = {}): Harness {
   commandsFromOpenApi(options.spec ?? loadSpec(), {
     program,
     include: options.include ?? INCLUDE,
+    paging: options.paging,
     call: async (operationId, input) => {
       calls.push({ operationId, input });
       return options.respond ? await options.respond(operationId, input) : { status: 200, data: { ok: operationId } };
@@ -2204,7 +2206,145 @@ describe("commandsFromOpenApi: one program, many runs", () => {
   });
 });
 
+describe("commandsFromOpenApi: cursor paging", () => {
+  const operationId = "listPagedItems";
+  const command = ["paged-items", "list"];
+  const paging = { [operationId]: { cursorParam: "pageToken", nextField: "nextCursor" } };
+
+  function paged(options: HarnessOptions = {}): Harness {
+    return harness({
+      include: [operationId, "getItem"],
+      paging,
+      respond: (_, { query }) => {
+        const page = query.pageToken === undefined ? 1 : Number(query.pageToken);
+        return { status: 200, data: { items: [{ id: page }], nextCursor: page < 3 ? String(page + 1) : null } };
+      },
+      ...options,
+    });
+  }
+
+  it.each([
+    [[], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }]],
+    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }]],
+    [["--cursor", "2"], ["2", "3"], [{ id: 2 }, { id: 3 }]],
+  ])("collects pages in one JSON document with flags %j", async (flags, cursors, items) => {
+    const h = paged();
+    expect(await h.run(...command, "--all", "--json", "--limit", "5", ...flags)).toBe(0);
+    expect(h.calls).toEqual(cursors.map((pageToken) => ({
+      operationId,
+      input: { params: {}, query: pageToken === undefined ? { limit: 5 } : { limit: 5, pageToken }, body: undefined },
+    })));
+    expect(h.stdout).toEqual([`${JSON.stringify({ ok: true, data: items })}\n`]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it.each([false, true])("resets paging options before the next parse (Commander reset %s)", async (resetBeforeParse) => {
+    const h = paged({ resetBeforeParse });
+    expect(await h.run(...command, "--all", "--max-pages", "1", "--cursor", "2", "--json")).toBe(0);
+    expect(await h.run(...command, "--cursor", "2", "--json")).toBe(0);
+    expect(await h.run(...command, "--all", "--json")).toBe(0);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual(["2", "2", undefined, "2", "3"]);
+    expect(h.stdout.map((line) => JSON.parse(line).data)).toEqual([
+      [{ id: 2 }], { items: [{ id: 2 }], nextCursor: "3" }, [{ id: 1 }, { id: 2 }, { id: 3 }],
+    ]);
+    expect(findCommand(h.program, ["items", "get"]).options.map((option) => option.long)).not.toContain("--all");
+  });
+
+  it("stops at the ten-page default even while the service returns more cursors", async () => {
+    let page = 0;
+    const h = paged({ respond: () => ({ status: 200, data: { items: [++page], nextCursor: "next" } }) });
+    expect(await h.run(...command, "--all", "--json")).toBe(0);
+    expect(h.calls).toHaveLength(10);
+    expect(JSON.parse(h.stdout[0]).data).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it.each([undefined, "0", "1.5", "9007199254740992"])("rejects an invalid page limit %s before calling", async (count) => {
+    const h = paged();
+    const flags = count === undefined ? ["--max-pages"] : [`--max-pages=${count}`];
+    expect(await h.run(...command, "--json", "--all", ...flags)).toBe(2);
+    expect(h.calls).toEqual([]);
+    expect(h.stdout).toEqual([
+      '{"ok":false,"error":{"code":"CLIFN_OPENAPI_INVALID_PAGE_LIMIT","message":"--max-pages needs a positive safe integer."}}\n',
+    ]);
+  });
+
+  it("outputs the HTTP problem alone when a later page is forbidden", async () => {
+    const h = paged({
+      respond: (_, { query }) => query.pageToken
+        ? { status: 403, data: { detail: "Page forbidden." } }
+        : { status: 200, data: { items: [{ id: 1 }], nextCursor: "2" } },
+    });
+    expect(await h.run(...command, "--all")).toBe(4);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual([undefined, "2"]);
+    expect(h.stdout).toEqual([]);
+    expect(h.stderr).toEqual(["Error: Page forbidden. (CLIFN_HTTP_FORBIDDEN, HTTP 403)\n"]);
+  });
+
+  it("continues past an empty page and prints the collected list as one table", async () => {
+    const h = paged({
+      respond: (_, { query }) => query.pageToken
+        ? { status: 200, data: { items: [{ id: "it-2" }] } }
+        : { status: 200, data: { items: [], nextCursor: "2" } },
+    });
+    expect(await h.run(...command, "--all")).toBe(0);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual([undefined, "2"]);
+    expect(h.stdout).toEqual(["id  \n----\nit-2\n"]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it.each([
+    [{ nextCursor: "2" }, "missing items"],
+    [{ items: [], nextCursor: 2 }, "non-string cursor"],
+  ])("reports a malformed page as a single error (%j, %s)", async (data) => {
+    const h = paged({ respond: () => ({ status: 200, data }) });
+    expect(await h.run(...command, "--all", "--cursor", "1", "--json")).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    expect(h.stdout.map((line) => JSON.parse(line))).toEqual([
+      { ok: false, error: { code: "CLIFN_OPENAPI_INVALID_RESPONSE", message: expect.any(String) } },
+    ]);
+  });
+
+  it("refuses a host option taking the page limit flag, including one added after generation", async () => {
+    const h = paged();
+    const program = new Command().option("--max-pages <count>");
+    expect(() => commandsFromOpenApi(loadSpec(), { program, include: [operationId], paging, call: () => ({ status: 200 }) }))
+      .toThrow(expect.objectContaining({ code: "CLIFN_OPENAPI_NAME_CONFLICT" }));
+    expect(program.commands).toEqual([]);
+
+    h.program.option("--max-pages <count>");
+    expect(await h.run(...command, "--all", "--max-pages", "1", "--json")).toBe(2);
+    expect(h.stdout.map((line) => JSON.parse(line).error.code)).toEqual(["CLIFN_OPENAPI_NAME_CONFLICT"]);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("reserves generated paging options only for the configured operation", async () => {
+    const spec = loadSpec();
+    spec.paths["/items/paged"].get.parameters.push({ name: "all", in: "query", schema: { type: "boolean" } });
+    expect(() => paged({ spec })).toThrow(expect.objectContaining({ code: "CLIFN_OPENAPI_NAME_CONFLICT" }));
+    const h = paged({ spec, paging: undefined });
+    expect(await h.run(...command, "--all", "true", "--json")).toBe(0);
+    expect(h.calls[0].input.query).toEqual({ all: true, limit: 20 });
+  });
+});
+
 describe("commandsFromOpenApi: results and problems", () => {
+  it("prints an object list as a table and a record as key-value lines", async () => {
+    const h = harness({
+      respond: (operationId) => ({
+        status: 200,
+        data: operationId === "listItems"
+          ? [{ id: "it-1" }, { id: "it-2", name: "two\nlines" }]
+          : { id: "it-1", active: true, tags: ["demo"] },
+      }),
+    });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(await h.run("items", "get", "it-1")).toBe(0);
+    expect(h.stdout).toEqual([
+      "id   | name        \n---- | ------------\nit-1 |             \nit-2 | two\\x0alines\n",
+      'id: it-1\nactive: true\ntags: ["demo"]\n',
+    ]);
+    expect(h.stderr).toEqual([]);
+  });
   it("prints a result as one document, null for an empty body", async () => {
     const h = harness({
       respond: (operationId) => (operationId === "updateUser" ? { status: 204 } : { status: 200, data: [{ id: "it-1" }] }),
@@ -2218,10 +2358,13 @@ describe("commandsFromOpenApi: results and problems", () => {
   it.each([
     [403, "CLIFN_HTTP_FORBIDDEN", 4, ["items", "get", "it-7"], "You cannot read item it-7."],
     [422, "CLIFN_HTTP_UNPROCESSABLE", 3, ["items", "create", "--data", "{}"], "name is required."],
-  ])("maps a %i problem to %s and exit code %i in --json mode", async (status, code, exitCode, words, detail) => {
+  ])("maps a %i problem to %s and exit code %i in both output modes", async (status, code, exitCode, words, detail) => {
     const h = harness({
       respond: () => ({ status, data: { type: "about:blank", title: "Problem", status, detail } }),
     });
+    expect(await h.run(...words)).toBe(exitCode);
+    expect(h.stdout).toEqual([]);
+    expect(h.stderr.splice(0)).toEqual([`Error: ${detail} (${code}, HTTP ${status})\n`]);
     expect(await h.run(...words, "--json")).toBe(exitCode);
     expect(h.stdout).toEqual([`${JSON.stringify({ ok: false, error: { code, message: detail, status, detail } })}\n`]);
     expect(h.stderr).toEqual([]);
@@ -2355,7 +2498,7 @@ describe("commandsFromOpenApi: results and problems", () => {
       const fromEnv = (program: Command) => program.addOption(new Option("--json").env("CLIFN_TEST_OPENAPI_FLAG"));
       const byDefault = (program: Command) => program.option("--json", "JSON", true);
       for (const configure of [fromEnv, byDefault]) {
-        expect((await run(configure, {}, "items", "list")).stdout).toBe("[1]\n");
+        expect((await run(configure, {}, "items", "list")).stdout).toBe("value: [1]\n");
         expect((await run(configure, {}, "items", "list", "--json")).stdout).toBe('{"ok":true,"data":[1]}\n');
       }
       const quiet = (program: Command) => program.option("-q, --quiet", "quiet", true);
@@ -2413,8 +2556,8 @@ describe("commandsFromOpenApi: results and problems", () => {
       const none = () => undefined;
       const json = { mode: "json" as const, jsonStyle: "document" as const };
       expect((await run(json, none, "items", "list")).stdout).toBe('{"ok":true,"data":[1]}\n');
-      expect((await run(json, none, "items", "list", "--no-json")).stdout).toBe("[1]\n");
-      expect((await run(json, none, "--no-json", "items", "list")).stdout).toBe("[1]\n");
+      expect((await run(json, none, "items", "list", "--no-json")).stdout).toBe("value: [1]\n");
+      expect((await run(json, none, "--no-json", "items", "list")).stdout).toBe("value: [1]\n");
       // The last of --json and --no-json typed wins, as commander sets it.
       expect((await run(json, none, "--no-json", "--json", "items", "list")).stdout).toBe('{"ok":true,"data":[1]}\n');
       // A refused line (an option added above the generated commands after generation) prints in the same mode.
