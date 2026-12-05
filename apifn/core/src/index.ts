@@ -147,3 +147,17 @@ export type {
   RequestIdempotencyOptions,
   StoredIdempotentResponse,
 } from "./idempotency/request-idempotency.js";
+export {
+  DEFAULT_REDACT_HEADERS,
+  REDACTED,
+  WITHHELD,
+  createCredentialRegistry,
+  isSensitiveKey,
+  redactBody,
+  redactHeaders,
+  redactJsonValue,
+  redactText,
+  redactUrl,
+  readHeaderMap,
+} from "./redact.js";
+export type { CredentialRegistry, RedactionOptions } from "./redact.js";
