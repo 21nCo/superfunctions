@@ -1,0 +1,45 @@
+.github/workflows/ci.yml
+  s_905391397c3004::t_cc025370674034 208-210
+reviewfn/core/src/panel/gate-policy.ts
+  s_905391397c3004::t_7fd202ab8480e4 1-109
+reviewfn/core/src/panel/schema.ts
+  s_905391397c3004::t_3f01f5e740df28 4,93,103
+reviewfn/core/src/panel/types.ts
+  s_905391397c3004::t_fb444396378f6e 60-75,93-94,254
+reviewfn/core/src/panel/validate.ts
+  s_905391397c3004::t_b327481d4bae57 8,16,171
+reviewfn/core/test/fixtures/rev37-gates.json
+  s_905391397c3004::t_c7d2b7e4daf0e0 1-28
+reviewfn/core/test/panel.test.ts
+  s_905391397c3004::t_95a9c6f9de8090 1-2,154-155,634-654
+reviewfn/core/test/rev37-policy.contract.test.mjs
+  s_905391397c3004::t_20bac29eecad34 1-80
+reviewfn/cli/test/panel.test.ts
+  s_7b9f6a4813a51f::t_9fdc6eaff32881 6-7,491-528
+reviewfn/core/src/panel/policy.ts
+  s_7b9f6a4813a51f::t_b18d419fa7375c 8,38-40,43-46,67,155-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0607b789355081bbca3f937302ee5b2cd343cd47",
+  "prompts": {},
+  "sessions": {
+    "s_7b9f6a4813a51f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a241c6-3548-7f53-b2dd-7ac62c133c0b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_905391397c3004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2411b-2606-7790-85a6-a549227f4d41",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

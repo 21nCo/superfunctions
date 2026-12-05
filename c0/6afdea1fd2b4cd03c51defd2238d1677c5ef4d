@@ -1,0 +1,29 @@
+clifn/core/CHANGELOG.md
+  s_bf0544926f22ca::t_a88a6678e09d37 5
+clifn/core/README.md
+  s_bf0544926f22ca::t_ce1b68521bd5ce 348
+clifn/core/src/openapi/params.ts
+  s_bf0544926f22ca::t_12ca66048f90a9 239-248,252
+clifn/core/tests/openapi.test.ts
+  s_bf0544926f22ca::t_1765bc659f525d 824-838
+clifn/docs/content/docs/reference/core-readme.md
+  s_bf0544926f22ca::t_bfd9e6a7939674 351
+clifn/docs/static/llms-full.txt
+  s_bf0544926f22ca::t_223f656f9b9a6f 682
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c06afdea1fd2b4cd03c51defd2238d1677c5ef4d",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
