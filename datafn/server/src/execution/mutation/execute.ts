@@ -91,6 +91,7 @@ type InternalMutationResult = MutationResult & {
 };
 
 const SEARCH_UPSERT_OPS = new Set(["insert", "merge", "replace", "trash", "restore", "archive", "unarchive"]);
+const SEARCH_READ_ATTEMPTS = 3;
 
 function updatesSearchIndex(mutation: DFQLMutation): boolean {
   return mutation.operation === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
@@ -108,6 +109,8 @@ async function tryUpdateSearchIndex(
 ): Promise<void> {
   let op: "delete" | "upsert" = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
+  const context = { operation: "search-index-update", resource: mutation.resource };
+  const logFallback = { message: "Search index failure could not be logged", context };
   try {
     const { resource, id } = mutation;
     const readRecord = () => db.findOne<Record<string, unknown>>({
@@ -119,22 +122,30 @@ async function tryUpdateSearchIndex(
     let revision = snapshot?.revision;
     if (!snapshot) {
       if (op === "upsert") stored = await readRecord();
-    } else if (revision === undefined || stored === undefined) {
-      // Read the current state for retries and superseding commits. On split
-      // writes a writer raises the revision after changing the row, so the
-      // first revision read cannot be newer than the row we subsequently read.
+    } else {
       const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
-      const before = await readRevision();
-      stored = await readRecord();
-      const after = await readRevision();
-      if (before?.rev !== after?.rev || before?.deleted !== after?.deleted) return;
-      if (before) {
-        if (before.deleted === Boolean(stored)) return;
-        op = before.deleted ? "delete" : "upsert";
-      } else if (Boolean(stored) !== (op === "upsert")) {
-        return;
+      let before = await readRevision();
+      // Even a captured pair can be superseded by a commit without a search callback.
+      if (stored === undefined || !before || before.rev !== revision || before.deleted === Boolean(stored)) {
+        revision = undefined;
+        for (let attempt = 0; attempt < SEARCH_READ_ATTEMPTS; attempt++) {
+          // Split writes change the row before raising its revision, so the
+          // first read's revision cannot be newer than the sampled row.
+          stored = await readRecord();
+          const after = await readRevision();
+          const deleted = before?.deleted ?? (op === "delete");
+          if (before?.rev === after?.rev && before?.deleted === after?.deleted && deleted !== Boolean(stored)) {
+            revision = before?.rev ?? 0;
+            op = deleted ? "delete" : "upsert";
+            break;
+          }
+          before = after;
+        }
+        if (revision === undefined) {
+          logWithoutFailing(logger, "warn", "Search index update skipped after unstable or inconsistent reads", context, logFallback);
+          return;
+        }
       }
-      revision = before?.rev;
     }
     const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
     await searchProvider.updateIndices({
@@ -152,17 +163,10 @@ async function tryUpdateSearchIndex(
       ...(revision !== undefined ? { revisions: { [id]: revision } } : {}),
     });
   } catch (error) {
-    const context = {
-      operation: "search-index-update",
-      resource: mutation.resource,
-    };
     logWithoutFailing(logger, "error", "Search index update failed (non-fatal)", {
       ...context,
       error: describeError(error),
-    }, {
-      message: "Search index failure could not be logged",
-      context,
-    });
+    }, logFallback);
   }
 }
 

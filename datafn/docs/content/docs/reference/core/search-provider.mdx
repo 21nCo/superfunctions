@@ -18,7 +18,7 @@ interface SearchProvider {
   readonly name: string;
   search(params: SearchParams): Promise<string[]>;
   searchAll?(params: SearchAllParams): Promise<Array<{ resource: string; id: string; score: number }>>;
-  updateIndices(params: UpdateIndicesParams): Promise<void>;
+  updateIndices(params: SearchIndexUpdate): Promise<void>;
   clearIndices?(resource: string): Promise<void>;
   initialize?(config: InitializeConfig): Promise<void>;
   dispose?(): Promise<void>;
@@ -86,6 +86,8 @@ Called by DataFn after mutations to keep the search index current.
 | `revisions` | `Record<string, number>` | Optional committed server revisions by record ID. |
 
 With server revisions enabled, use the revision in `revisions[id]` to order writes to the same record. Apply a write only when its revision is greater than the latest revision you have stored. Keep the latest revision after a delete so a delayed upsert cannot recreate the document. Upsert records also carry the numeric `revision` when the resource has no application field with that name. Use the map to distinguish server metadata from a record's own data.
+
+Search refreshes for legacy records with no stored revision use revision `0`.
 
 With server revisions disabled, DataFn omits the `revisions` map and adds no server `revision` field to records. An application field named `revision` still carries its stored value.
 
