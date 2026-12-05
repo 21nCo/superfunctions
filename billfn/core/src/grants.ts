@@ -28,6 +28,7 @@ export interface GrantDeps {
   catalog: BillFnCatalog;
   now: () => Date;
   metrics: MetricsEmitter;
+  invalidateEntitlementProjection(db: Adapter, billingAccountId: string): Promise<void>;
   /**
    * Records the event, and the lifecycle events it stands for, through `db` when given (a transaction), otherwise
    * through the service's adapter. `revoked`: the stored grant is revoked (its creation then records no
@@ -426,6 +427,7 @@ async function commitWithEvent(
       if (!(await write(db))) {
         return false;
       }
+      await deps.invalidateEntitlementProjection(db, grant.billingAccountId);
       await deps.recordBillingEvent(event, { db });
       return true;
     });
@@ -439,6 +441,7 @@ async function commitWithEvent(
   if (!(await write(deps.db))) {
     return false;
   }
+  await deps.invalidateEntitlementProjection(deps.db, grant.billingAccountId);
   // The flag stays until every event the stored grant derives is recorded: a revoke records its creation event
   // too (a no-op once recorded), which an earlier failed write may have left out. The flag also stays until the
   // grant checked the sweeps' positions (a revoke too: its creation's check may have failed), so a later repair does it.
@@ -518,13 +521,17 @@ export function toGrantSummary(grant: BillFnEntitlementGrant): BillFnEntitlement
 }
 
 function withStatus({ eventsPending: _pending, ...record }: GrantRecord, now: Date): BillFnEntitlementGrant {
-  const expiresAt = Date.parse(record.expiresAt);
-  const status = record.revokedAt
-    ? 'revoked'
-    : Number.isFinite(expiresAt) && expiresAt > now.getTime()
-      ? 'active'
-      : 'expired';
-  return { ...record, status };
+  return { ...record, status: grantStatusAt(record, now.getTime()) };
+}
+
+export function grantStatusAt(
+  grant: Pick<BillFnEntitlementGrant, 'revokedAt' | 'expiresAt'>,
+  timestamp: number
+): BillFnEntitlementGrant['status'] {
+  if (grant.revokedAt) {
+    return 'revoked';
+  }
+  return Date.parse(grant.expiresAt) > timestamp ? 'active' : 'expired';
 }
 
 async function findGrant(deps: GrantDeps, billingAccountId: string, grantId: string) {

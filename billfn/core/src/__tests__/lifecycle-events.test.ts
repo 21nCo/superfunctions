@@ -104,6 +104,7 @@ function setup(options: {
   onEvent?: BillFnLifecycleEventHandler | null;
   clock?: { current: Date };
   catalog?: BillFnCatalog;
+  generateId?: (prefix: string) => string;
 } = {}) {
   const db = options.db ?? memoryAdapter({ debug: false });
   const clock = options.clock ?? { current: new Date('2026-11-10T00:00:00.000Z') };
@@ -121,6 +122,7 @@ function setup(options: {
     catalog: options.catalog ?? catalog,
     providers: { dodo: createProvider(providerState) },
     now: () => clock.current,
+    generateId: options.generateId,
     onEvent
   });
   const subject = { principalId: PRINCIPAL };
@@ -673,6 +675,87 @@ describe('account entitlement projection', () => {
     ]);
   });
 
+  it.each([
+    { change: 'comp revoked during the snapshot CAS', status: 'inactive', planKey: 'secondary' },
+    { change: 'trial created during the snapshot CAS', status: 'trialing', planKey: 'nucleus' },
+    { change: 'comp expired during outbox staging', status: 'inactive', planKey: 'secondary' }
+  ] as const)('reports the final projection with a $change', async ({ change, status, planKey }) => {
+    const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
+    const env = setup({ db, catalog: projectionCatalog });
+    const paid = await env.subscribe(secondary.planKey);
+    const comp = change.startsWith('comp') && await env.billfn.services.grants.create({
+      billingAccountId: ACCOUNT,
+      planKey: primary.planKey,
+      kind: 'comp',
+      expiresAt: new Date(env.clock.current.getTime() + 2 * MINUTE).toISOString()
+    });
+    if (comp && !comp.ok) throw new Error('expected comp');
+    env.delivered.length = 0;
+    env.advance(MINUTE);
+
+    if (change === 'comp expired during outbox staging') {
+      faults.raceStage = async () => env.advance(MINUTE);
+    } else {
+      faults.raceSnapshot = async () => {
+        if (comp) {
+          await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.data.grant.id });
+        } else {
+          await env.trial(14 * DAY);
+        }
+      };
+    }
+    const result = await env.providerEvent('paid-expired', paid.providerSubscriptionId, 'expired');
+    expect(result.ok && result.data.processed).toBe(1);
+    const read = await env.billfn.getEntitlements(env.subject);
+    expect(read.ok && read.data.entitlements).toMatchObject({ planKey, status });
+    const projectionEvents = env.ofType('entitlement.changed')
+      .filter(({ data }) => data.cause === 'subscription' || data.cause === 'projection');
+    expect(projectionEvents.map(({ data }) => data)).toEqual([
+      expect.objectContaining({ planKey, status, previousPlanKey: secondary.planKey, previousStatus: 'active' })
+    ]);
+  });
+
+  it('keeps paid access and one projection event for a grant-prefixed subscription ID', async () => {
+    let sequence = 0;
+    const env = setup({ generateId: (prefix) => `${prefix === 'sub' ? 'grant:' : ''}${prefix}_${++sequence}` });
+    const { subscriptionId } = await env.subscribe();
+    expect(subscriptionId).toMatch(/^grant:/);
+    const read = await env.billfn.getEntitlements(env.subject);
+    expect(read.ok && read.data.entitlements).toMatchObject({
+      status: 'active', features: primary.features, limits: primary.limits
+    });
+    await env.billfn.syncSubscription({ subject: env.subject });
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject({ status: 'active' });
+    expect(env.ofType('entitlement.changed')).toHaveLength(1);
+  });
+
+  it.each(['expiry', 'revoke'] as const)('reads the same inactive paid fallback as recompute after grant %s', async (end) => {
+    const env = setup({ catalog: projectionCatalog });
+    env.providerState.status = 'expired';
+    const paid = await env.subscribe(secondary.planKey);
+    const comp = await env.billfn.services.grants.create({
+      billingAccountId: ACCOUNT, planKey: primary.planKey, kind: 'comp',
+      expiresAt: new Date(env.clock.current.getTime() + DAY).toISOString()
+    });
+    if (!comp.ok) throw new Error('expected comp');
+    await env.billfn.recomputeEntitlements(ACCOUNT);
+    if (end === 'revoke') {
+      env.advance(MINUTE);
+      await env.billfn.services.grants.revoke({ billingAccountId: ACCOUNT, grantId: comp.data.grant.id });
+    } else {
+      env.advance(DAY);
+    }
+    const read = await env.billfn.getEntitlements(env.subject);
+    const values = {
+      planKey: secondary.planKey, status: 'inactive', features: secondary.features, limits: secondary.limits,
+      sourceEventId: paid.entitlements.sourceEventId
+    };
+    expect(read.ok && read.data.entitlements).toMatchObject(values);
+    const eventCount = env.ofType('entitlement.changed').length;
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(values);
+    expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
+  });
+
   it.each(['another provider event', 'a failed snapshot write', 'a lost snapshot CAS'] as const)(
     'reports paid activation over a persisted grant once after %s',
     async (interruption) => {
@@ -753,9 +836,9 @@ describe('account entitlement projection', () => {
     const read = await env.billfn.getEntitlements(env.subject);
     if (!read.ok || !read.data.entitlements) throw new Error('expected entitlement fallback');
     const previous = read.data.entitlements;
-    expect(previous).toMatchObject({ planKey: primary.planKey, status: 'inactive' });
-    expect(previous.features).toEqual({});
-    expect(previous.limits).toEqual({});
+    expect(previous).toMatchObject(priorSubscription
+      ? { planKey: secondary.planKey, status: 'inactive', features: secondary.features, limits: secondary.limits }
+      : { planKey: primary.planKey, status: 'inactive', features: {}, limits: {} });
     env.delivered.length = 0;
 
     env.providerState.status = nextStatus;
