@@ -9,6 +9,8 @@ In GitHub Actions, pass `--trusted-config-from-base`. ReviewFn reads both files 
 
 A review panel adds `.reviewfn/panel.json`, which `reviewfn init --panel` writes as a template. `reviewfn panel` reads it (or the repository-relative path given by `--panel FILE`) with `loadPanelPolicy`, which trusts the base revision's copy in GitHub Actions or with `--trusted-config-from-base` and accepts a head copy only if it tightens that copy; see [Panel review](panel.md) and [Panel orchestration](panel-report-schema.md#panel-orchestration). The GitHub Action does not run a panel.
 
+The optional `gates` list contains closed declarations with `id`, literal `argv`, `format`, `category`, `severity` and `scope`. The head policy can append valid gates after the unchanged trusted list. `validatePanelPolicy` reports repeated IDs as `REVIEWFN_PANEL_GATE_DUPLICATE`. Running the declared commands requires a later integration with isolated execution. See [Panel policy](panel-report-schema.md#panel-policy).
+
 The configuration selects the profile, harness, inference provider/model/auth, context adapters, approved argv test commands, outputs and retention. Commands are argv arrays and never pass through a shell. Profiles contain 1–80 letters, digits, underscores or hyphens so accepted configurations remain publishable. Optional context identities must be nonempty strings when present.
 
 `composio-linear` requires:
