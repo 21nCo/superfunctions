@@ -2223,10 +2223,17 @@ describe("commandsFromOpenApi: cursor paging", () => {
     });
   }
 
+  function pageCapWarning(limit: number): string {
+    return `${JSON.stringify({
+      level: "warn",
+      message: `Reached --max-pages (${limit}) with more pages available.`,
+      details: { maxPages: limit },
+    })}\n`;
+  }
+
   it.each([
     [[], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
-    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }],
-      ["Warning: Reached --max-pages (2) with more pages available.\n"]],
+    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }], [pageCapWarning(2)]],
     [["--max-pages", "3"], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
     [["--cursor", "2"], ["2", "3"], [{ id: 2 }, { id: 3 }], []],
   ])("collects pages in one JSON document with flags %j", async (flags, cursors, items, stderr) => {
@@ -2270,7 +2277,7 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(await h.run(...command, "--all", "--json")).toBe(0);
     expect(h.calls).toHaveLength(10);
     expect(h.stdout).toEqual(['{"ok":true,"data":[1,2,3,4,5,6,7,8,9,10]}\n']);
-    expect(h.stderr).toEqual(["Warning: Reached --max-pages (10) with more pages available.\n"]);
+    expect(h.stderr).toEqual([pageCapWarning(10)]);
   });
 
   it("keeps the cap notice on stderr in text mode", async () => {
@@ -2278,6 +2285,20 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(await h.run(...command, "--all", "--max-pages", "1")).toBe(0);
     expect(h.stdout).toEqual(["id\n--\n1 \n"]);
     expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
+  });
+
+  it.each([
+    { flags: [], stdout: "id\n--\n1 \n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
+  ])("keeps successful capped output with quiet or failing stderr ($flags)", async ({ flags, stdout }) => {
+    const stderr = vi.fn(() => { throw new Error("stderr unavailable"); });
+    const h = paged({ runnerOptions: { stderr } });
+    const args = [...command, "--all", "--max-pages", "1", ...flags];
+    expect(await h.run(...args)).toBe(0);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(await h.run(...args, "--quiet")).toBe(0);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(h.stdout).toEqual([stdout, stdout]);
   });
 
   it.each([

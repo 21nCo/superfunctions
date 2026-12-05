@@ -701,21 +701,30 @@ async function runOperation(
 
   // The check was discarded above or is left to the runner, which writes the notice after a text-mode run.
   const exitCode = await runAction(
-    (_input: undefined) => {
+    (_input: undefined, { output }) => {
       if (outcome.kind === "error") {
         throw outcome.error;
       }
       if (!json) {
         writeTextResult(outcome.data, runnerOptions.stdout);
       }
+      if (!quiet && outcome.truncatedAt !== undefined) {
+        const message = `Reached --max-pages (${outcome.truncatedAt}) with more pages available.`;
+        if (json) {
+          output.warn(message, { maxPages: outcome.truncatedAt });
+        } else {
+          try {
+            stderr(`Warning: ${message}\n`);
+          } catch {
+            // The notice is advisory, so its writer cannot change the command's result.
+          }
+        }
+      }
       return { data: outcome.data ?? null };
     },
     undefined,
     json || quiet ? { ...runnerOptions, updateCheck: undefined } : runnerOptions
   );
-  if (exitCode === 0 && outcome.kind === "data" && outcome.truncatedAt !== undefined) {
-    stderr(`Warning: Reached --max-pages (${outcome.truncatedAt}) with more pages available.\n`);
-  }
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for bad --data) applies, as in JSON mode.
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
 }
