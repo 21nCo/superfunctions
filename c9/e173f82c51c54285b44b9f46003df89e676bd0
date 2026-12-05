@@ -1,0 +1,19 @@
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_2cf426cffae69a::t_1708440283f3c9 27-28,69-72,83,101-111,125,171,195,214,222-223,239,271,276,288
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c9e173f82c51c54285b44b9f46003df89e676bd0",
+  "prompts": {},
+  "sessions": {
+    "s_2cf426cffae69a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2483c-4d95-7512-ad91-25bce5a739a5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
