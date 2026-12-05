@@ -2294,13 +2294,13 @@ describe("commandsFromOpenApi: cursor paging", () => {
 
   async function runPagingFixture(
     flags: string[],
-    scenario: "default" | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
+    scenario: "default" | "default-worker-stderr" | "backpressure" | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
     closeStderr: boolean,
     runs = 1,
   ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
     const args = [fileURLToPath(pagingFixture), scenario, String(runs), ...cappedPageArgs, ...flags];
     const child = spawn(process.execPath, args, {
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
       timeout: 5000,
     });
     const exited = once(child, "close");
@@ -2312,6 +2312,11 @@ describe("commandsFromOpenApi: cursor paging", () => {
       child.stderr.destroy();
       await stderrClosed;
     } else {
+      if (scenario === "backpressure") {
+        child.stderr.pause();
+        // Give the warning a chance to hit the full descriptor before draining it.
+        child.once("message", () => setTimeout(() => child.stderr.resume(), 200));
+      }
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     }
     child.stdin.end();
@@ -2319,24 +2324,35 @@ describe("commandsFromOpenApi: cursor paging", () => {
     return { stdout, stderr, exit };
   }
 
-  it.each([
+  const capOutput = [
     { flags: [], stdout: "id\n--\n1 \n", stderr: "Warning: Reached --max-pages (1) with more pages available.\n" },
     { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
-  ])("delivers the cap notice when stderr is open and preserves success when it closes ($flags)", async ({ flags, stdout, stderr }) => {
-    const open = await runPagingFixture(flags, "default", false);
-    const closed = await runPagingFixture(flags, "default", true);
-    expect(open).toEqual({ stdout, stderr, exit: [0, null] });
-    expect(closed).toEqual({ stdout, stderr: "", exit: [0, null] });
-  }, 15_000);
+  ];
 
-  it.each(["independent-default", "independent-custom"] as const)("leaves an unrelated stderr failure visible (%s)", async (scenario) => {
-    const result = await runPagingFixture(["--json"], scenario, true);
-    expect(result).toEqual({
-      stdout: '{"ok":true,"data":[{"id":1}]}\n',
-      stderr: "",
-      exit: [1, null],
-    });
+  it.each(capOutput)("writes the cap notice to inherited stderr and preserves success if it closes ($flags)", async ({ flags, stdout, stderr }) => {
+    for (const scenario of ["default", "default-worker-stderr"] as const) {
+      const open = await runPagingFixture(flags, scenario, false);
+      const closed = await runPagingFixture(flags, scenario, true);
+      expect(open, scenario).toEqual({ stdout, stderr, exit: [0, null] });
+      expect(closed, scenario).toEqual({ stdout, stderr: "", exit: [0, null] });
+    }
+  }, 25_000);
+
+  // The saturation fixture fills a nonblocking POSIX descriptor before it starts the command.
+  it.skipIf(process.platform === "win32").each(capOutput)("delivers the whole warning after a full stderr pipe drains ($flags)", async ({ flags, stdout, stderr }) => {
+    const result = await runPagingFixture(flags, "backpressure", false);
+    expect(result.exit).toEqual([0, null]);
+    expect(result.stdout).toBe(stdout);
+    expect(result.stderr).toMatch(/^x+/);
+    expect(result.stderr.replace(/^x+/, "")).toBe(stderr);
   }, 10_000);
+
+  it.each(capOutput)("leaves unrelated stderr failures visible ($flags)", async ({ flags, stdout }) => {
+    for (const scenario of ["independent-default", "independent-custom"] as const) {
+      const result = await runPagingFixture(flags, scenario, true);
+      expect(result, scenario).toEqual({ stdout, stderr: "", exit: [1, null] });
+    }
+  }, 15_000);
 
   it("writes one structured cap notice per overlapping run", async () => {
     const runs = 12;
@@ -2357,30 +2373,25 @@ describe("commandsFromOpenApi: cursor paging", () => {
     });
   }, 10_000);
 
-  it.each([
-    { flags: [], stdout: "id\n--\n1 \n", stderr: "Warning: Reached --max-pages (1) with more pages available.\n" },
-    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
-  ])("delivers the cap notice to the worker's redirected stderr ($flags)", async ({ flags, stdout, stderr }) => {
-    for (const scenario of ["default", "ended-worker-stderr"]) {
-      const worker = new Worker(pagingFixture, {
-        argv: [scenario, "1", ...cappedPageArgs, ...flags],
-        stdin: true,
-        stdout: true,
-        stderr: true,
-      });
-      const exited = once(worker, "exit", { signal: AbortSignal.timeout(5000) });
-      let workerOut = "";
-      let workerErr = "";
-      worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { workerOut += chunk; });
-      worker.stderr.setEncoding("utf8").on("data", (chunk: string) => { workerErr += chunk; });
-      worker.stdin.end();
-      try {
-        expect(await exited).toEqual([0]);
-        expect(workerOut).toBe(stdout);
-        expect(workerErr).toBe(scenario === "default" ? stderr : "");
-      } finally {
-        await worker.terminate();
-      }
+  it.each(capOutput)("captures the cap notice through an explicit worker stderr writer ($flags)", async ({ flags, stdout, stderr }) => {
+    const worker = new Worker(pagingFixture, {
+      argv: ["explicit-worker-stderr", "1", ...cappedPageArgs, ...flags],
+      stdin: true,
+      stdout: true,
+      stderr: true,
+    });
+    const exited = once(worker, "exit", { signal: AbortSignal.timeout(5000) });
+    let workerOut = "";
+    let workerErr = "";
+    worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { workerOut += chunk; });
+    worker.stderr.setEncoding("utf8").on("data", (chunk: string) => { workerErr += chunk; });
+    worker.stdin.end();
+    try {
+      expect(await exited).toEqual([0]);
+      expect(workerOut).toBe(stdout);
+      expect(workerErr).toBe(stderr);
+    } finally {
+      await worker.terminate();
     }
   }, 15_000);
 

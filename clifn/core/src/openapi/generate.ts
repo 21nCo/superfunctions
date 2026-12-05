@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { write } from "node:fs";
-import { isMainThread } from "node:worker_threads";
 import { classifyRunnerError } from "../errors.js";
 import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
@@ -548,6 +547,26 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
+function writeInheritedStderr(text: string): void {
+  const buffer = Buffer.from(text);
+  let offset = 0;
+  const writeRemaining = () => {
+    write(2, buffer, offset, buffer.length - offset, null, (error, bytesWritten) => {
+      if (error) {
+        if (error.code === "EAGAIN" || error.code === "EWOULDBLOCK" || error.code === "EINTR") {
+          setTimeout(writeRemaining, 10);
+        }
+        return;
+      }
+      offset += bytesWritten;
+      if (bytesWritten > 0 && offset < buffer.length) {
+        writeRemaining();
+      }
+    });
+  };
+  writeRemaining();
+}
+
 function writePageLimitWarning(maxPages: number, json: boolean, stderr?: (text: string) => void | PromiseLike<void>): void {
   try {
     const message = `Reached --max-pages (${maxPages}) with more pages available.`;
@@ -558,12 +577,9 @@ function writePageLimitWarning(maxPages: number, json: boolean, stderr?: (text: 
     if (stderr !== undefined) {
       // Custom writers own their stream events and can report a delivery failure by rejecting.
       void Promise.resolve(stderr(text)).catch(() => undefined);
-    } else if (isMainThread) {
-      // A write to the stderr descriptor reports its failure to its own callback.
-      write(2, text, () => undefined);
-    } else if (process.stderr.writable) {
-      // Worker stderr is a message channel to the parent, which may capture it separately.
-      process.stderr.write(text);
+    } else {
+      // Use the inherited descriptor even in Workers so only this callback receives the write error.
+      writeInheritedStderr(text);
     }
   } catch {
     // Formatting and synchronous delivery failures are advisory too.
