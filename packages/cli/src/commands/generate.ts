@@ -31,6 +31,7 @@ import {
 import { parseLibraryInitializations } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
+import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
 import type { TableSchema } from '@superfunctions/db';
 
 interface LibrarySchema {
@@ -368,6 +369,17 @@ export async function generateMigrations(
     // Initialize adapter
     await connection.adapter.initialize();
 
+    // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
+    const preflightVersions = new Map<LibrarySchema, number>();
+    for (const lib of librarySchemas) {
+      const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
+        connection.dialect,
+        lib,
+        (namespace) => connection.adapter.getSchemaVersion(namespace),
+      );
+      if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
+    }
+
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
     const currentTables = await introspectCurrentTables(connection);
@@ -381,7 +393,8 @@ export async function generateMigrations(
       console.log(`📝 Analyzing ${lib.namespace}...`);
 
       // Get current version from database
-      const currentVersion = await connection.adapter.getSchemaVersion(lib.namespace);
+      const currentVersion = preflightVersions.get(lib)
+        ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
       console.log(`   Current version: ${currentVersion === 0 ? 'not installed' : `v${currentVersion}`}`);
       console.log(`   Target version: v${lib.version}`);
 
@@ -438,11 +451,7 @@ export async function generateMigrations(
 
     if (generatedFiles.length === 0) {
       console.log('✨ No migrations needed - all schemas are up-to-date!');
-      return;
-    }
-
-    // Write files (unless dry run)
-    if (dryRun) {
+    } else if (dryRun) {
       console.log('📄 Dry run - showing generated files:\n');
       for (const file of generatedFiles) {
         console.log(`\n${'='.repeat(60)}`);
@@ -488,7 +497,13 @@ export async function generateMigrations(
       }
       console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
     }
-  } finally {
-    await connection.close();
+  } catch (generationError) {
+    try {
+      await connection.close();
+    } catch (closeError) {
+      console.error('❌ Failed to close database connection:', closeError instanceof Error ? closeError.message : closeError);
+    }
+    throw generationError;
   }
+  await connection.close();
 }
