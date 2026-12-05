@@ -1,0 +1,19 @@
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_d1db4ae8e5cd35::t_70453a30e5b137 60-81,95-96,111,119,134,136,161,165,212,216-217,229-230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b54dab058cb542795ef830ec16a7b0952c5eecb4",
+  "prompts": {},
+  "sessions": {
+    "s_d1db4ae8e5cd35": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2470a-f39c-72f2-95c5-8620901e0df3",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
