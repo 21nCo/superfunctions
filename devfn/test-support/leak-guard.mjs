@@ -634,19 +634,19 @@ export async function stopProcessesUnder(directories, sinceMs = 0) {
   const evidence = launchEvidence(root, run, file);
   const marker = [run && `${RUN_MARKER}=${run}`, file && `${FILE_MARKER}=${file}`].filter(Boolean);
   const parent = file && process.env[MAIN_PID_VARIABLE] === String(process.pid) ? undefined : process.pid;
-  const classify = () => classifyProcessSnapshot(() => listProcesses(sinceMs), () => ({
+  const classify = keepingLast(() => classifyProcessSnapshot(() => listProcesses(sinceMs), () => ({
     roots, run, file, parent, marker, onlyNamedPaths: true, ...evidence.scope(),
-  }));
-  let listed = classify();
-  if (listed === undefined && SUPPORTED) throw new Error(FAILED_NOTE);
-  const find = () => {
-    const next = classify();
-    if (next) listed = next;
-    return next?.owned;
-  };
-  const unstopped = listed?.owned.length ? await stopProcesses(listed.owned, find) : [];
-  const ambiguous = listed?.ambiguous ?? [];
-  return { unstopped, ambiguous, notes: evidence.reportNotes(ambiguous) };
+  })));
+  const listed = classify();
+  if (classify.failed) throw new Error(FAILED_NOTE);
+  // A peer worker can still be finishing its exit after its runner is gone. Give report-only
+  // matches a chance to exit, just as the file and run checks do, without signalling them.
+  const settled = listed?.ambiguous.length ? await settle(classify, STOP_GRACE_MS, listed) : listed;
+  const { unstopped, reported } = await stopAndReport(classify, settled);
+  const ambiguous = reported?.ambiguous ?? [];
+  const notes = evidence.reportNotes(ambiguous);
+  if (classify.stale) notes.push(STALE_NOTE);
+  return { unstopped, ambiguous, notes };
 }
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };

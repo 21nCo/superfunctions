@@ -46,6 +46,8 @@ calls `guardTestFile` as a setup file.
   It checks the current identity of any recorded PID and start missing from that listing.
   An exited or replaced process is discarded. An unreadable identity is reported without
   sending a signal. Directory cleanup also needs a path match before stopping a process.
+  Like file and run cleanup, it rechecks unresolved matches after a short grace period
+  so a peer worker finishing its exit can disappear from the report.
   Launches that start after the final evidence read are outside the snapshot.
   Teardown and exit cleanup remove the run's evidence, restore the setup environment,
   and release the launch hook if setup installed it.

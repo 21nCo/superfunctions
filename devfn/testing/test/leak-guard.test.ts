@@ -963,6 +963,21 @@ test("reports an unverified match separately from a process that did not stop", 
     expect(output).not.toContain("leak guard");
   });
 
+  it("rechecks a report-only process that is exiting during directory cleanup", async () => {
+    const { dir, record } = project(`import { stopProcessesUnder } from ${JSON.stringify(guard)};
+test("lets a short-lived orphan exit before removing its directory", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "devfn-exiting-"));
+  const pid = ${orphan('"/"', ['"-e"', '"setTimeout(() => {}, 1500)"', "folder"])};
+  record({ pid });
+  expect(live(pid)).toBe(true);
+  expect(await stopProcessesUnder([folder])).toEqual({ unstopped: [], ambiguous: [], notes: [] });
+  expect(live(pid)).toBe(false);
+  rmdirSync(folder);
+}, 10_000);`);
+    const { code, output } = await runProject(dir, record);
+    expect(code, output).toBe(0);
+  });
+
   it.each([
     ["a process", `record({ pid: ${recordedOrphan("process.env.SFN_TEST_LEAK_GUARD_ROOT")} });`],
     ["only a temp directory", `record({ dir: mkdtempSync(path.join(process.env.SFN_TEST_LEAK_GUARD_ROOT, "devfn-leaked-")) });`],
