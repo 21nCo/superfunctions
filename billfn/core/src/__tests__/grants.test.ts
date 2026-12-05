@@ -257,7 +257,10 @@ describe('entitlement grants', () => {
     });
 
     env.advance(14);
-    expect((await env.entitlements()).entitlements).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+    const expired = (await env.entitlements()).entitlements;
+    expect(expired).toMatchObject({ planKey: 'memotron', status: 'inactive' });
+    expect(expired?.features).toEqual({});
+    expect(expired?.limits).toEqual({});
     await env.billfn.recomputeEntitlements(ACCOUNT);
     expect(await stored()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
   });

@@ -673,6 +673,67 @@ describe('account entitlement projection', () => {
     ]);
   });
 
+  it.each(['another provider event', 'a failed snapshot write', 'a lost snapshot CAS'] as const)(
+    'reports paid activation over a persisted grant once after %s',
+    async (interruption) => {
+      const base = memoryAdapter({ debug: false });
+      const { db, faults } = faultyLifecycleDb(base, { transactions: false });
+      const env = setup({ db, catalog: projectionCatalog });
+      env.providerState.status = 'expired';
+      const paid = await env.subscribe(secondary.planKey);
+      const other = interruption === 'another provider event' ? await env.subscribe() : undefined;
+      await env.trial(14 * DAY);
+      await env.billfn.recomputeEntitlements(ACCOUNT);
+      const read = await env.billfn.getEntitlements(env.subject);
+      if (!read.ok || !read.data.entitlements) throw new Error('expected grant entitlements');
+      const previous = read.data.entitlements;
+      expect(previous).toMatchObject({ planKey: primary.planKey, status: 'trialing' });
+      env.delivered.length = 0;
+      env.advance(MINUTE);
+
+      const activatePaid = () => env.providerEvent('activate-paid', paid.providerSubscriptionId, 'active');
+      if (other) {
+        // The activation's subscription write has committed when the next event projects the account.
+        faults.raceSnapshot = async () => {
+          const result = await env.providerEvent('expire-other', other.providerSubscriptionId, 'expired');
+          expect(result.ok && result.data.processed).toBe(1);
+        };
+      } else if (interruption === 'a failed snapshot write') {
+        faults.snapshot = true;
+        await expect(activatePaid()).rejects.toThrow('process stopped');
+        faults.snapshot = false;
+        expect(env.ofType('entitlement.changed')).toEqual([]);
+      } else {
+        // Advance only the CAS version, as a projection that left the entitlement values unchanged would.
+        faults.raceSnapshot = async () => {
+          const updated = await base.updateMany({
+            model: 'entitlementSnapshots',
+            where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+            data: { updatedAt: env.clock.current.toISOString() },
+            namespace: 'billfn'
+          });
+          expect(updated).toBe(1);
+        };
+      }
+
+      const activated = await activatePaid();
+      expect(activated.ok && activated.data.processed).toBe(1);
+      const duplicate = await activatePaid();
+      expect(duplicate.ok && duplicate.data.processed).toBe(0);
+      expect(await env.snapshot()).toMatchObject({ planKey: secondary.planKey, status: 'active' });
+      expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
+        expect.objectContaining({
+          cause: 'subscription',
+          previousPlanKey: previous.planKey,
+          previousStatus: previous.status,
+          planKey: secondary.planKey,
+          status: 'active',
+          subscriptionId: paid.subscriptionId
+        })
+      ]);
+    }
+  );
+
   it.each([
     { priorSubscription: false, nextStatus: 'expired', entitlementStatus: 'inactive' },
     { priorSubscription: true, nextStatus: 'active', entitlementStatus: 'active' }
@@ -692,7 +753,9 @@ describe('account entitlement projection', () => {
     const read = await env.billfn.getEntitlements(env.subject);
     if (!read.ok || !read.data.entitlements) throw new Error('expected entitlement fallback');
     const previous = read.data.entitlements;
-    expect(previous.status).toBe('inactive');
+    expect(previous).toMatchObject({ planKey: primary.planKey, status: 'inactive' });
+    expect(previous.features).toEqual({});
+    expect(previous.limits).toEqual({});
     env.delivered.length = 0;
 
     env.providerState.status = nextStatus;
