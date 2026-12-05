@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { write } from "node:fs";
+import { isMainThread } from "node:worker_threads";
 import { classifyRunnerError } from "../errors.js";
 import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
@@ -547,26 +548,26 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
-function writeAdvisory(text: string, stderr?: (text: string) => void | PromiseLike<void>): void {
+function writePageLimitWarning(maxPages: number, json: boolean, stderr?: (text: string) => void | PromiseLike<void>): void {
   try {
-    if (stderr === undefined) {
+    const message = `Reached --max-pages (${maxPages}) with more pages available.`;
+    const line = json
+      ? serializeJson({ level: "warn", message, details: { maxPages } })
+      : `Warning: ${message}`;
+    const text = `${line}\n`;
+    if (stderr !== undefined) {
+      // Custom writers own their stream events and can report a delivery failure by rejecting.
+      void Promise.resolve(stderr(text)).catch(() => undefined);
+    } else if (isMainThread) {
       // A write to the stderr descriptor reports its failure to its own callback.
       write(2, text, () => undefined);
-      return;
+    } else if (process.stderr.writable) {
+      // Worker stderr is a message channel to the parent, which may capture it separately.
+      process.stderr.write(text);
     }
-    // Custom writers own their stream events and can report a delivery failure by rejecting.
-    void Promise.resolve(stderr(text)).catch(() => undefined);
   } catch {
-    // Synchronous delivery failures are advisory too.
+    // Formatting and synchronous delivery failures are advisory too.
   }
-}
-
-function writePageLimitWarning(maxPages: number, json: boolean, stderr: RunnerOptions["stderr"]): void {
-  const message = `Reached --max-pages (${maxPages}) with more pages available.`;
-  const line = json
-    ? serializeJson({ level: "warn", message, details: { maxPages } })
-    : `Warning: ${message}`;
-  writeAdvisory(`${line}\n`, stderr);
 }
 
 /** The output-mode globals of one run. */

@@ -10,6 +10,18 @@ const writers = {
   stalled: () => new Promise(() => undefined),
 };
 const runnerOptions = { stderr: writers[scenario] };
+if (scenario === "formatting-failure") {
+  runnerOptions.stdout = (text) => {
+    process.stdout.write(text);
+    Object.defineProperty(Object.prototype, "toJSON", {
+      configurable: true,
+      value() { throw new Error("warning serialization failed"); },
+    });
+  };
+}
+if (scenario === "ended-worker-stderr") {
+  process.stderr.end();
+}
 const initialListeners = process.stderr.listenerCount("error");
 process.once("beforeExit", () => {
   strictEqual(process.stderr.listenerCount("error"), initialListeners);

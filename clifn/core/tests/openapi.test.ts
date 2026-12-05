@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { Command, Option } from "commander";
 
 import { fromCommander, renderCompletion } from "../src/completion.js";
@@ -2288,14 +2289,16 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
   });
 
+  const pagingFixture = new URL("./fixtures/openapi-paging.mjs", import.meta.url);
+  const cappedPageArgs = [...command, "--all", "--max-pages", "1"];
+
   async function runPagingFixture(
     flags: string[],
-    scenario: "default" | "independent-default" | "independent-custom" | "stalled",
+    scenario: "default" | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
     closeStderr: boolean,
     runs = 1,
   ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
-    const fixture = fileURLToPath(new URL("./fixtures/openapi-paging.mjs", import.meta.url));
-    const args = [fixture, scenario, String(runs), ...command, "--all", "--max-pages", "1", ...flags];
+    const args = [fileURLToPath(pagingFixture), scenario, String(runs), ...cappedPageArgs, ...flags];
     const child = spawn(process.execPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 5000,
@@ -2347,6 +2350,42 @@ describe("commandsFromOpenApi: cursor paging", () => {
 
   it("exits without leaving a stderr listener when a custom writer stalls", async () => {
     const result = await runPagingFixture(["--json"], "stalled", false);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
+      exit: [0, null],
+    });
+  }, 10_000);
+
+  it.each([
+    { flags: [], stdout: "id\n--\n1 \n", stderr: "Warning: Reached --max-pages (1) with more pages available.\n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
+  ])("delivers the cap notice to the worker's redirected stderr ($flags)", async ({ flags, stdout, stderr }) => {
+    for (const scenario of ["default", "ended-worker-stderr"]) {
+      const worker = new Worker(pagingFixture, {
+        argv: [scenario, "1", ...cappedPageArgs, ...flags],
+        stdin: true,
+        stdout: true,
+        stderr: true,
+      });
+      const exited = once(worker, "exit", { signal: AbortSignal.timeout(5000) });
+      let workerOut = "";
+      let workerErr = "";
+      worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { workerOut += chunk; });
+      worker.stderr.setEncoding("utf8").on("data", (chunk: string) => { workerErr += chunk; });
+      worker.stdin.end();
+      try {
+        expect(await exited).toEqual([0]);
+        expect(workerOut).toBe(stdout);
+        expect(workerErr).toBe(scenario === "default" ? stderr : "");
+      } finally {
+        await worker.terminate();
+      }
+    }
+  }, 15_000);
+
+  it("preserves the successful JSON result if formatting the cap notice throws", async () => {
+    const result = await runPagingFixture(["--json"], "formatting-failure", false);
     expect(result).toEqual({
       stdout: '{"ok":true,"data":[{"id":1}]}\n',
       stderr: "",
