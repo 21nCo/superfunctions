@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Command } from 'commander';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
 import { createPendingMigration } from '../commands/generate.js';
 import type { DatabaseTable } from '../utils/introspection.js';
@@ -38,6 +42,25 @@ const authFnApiKeyTable = {
     fields: ['userId', 'createdAt'],
   }],
 } as unknown as TableSchema;
+
+const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
+
+vi.mock('../utils/adapter-helper.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../utils/adapter-helper.js')>(),
+  createAdapterFromConfig: connect,
+}));
+vi.mock('../utils/discover-packages.js', async (importOriginal) => {
+  const discovery = await importOriginal<typeof import('../utils/discover-packages.js')>();
+  return {
+    ...discovery,
+    getSuperfunctionsRegistry: (cwd: string) => ({
+      ...discovery.getSuperfunctionsRegistry(cwd),
+      plugFn: { libraryName: 'plugfn', packageName: 'plugfn' },
+    }),
+  };
+});
+vi.mock('authfn', () => ({ getSchema: () => ({ version: 4, schemas: authFnTables }) }));
+vi.mock('plugfn', () => ({ getSchema: () => ({ version: 2, schemas: [] }) }));
 
 function column(
   dialect: 'postgres' | 'mysql' | 'sqlite',
@@ -118,6 +141,121 @@ function currentAuthFnTables(
     },
   ];
 }
+
+describe('generate-migration AuthFn v4 MySQL preflight', () => {
+  const authNamespace = 'tenant_auth';
+  const initialize = vi.fn(async () => {});
+  const close = vi.fn(async () => {});
+  let authVersion: number;
+  const getSchemaVersion = vi.fn(async (namespace: string) => namespace === authNamespace ? authVersion : 1);
+  const query = vi.fn(async (sql: string) => sql === 'SELECT DATABASE() AS database_name'
+    ? [[{ database_name: 'test_database' }]]
+    : [[]]);
+  let testDir: string;
+  let configPath: string;
+  let librariesPath: string;
+  let migrationsDir: string;
+  let originalExitCode: typeof process.exitCode;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authVersion = 3;
+    originalExitCode = process.exitCode;
+    process.exitCode = undefined;
+    testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'authfn-migration-'));
+    configPath = path.join(testDir, 'superfunctions.config.json');
+    librariesPath = path.join(testDir, 'libraries.ts');
+    migrationsDir = path.join(testDir, 'migrations');
+    fs.writeFileSync(configPath, JSON.stringify({
+      adapter: { type: 'drizzle' },
+      libraries: [librariesPath],
+      migrationsDir,
+    }));
+    connect.mockResolvedValue({
+      dialect: 'mysql',
+      adapter: { initialize, getSchemaVersion },
+      rawConnection: { query },
+      close,
+    });
+  });
+
+  afterEach(() => {
+    process.exitCode = originalExitCode;
+    vi.restoreAllMocks();
+    fs.rmSync(testDir, { recursive: true, force: true });
+  });
+
+  async function runCli({ mixed, args = [] }: { mixed: boolean; args?: string[] }) {
+    const authInit = `authfn({ namespace: '${authNamespace}' });`;
+    fs.writeFileSync(librariesPath, mixed ? `plugFn({});\n${authInit}` : authInit);
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Await the real command's asynchronous action while keeping the CLI in this fixture process.
+    vi.resetModules();
+    let completion: Promise<Command> | undefined;
+    vi.spyOn(Command.prototype, 'parse').mockImplementation(function (this: Command) {
+      completion = this.parseAsync(['generate-migration', '--config', configPath, ...args], { from: 'user' });
+      return this;
+    });
+    await import('../cli.js');
+    expect(completion).toBeDefined();
+    await completion;
+    return {
+      stdout: stdout.mock.calls.flat().join('\n'),
+      stderr: stderr.mock.calls.flat().join('\n'),
+    };
+  }
+
+  it.each([
+    { mixed: false, dryRun: false, closeFails: false },
+    { mixed: false, dryRun: true, closeFails: false },
+    { mixed: true, dryRun: false, closeFails: false },
+    { mixed: true, dryRun: true, closeFails: false },
+    { mixed: false, dryRun: false, closeFails: true },
+  ])('refuses v3 to v4 before planning (mixed=$mixed, dryRun=$dryRun, closeFails=$closeFails)', async ({ mixed, dryRun, closeFails }) => {
+    if (closeFails) close.mockRejectedValueOnce(new Error('test disconnect failure'));
+    const existingFile = path.join(migrationsDir, 'existing.sql');
+    if (mixed) {
+      fs.mkdirSync(migrationsDir);
+      fs.writeFileSync(existingFile, '-- existing migration\n');
+    }
+
+    const { stdout, stderr } = await runCli({ mixed, args: dryRun ? ['--dry-run'] : [] });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toMatch(/AuthFn v4 token-table upgrade is unsupported on MySQL.*AUTH-67/);
+    if (closeFails) expect(stderr).toMatch(/Failed to close database connection:\s+test disconnect failure/);
+    expect(stdout).not.toMatch(/Generated:|File:|From version|(?:CREATE|ALTER|DROP) TABLE|Writing migration/);
+    expect(getSchemaVersion.mock.calls).toEqual([[authNamespace]]);
+    expect(query).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    if (mixed) {
+      expect(stdout).toContain('Processing plugfn');
+      expect(fs.readdirSync(migrationsDir)).toEqual(['existing.sql']);
+      expect(fs.readFileSync(existingFile, 'utf8')).toBe('-- existing migration\n');
+    } else {
+      expect(fs.existsSync(migrationsDir)).toBe(false);
+    }
+  });
+
+  it.each([
+    { scenario: 'already at v4', current: 4, args: ['--dry-run'], namespaces: ['plugfn', authNamespace] },
+    { scenario: 'filtered to PlugFn', current: 3, args: ['plugfn', '--dry-run'], namespaces: ['plugfn'] },
+  ])('plans the unrelated migration when $scenario', async ({ current, args, namespaces }) => {
+    authVersion = current;
+
+    const { stdout, stderr } = await runCli({ mixed: true, args });
+
+    expect(process.exitCode).toBeUndefined();
+    expect(stderr).toBe('');
+    expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
+    expect(stdout).toContain('-- From version 1 to 2');
+    expect(getSchemaVersion.mock.calls.map(([namespace]) => namespace).sort()).toEqual(namespaces);
+    expect(query).toHaveBeenCalled();
+    expect(fs.existsSync(migrationsDir)).toBe(false);
+  });
+});
 
 describe('generate command migration planning', () => {
   it('returns a version-only file for outdated PostgreSQL and SQLite namespaces', () => {
