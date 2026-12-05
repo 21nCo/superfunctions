@@ -1,9 +1,10 @@
 import { createOutput } from "../output.js";
+import { serializeJson } from "../output-json.js";
 import { isObject } from "./params.js";
 import { terminalSafe } from "./problems.js";
 
 function textValue(value: unknown): string {
-  return terminalSafe(typeof value === "string" ? value : JSON.stringify(value) ?? "null");
+  return terminalSafe(typeof value === "string" ? value : serializeJson(value));
 }
 
 export function writeTextResult(data: unknown, stdout?: (text: string) => void): void {

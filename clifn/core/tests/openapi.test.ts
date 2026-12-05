@@ -2345,6 +2345,29 @@ describe("commandsFromOpenApi: results and problems", () => {
     ]);
     expect(h.stderr).toEqual([]);
   });
+
+  it("prints a large table in full", async () => {
+    const count = 150_000;
+    const rows = Array.from({ length: count }, (_, index) => ({ id: index === count - 1 ? 99 : 1 }));
+    const h = harness({ respond: () => ({ status: 200, data: rows }) });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(h.stdout).toEqual([`id\n--\n${"1 \n".repeat(count - 1)}99\n`]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  const circular: unknown[] = [];
+  circular.push(circular);
+  it.each([
+    ["a scalar BigInt", 9007199254740993n, 'value: "9007199254740993"\n'],
+    ["a BigInt table cell", [{ id: 1n }], 'id \n---\n"1"\n'],
+    ["a circular record field", { loop: circular }, 'loop: ["[Circular]"]\n'],
+  ])("prints %s using the shared serializer", async (_, data, expected) => {
+    const h = harness({ respond: () => ({ status: 200, data }) });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(h.stdout).toEqual([expected]);
+    expect(h.stderr).toEqual([]);
+  });
+
   it("prints a result as one document, null for an empty body", async () => {
     const h = harness({
       respond: (operationId) => (operationId === "updateUser" ? { status: 204 } : { status: 200, data: [{ id: "it-1" }] }),
