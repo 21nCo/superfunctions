@@ -179,8 +179,20 @@ preserves compatible v1 `TEXT` columns and advances AuthFn's recorded schema
 version. Do not run a second Drizzle Kit schema diff for this v1-to-v2 MySQL
 step.
 
-For new MySQL installations, PostgreSQL, and local SQLite, generate and apply
-the migration with Drizzle Kit:
+### AuthFn v4 token-table upgrades on MySQL
+
+`superfunctions generate-migration` refuses to advance a MySQL AuthFn namespace
+from below v4 to v4 or later. A namespace that reads as version 0 also hits this
+guard. The command stops before previewing or writing any migrations, including
+with `--dry-run` or when other libraries are selected in the same invocation.
+The guard allows AuthFn targets through v3, namespaces already at v4 or later,
+and invocations that select only other libraries. Track MySQL upgrade support in
+[AUTH-67](https://linear.app/21n/issue/AUTH-67).
+
+### Generating migrations with Drizzle Kit
+
+For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
+local SQLite, generate and apply the migration with Drizzle Kit:
 
 ```bash
 npx drizzle-kit generate

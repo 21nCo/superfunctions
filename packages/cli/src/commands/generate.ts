@@ -31,6 +31,7 @@ import {
 import { parseLibraryInitializations } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
+import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
 import type { TableSchema } from '@superfunctions/db';
 
 interface LibrarySchema {
@@ -368,6 +369,17 @@ export async function generateMigrations(
     // Initialize adapter
     await connection.adapter.initialize();
 
+    // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
+    const preflightVersions = new Map<LibrarySchema, number>();
+    for (const lib of librarySchemas) {
+      const currentVersion = await preflightAuthFnV4MySqlUpgrade(
+        connection.dialect,
+        lib,
+        (namespace) => connection.adapter.getSchemaVersion(namespace),
+      );
+      if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
+    }
+
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
     const currentTables = await introspectCurrentTables(connection);
@@ -381,7 +393,8 @@ export async function generateMigrations(
       console.log(`📝 Analyzing ${lib.namespace}...`);
 
       // Get current version from database
-      const currentVersion = await connection.adapter.getSchemaVersion(lib.namespace);
+      const currentVersion = preflightVersions.get(lib)
+        ?? await connection.adapter.getSchemaVersion(lib.namespace);
       console.log(`   Current version: ${currentVersion === 0 ? 'not installed' : `v${currentVersion}`}`);
       console.log(`   Target version: v${lib.version}`);
 
