@@ -546,16 +546,40 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
-async function writePageLimitWarning(maxPages: number, json: boolean, stderr: (text: string) => void): Promise<void> {
-  const message = `Reached --max-pages (${maxPages}) with more pages available.`;
-  try {
-    const line = json
-      ? serializeJson({ level: "warn", message, details: { maxPages } })
-      : `Warning: ${message}`;
-    await stderr(`${line}\n`);
-  } catch {
-    // The notice is advisory, so its writer cannot change the command's result.
+function writeAdvisory(text: string, write?: (text: string) => void | PromiseLike<void>): void {
+  if (write !== undefined) {
+    try {
+      void Promise.resolve(write(text)).catch(() => undefined);
+    } catch {
+      // A host writer can also fail synchronously.
+    }
+    return;
   }
+
+  const stderr = process.stderr;
+  const ignoreError = () => undefined;
+  const removeListener = () => stderr.off("error", ignoreError);
+  stderr.once("error", ignoreError);
+  try {
+    stderr.write(text, (error) => {
+      if (error) {
+        // Node can emit the stream error after calling back with the write error.
+        setImmediate(removeListener);
+      } else {
+        removeListener();
+      }
+    });
+  } catch {
+    removeListener();
+  }
+}
+
+function writePageLimitWarning(maxPages: number, json: boolean, stderr: RunnerOptions["stderr"]): void {
+  const message = `Reached --max-pages (${maxPages}) with more pages available.`;
+  const line = json
+    ? serializeJson({ level: "warn", message, details: { maxPages } })
+    : `Warning: ${message}`;
+  writeAdvisory(`${line}\n`, stderr);
 }
 
 /** The output-mode globals of one run. */
@@ -729,7 +753,7 @@ async function runOperation(
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for bad --data) applies, as in JSON mode.
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
   if (exitCode === 0 && !quiet && outcome.kind === "data" && outcome.truncatedAt !== undefined) {
-    void writePageLimitWarning(outcome.truncatedAt, json, stderr);
+    writePageLimitWarning(outcome.truncatedAt, json, runnerOptions.stderr);
   }
 }
 

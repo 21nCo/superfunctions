@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2286,6 +2287,27 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(h.stdout).toEqual(["id\n--\n1 \n"]);
     expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
   });
+
+  it.each([
+    { flags: [], stdout: "id\n--\n1 \n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
+  ])("keeps successful capped output after the stderr reader closes ($flags)", async ({ flags, stdout }) => {
+    const fixture = fileURLToPath(new URL("./fixtures/openapi-paging.mjs", import.meta.url));
+    const child = spawn(process.execPath, [fixture, ...command, "--all", "--max-pages", "1", ...flags], {
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 5000,
+    });
+    const exited = once(child, "close");
+    let result = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { result += chunk; });
+    const stderrClosed = once(child.stderr, "close");
+    child.stderr.destroy();
+    await stderrClosed;
+    child.stdin.end();
+
+    expect(await exited).toEqual([0, null]);
+    expect(result).toBe(stdout);
+  }, 10_000);
 
   it.each([
     { flags: [], stdout: "id\n--\n1 \n" },
