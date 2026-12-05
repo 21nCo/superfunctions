@@ -856,20 +856,20 @@ report(null);
 `}
 ` } });
     const { code, output, recorded } = await runProject(dir, record);
-    if (aborts) {
-      expect(code, output).toBe(0);
-      expect(await gone(recorded.pid!)).toBe(true);
-      expect(alive(recorded.named!)).toBe(true);
-      expect(existsSync(recorded.root)).toBe(false);
-      return;
-    }
-    const note = appendFails
-      ? `Writing a launch record failed (EIO) for process ${recorded.pid}.`
-      : `Could not verify the start of launched process ${recorded.pid}; its launch cannot establish ownership.`;
     expectGuardFailure({ code, output });
+    const note = aborts
+      ? "Unresolved launch from process "
+      : appendFails
+        ? `Writing a launch record failed (EIO) for process ${recorded.pid}.`
+        : `Could not verify the start of launched process ${recorded.pid}; its launch cannot establish ownership.`;
     expect(fileReportOf(dir, output)).toContain(note);
     expect(runReportOf({ code, output, recorded })).toContain(note);
-    if (appendFails) {
+    if (aborts) {
+      expect(await gone(recorded.pid!)).toBe(true);
+      expect(alive(recorded.named!)).toBe(true);
+      expect(output).not.toContain(`process ${recorded.named} `);
+      expect(existsSync(recorded.root)).toBe(false);
+    } else if (appendFails) {
       await expectOwnedLeakCleaned({ code, output, recorded });
     } else {
       expectProcessKeptAndRunRemoved(recorded);

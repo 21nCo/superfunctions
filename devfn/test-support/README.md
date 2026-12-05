@@ -40,7 +40,8 @@ calls `guardTestFile` as a setup file.
   The fallback completes the intent and retains a verified start for the same
   identity-checked cleanup as an ordinary record.
   If neither write path works, the launcher sends SIGKILL to the child it just spawned
-  or its new detached group before returning the handle. The caller sees the child's exit.
+  or its new detached group before returning the handle. The caller sees the child's exit,
+  and the unresolved intent fails the owning run's check even after the launcher exits.
   A launcher in the guard process also keeps the failure record in memory. A torn append
   cannot hide a later record. Each check lists processes before reading launch evidence.
   It checks the current identity of any recorded PID and start missing from that listing.

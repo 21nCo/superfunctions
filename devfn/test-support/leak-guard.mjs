@@ -1168,6 +1168,7 @@ function launchEvidence(root, run, file) {
 const RECORDED_SPAWN = Symbol.for("superfunctions.testLeakGuard.recordedSpawn");
 const launchPublicationFailures = () => ChildProcess.prototype[RECORDED_SPAWN];
 
+/** Returns whether a completion record was published for the owning run to read. */
 function publishLaunch(root, record, abortLaunch) {
   // A leading newline separates this record even if another writer left a partial append.
   const line = `\n${JSON.stringify(record)}\n`;
@@ -1175,7 +1176,7 @@ function publishLaunch(root, record, abortLaunch) {
     try {
       withEvidenceFile(path.join(root, LAUNCH_RECORD), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT,
         (fd) => appendFileSync(fd, line));
-      return;
+      return true;
     } catch (error) {
       if (attempt === 0) continue;
       const failure = { ...record, errorCode: error.code };
@@ -1187,10 +1188,11 @@ function publishLaunch(root, record, abortLaunch) {
         writeFileSync(path.join(root, name), JSON.stringify(failure), { flag: "wx", mode: 0o600 });
       } catch {
         abortLaunch();
+        return false;
       } finally {
         try { writeSync(2, `DevFn test leak guard: ${failedPublication(failure)}\n`); } catch { /* stderr is closed */ }
       }
-      return;
+      return true;
     }
   }
 }
@@ -1254,7 +1256,10 @@ export function installLaunchRecorder() {
       const isChild = state?.ppid === process.pid;
       if (isChild ? !state.zombie : state !== null || alive(pid)) {
         const identity = isChild ? { started: state.started } : { unverified: true };
-        publishLaunch(root, { pid, run, file, launchId, ...identity }, () => stopUnrecordedLaunch(this, options.detached));
+        const published = publishLaunch(root, { pid, run, file, launchId, ...identity },
+          () => stopUnrecordedLaunch(this, options.detached));
+        // Leave the intent for the owning run to report after this launcher exits.
+        if (!published) return result;
       }
     }
     retire();
