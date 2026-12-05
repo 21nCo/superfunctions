@@ -1,0 +1,28 @@
+{
+  "trusted": [
+    {
+      "id": "lint",
+      "argv": ["fixture-lint", "--format=sarif", "path with spaces"],
+      "format": "sarif",
+      "category": "maintainability",
+      "severity": "high",
+      "scope": "changed-lines"
+    },
+    {
+      "id": "types",
+      "argv": ["fixture-types", "--check"],
+      "format": "exit-code",
+      "category": "correctness",
+      "severity": "high",
+      "scope": "all"
+    }
+  ],
+  "added": {
+    "id": "checks",
+    "argv": ["fixture-checks", "${workspace} ; & | *"],
+    "format": "sarif",
+    "category": "test",
+    "severity": "medium",
+    "scope": "changed-files"
+  }
+}
