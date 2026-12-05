@@ -1,0 +1,35 @@
+.github/workflows/clifn-openapi.yml
+  s_8844a259d588e3::t_dcc7d841f4178f 37-39
+clifn/core/README.md
+  s_8844a259d588e3::t_90d648eba6a315 325,331
+clifn/core/src/openapi/body.ts
+  s_8844a259d588e3::t_32c137129d785d 3,75-76,79-80,98-99
+clifn/core/src/openapi/params.ts
+  s_8844a259d588e3::t_ea68f1002dc929 59-66,73-89,110-111,114,262-272,305,351,354,365-367,380-387,396,448-452
+clifn/core/src/openapi/problems.ts
+  s_8844a259d588e3::t_4cbfffd6716599 132-134
+clifn/core/tests/openapi.test.ts
+  s_8844a259d588e3::t_a9e16165b0d107 12,2245-2256,3163-3216
+clifn/docs/content/docs/reference/core-readme.md
+  s_8844a259d588e3::t_023620e2c919e6 328,334
+clifn/docs/content/docs/reference/exports.md
+  s_8844a259d588e3::t_c544625b00ca5b 23
+clifn/docs/static/llms-full.txt
+  s_8844a259d588e3::t_dbd3d8cf1d13e2 659,665
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e8c51cbec696782da4a79a801d0351c644b56b37",
+  "prompts": {},
+  "sessions": {
+    "s_8844a259d588e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24019-be70-74b3-b367-a614edea8d0e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
