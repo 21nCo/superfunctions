@@ -1,0 +1,28 @@
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_aada9b1e19b396::t_69604a3e9d3ffd 77-87
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  s_aada9b1e19b396::t_69604a3e9d3ffd 319-338
+packages/cli/src/utils/introspection.ts
+  s_aada9b1e19b396::t_69604a3e9d3ffd 669-670,682,684
+  s_aada9b1e19b396::t_693198472525bc 681,683,685-689
+packages/cli/src/utils/generators.ts
+  s_aada9b1e19b396::t_693198472525bc 1058-1059
+packages/cli/src/commands/generate.ts
+  s_aada9b1e19b396::t_693198472525bc 191-199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "01562cd41a6724bf65ceff1c90b3c7be1b55d28e",
+  "prompts": {},
+  "sessions": {
+    "s_aada9b1e19b396": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2457a-b31c-7c93-9d4f-92f77db0724b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
