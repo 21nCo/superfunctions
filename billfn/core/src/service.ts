@@ -6084,10 +6084,7 @@ function correlateRefundSettlement(
   if (byId) {
     return named && named !== byId ? 'unmatched' : [byId];
   }
-  if (exactMatchOnly) {
-    return 'unmatched';
-  }
-  if (named) {
+  if (named && !exactMatchOnly) {
     const entry = ledger.entries[named];
     return entry && (!entry.providerRefundId || !settlement.providerRefundId) ? [named] : 'unmatched';
   }
@@ -6108,11 +6105,16 @@ function correlateRefundSettlement(
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
   // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
-  const admitted = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound));
+  const admitted = entries.filter(
+    ([id, entry]) => (!named || id === named) && mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound)
+  );
   // An event naming a refund no entry holds may be the one an answer still on its way will name, a marked refund's
   // included: once the answer names it, the event settles that refund by its id.
   if (admitted.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';
+  }
+  if (exactMatchOnly) {
+    return 'unmatched';
   }
   // Never inferred onto a refund whose dispatch sent its BillFn refund id to an adapter that returns it (`marked`): its
   // own events name it, so an event without the id is another refund's, such as one an earlier release sent during a

@@ -3355,8 +3355,9 @@ describe('full refund events correlated by the BillFn refund the provider record
 
   it.each([
     ['exact', 'ref_event', 'failed'],
-    ['unbound', undefined, 'pending']
-  ] as const)('settles only the exact charge-ledger match when the indexed refund row is stale (%s)', async (_kind, refundReference, expectedStatus) => {
+    ['unbound', undefined, 'pending'],
+    ['awaiting answer', 'ref_event', 'failed']
+  ] as const)('settles only the exact charge-ledger match when the indexed refund row is stale (%s)', async (scenario, refundReference, expectedStatus) => {
     const other = { principalId: 'refund_user_other' };
     const env = await setup([SUBJECT, other]);
     env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: 'ref_corrected' });
@@ -3374,15 +3375,29 @@ describe('full refund events correlated by the BillFn refund the provider record
         throw new DuplicateKeyError('refunds', 'providerRefundId');
       }
     };
-    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: refundReference });
-    await env.billfn.refundCharge({ subject: other, mode: 'custom', amount: 300 });
+    const answer = scenario === 'awaiting answer' ? heldAnswer(env) : undefined;
+    if (!answer) {
+      env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: refundReference });
+    }
+    const otherRefund = env.billfn.refundCharge({ subject: other, mode: 'custom', amount: 300 });
     const stale = (await env.refunds()).find((row) => row.id === refundId);
-
-    await env.deliver([refundEvent('evt_named_charge', env.charges[1], {
+    const event = refundEvent('evt_named_charge', env.charges[1], {
       providerRefundId: 'ref_event',
       outcome: 'failed',
       amount: 300
-    })]);
+    });
+    if (answer) {
+      await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      try {
+        await expect(env.deliverRetried([event])).resolves.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+      } finally {
+        answer({ operationStatus: 'unknown', providerRefundId: refundReference });
+        await otherRefund;
+      }
+    } else {
+      await otherRefund;
+    }
+    await env.deliver([event]);
 
     const rows = await env.refunds();
     expect(rows.find((row) => row.id === refundId)).toEqual(stale);
