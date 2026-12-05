@@ -1,0 +1,31 @@
+probefn/packages/core/src/auth-profiles.ts
+  s_8ef47a28147521::t_0e29b55aa1f4f2 173,203-205
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_a99729448ee669::t_df6c3ab5d10a13 28,192-196,202
+probefn/packages/core/test/fixtures/auth-profile-writer.mjs
+  s_a99729448ee669::t_095ea9611d8223 12-13,18,20,49-52,61,64-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb572bea6efff292825c97629f57f9116255e64f",
+  "prompts": {},
+  "sessions": {
+    "s_8ef47a28147521": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a245ec-ab96-7a71-be96-c2907d9ab991",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a99729448ee669": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a245ee-d087-7b91-bed7-d243b10a04c3",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
