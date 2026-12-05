@@ -1,5 +1,5 @@
+import { strictEqual } from "node:assert";
 import { readFileSync } from "node:fs";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { Command } from "commander";
 import { commandsFromOpenApi } from "../../dist/openapi/index.js";
 
@@ -7,12 +7,13 @@ const spec = JSON.parse(readFileSync(new URL("../../src/openapi/__fixtures__/spe
 const [writer, runs, ...args] = process.argv.slice(2);
 const writers = {
   forward: (text) => { process.stderr.write(text); },
-  "async-forward": async (text) => {
-    await nextTurn();
-    process.stderr.write(text);
-  },
+  stalled: () => new Promise(() => undefined),
 };
 const runnerOptions = { stderr: writers[writer] };
+const initialListeners = process.stderr.listenerCount("error");
+process.once("beforeExit", () => {
+  strictEqual(process.stderr.listenerCount("error"), initialListeners);
+});
 
 // The parent ends stdin after setting up its end of the stderr pipe.
 for await (const _ of process.stdin) {

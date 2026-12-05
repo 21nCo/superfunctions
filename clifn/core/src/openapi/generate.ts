@@ -573,27 +573,27 @@ function holdAdvisoryStderr(stderr: typeof process.stderr): () => void {
 function writeAdvisory(text: string, write?: (text: string) => void | PromiseLike<void>): void {
   const stderr = process.stderr;
   const release = holdAdvisoryStderr(stderr);
-  const finishHostWrite = () => {
-    try {
-      // A host can forward to stderr without waiting for the stream's write callback.
-      if (stderr.writableLength > 0) {
-        stderr.write("", release);
-        return;
-      }
-    } catch {
-      // The advisory stream may already be unusable.
-    }
-    release();
-  };
+  const bufferedBefore = stderr.writableLength;
   try {
     if (write === undefined) {
       stderr.write(text, release);
-    } else {
-      void Promise.resolve(write(text)).then(finishHostWrite, finishHostWrite);
+      return;
+    }
+    // A host owns its asynchronous delivery and can report failure by rejecting.
+    void Promise.resolve(write(text)).catch(() => undefined);
+  } catch {
+    // A writer can fail after forwarding text synchronously.
+  }
+  try {
+    if (stderr.writableLength > bufferedBefore) {
+      // Wait for a synchronous forwarding call's buffered write to complete.
+      stderr.write("", release);
+      return;
     }
   } catch {
-    finishHostWrite();
+    // The advisory stream may already be unusable.
   }
+  release();
 }
 
 function writePageLimitWarning(maxPages: number, json: boolean, stderr: RunnerOptions["stderr"]): void {

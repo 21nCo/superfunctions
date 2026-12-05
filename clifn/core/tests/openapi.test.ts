@@ -2290,7 +2290,7 @@ describe("commandsFromOpenApi: cursor paging", () => {
 
   async function runPagingFixture(
     flags: string[],
-    writer: "default" | "forward" | "async-forward",
+    writer: "default" | "forward" | "stalled",
     closeStderr: boolean,
     runs = 1,
   ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
@@ -2320,7 +2320,7 @@ describe("commandsFromOpenApi: cursor paging", () => {
     { flags: [], stdout: "id\n--\n1 \n" },
     { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
   ])("keeps successful capped output after the stderr reader closes ($flags)", async ({ flags, stdout }) => {
-    for (const writer of ["default", "forward", "async-forward"] as const) {
+    for (const writer of ["default", "forward"] as const) {
       const result = await runPagingFixture(flags, writer, true);
       expect(result, writer).toEqual({ stdout, stderr: "", exit: [0, null] });
     }
@@ -2332,6 +2332,15 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(result).toEqual({
       stdout: '{"ok":true,"data":[{"id":1}]}\n'.repeat(runs),
       stderr: pageCapWarning(1).repeat(runs),
+      exit: [0, null],
+    });
+  }, 10_000);
+
+  it("releases the stderr listener even when a custom writer stalls", async () => {
+    const result = await runPagingFixture(["--json"], "stalled", false);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
       exit: [0, null],
     });
   }, 10_000);
