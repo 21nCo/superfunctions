@@ -8,8 +8,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, ReviewFnError, applyRepositoryPanelPolicy, buildReviewPrompt, buildSlotPrompt,
-  defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, validatePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelGate, type PanelPolicy, type PanelSlot,
+  defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, validatePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelPolicy, type PanelSlot,
 } from "../src/index.js";
+import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
 /** Holds every Git `read-tree` while `gate` is set, so a test can keep a comparison open; otherwise runs Git unchanged. */
 const readTreeHold = vi.hoisted(() => ({ gate: undefined as Promise<void> | undefined, reached: () => {}, count: 0 }));
@@ -166,7 +167,7 @@ describe("panel policy loading", () => {
   });
 
   it("reports schema issues when a policy within the file size limit has many unknown gate fields", async () => {
-    const { trusted: [gate] } = JSON.parse(await readFile(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: PanelGate[] };
+    const [gate] = trustedGates;
     // Short field names let the policy fit within 1 MiB while producing many independent diagnostics.
     const fields = Object.fromEntries(Array.from({ length: 43_000 }, (_, index) => [index.toString(36).padStart(3, "0"), 0]));
     const invalid = { ...trusted, gates: [0, 1, 2].map(index => ({ ...gate, ...fields, id: `lint-${index}` })) };

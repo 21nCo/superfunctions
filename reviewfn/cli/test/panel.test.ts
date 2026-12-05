@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelGate, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
 import { GitHubAdvisoryPublisher, GitHubApi } from "@superfunctions/reviewfn-github";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "@superfunctions/reviewfn-testing";
 
+import { added, trusted } from "../../core/test/fixtures/rev37-gates.mjs";
 import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../src/config.js";
 import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../src/panel.js";
 
@@ -496,7 +497,6 @@ describe("reviewfn panel exit codes", () => {
     ["duplicate", "REVIEWFN_CONFIG_INVALID"],
     ["extra field", "REVIEWFN_CONFIG_INVALID"],
   ] as const)("handles the %s gate policy case before creating adapters", async (change, error) => {
-    const { trusted, added } = JSON.parse(await readFile(new URL("../../core/test/fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: PanelGate[]; added: PanelGate };
     const basePolicy = panel([slot("one", 1)], { gates: trusted });
     await repository(basePolicy);
     const gates = {

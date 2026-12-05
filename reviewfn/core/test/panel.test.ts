@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 
@@ -7,8 +5,9 @@ import {
   DEFAULT_POLICY, PANEL_PRIORITY_SEVERITY, PANEL_VALIDATION_CODES, credentialFingerprint, derivePanelVerdict, harnessOutputSchema, lensOutputSchema, panelFindingSchema, stableStringify, strictProviderSchema, unsupportedOutputSchema, validateStructuredOutput,
   harnessProfileIssues, validateHarnessProfile, panelPolicyDigest, panelPolicySchema, panelReportSchema, panelStructureIssues, sameSlotIdentity, serializeChangeHunks, sha256, slotCollapseTargets, slotIdentityKey, slotIdentitySchema, slotRunSchema,
   validatePanelFinding, validatePanelPolicy, validatePanelReport as validateWithOptions, validateReport, validateSlotIdentity, validateSlotRun,
-  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelGate, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
+  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
 } from "../src/index.js";
+import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
 const head = "b".repeat(40);
 const mergeBase = "a".repeat(40);
@@ -53,7 +52,6 @@ const panelPolicy: PanelPolicy = {
   requirementsSlot: "lens-a",
   incremental: "full",
 };
-const { trusted: trustedGates } = JSON.parse(readFileSync(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: [PanelGate, PanelGate] };
 const gatedPolicy = { ...panelPolicy, gates: trustedGates };
 
 /** Panel policies by digest. A caller validates a report against the panel policy whose digest the report records. */
