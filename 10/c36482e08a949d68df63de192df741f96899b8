@@ -1,0 +1,29 @@
+packages/cli/src/utils/introspection.ts
+  s_aada9b1e19b396::t_65679679137835 195,198,206-207,210-213,215-216,218-222
+  s_aada9b1e19b396::t_7879a734332e36 196-197,199-205,208-209,214,217
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_aada9b1e19b396::t_074382778b9edb 190
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  s_aada9b1e19b396::t_074382778b9edb 288-292,301-329,512-515
+  s_aada9b1e19b396::t_c6456665de61b7 477
+  s_aada9b1e19b396::t_d2472a88573423 330
+packages/cli/src/commands/generate.ts
+  s_aada9b1e19b396::t_65679679137835 32,464
+  s_aada9b1e19b396::t_7879a734332e36 507-516
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "10c36482e08a949d68df63de192df741f96899b8",
+  "prompts": {},
+  "sessions": {
+    "s_aada9b1e19b396": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2457a-b31c-7c93-9d4f-92f77db0724b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
