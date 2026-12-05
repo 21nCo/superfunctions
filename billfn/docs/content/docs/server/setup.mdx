@@ -153,6 +153,11 @@ const billfn = createBillFn({
 });
 ```
 
+If more than one provider uses the named charge ID in the account, a fresh
+refund without a `subscriptionId` answers `409 BILLFN_CONFLICT`
+(`details.reason` is `refund_charge_ambiguous`). Supply the subscription ID
+to identify which provider to refund through.
+
 If the subscription changes while `refunds.authorize` is deciding (a renewal
 or a cancellation), the refund answers `409 BILLFN_CONFLICT` instead of
 refunding the state that was approved; retry it. BillFn reads the subscription
