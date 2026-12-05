@@ -1,0 +1,25 @@
+flowfn/typescript/scripts/crash-worker-flow.mjs
+  s_0e5a7eb7e52dc9::t_e72c64dda28eb7 1-13
+flowfn/typescript/scripts/scheduler-crash-worker.mjs
+  s_0e5a7eb7e52dc9::t_4dfbca081caa4c 1-2,4
+flowfn/typescript/scripts/workflow-cancel-worker.mjs
+  s_0e5a7eb7e52dc9::t_520dd037c63a2c 1,3
+flowfn/typescript/scripts/workflow-crash-worker.mjs
+  s_0e5a7eb7e52dc9::t_2b0ff81266ddb0 1,3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c19953c79270a5271f9f5d44659c6c1b8788154",
+  "prompts": {},
+  "sessions": {
+    "s_0e5a7eb7e52dc9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ae0-3052-79b3-bfe5-c58afafda7e6",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

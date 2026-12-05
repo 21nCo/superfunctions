@@ -1,0 +1,25 @@
+browsefn/typescript/README.md
+  s_d5a293352a5ea5::t_d61e46cd79550a 76-77,120-122,126-131
+cmsfn/core/README.md
+  s_d5a293352a5ea5::t_dd3dd4e7218f8b 57-59,117-118
+compfn/README.md
+  s_d5a293352a5ea5::t_b5a585eeccc6a5 729-730
+userfn/typescript/README.md
+  s_d5a293352a5ea5::t_c2e69e07d316f7 11-12,15-16,36,52,74-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "408584ef4ad625c542cb6967a0bfb46df5353274",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

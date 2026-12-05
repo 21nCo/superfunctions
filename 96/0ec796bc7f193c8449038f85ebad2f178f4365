@@ -1,0 +1,33 @@
+filefn/client/package.json
+  s_763c93c893a435::t_84780fbac24342 3
+filefn/client/src/__tests__/file-ids.test.ts
+  s_de194ca7170af3::t_1975b2bc3cc857 19-20,30-31,398-505
+filefn/client/src/offline/opfs-store.ts
+  s_763c93c893a435::t_cd3aaea1f73e2a 22-38,130-131,137,145,165,170,174-175,388-393,396,402-450
+package-lock.json
+  s_763c93c893a435::t_10d1df5198ac16 11882
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "960ec796bc7f193c8449038f85ebad2f178f4365",
+  "prompts": {},
+  "sessions": {
+    "s_763c93c893a435": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a68-0c9e-74e2-851b-46f71b1de0c0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_de194ca7170af3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "95362ca6-1c6b-43a8-8b3c-cca95f2cdd7e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

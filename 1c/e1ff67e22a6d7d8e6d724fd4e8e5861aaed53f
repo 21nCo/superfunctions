@@ -1,0 +1,61 @@
+flowfn/typescript/src/queue/queue.ts
+  s_e34e033e45ad79::t_559f579793c245 16,19,21,122,215-230,713-750,752-758,760-770,772-780
+flowfn/typescript/src/queue/writer.ts
+  s_e34e033e45ad79::t_b338733c388de9 1-233
+flowfn/typescript/tests/fixtures/hyperdrive-producer.ts
+  s_e34e033e45ad79::t_f824ef64a0ed4b 1-32
+flowfn/typescript/README.md
+  s_0e5a7eb7e52dc9::t_afeefebce3a7af 20-21,45-85
+flowfn/typescript/docs/USAGE.md
+  s_0e5a7eb7e52dc9::t_2974d8f3114790 464,473
+flowfn/typescript/package.json
+  s_0e5a7eb7e52dc9::t_e013e1cf24c244 11,56,58,64,104-113
+flowfn/typescript/scripts/packed-consumer-acceptance.mjs
+  s_0e5a7eb7e52dc9::t_fd2a1fa1e0ebae 34-35,38-39,74,77-78,81-85
+flowfn/typescript/scripts/partition-crash-worker.mjs
+  s_0e5a7eb7e52dc9::t_ce915a1567f003 1-2
+flowfn/typescript/scripts/queue-benchmark.mjs
+  s_0e5a7eb7e52dc9::t_090e01c4fb46be 7-8
+flowfn/typescript/scripts/scheduler-crash-worker.mjs
+  s_0e5a7eb7e52dc9::t_fc36a1a4acfdd3 1-2
+flowfn/typescript/scripts/workflow-cancel-worker.mjs
+  s_0e5a7eb7e52dc9::t_c44a5d2fc720cf 1-2
+flowfn/typescript/scripts/workflow-crash-worker.mjs
+  s_0e5a7eb7e52dc9::t_c0f714e75b2404 1-2
+flowfn/typescript/src/producer.ts
+  s_0e5a7eb7e52dc9::t_3da7cde8117d74 1-41
+flowfn/typescript/tests/fixtures/postgres.ts
+  s_0e5a7eb7e52dc9::t_8309f4dd21e71a 1-50
+flowfn/typescript/tests/fixtures/producer-entry.ts
+  s_0e5a7eb7e52dc9::t_438684dc18d59c 1-4
+flowfn/typescript/tests/producer-workerd.test.ts
+  s_0e5a7eb7e52dc9::t_2111ec98c15a0e 1-109
+flowfn/typescript/tsup.config.ts
+  s_0e5a7eb7e52dc9::t_e9eda14a148db6 4-11
+package-lock.json
+  s_0e5a7eb7e52dc9::t_9960df21bbdefd 40665,40667,40672-40673,100143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1ce1ff67e22a6d7d8e6d724fd4e8e5861aaed53f",
+  "prompts": {},
+  "sessions": {
+    "s_0e5a7eb7e52dc9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ae0-3052-79b3-bfe5-c58afafda7e6",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_e34e033e45ad79": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2383b-9c51-7891-8104-80e544c21747",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

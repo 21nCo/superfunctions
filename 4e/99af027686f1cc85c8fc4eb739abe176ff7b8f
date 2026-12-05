@@ -1,0 +1,21 @@
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_359fb49e5e5b55::t_cca7811a708d7b 1497-1547
+datafn/server/src/namespace-erase.ts
+  s_359fb49e5e5b55::t_fe546a450edd0c 1100-1101,1107-1109,1111,1113,1118-1120,1125,1140,1152,1156,1169-1170,1174-1184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4e99af027686f1cc85c8fc4eb739abe176ff7b8f",
+  "prompts": {},
+  "sessions": {
+    "s_359fb49e5e5b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_359fb49e5e5b55",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

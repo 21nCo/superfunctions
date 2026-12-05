@@ -1,0 +1,19 @@
+AGENTS.md
+  s_6151d88e70c11f::t_97ab81750157be 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c0f319a492f527e94b5dc7508517bf148ee819f",
+  "prompts": {},
+  "sessions": {
+    "s_6151d88e70c11f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_6151d88e70c11f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

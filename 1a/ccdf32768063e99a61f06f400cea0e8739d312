@@ -1,0 +1,16 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  h_bdc5b81c173ee9 1361-1362
+packages/oauth-core/src/redaction.ts
+  h_bdc5b81c173ee9 603-604,606-613
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1accdf32768063e99a61f06f400cea0e8739d312",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

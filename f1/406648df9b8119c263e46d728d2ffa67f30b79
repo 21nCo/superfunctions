@@ -1,0 +1,39 @@
+flowfn/typescript/README.md
+  s_21bf5b8b35c0cf::t_e308e798673b4d 50-54,88-90
+flowfn/typescript/src/adapters/namespace.ts
+  s_21bf5b8b35c0cf::t_03d1c427765e00 1-4
+flowfn/typescript/src/core/flow-fn.ts
+  s_21bf5b8b35c0cf::t_589984106e56f7 5,152
+flowfn/typescript/src/core/shutdown.ts
+  s_21bf5b8b35c0cf::t_26830d9b7fa4db 21-22,24-30,34
+flowfn/typescript/src/producer.ts
+  s_21bf5b8b35c0cf::t_d82d80f72c63e8 2,25-31,36,38,41
+flowfn/typescript/src/queue/writer.ts
+  s_21bf5b8b35c0cf::t_89a0ac770aefe3 111,113,115-116,118-119,122-123,166,189-190
+flowfn/typescript/src/stream/delivery-lease.ts
+  s_21bf5b8b35c0cf::t_38326502b7214d 1-3
+flowfn/typescript/tests/fixtures/hyperdrive-producer.ts
+  s_21bf5b8b35c0cf::t_7bc5a040267178 7,11-14
+flowfn/typescript/tests/package-entries.test.ts
+  s_21bf5b8b35c0cf::t_15fb97e5672201 1-68
+flowfn/typescript/tests/producer-workerd.test.ts
+  s_21bf5b8b35c0cf::t_3b0b37c4c73045 63,72-73,87,94
+flowfn/typescript/turbo.json
+  s_21bf5b8b35c0cf::t_4753e00739443b 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f1406648df9b8119c263e46d728d2ffa67f30b79",
+  "prompts": {},
+  "sessions": {
+    "s_21bf5b8b35c0cf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b17-04eb-7dd1-ae0a-c36ea13a1443",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

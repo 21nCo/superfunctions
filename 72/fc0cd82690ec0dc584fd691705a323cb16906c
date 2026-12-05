@@ -1,0 +1,31 @@
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_bc8e1b6c4a5d13::t_a7ebf54f7fd42e 67-72,678,693-704
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_bc8e1b6c4a5d13::t_8d458a3a928d63 762-787
+authfn/oauth-provider/src/store.ts
+  s_67f9f98a20dd86::t_831e8ee176d99c 447-450,459-462,468,473-474,486-491,495,497,551,765-769
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "72fc0cd82690ec0dc584fd691705a323cb16906c",
+  "prompts": {},
+  "sessions": {
+    "s_67f9f98a20dd86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "79974338-9531-4701-af30-36592c98dbde",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
