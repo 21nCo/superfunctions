@@ -1,0 +1,33 @@
+packages/cli/src/utils/introspection.ts
+  s_aada9b1e19b396::t_2f8d9e0e2636f9 280-281
+packages/superfunctions/README.md
+  s_aada9b1e19b396::t_4847a324bb3fd7 138
+  s_aada9b1e19b396::t_29fa982215047c 137
+packages/cli/README.md
+  s_aada9b1e19b396::t_c9299f04c8213a 128
+  s_aada9b1e19b396::t_2f8d9e0e2636f9 129
+packages/cli/src/utils/generators.ts
+  s_aada9b1e19b396::t_2f8d9e0e2636f9 1066
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_aada9b1e19b396::t_2f8d9e0e2636f9 188,190-192
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  s_aada9b1e19b396::t_138257c4b1c99a 341-345,348
+  s_aada9b1e19b396::t_2f8d9e0e2636f9 402-403,467-468
+  s_aada9b1e19b396::t_7343fd52ee8f1e 346-347
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67fc15c4095e3248a0e4b5b3ffa8e25f23fa4279",
+  "prompts": {},
+  "sessions": {
+    "s_aada9b1e19b396": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2457a-b31c-7c93-9d4f-92f77db0724b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
