@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { write } from "node:fs";
 import { classifyRunnerError } from "../errors.js";
+import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
 import { resolveRunnerOptions } from "../terminal.js";
 import { checkResponses, isExtension, readBody, readRequestBody, type BodyInput, type RequestBody } from "./body.js";
+import { collectPages, pageLimit, pageQuery, pagingControls, readPaging, type CallResult, type Paging } from "./paging.js";
 import {
   isObject,
   ownField,
@@ -20,8 +23,8 @@ import {
   OpenApiGenerationError,
   problemDocument,
   problemText,
-  type MappedProblem,
 } from "./problems.js";
+import { writeTextResult } from "./text-output.js";
 
 /** The commander option methods the generator uses (commander 12 and later), so the library is never imported. */
 export interface OpenApiCommanderOption {
@@ -97,6 +100,12 @@ export interface CommandsFromOpenApiOptions<TProgram extends OpenApiProgram = Op
   /** Verb names by operation ID, replacing the derived `list`, `get`, `create`, `update`, `delete` or `search`. */
   naming?: Readonly<Record<string, string>>;
   /**
+   * Cursor paging by operation ID. `--cursor` sets the initial query value at `cursorParam`.
+   * With `--all`, collect each response's `items` array and follow its `nextField` until the page limit
+   * or an absent, null or empty cursor. Without `--all`, return the original response body.
+   */
+  paging?: Readonly<Record<string, Readonly<Paging>>>;
+  /**
    * Runner options laid over those the global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` give. A flag
    * typed on the command line still wins over them (so `--json` always selects JSON mode), while one set by its default
    * or the environment does not, and a run in JSON mode always prints one CLI-22 result document, whatever `jsonStyle`
@@ -118,6 +127,15 @@ interface OperationPlan {
   path: PathParameter[];
   query: QueryParameter[];
   body: RequestBody | undefined;
+  paging: Paging | undefined;
+}
+
+function generatedOptions(plan: OperationPlan): readonly { flag: string; attribute: string }[] {
+  return [
+    ...plan.query,
+    ...(plan.body ? [{ flag: "data", attribute: "data" }] : []),
+    ...(plan.paging ? pagingControls : []),
+  ];
 }
 
 interface SpecOperation {
@@ -341,7 +359,7 @@ function deriveVerb({ method, path }: SpecOperation): string | undefined {
   }
 }
 
-function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<string, string>>): OperationPlan {
+function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<string, string>>, pagingConfig: unknown): OperationPlan {
   const { operationId, operation } = op;
   if (operationId === undefined) {
     throw invalid(`${op.method.toUpperCase()} ${op.path} has no operationId`);
@@ -379,14 +397,16 @@ function plan(spec: JsonObject, op: SpecOperation, naming: Readonly<Record<strin
   const parameters = readParameters(spec, op.path, op.pathItem, operation, operationId);
   const body = readRequestBody(spec, operation, operationId);
   checkResponses(spec, operation, operationId);
+  const paging = readPaging(pagingConfig, operationId);
   return {
     operationId,
     tag,
     verb,
     description: firstLine(ownField(operation, "summary")) ?? firstLine(ownField(operation, "description")) ?? operationId,
     path: parameters.path,
-    query: parameters.query,
+    query: paging ? pageQuery(parameters.query, paging, operationId) : parameters.query,
     body,
+    paging,
   };
 }
 
@@ -406,7 +426,19 @@ function tagDescriptions(spec: JsonObject): Map<string, string> {
   return descriptions;
 }
 
-type Outcome = { kind: "data"; data: unknown } | { kind: "problem"; problem: MappedProblem } | { kind: "error"; error: unknown };
+type Outcome = CallResult | { kind: "error"; error: unknown };
+
+function readCallResponse(operationId: string, response: unknown): CallResult {
+  const status = isObject(response) ? response.status : undefined;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+    throw new OpenApiCommandError(
+      "CLIFN_OPENAPI_INVALID_RESPONSE",
+      `call("${operationId}") must return { status, data } with an HTTP status`
+    );
+  }
+  const data = (response as OpenApiCallResponse).data;
+  return status >= 400 ? { kind: "problem", problem: mapProblem(status, data) } : { kind: "data", data };
+}
 
 async function callOperation(
   plan: OperationPlan,
@@ -420,14 +452,10 @@ async function callOperation(
     plan.path.forEach((parameter, index) => {
       params[parameter.name] = String(positionals[index]);
     });
-    const query: Record<string, QueryValue> = {};
-    for (const parameter of plan.query) {
-      // Only the command's own values: an inherited member such as `constructor` is no flag.
-      const value = Object.hasOwn(flags, parameter.attribute) ? flags[parameter.attribute] : undefined;
-      if (value !== undefined) {
-        query[parameter.name] = value as QueryValue;
-      }
-    }
+    const query = Object.fromEntries(plan.query.flatMap(({ name, attribute }) =>
+      flags[attribute] === undefined ? [] : [[name, flags[attribute] as QueryValue] as const]
+    ));
+    const limit = plan.paging ? pageLimit(flags.maxPages) : undefined;
     const body =
       plan.body === undefined
         ? undefined
@@ -437,16 +465,11 @@ async function callOperation(
             cwd,
             stdin: options.stdin ?? process.stdin,
           });
-    const response: unknown = await options.call(plan.operationId, { params, query, body });
-    const status = isObject(response) ? response.status : undefined;
-    if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
-      throw new OpenApiCommandError(
-        "CLIFN_OPENAPI_INVALID_RESPONSE",
-        `call("${plan.operationId}") must return { status, data } with an HTTP status`
-      );
-    }
-    const data = (response as OpenApiCallResponse).data;
-    return status >= 400 ? { kind: "problem", problem: mapProblem(status, data) } : { kind: "data", data };
+    const request = async (query: Record<string, QueryValue>) =>
+      readCallResponse(plan.operationId, await options.call(plan.operationId, { params, query, body }));
+    return plan.paging && flags.all === true && limit !== undefined
+      ? await collectPages(request, query, plan.paging, limit)
+      : await request(query);
   } catch (error) {
     return { kind: "error", error };
   }
@@ -524,6 +547,45 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
+function writeInheritedStderr(text: string): void {
+  const buffer = Buffer.from(text);
+  let offset = 0;
+  const writeRemaining = () => {
+    write(2, buffer, offset, buffer.length - offset, null, (error, bytesWritten) => {
+      if (error) {
+        if (error.code === "EAGAIN" || error.code === "EWOULDBLOCK" || error.code === "EINTR") {
+          setTimeout(writeRemaining, 10);
+        }
+        return;
+      }
+      offset += bytesWritten;
+      if (bytesWritten > 0 && offset < buffer.length) {
+        writeRemaining();
+      }
+    });
+  };
+  writeRemaining();
+}
+
+function writePageLimitWarning(maxPages: number, json: boolean, stderr?: (text: string) => void | PromiseLike<void>): void {
+  try {
+    const message = `Reached --max-pages (${maxPages}) with more pages available.`;
+    const line = json
+      ? serializeJson({ level: "warn", message, details: { maxPages } })
+      : `Warning: ${message}`;
+    const text = `${line}\n`;
+    if (stderr !== undefined) {
+      // Custom writers own their stream events and can report a delivery failure by rejecting.
+      void Promise.resolve(stderr(text)).catch(() => undefined);
+    } else {
+      // Use the inherited descriptor even in Workers so only this callback receives the write error.
+      writeInheritedStderr(text);
+    }
+  } catch {
+    // Formatting and synchronous delivery failures are advisory too.
+  }
+}
+
 /** The output-mode globals of one run. */
 interface Globals {
   json: boolean;
@@ -562,9 +624,9 @@ function captureInvocation(
 ): Invocation {
   const flags: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   // Only the command's own values: an inherited member such as `constructor` is no flag.
-  for (const key of [...plan.query.map((parameter) => parameter.attribute), "data"]) {
-    if (Object.hasOwn(values, key)) {
-      flags[key] = values[key];
+  for (const { attribute } of generatedOptions(plan)) {
+    if (Object.hasOwn(values, attribute)) {
+      flags[attribute] = values[attribute];
     }
   }
   return {
@@ -653,6 +715,7 @@ async function runOperation(
   const json = runnerOptions.mode === "json";
   const { updateCheck } = runnerOptions;
   const quiet = runnerOptions.quiet === true;
+  const stderr = runnerOptions.stderr ?? ((text: string) => process.stderr.write(text));
   // As the runner does at its start: a run that will not read the notice says so before the call, so it claims none.
   if (json || quiet) {
     discardUpdateCheck(updateCheck);
@@ -665,7 +728,6 @@ async function runOperation(
 
   if (outcome.kind === "problem") {
     const { problem } = outcome;
-    const stderr = runnerOptions.stderr ?? ((text: string) => process.stderr.write(text));
     if (json) {
       (runnerOptions.stdout ?? ((text: string) => process.stdout.write(text)))(problemDocument(problem));
     } else {
@@ -680,13 +742,12 @@ async function runOperation(
 
   // The check was discarded above or is left to the runner, which writes the notice after a text-mode run.
   const exitCode = await runAction(
-    (_input: undefined, ctx) => {
+    (_input: undefined) => {
       if (outcome.kind === "error") {
         throw outcome.error;
       }
-      // Text output (tables, key-value lines) is CLI-52; until then text mode prints the body as JSON.
-      if (!json && outcome.data !== undefined) {
-        ctx.output.json(outcome.data);
+      if (!json) {
+        writeTextResult(outcome.data, runnerOptions.stdout);
       }
       return { data: outcome.data ?? null };
     },
@@ -695,6 +756,9 @@ async function runOperation(
   );
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for bad --data) applies, as in JSON mode.
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
+  if (exitCode === 0 && !quiet && outcome.kind === "data" && outcome.truncatedAt !== undefined) {
+    writePageLimitWarning(outcome.truncatedAt, json, runnerOptions.stderr);
+  }
 }
 
 /** Order of exit-code writes so a failed conflict report can only replace its own write. */
@@ -717,7 +781,8 @@ function addCommand(group: OpenApiProgram, plan: OperationPlan, options: Command
   }
   for (const parameter of plan.query) {
     const description = [parameter.description, parameter.required ? "(required)" : undefined].filter(Boolean).join(" ");
-    const option = command.createOption(`--${parameter.flag} <${parameter.type}>`, description);
+    const value = plan.paging && parameter.flag === "cursor" ? "value" : parameter.type;
+    const option = command.createOption(`--${parameter.flag} <${value}>`, description);
     if (parameter.choices !== undefined) {
       option.choices(parameter.choices);
     }
@@ -734,6 +799,11 @@ function addCommand(group: OpenApiProgram, plan: OperationPlan, options: Command
     const description = `${plan.body.description ?? "JSON request body"}: <json>, @file or - for stdin (${source})`;
     // An optional value, so a bare --data is the action's CLIFN_OPENAPI_MISSING_DATA rather than commander's exit 1.
     command.addOption(command.createOption("--data [json]", description));
+  }
+  if (plan.paging) {
+    for (const { syntax, description } of pagingControls) {
+      command.addOption(command.createOption(syntax, description));
+    }
   }
   command.action((...args: unknown[]) =>
     // commander passes the declared arguments, then the command's own option values, then the command. No other parse
@@ -763,8 +833,8 @@ function resetOptions(command: OpenApiProgram, plan: OperationPlan): void {
   for (const parameter of plan.query) {
     write.call(command, parameter.attribute, parameter.default, parameter.default === undefined ? undefined : "default");
   }
-  if (plan.body !== undefined) {
-    write.call(command, "data", undefined, undefined);
+  for (const { attribute } of generatedOptions(plan).slice(plan.query.length)) {
+    write.call(command, attribute, undefined, undefined);
   }
 }
 
@@ -863,7 +933,7 @@ function shadowedAt(command: object): { leaf: object; error: OpenApiCommandError
   const self = command as OpenApiProgramAncestor;
   const conflict = (leaf: object, claimed: ReadonlySet<string>): { leaf: object; error: OpenApiCommandError } | undefined => {
     const plan = leafPlans.get(leaf) as OperationPlan;
-    const flags = [...plan.query.map((parameter) => parameter.flag), ...(plan.body ? ["data"] : [])];
+    const flags = generatedOptions(plan).map(({ flag }) => flag);
     const taken = flags.find((flag) => claimed.has(flag));
     if (taken === undefined) {
       return undefined;
@@ -933,12 +1003,13 @@ function refusalOptions(command: RefusalCommand): readonly GlobalOption[] {
 }
 
 /** Read option tokens without emitting events that assign values or call host parsers. */
-function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
+function scanRefusalOptions(command: RefusalCommand, words: readonly string[], joinNegativePageLimits = false) {
   const options = refusalOptions(command);
   const typed: GlobalOption[] = [];
   const operands: string[] = [];
   const unknown: string[] = [];
   const tokens = [...words];
+  let rewritten: (string | undefined)[] | undefined;
   let dest = operands;
   const isOption = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
   // Commander 14 introduces optionsGroup and accepts negative number values unless an ancestor owns a numeric flag.
@@ -979,7 +1050,17 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
       }
       if (option !== undefined) {
         typed.push(option);
-        if (!attachedValue && (option.required || (option.optional && isValue(tokens[i + 1])))) {
+        const next = tokens[i + 1];
+        // Commander 12 and 13 treat a negative count as an option. Join it so the action can report a usage error.
+        if (
+          joinNegativePageLimits && arg === "--max-pages" && next !== undefined && /^-(?:\d|\.\d)/.test(next) &&
+          findOption(next) === undefined && findOption(next.slice(0, 2)) === undefined
+        ) {
+          rewritten ??= [...words];
+          rewritten[i] = `${arg}=${next}`;
+          rewritten[i + 1] = undefined;
+          i += 1;
+        } else if (!attachedValue && (option.required || (option.optional && isValue(next)))) {
           i += 1;
         }
         // An attached value does not activate Commander's variadic collection of following tokens.
@@ -1012,7 +1093,7 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
     }
     dest.push(arg);
   }
-  return { operands, unknown, typed };
+  return { operands, unknown, typed, words: rewritten?.filter((word) => word !== undefined) ?? words };
 }
 
 /** Follow the command's operands and forwarded options to find the refused invocation's mount. */
@@ -1343,6 +1424,10 @@ function trackDispatch(command: Record<string, unknown>): void {
       const dispatch = (): unknown => {
         const shadowed = shadowedAt(this);
         if (shadowed === undefined) {
+          const forwarded = rest[1];
+          if (leafPlans.get(this)?.paging && Array.isArray(forwarded) && forwarded.includes("--max-pages")) {
+            rest[1] = scanRefusalOptions(this as RefusalCommand, forwarded, true).words;
+          }
           return (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
         }
         // Use the output options already parsed by the commands above the conflict.
@@ -1571,7 +1656,7 @@ function rejectOptionPropertyConflicts(program: OpenApiProgram, plans: readonly 
     return;
   }
   for (const operation of plans) {
-    const attributes = [...operation.query.map((parameter) => parameter.attribute), ...(operation.body ? ["data"] : [])];
+    const attributes = generatedOptions(operation).map(({ attribute }) => attribute);
     const member = attributes.find((attribute) => attribute in program);
     if (member !== undefined) {
       throw new OpenApiGenerationError(
@@ -1689,7 +1774,7 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
   }
   const help = helpSpellings(options.program);
   const naming = readNaming(options.naming, help.names);
-  const plans = select(listOperations(spec), options.include).map((op) => plan(spec, op, naming));
+  const plans = select(listOperations(spec), options.include).map((op) => plan(spec, op, naming, options.paging));
 
   if (!lineage(options.program).every((member) => coverable(member))) {
     throw new OpenApiGenerationError(
@@ -1708,7 +1793,7 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
         operation.operationId
       );
     }
-    const flags = [...operation.query.map((parameter) => parameter.flag), ...(operation.body ? ["data"] : [])];
+    const flags = generatedOptions(operation).map(({ flag }) => flag);
     const helpFlag = flags.find((flag) => help.flags.has(flag));
     if (helpFlag !== undefined) {
       throw new OpenApiGenerationError(
@@ -1719,7 +1804,7 @@ export function commandsFromOpenApi<TProgram extends OpenApiProgram>(
     }
   }
   for (const operation of plans) {
-    const flags = [...operation.query.map((parameter) => parameter.flag), ...(operation.body ? ["data"] : [])];
+    const flags = generatedOptions(operation).map(({ flag }) => flag);
     const taken = flags.find((flag) => hostFlags.has(flag));
     if (taken !== undefined) {
       throw new OpenApiGenerationError(

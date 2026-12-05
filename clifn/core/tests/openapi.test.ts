@@ -1,9 +1,11 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { Command, Option } from "commander";
 
 import { fromCommander, renderCompletion } from "../src/completion.js";
@@ -44,6 +46,7 @@ interface HarnessOptions {
   cwd?: string;
   spec?: unknown;
   include?: string[];
+  paging?: Parameters<typeof commandsFromOpenApi>[1]["paging"];
   runnerOptions?: RunnerOptions;
   /** Build the host with commander's allowExcessArguments(false), as the cliFn starter does. */
   strictExcess?: boolean;
@@ -118,6 +121,7 @@ function harness(options: HarnessOptions = {}): Harness {
   commandsFromOpenApi(options.spec ?? loadSpec(), {
     program,
     include: options.include ?? INCLUDE,
+    paging: options.paging,
     call: async (operationId, input) => {
       calls.push({ operationId, input });
       return options.respond ? await options.respond(operationId, input) : { status: 200, data: { ok: operationId } };
@@ -2204,7 +2208,348 @@ describe("commandsFromOpenApi: one program, many runs", () => {
   });
 });
 
+describe("commandsFromOpenApi: cursor paging", () => {
+  const operationId = "listPagedItems";
+  const command = ["paged-items", "list"];
+  const paging = { [operationId]: { cursorParam: "pageToken", nextField: "nextCursor" } };
+
+  function paged(options: HarnessOptions = {}): Harness {
+    return harness({
+      include: [operationId, "getItem"],
+      paging,
+      respond: (_, { query }) => {
+        const page = query.pageToken === undefined ? 1 : Number(query.pageToken);
+        return { status: 200, data: { items: [{ id: page }], nextCursor: page < 3 ? String(page + 1) : null } };
+      },
+      ...options,
+    });
+  }
+
+  function pageCapWarning(limit: number): string {
+    return `${JSON.stringify({
+      level: "warn",
+      message: `Reached --max-pages (${limit}) with more pages available.`,
+      details: { maxPages: limit },
+    })}\n`;
+  }
+
+  it.each([
+    [[], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
+    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }], [pageCapWarning(2)]],
+    [["--max-pages", "3"], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
+    [["--cursor", "2"], ["2", "3"], [{ id: 2 }, { id: 3 }], []],
+  ])("collects pages in one JSON document with flags %j", async (flags, cursors, items, stderr) => {
+    const h = paged();
+    expect(await h.run(...command, "--all", "--json", "--limit", "5", ...flags)).toBe(0);
+    expect(h.calls).toEqual(cursors.map((pageToken) => ({
+      operationId,
+      input: { params: {}, query: pageToken === undefined ? { limit: 5 } : { limit: 5, pageToken }, body: undefined },
+    })));
+    expect(h.stdout).toEqual([`${JSON.stringify({ ok: true, data: items })}\n`]);
+    expect(h.stderr).toEqual(stderr);
+  });
+
+  it.each([
+    [[], { limit: 20 }],
+    [["--all"], { limit: 20 }],
+    [["--cursor", "x"], { limit: 20, pageToken: "x" }],
+  ])("allows a spec-required cursor to be omitted or passed with flags %j", async (flags, query) => {
+    const spec = loadSpec();
+    spec.paths["/items/paged"].get.parameters[0].required = true;
+    const h = paged({ spec, respond: () => ({ status: 200, data: { items: [] } }) });
+    expect(await h.run(...command, "--json", ...flags)).toBe(0);
+    expect(h.calls.map(({ input }) => input.query)).toEqual([query]);
+  });
+
+  it.each([false, true])("resets paging options before the next parse (Commander reset %s)", async (resetBeforeParse) => {
+    const h = paged({ resetBeforeParse });
+    expect(await h.run(...command, "--all", "--max-pages", "1", "--cursor", "2", "--json")).toBe(0);
+    expect(await h.run(...command, "--cursor", "2", "--json")).toBe(0);
+    expect(await h.run(...command, "--all", "--json")).toBe(0);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual(["2", "2", undefined, "2", "3"]);
+    expect(h.stdout.map((line) => JSON.parse(line).data)).toEqual([
+      [{ id: 2 }], { items: [{ id: 2 }], nextCursor: "3" }, [{ id: 1 }, { id: 2 }, { id: 3 }],
+    ]);
+    expect(findCommand(h.program, ["items", "get"]).options.map((option) => option.long)).not.toContain("--all");
+  });
+
+  it("stops at the ten-page default even while the service returns more cursors", async () => {
+    let page = 0;
+    const h = paged({ respond: () => ({ status: 200, data: { items: [++page], nextCursor: "next" } }) });
+    expect(await h.run(...command, "--all", "--json")).toBe(0);
+    expect(h.calls).toHaveLength(10);
+    expect(h.stdout).toEqual(['{"ok":true,"data":[1,2,3,4,5,6,7,8,9,10]}\n']);
+    expect(h.stderr).toEqual([pageCapWarning(10)]);
+  });
+
+  it("keeps the cap notice on stderr in text mode", async () => {
+    const h = paged();
+    expect(await h.run(...command, "--all", "--max-pages", "1")).toBe(0);
+    expect(h.stdout).toEqual(["id\n--\n1 \n"]);
+    expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
+  });
+
+  const pagingFixture = new URL("./fixtures/openapi-paging.mjs", import.meta.url);
+  const cappedPageArgs = [...command, "--all", "--max-pages", "1"];
+
+  async function runPagingFixture(
+    flags: string[],
+    scenario: "default" | "default-worker-stderr" | "backpressure" | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
+    closeStderr: boolean,
+    runs = 1,
+  ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
+    const args = [fileURLToPath(pagingFixture), scenario, String(runs), ...cappedPageArgs, ...flags];
+    const child = spawn(process.execPath, args, {
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
+      timeout: 5000,
+    });
+    const exited = once(child, "close");
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    if (closeStderr) {
+      const stderrClosed = once(child.stderr, "close");
+      child.stderr.destroy();
+      await stderrClosed;
+    } else {
+      if (scenario === "backpressure") {
+        child.stderr.pause();
+        // Give the warning a chance to hit the full descriptor before draining it.
+        child.once("message", () => setTimeout(() => child.stderr.resume(), 200));
+      }
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    }
+    child.stdin.end();
+    const exit = await exited;
+    return { stdout, stderr, exit };
+  }
+
+  const capOutput = [
+    { flags: [], stdout: "id\n--\n1 \n", stderr: "Warning: Reached --max-pages (1) with more pages available.\n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
+  ];
+
+  it.each(capOutput)("writes the cap notice to inherited stderr and preserves success if it closes ($flags)", async ({ flags, stdout, stderr }) => {
+    for (const scenario of ["default", "default-worker-stderr"] as const) {
+      const open = await runPagingFixture(flags, scenario, false);
+      const closed = await runPagingFixture(flags, scenario, true);
+      expect(open, scenario).toEqual({ stdout, stderr, exit: [0, null] });
+      expect(closed, scenario).toEqual({ stdout, stderr: "", exit: [0, null] });
+    }
+  }, 25_000);
+
+  // The saturation fixture fills a nonblocking POSIX descriptor before it starts the command.
+  it.skipIf(process.platform === "win32").each(capOutput)("delivers the whole warning after a full stderr pipe drains ($flags)", async ({ flags, stdout, stderr }) => {
+    const result = await runPagingFixture(flags, "backpressure", false);
+    expect(result.exit).toEqual([0, null]);
+    expect(result.stdout).toBe(stdout);
+    expect(result.stderr).toMatch(/^x+/);
+    expect(result.stderr.replace(/^x+/, "")).toBe(stderr);
+  }, 10_000);
+
+  it.each(capOutput)("leaves unrelated stderr failures visible ($flags)", async ({ flags, stdout }) => {
+    for (const scenario of ["independent-default", "independent-custom"] as const) {
+      const result = await runPagingFixture(flags, scenario, true);
+      expect(result, scenario).toEqual({ stdout, stderr: "", exit: [1, null] });
+    }
+  }, 15_000);
+
+  it("writes one structured cap notice per overlapping run", async () => {
+    const runs = 12;
+    const result = await runPagingFixture(["--json"], "default", false, runs);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n'.repeat(runs),
+      stderr: pageCapWarning(1).repeat(runs),
+      exit: [0, null],
+    });
+  }, 10_000);
+
+  it("exits without leaving a stderr listener when a custom writer stalls", async () => {
+    const result = await runPagingFixture(["--json"], "stalled", false);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
+      exit: [0, null],
+    });
+  }, 10_000);
+
+  it.each(capOutput)("captures the cap notice through an explicit worker stderr writer ($flags)", async ({ flags, stdout, stderr }) => {
+    const worker = new Worker(pagingFixture, {
+      argv: ["explicit-worker-stderr", "1", ...cappedPageArgs, ...flags],
+      stdin: true,
+      stdout: true,
+      stderr: true,
+    });
+    const exited = once(worker, "exit", { signal: AbortSignal.timeout(5000) });
+    let workerOut = "";
+    let workerErr = "";
+    worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { workerOut += chunk; });
+    worker.stderr.setEncoding("utf8").on("data", (chunk: string) => { workerErr += chunk; });
+    worker.stdin.end();
+    try {
+      expect(await exited).toEqual([0]);
+      expect(workerOut).toBe(stdout);
+      expect(workerErr).toBe(stderr);
+    } finally {
+      await worker.terminate();
+    }
+  }, 15_000);
+
+  it("preserves the successful JSON result if formatting the cap notice throws", async () => {
+    const result = await runPagingFixture(["--json"], "formatting-failure", false);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
+      exit: [0, null],
+    });
+  }, 10_000);
+
+  it.each([
+    { flags: [], stdout: "id\n--\n1 \n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
+  ])("keeps successful capped output with quiet or failing stderr ($flags)", async ({ flags, stdout }) => {
+    const writeFailure = () => { throw new Error("stderr unavailable"); };
+    const rejectWrite = vi.fn((_resolve: unknown, reject: (error: Error) => void) => {
+      reject(new Error("stderr unavailable"));
+    });
+    for (const write of [writeFailure, () => ({ then: rejectWrite })]) {
+      const stderr = vi.fn(write);
+      const h = paged({ runnerOptions: { stderr } });
+      const args = [...command, "--all", "--max-pages", "1", ...flags];
+      expect(await h.run(...args)).toBe(0);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(await h.run(...args, "--quiet")).toBe(0);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(h.stdout).toEqual([stdout, stdout]);
+    }
+    expect(rejectWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { flags: ["--max-pages"] },
+    { flags: ["--max-pages", "--json"] },
+    { flags: ["--max-pages", "-1"] },
+    { flags: ["--max-pages=-1"] },
+    { flags: ["--max-pages", "invalid"] },
+    { flags: ["--max-pages=0"] },
+    { flags: ["--max-pages=1.5"] },
+    { flags: ["--max-pages=9007199254740992"] },
+  ])("rejects an invalid page limit $flags before calling", async ({ flags }) => {
+    const h = paged();
+    const json = flags.includes("--json") ? [] : ["--json"];
+    expect(await h.run(...command, "--all", ...flags, ...json)).toBe(2);
+    expect(h.calls).toEqual([]);
+    expect(h.stdout).toEqual([
+      '{"ok":false,"error":{"code":"CLIFN_OPENAPI_INVALID_PAGE_LIMIT","message":"--max-pages needs a positive safe integer."}}\n',
+    ]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it("outputs the HTTP problem alone when a later page is forbidden", async () => {
+    const h = paged({
+      respond: (_, { query }) => query.pageToken
+        ? { status: 403, data: { detail: "Page forbidden." } }
+        : { status: 200, data: { items: [{ id: 1 }], nextCursor: "2" } },
+    });
+    expect(await h.run(...command, "--all")).toBe(4);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual([undefined, "2"]);
+    expect(h.stdout).toEqual([]);
+    expect(h.stderr).toEqual(["Error: Page forbidden. (CLIFN_HTTP_FORBIDDEN, HTTP 403)\n"]);
+  });
+
+  it("continues past an empty page and prints the collected list as one table", async () => {
+    const h = paged({
+      respond: (_, { query }) => query.pageToken
+        ? { status: 200, data: { items: [{ id: "it-2" }] } }
+        : { status: 200, data: { items: [], nextCursor: "2" } },
+    });
+    expect(await h.run(...command, "--all")).toBe(0);
+    expect(h.calls.map(({ input }) => input.query.pageToken)).toEqual([undefined, "2"]);
+    expect(h.stdout).toEqual(["id  \n----\nit-2\n"]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it.each([
+    [{ nextCursor: "2" }, "missing items", []],
+    [{ items: [], nextCursor: 2 }, "non-string cursor", []],
+    [{ items: [], nextCursor: 2 }, "non-string cursor at the cap", ["--max-pages", "1"]],
+  ])("reports a malformed page as a single error (%j, %s)", async (data, _reason, flags) => {
+    const h = paged({ respond: () => ({ status: 200, data }) });
+    expect(await h.run(...command, "--all", "--cursor", "1", "--json", ...flags)).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    expect(h.stdout.map((line) => JSON.parse(line))).toEqual([
+      { ok: false, error: { code: "CLIFN_OPENAPI_INVALID_RESPONSE", message: expect.any(String) } },
+    ]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it("refuses a host option taking the page limit flag, including one added after generation", async () => {
+    const h = paged();
+    const program = new Command().option("--max-pages <count>");
+    expect(() => commandsFromOpenApi(loadSpec(), { program, include: [operationId], paging, call: () => ({ status: 200 }) }))
+      .toThrow(expect.objectContaining({ code: "CLIFN_OPENAPI_NAME_CONFLICT" }));
+    expect(program.commands).toEqual([]);
+
+    h.program.option("--max-pages <count>");
+    expect(await h.run(...command, "--all", "--max-pages", "1", "--json")).toBe(2);
+    expect(h.stdout.map((line) => JSON.parse(line).error.code)).toEqual(["CLIFN_OPENAPI_NAME_CONFLICT"]);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("reserves generated paging options only for the configured operation", async () => {
+    const spec = loadSpec();
+    spec.paths["/items/paged"].get.parameters.push({ name: "all", in: "query", schema: { type: "boolean" } });
+    expect(() => paged({ spec })).toThrow(expect.objectContaining({ code: "CLIFN_OPENAPI_NAME_CONFLICT" }));
+    const h = paged({ spec, paging: undefined });
+    expect(await h.run(...command, "--all", "true", "--json")).toBe(0);
+    expect(h.calls[0].input.query).toEqual({ all: true, limit: 20 });
+  });
+});
+
 describe("commandsFromOpenApi: results and problems", () => {
+  it("prints an object list as a table and a record as key-value lines", async () => {
+    const h = harness({
+      respond: (operationId) => ({
+        status: 200,
+        data: operationId === "listItems"
+          ? [{ id: "it-1" }, { id: "it-2", name: "two\nlines" }]
+          : { id: "it-1", active: true, tags: ["demo"] },
+      }),
+    });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(await h.run("items", "get", "it-1")).toBe(0);
+    expect(h.stdout).toEqual([
+      "id   | name        \n---- | ------------\nit-1 |             \nit-2 | two\\x0alines\n",
+      'id: it-1\nactive: true\ntags: ["demo"]\n',
+    ]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  it("prints a large table in full", async () => {
+    const count = 150_000;
+    const rows = Array.from({ length: count }, (_, index) => ({ id: index === count - 1 ? 99 : 1 }));
+    const h = harness({ respond: () => ({ status: 200, data: rows }) });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(h.stdout).toEqual([`id\n--\n${"1 \n".repeat(count - 1)}99\n`]);
+    expect(h.stderr).toEqual([]);
+  });
+
+  const circular: unknown[] = [];
+  circular.push(circular);
+  it.each([
+    ["a scalar BigInt", 9007199254740993n, "value: 9007199254740993\n"],
+    ["a BigInt table cell", [{ id: 1n }], "id\n--\n1 \n"],
+    ["a circular record field", { loop: circular }, 'loop: ["[Circular]"]\n'],
+    ["a list of dates", [new Date(0)], 'value: ["1970-01-01T00:00:00.000Z"]\n'],
+    ["a record with toJSON", { raw: "hidden", toJSON: () => ({ label: "projected" }) }, "label: projected\n"],
+    ["a sparse list", Array<unknown>(1), "value: [null]\n"],
+  ])("prints %s from its JSON representation", async (_, data, expected) => {
+    const h = harness({ respond: () => ({ status: 200, data }) });
+    expect(await h.run("items", "list")).toBe(0);
+    expect(h.stdout).toEqual([expected]);
+    expect(h.stderr).toEqual([]);
+  });
+
   it("prints a result as one document, null for an empty body", async () => {
     const h = harness({
       respond: (operationId) => (operationId === "updateUser" ? { status: 204 } : { status: 200, data: [{ id: "it-1" }] }),
@@ -2218,10 +2563,13 @@ describe("commandsFromOpenApi: results and problems", () => {
   it.each([
     [403, "CLIFN_HTTP_FORBIDDEN", 4, ["items", "get", "it-7"], "You cannot read item it-7."],
     [422, "CLIFN_HTTP_UNPROCESSABLE", 3, ["items", "create", "--data", "{}"], "name is required."],
-  ])("maps a %i problem to %s and exit code %i in --json mode", async (status, code, exitCode, words, detail) => {
+  ])("maps a %i problem to %s and exit code %i in both output modes", async (status, code, exitCode, words, detail) => {
     const h = harness({
       respond: () => ({ status, data: { type: "about:blank", title: "Problem", status, detail } }),
     });
+    expect(await h.run(...words)).toBe(exitCode);
+    expect(h.stdout).toEqual([]);
+    expect(h.stderr.splice(0)).toEqual([`Error: ${detail} (${code}, HTTP ${status})\n`]);
     expect(await h.run(...words, "--json")).toBe(exitCode);
     expect(h.stdout).toEqual([`${JSON.stringify({ ok: false, error: { code, message: detail, status, detail } })}\n`]);
     expect(h.stderr).toEqual([]);
@@ -2355,7 +2703,7 @@ describe("commandsFromOpenApi: results and problems", () => {
       const fromEnv = (program: Command) => program.addOption(new Option("--json").env("CLIFN_TEST_OPENAPI_FLAG"));
       const byDefault = (program: Command) => program.option("--json", "JSON", true);
       for (const configure of [fromEnv, byDefault]) {
-        expect((await run(configure, {}, "items", "list")).stdout).toBe("[1]\n");
+        expect((await run(configure, {}, "items", "list")).stdout).toBe("value: [1]\n");
         expect((await run(configure, {}, "items", "list", "--json")).stdout).toBe('{"ok":true,"data":[1]}\n');
       }
       const quiet = (program: Command) => program.option("-q, --quiet", "quiet", true);
@@ -2413,8 +2761,8 @@ describe("commandsFromOpenApi: results and problems", () => {
       const none = () => undefined;
       const json = { mode: "json" as const, jsonStyle: "document" as const };
       expect((await run(json, none, "items", "list")).stdout).toBe('{"ok":true,"data":[1]}\n');
-      expect((await run(json, none, "items", "list", "--no-json")).stdout).toBe("[1]\n");
-      expect((await run(json, none, "--no-json", "items", "list")).stdout).toBe("[1]\n");
+      expect((await run(json, none, "items", "list", "--no-json")).stdout).toBe("value: [1]\n");
+      expect((await run(json, none, "--no-json", "items", "list")).stdout).toBe("value: [1]\n");
       // The last of --json and --no-json typed wins, as commander sets it.
       expect((await run(json, none, "--no-json", "--json", "items", "list")).stdout).toBe('{"ok":true,"data":[1]}\n');
       // A refused line (an option added above the generated commands after generation) prints in the same mode.
