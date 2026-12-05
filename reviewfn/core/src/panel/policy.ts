@@ -14,7 +14,7 @@ import { validatePanelPolicy } from "./validate.js";
 export const PANEL_POLICY_PATH = ".reviewfn/panel.json";
 const MAX_POLICY_BYTES = 1024 * 1024;
 
-/** A valid panel policy, or `REVIEWFN_CONFIG_INVALID` naming every structural issue. */
+/** A valid panel policy, or `REVIEWFN_CONFIG_INVALID` naming the validation issues. */
 export function parsePanelPolicy(input: unknown): PanelPolicy {
   const validation = validatePanelPolicy(input);
   if (!validation.valid) {

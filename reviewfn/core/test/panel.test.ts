@@ -7,7 +7,7 @@ import {
   DEFAULT_POLICY, PANEL_PRIORITY_SEVERITY, PANEL_VALIDATION_CODES, credentialFingerprint, derivePanelVerdict, harnessOutputSchema, lensOutputSchema, panelFindingSchema, stableStringify, strictProviderSchema, unsupportedOutputSchema, validateStructuredOutput,
   harnessProfileIssues, validateHarnessProfile, panelPolicyDigest, panelPolicySchema, panelReportSchema, panelStructureIssues, sameSlotIdentity, serializeChangeHunks, sha256, slotCollapseTargets, slotIdentityKey, slotIdentitySchema, slotRunSchema,
   validatePanelFinding, validatePanelPolicy, validatePanelReport as validateWithOptions, validateReport, validateSlotIdentity, validateSlotRun,
-  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
+  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelGate, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
 } from "../src/index.js";
 
 const head = "b".repeat(40);
@@ -53,6 +53,8 @@ const panelPolicy: PanelPolicy = {
   requirementsSlot: "lens-a",
   incremental: "full",
 };
+const { trusted: trustedGates } = JSON.parse(readFileSync(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: [PanelGate, PanelGate] };
+const gatedPolicy = { ...panelPolicy, gates: trustedGates };
 
 /** Panel policies by digest. A caller validates a report against the panel policy whose digest the report records. */
 const policies = new Map<string, PanelPolicy>();
@@ -632,9 +634,7 @@ describe("panel policy and slot identity", () => {
   });
 
   it("validates gate fields in both policy validators and binds the gate list to the policy digest", () => {
-    const { trusted } = JSON.parse(readFileSync(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8"));
-    const gatedPolicy = { ...panelPolicy, gates: trusted };
-    const [lint, types] = trusted;
+    const [lint, types] = trustedGates;
     const cases = [
       [panelPolicy, true], [gatedPolicy, true],
       [{ ...gatedPolicy, gates: [{ ...types, scope: "changed-lines" }] }, false],
@@ -645,8 +645,9 @@ describe("panel policy and slot identity", () => {
       expect(ajvValid("panelPolicy", value)).toBe(expected);
       expect(validatePanelPolicy(value).valid).toBe(expected);
     }
-    expect(validatePanelPolicy({ ...gatedPolicy, gates: [lint, lint] }).issues).toEqual([
+    expect(validatePanelPolicy({ ...gatedPolicy, gates: [lint, lint], requirementsSlot: "ghost" }).issues).toEqual([
       expect.objectContaining({ code: "REVIEWFN_PANEL_GATE_DUPLICATE", path: "/gates/1/id" }),
+      expect.objectContaining({ code: "REVIEWFN_PANEL_SLOT_UNKNOWN", path: "/requirementsSlot" }),
     ]);
     expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest(panelPolicy));
     expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest({ ...gatedPolicy, gates: [types, lint] }));
@@ -994,6 +995,7 @@ describe("JSON Schema and TypeScript validator agreement", () => {
     ["panelPolicy", { ...panelPolicy, slots: [...panelPolicy.slots, { ...panelPolicy.slots[0], id: "generic", harness: { adapter: "cli", version: "1.0.0", executable: "agent", profile: "agent" } }], profiles: { agent: { argv: ["--model", "{model}"], promptVia: "file", outputVia: "file", envAllowlist: ["PATH"], modelReport: "stderr-regex:model (\\S+)", capabilities: { structuredOutput: true, sandbox: "enforced-read-only" }, versionArgv: ["--version"] } } }],
     ["slotIdentity", { ...panel.slotRuns[0].identity, harnessExecutable: "agent", harnessProfile: "agent", modelVerified: false }],
     ["slotRun", { ...panel.slotRuns[0], identity: { ...panel.slotRuns[0].identity, modelVerified: false }, limitations: ["model_unverified", "sandbox_tree_verified_only"] }],
+    ["panelPolicy", gatedPolicy],
   ];
 
   it("agrees on every negative fixture", () => {

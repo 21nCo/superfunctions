@@ -2,18 +2,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { gateWeakenings, validatePanelGates } from "../src/panel/gate-policy.ts";
+import { duplicatePanelGateIssues, gateWeakenings, panelGateStructureIssues } from "../src/panel/gate-policy.ts";
 
 const { trusted, added } = JSON.parse(readFileSync(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8"));
 const [lint, types] = trusted;
 
 // Model the caller's validation boundary. The fake downstream adapter records admitted declarations as data.
 function admit(trustedGates, repositoryGates, adapter) {
-  const issues = [...validatePanelGates(trustedGates), ...validatePanelGates(repositoryGates)];
-  if (issues.length) return issues;
-  const reasons = gateWeakenings(trustedGates ?? [], repositoryGates ?? []);
+  const structural = [...panelGateStructureIssues(trustedGates), ...panelGateStructureIssues(repositoryGates)];
+  if (structural.length) return structural;
+  const trusted = trustedGates ?? [];
+  const repository = repositoryGates ?? [];
+  const duplicates = [...duplicatePanelGateIssues(trusted), ...duplicatePanelGateIssues(repository)];
+  if (duplicates.length) return duplicates;
+  const reasons = gateWeakenings(trusted, repository);
   if (reasons.length) return reasons;
-  adapter.inspect(repositoryGates ?? []);
+  adapter.inspect(repository);
   return [];
 }
 

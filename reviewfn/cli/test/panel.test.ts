@@ -493,6 +493,7 @@ describe("reviewfn panel exit codes", () => {
     ["append", undefined],
     ["remove", "REVIEWFN_PANEL_POLICY_WEAKENED"],
     ["malformed", "REVIEWFN_CONFIG_INVALID"],
+    ["duplicate", "REVIEWFN_CONFIG_INVALID"],
     ["extra field", "REVIEWFN_CONFIG_INVALID"],
   ] as const)("handles the %s gate policy case before creating adapters", async (change, error) => {
     const { trusted, added } = JSON.parse(await readFile(new URL("../../core/test/fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: PanelGate[]; added: PanelGate };
@@ -502,6 +503,7 @@ describe("reviewfn panel exit codes", () => {
       append: [...trusted, added],
       remove: trusted.slice(1),
       malformed: [...trusted, { ...added, argv: [] }],
+      duplicate: [...trusted, trusted[0]],
       "extra field": [{ ...trusted[0], ["__proto__"]: {} }, ...trusted.slice(1)],
     }[change];
     const headPolicy = { ...basePolicy, gates };

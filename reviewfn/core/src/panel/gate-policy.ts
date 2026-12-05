@@ -1,4 +1,4 @@
-import type { PanelGate, PanelValidationCode, PanelValidationIssue } from "./types.js";
+import type { PanelGate, PanelValidationIssue } from "./types.js";
 
 const maxGates = 16;
 const gateId = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,62}$" } as const;
@@ -36,10 +36,10 @@ function includes(allowed: readonly string[], value: unknown): boolean {
   return typeof value === "string" && allowed.includes(value);
 }
 
-/** Validate declarations without preparing a command or consulting an execution adapter. */
-export function validatePanelGates(value: unknown, path = "/gates"): PanelValidationIssue<PanelValidationCode>[] {
+/** Mirror the gate schema without preparing a command or consulting an execution adapter. */
+export function panelGateStructureIssues(value: unknown, path = "/gates"): PanelValidationIssue<"REVIEWFN_PANEL_SCHEMA">[] {
   if (value === undefined) return [];
-  const issues: PanelValidationIssue<PanelValidationCode>[] = [];
+  const issues: PanelValidationIssue<"REVIEWFN_PANEL_SCHEMA">[] = [];
   const invalid = (path: string, message: string) => issues.push({ code: "REVIEWFN_PANEL_SCHEMA", path, message });
   if (!Array.isArray(value) || value.length > maxGates) {
     invalid(path, `must be an array of at most ${maxGates} gates.`);
@@ -47,7 +47,6 @@ export function validatePanelGates(value: unknown, path = "/gates"): PanelValida
   }
 
   const { properties, required } = panelGateSchema;
-  const seenIds = new Set<string>();
   for (const [index, declaration] of value.entries()) {
     const gatePath = `${path}/${index}`;
     if (typeof declaration !== "object" || declaration === null || Array.isArray(declaration)) {
@@ -66,8 +65,6 @@ export function validatePanelGates(value: unknown, path = "/gates"): PanelValida
 
     const { id, argv, format, severity, scope } = gate;
     if (typeof id !== "string" || !idPattern.test(id)) invalid(`${gatePath}/id`, `must match ${gateId.pattern}.`);
-    else if (seenIds.has(id)) issues.push({ code: "REVIEWFN_PANEL_GATE_DUPLICATE", path: `${gatePath}/id`, message: `Gate ${id} is declared more than once.` });
-    else seenIds.add(id);
 
     if (!Array.isArray(argv) || argv.length < properties.argv.minItems || argv.length > properties.argv.maxItems) {
       invalid(`${gatePath}/argv`, `must be an array of 1 to ${properties.argv.maxItems} literal strings.`);
@@ -83,6 +80,17 @@ export function validatePanelGates(value: unknown, path = "/gates"): PanelValida
     if (!includes(properties.severity.enum, severity)) invalid(`${gatePath}/severity`, "must be critical, high, medium or low.");
     if (!includes(properties.scope.enum, scope)) invalid(`${gatePath}/scope`, "must be changed-lines, changed-files or all.");
     else if (format === "exit-code" && scope !== allResults.const) invalid(`${gatePath}/scope`, "must be all for exit-code gates.");
+  }
+  return issues;
+}
+
+/** Check ID uniqueness after the declaration list passes structural validation. */
+export function duplicatePanelGateIssues(gates: readonly PanelGate[]): PanelValidationIssue<"REVIEWFN_PANEL_GATE_DUPLICATE">[] {
+  const issues: PanelValidationIssue<"REVIEWFN_PANEL_GATE_DUPLICATE">[] = [];
+  const seenIds = new Set<string>();
+  for (const [index, { id }] of gates.entries()) {
+    if (seenIds.has(id)) issues.push({ code: "REVIEWFN_PANEL_GATE_DUPLICATE", path: `/gates/${index}/id`, message: `Gate ${id} is declared more than once.` });
+    seenIds.add(id);
   }
   return issues;
 }
