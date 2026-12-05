@@ -40,8 +40,12 @@ const LOCK_RECORD = ".leak-guard-locks";
 const FOLDER_RECORD = ".leak-guard-folders";
 const LAUNCH_RECORD = ".leak-guard-launches";
 const LAUNCH_FAILURE_PREFIX = ".leak-guard-launch-failure-";
+const LAUNCH_INTENT_PREFIX = ".leak-guard-launch-intent-";
+const LAUNCH_ID = /^[0-9a-f]{16}$/;
 const isLaunchFailure = (name) => name.startsWith(LAUNCH_FAILURE_PREFIX) && /^\d+-[0-9a-f]{16}$/.test(name.slice(LAUNCH_FAILURE_PREFIX.length));
-const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, LAUNCH_RECORD].includes(name) || isLaunchFailure(name);
+const isLaunchIntent = (name) => name.startsWith(LAUNCH_INTENT_PREFIX) && LAUNCH_ID.test(name.slice(LAUNCH_INTENT_PREFIX.length));
+const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, LAUNCH_RECORD].includes(name) ||
+  isLaunchFailure(name) || isLaunchIntent(name) || (name.endsWith(".tmp") && isLaunchIntent(name.slice(0, -4)));
 // Entries a tool creates in TMPDIR for its own reuse rather than for a test: Node's compile
 // cache and tsx's per-user cache, which the tsx loader that runs TypeScript fixtures names
 // exactly so. Any other entry, such as a test's own mkdtemp("tsx-") folder, is a leftover.
@@ -309,10 +313,10 @@ function verifiedDescendants(parents, possible, processes, readAncestry) {
   if (possible.size === 0) return new Set();
   let states;
   return descendantsOf(parents, processes, (child, parent) => {
-    // Equal starts cannot order a link. Re-read the tree to rule out a recycled
-    // parent or a child that reparented during the listing.
-    if (!possible.has(child.pid) || !(startOrder(child.started) > startOrder(parent.started))) return false;
-    if (!readAncestry) return true;
+    if (!possible.has(child.pid)) return false;
+    // macOS reports starts to the second. An equal start needs a fresh read of both
+    // identities and the PPID to distinguish a live parent from a reused PID.
+    if (!readAncestry) return startOrder(child.started) > startOrder(parent.started);
     states ??= readAncestry([...parents, ...possible]);
     return identityOf(parent, states)?.same && identityOf(child, states)?.same &&
       states.get(child.pid).ppid === parent.pid;
@@ -919,11 +923,13 @@ const unverifiedLaunch = (pid) => `Could not verify the start of launched proces
 const failedPublication = ({ pid, errorCode }) => `Writing a launch record failed (${errorCode ?? "unknown error"}) for process ${pid}; its launch cannot establish ownership.`;
 const malformedLaunch = "An incomplete or malformed launch record could not establish process ownership.";
 const accessDenied = (error) => ["EACCES", "EPERM"].includes(error?.code);
+const validStart = (start) => (Number.isSafeInteger(start) && start >= 0) || Number.isFinite(darwinStartTime(start));
 
 /** Reads complete launch records belonging to this run and, when given, this file. */
 export function parseLaunchRecords(text, run, file, publicationFailure = false) {
   const records = new Set();
   const notes = new Set();
+  const completed = new Set();
   if (publicationFailure && file === undefined && !text.trim()) notes.add(malformedLaunch);
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -936,15 +942,35 @@ export function parseLaunchRecords(text, run, file, publicationFailure = false) 
       if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid PID");
       if (publicationFailure) notes.add(failedPublication(entry));
       else if (unverified === true) notes.add(unverifiedLaunch(pid));
-      else if ((Number.isSafeInteger(started) && started >= 0) || Number.isFinite(darwinStartTime(started))) records.add(keyOf(entry));
+      else if (validStart(started)) records.add(keyOf(entry));
       else throw new Error("Invalid process start");
+      if (!publicationFailure && typeof entry.launchId === "string" && LAUNCH_ID.test(entry.launchId)) completed.add(entry.launchId);
     } catch {
       if (file === undefined || entry?.file === file) {
         notes.add(malformedLaunch);
       }
     }
   }
-  return { records, notes };
+  return { records, notes, completed };
+}
+
+/** An unfinished launch can fail the check but never identifies a child to signal. */
+export function unresolvedLaunchNotes(intents, completed, run, file) {
+  const notes = [];
+  for (const [launchId, text] of intents) {
+    if (completed.has(launchId)) continue;
+    let entry;
+    try {
+      entry = JSON.parse(text);
+      if (typeof entry?.run !== "string" || !entry.run) throw new Error("Missing run");
+      if (entry.run !== run || (file !== undefined && entry.file !== file)) continue;
+      if (!Number.isSafeInteger(entry.pid) || entry.pid <= 1 || !validStart(entry.started)) throw new Error("Invalid launcher identity");
+      notes.push(`Unresolved launch from process ${entry.pid} (launch ${launchId}): no child identity was recorded. This intent cannot establish process ownership.`);
+    } catch {
+      if (file === undefined || entry?.file === file) notes.push(malformedLaunch);
+    }
+  }
+  return notes;
 }
 
 /** Repair permissions on guard-owned evidence only. */
@@ -991,40 +1017,57 @@ function siblingLaunches(root, notes) {
 function launchEvidence(root, run, file) {
   const notes = new Set();
   const peerNotes = new Set();
+  const contents = (target) => readFileSync(target, "utf8");
+  const read = (target, reader, isDirectory = false) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try { return reader(target); } catch (error) {
+        if (error?.code === "ENOENT") return undefined;
+        evidence.hadReadFailure = true;
+        if (attempt === IDENTITY_TRIES) {
+          notes.add(`${LAUNCH_READ_NOTE} (${error.code ?? "unknown error"}) at ${target}: the guard could not verify all process ownership.`);
+          evidence.unreadable = true;
+          return undefined;
+        }
+        if (accessDenied(error)) {
+          restoreOwnerAccess(root, true);
+          if (!isDirectory) restoreOwnerAccess(target, false);
+        }
+      }
+    }
+  };
+  const store = root && path.join(root, LAUNCH_RECORD);
+  const names = () => read(root, readdirSync, true) ?? [];
+  const readIntents = () => {
+    const intents = new Map();
+    for (const name of names().filter(isLaunchIntent)) {
+      const text = read(path.join(root, name), contents);
+      if (text !== undefined) intents.set(name.slice(LAUNCH_INTENT_PREFIX.length), text);
+    }
+    if (intents.size === 0) return [];
+    // Read completions after intents. A launcher may have appended the result while
+    // the guard was reading the intent, or exited without removing a completed intent.
+    const text = read(store, contents);
+    return unresolvedLaunchNotes(intents, parseLaunchRecords(text ?? "", run, file).completed, run, file);
+  };
   const evidence = {
     unreadable: false,
     hadReadFailure: false,
-    reportNotes: (ambiguous) => [...notes, ...(ambiguous.length > 0 ? peerNotes : [])],
+    reportNotes: (ambiguous, ending = false) => {
+      const intents = ending && root ? readIntents() : [];
+      return [...notes, ...intents, ...(ambiguous.length > 0 ? peerNotes : [])];
+    },
     scope: () => {
       evidence.unreadable = false;
       peerNotes.clear();
-      const read = (target, reader, isDirectory = false) => {
-        for (let attempt = 1; ; attempt += 1) {
-          try { return reader(target); } catch (error) {
-            if (error?.code === "ENOENT") return undefined;
-            evidence.hadReadFailure = true;
-            if (attempt === IDENTITY_TRIES) {
-              notes.add(`${LAUNCH_READ_NOTE} (${error.code ?? "unknown error"}) at ${target}: the guard could not verify all process ownership.`);
-              evidence.unreadable = true;
-              return undefined;
-            }
-            if (accessDenied(error)) {
-              restoreOwnerAccess(root, true);
-              if (!isDirectory) restoreOwnerAccess(target, false);
-            }
-          }
-        }
-      };
       let launches;
       if (root) {
-        const contents = (target) => readFileSync(target, "utf8");
-        const text = read(path.join(root, LAUNCH_RECORD), contents);
+        const text = read(store, contents);
         if (text !== undefined) {
           const stored = parseLaunchRecords(text, run, file);
           launches = stored.records;
           for (const note of stored.notes) notes.add(note);
         }
-        for (const name of (read(root, readdirSync, true) ?? []).filter(isLaunchFailure)) {
+        for (const name of names().filter(isLaunchFailure)) {
           const failure = read(path.join(root, name), contents);
           if (failure === undefined) continue;
           for (const note of parseLaunchRecords(failure, run, file, true).notes) notes.add(note);
@@ -1086,27 +1129,63 @@ export function installLaunchRecorder() {
   const prototype = ChildProcess.prototype;
   if (!SUPPORTED || prototype[RECORDED_SPAWN]) return;
   const spawn = prototype.spawn;
+  const failures = new Map();
+  let launcherStart = processStates([process.pid]).get(process.pid)?.started;
   // This is the common entry point of Node's async spawn, fork, exec and execFile. Node has
   // already normalized the environment here. Observe it without modifying the launch options.
-  prototype.spawn = function (options) {
-    const result = Reflect.apply(spawn, this, arguments);
-    const pid = this.pid;
+  function recordedSpawn(options) {
     const root = process.env[ROOT_VARIABLE];
     const run = process.env[RUN_MARKER];
     const file = process.env[FILE_MARKER];
-    if (!pid || !root || !run) return result;
     const env = options.envPairs;
-    if (env?.includes(`${RUN_MARKER}=${run}`) && (!file || env.includes(`${FILE_MARKER}=${file}`))) return result;
-    // Read before returning the handle, while the launcher is still the child's parent and
-    // before this event loop can reap it.
-    const state = processStates([pid]).get(pid);
-    const isChild = state?.ppid === process.pid;
-    if (isChild ? state.zombie : state === null && !alive(pid)) return result;
-    const identity = isChild ? { started: state.started } : { unverified: true };
-    publishLaunch(root, { pid, run, file, ...identity }, () => stopUnrecordedLaunch(this, options.detached));
+    if (!root || !run || (env?.includes(`${RUN_MARKER}=${run}`) && (!file || env.includes(`${FILE_MARKER}=${file}`)))) {
+      return Reflect.apply(spawn, this, arguments);
+    }
+    const launchId = newToken();
+    const intent = path.join(root, LAUNCH_INTENT_PREFIX + launchId);
+    launcherStart ??= processStates([process.pid]).get(process.pid)?.started;
+    // Publish a complete intent before spawning. A launcher that dies before publishing the
+    // child's start leaves a diagnostic, even if the child has already detached and reparented.
+    try {
+      if (!validStart(launcherStart)) {
+        if (!existsSync(root)) return Reflect.apply(spawn, this, arguments);
+        throw new Error(`DevFn test leak guard could not verify the start of launcher ${process.pid}.`);
+      }
+      writeFileSync(intent + ".tmp", JSON.stringify({ run, file, pid: process.pid, started: launcherStart }), { flag: "wx", mode: 0o600 });
+      renameSync(intent + ".tmp", intent);
+    } catch (error) {
+      if (error?.code === "ENOENT" && !existsSync(root)) return Reflect.apply(spawn, this, arguments);
+      throw error;
+    }
+    const retire = () => {
+      try { rmSync(intent, { force: true }); } catch { /* the guard will check the intent against the log */ }
+    };
+    let result;
+    try {
+      result = Reflect.apply(spawn, this, arguments);
+    } catch (error) {
+      if (!this.pid) retire();
+      throw error;
+    }
+    const pid = this.pid;
+    if (pid) {
+      // Before this event loop can reap the child, verify it still belongs to this launcher.
+      const state = processStates([pid]).get(pid);
+      const isChild = state?.ppid === process.pid;
+      if (isChild ? !state.zombie : state !== null || alive(pid)) {
+        const identity = isChild ? { started: state.started } : { unverified: true };
+        publishLaunch(root, { pid, run, file, launchId, ...identity }, () => stopUnrecordedLaunch(this, options.detached));
+      }
+    }
+    retire();
     return result;
+  }
+  prototype.spawn = recordedSpawn;
+  prototype[RECORDED_SPAWN] = failures;
+  return () => {
+    if (prototype.spawn === recordedSpawn) prototype.spawn = spawn;
+    if (prototype[RECORDED_SPAWN] === failures) delete prototype[RECORDED_SPAWN];
   };
-  prototype[RECORDED_SPAWN] = new Map();
 }
 
 /**
@@ -1306,6 +1385,9 @@ export async function setup(project) {
   const original = os.tmpdir();
   const root = mkdtempSync(path.join(original, ROOT_PREFIX));
   const rootAliases = pathAliases(root);
+  const previousEnv = new Map([
+    ORIGINAL_TEMP_VARIABLE, RUN_MARKER, ROOT_VARIABLE, MAIN_PID_VARIABLE, FILE_MARKER, "NODE_OPTIONS", ...TEMP_VARIABLES,
+  ].map((name) => [name, process.env[name]]));
   // A run nested in a guarded test keeps the outer run's original temp folder for machine-wide locks.
   process.env[ORIGINAL_TEMP_VARIABLE] ||= original;
   linkToolCaches(root, process.env[ORIGINAL_TEMP_VARIABLE]);
@@ -1315,14 +1397,13 @@ export async function setup(project) {
   process.env[ROOT_VARIABLE] = root;
   process.env[MAIN_PID_VARIABLE] = String(process.pid);
   setTempDirectory(root);
-  const previousFile = process.env[FILE_MARKER];
   delete process.env[FILE_MARKER];
   const previousNodeOptions = process.env.NODE_OPTIONS;
   const preload = `--import=${new URL("./leak-guard-preload.mjs", import.meta.url).href}`;
   const nodeOptions = previousNodeOptions?.split(/\s+/).includes(preload)
     ? previousNodeOptions : [previousNodeOptions, preload].filter(Boolean).join(" ");
   process.env.NODE_OPTIONS = nodeOptions;
-  installLaunchRecorder();
+  const uninstallRecorder = installLaunchRecorder();
   // The run's root and every directory its tests registered, read again each time: tests register them as they go.
   const runDirectories = () => registeredDirectories(root);
   const roots = () => [...rootAliases, ...runDirectories().flatMap(pathAliases)];
@@ -1346,6 +1427,9 @@ export async function setup(project) {
   const onExit = () => {
     if (state.cleanedUp) return;
     state.cleanedUp = true;
+    try { cleanOnExit(); } finally { release(); }
+  };
+  function cleanOnExit() {
     // Stopping comes before reporting, and no step may keep the next from running: turbo, for
     // one, closes the output pipe of a task it cancels, so writing the report can throw.
     const attempt = (step) => { try { return step(); } catch { return undefined; } };
@@ -1385,6 +1469,9 @@ export async function setup(project) {
     // What is left is listed before it is removed, so a temp entry alone also fails the run.
     const leftovers = attempt(() => [...runLeftovers(root), ...directories.filter((directory) => existsSync(directory))]) ?? [];
     const unremoved = directories.filter((directory) => attempt(() => removeTree(directory)) !== true);
+    const { ambiguous } = classified;
+    const notes = classify.stale ? [STALE_NOTE] : classify.failed ? [FAILED_NOTE] : [];
+    notes.push(...evidence.reportNotes(ambiguous, true));
     const preserveRoot = !canRemoveRoot(classify);
     if (!preserveRoot && attempt(() => removeTree(root)) !== true) unremoved.push(root);
     if (runnerTemp) attempt(() => removeTree(runnerTemp));
@@ -1396,10 +1483,6 @@ export async function setup(project) {
     for (const entry of [...owned.values(), ...unstopped]) if (!isRunnerChild(entry)) leaked.set(keyOf(entry), entry);
     const entries = [...new Set([...state.found.entries, ...leftovers]), ...locks.map(describeLock), ...unremoved.map((directory) => `${directory}, which could not be removed`)];
     if (preserveRoot) entries.push(`${root}, the run's temp root, retained because launch records could not be fully checked`);
-    const { ambiguous } = classified;
-    const notes = classify.stale ? [STALE_NOTE] : classify.failed ? [FAILED_NOTE] : [];
-    notes.push(...evidence.reportNotes(ambiguous));
-    launchPublicationFailures()?.delete(root);
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (leaked.size === 0 && entries.length === 0 && ambiguous.length === 0 && notes.length === 0) return;
     // The run fails even when it is exiting with success, such as through process.exit(0) or
@@ -1407,7 +1490,7 @@ export async function setup(project) {
     if (!process.exitCode) process.exitCode = 1;
     // The process is exiting, so only a synchronous write reaches a piped stderr.
     attempt(() => writeSync(2, `${report("This interrupted test run", [...leaked.values()], entries, notes, { ambiguous })}\n`));
-  };
+  }
   const onSignal = (signal) => {
     onExit();
     process.off(signal, onSignal);
@@ -1419,9 +1502,16 @@ export async function setup(project) {
   // them, so these go first.
   process.prependListener("exit", onExit);
   for (const signal of signals) process.prependListener(signal, onSignal);
-  const disarm = () => {
+  const release = () => {
     process.off("exit", onExit);
     for (const signal of signals) process.off(signal, onSignal);
+    launchPublicationFailures()?.delete(root);
+    uninstallRecorder?.();
+    for (const [name, previous] of previousEnv) {
+      if (name === "NODE_OPTIONS" && process.env[name] !== nodeOptions) continue;
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    }
   };
 
   return async function teardown() {
@@ -1433,14 +1523,10 @@ export async function setup(project) {
       await check();
     } finally {
       // Only now, whether the check passed or threw, is there nothing left for the exit cleanup to do.
-      state.cleanedUp = true;
-      disarm();
-      launchPublicationFailures()?.delete(root);
-      if (process.env.NODE_OPTIONS === nodeOptions) {
-        if (previousNodeOptions === undefined) delete process.env.NODE_OPTIONS;
-        else process.env.NODE_OPTIONS = previousNodeOptions;
+      if (!state.cleanedUp) {
+        state.cleanedUp = true;
+        release();
       }
-      if (previousFile !== undefined) process.env[FILE_MARKER] = previousFile;
     }
   };
 
@@ -1472,7 +1558,7 @@ export async function setup(project) {
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (classify.stale) notes.push(STALE_NOTE);
     if (classify.failed) notes.push(FAILED_NOTE);
-    const launchNotes = evidence.reportNotes(ambiguous);
+    const launchNotes = evidence.reportNotes(ambiguous, true);
     notes.push(...launchNotes);
     // Every test has finished, so a lock this run's processes still hold, this one included, is abandoned.
     const locks = removeAbandonedLocks(root, { graceMs: STOP_GRACE_MS, ending: process.pid });
@@ -1854,7 +1940,7 @@ export function guardTestFile({ beforeEach, afterEach, afterAll }) {
       entries.push(directory);
       removeTree(directory);
     }
-    const notes = evidence.reportNotes(ambiguous);
+    const notes = evidence.reportNotes(ambiguous, true);
     if (unstopped.length > 0) notes.push(unstoppedNote(unstopped));
     if (classify.stale) notes.push(STALE_NOTE);
     if (classify.failed) notes.push(FAILED_NOTE);

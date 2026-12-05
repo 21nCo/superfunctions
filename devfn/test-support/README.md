@@ -25,11 +25,14 @@ calls `guardTestFile` as a setup file.
   markers, records and ancestry establish ownership, including for a nested run's
   descendants. The guard suppresses reports for a peer's markers, matching launch
   records in the shared temp parent, and verified descendants of either. Before using
-  a parent link, it checks both process starts and the current parent ID. Equal start
-  ticks cannot verify descent. A path under a run root or registered directory, including
+  a parent link, it checks both process starts and the current parent ID. Equal starts
+  require a fresh read that confirms both identities and that parent link. A path under a run root or registered directory, including
   an exact working directory, can flag an unresolved process for reporting.
 - Vitest and Node subprocesses that inherit the guard preload record their launches
-  without changing the child environment. An unreadable process start records a
+  without changing the child environment. Before a launch that needs a record, the guard
+  writes an intent with the launcher's PID and start. The child's record completes the
+  intent. An unfinished intent fails the end-of-scope check and provides no PID to signal.
+  An unreadable child start records a
   diagnostic without a signalable identity. A failed append is retried once, then the
   guard writes a separate failure record under the same run root and reports to stderr.
   If neither write path works, the launcher sends SIGKILL to the child it just spawned
@@ -37,6 +40,8 @@ calls `guardTestFile` as a setup file.
   A launcher in the guard process also keeps the diagnostic in memory. A torn append
   cannot hide a later record. Each check takes its process listing before reading the
   records so it can see evidence published while the listing was taken.
+  Teardown and exit cleanup remove the run's evidence, restore the setup environment,
+  and release the launch hook if setup installed it.
   The guard restores owner access on its own evidence and retries reads. If a read
   keeps failing, teardown fails and preserves the root for inspection instead of erasing
   the launch records. File checks report launch diagnostics with their file token, and

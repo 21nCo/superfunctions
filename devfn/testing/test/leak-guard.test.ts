@@ -609,6 +609,88 @@ export default () => {
     expect(existsSync(recorded.root)).toBe(false);
   });
 
+  it.each([["teardown", false], ["interruption", true]] as const)("reports a launch interrupted before recording the child during %s", async (_, interrupted) => {
+    const outside = tempDir("devfn-guard-launch-interrupted-");
+    const { dir, record } = project(`test("loses a cooperating launcher during its child's birth read", async () => {
+  const launcher = require("node:child_process").spawnSync(process.execPath, ["launcher.mjs"], {
+    encoding: "utf8", timeout: 10_000,
+  });
+  expect(launcher.status, launcher.stderr).toBe(0);
+  const pid = Number(launcher.stdout);
+  record({ pid, child: launcher.pid });
+  expect(pid).toBeGreaterThan(1);
+  expect(live(pid)).toBe(true);
+  ${interrupted ? "await new Promise(() => {});" : ""}
+}, 25_000);`, { files: { "launcher.mjs": `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const stopLauncher = (pid) => {
+  fs.writeSync(1, String(pid));
+  process.exit(0);
+};
+const read = fs.readFileSync;
+fs.readFileSync = (name, ...options) => {
+  const pid = typeof name === "string" && /^\\/proc\\/(\\d+)\\/stat$/.exec(name)?.[1];
+  if (pid && Number(pid) !== process.pid) stopLauncher(pid);
+  return read(name, ...options);
+};
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (command, args, ...options) => {
+  if (command === "ps" && args.includes("-p") && Number(args.at(-1)) !== process.pid) stopLauncher(args.at(-1));
+  return spawnSync(command, args, ...options);
+};
+require("node:module").syncBuiltinESMExports();
+${launchProcess(JSON.stringify(outside))};
+throw new Error("Expected the launcher to exit during the child identity read");
+` } });
+    const { code, output, recorded } = await runProject(dir, record, interrupted ? "signal" : undefined);
+    expect(code, output).not.toBe(0);
+    const subject = interrupted ? "This interrupted test run" : `This test run (temp root ${recorded.root})`;
+    const runReport = output.slice(output.indexOf(subject));
+    expect(output).toContain(`DevFn test leak guard: ${subject} left these behind.`);
+    expect(runReport).toContain(`Unresolved launch from process ${recorded.child}`);
+    expect(runReport).not.toContain(`process ${recorded.pid} `);
+    if (!interrupted) expect(output).toMatch(/Tests\s+1 passed/);
+    expect(alive(recorded.pid!)).toBe(true);
+    expect(existsSync(recorded.root)).toBe(false);
+  });
+
+  it.each([["teardown", false], ["exit cleanup", true]] as const)("restores the launch hook and environment after %s", (_, interrupted) => {
+    const parent = tempDir("devfn-guard-restore-");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+import assert from "node:assert/strict";
+import { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, readdirSync } from "node:fs";
+import { setup } from ${JSON.stringify(new URL("../../test-support/leak-guard.mjs", import.meta.url).href)};
+const before = { ...process.env };
+const nativeSpawn = ChildProcess.prototype.spawn;
+const parent = process.env.TMPDIR;
+process.on("SIGTERM", () => {});
+const teardown = await setup();
+const root = process.env.SFN_TEST_LEAK_GUARD_ROOT;
+${interrupted ? 'process.emit("SIGTERM", "SIGTERM"); await teardown();' : "await teardown();"}
+for (const name of new Set([...Object.keys(before), ...Object.keys(process.env)])) {
+  assert.equal(process.env[name] === before[name], true, name);
+}
+assert.equal(ChildProcess.prototype.spawn, nativeSpawn);
+const child = spawn(process.execPath, ["-e", ""], { env: { PATH: process.env.PATH }, stdio: "ignore" });
+assert.deepEqual(await once(child, "exit"), [0, null]);
+assert.equal(existsSync(root), false);
+assert.equal(readdirSync(parent).some((name) => name.startsWith(".leak-guard-")), false);
+`], {
+      cwd: parent, encoding: "utf8", timeout: 10_000,
+      env: {
+        PATH: process.env.PATH, TMPDIR: parent, TMP: parent, TEMP: parent, NODE_OPTIONS: "--no-warnings",
+        ...(interrupted && {
+          SFN_TEST_LEAK_GUARD_RUN: "test-outer-run", SFN_TEST_LEAK_GUARD_ROOT: parent, SFN_TEST_LEAK_GUARD_FILE: "test-outer-file",
+          SFN_TEST_LEAK_GUARD_MAIN_PID: "42", SFN_TEST_LEAK_GUARD_ORIGINAL_TMPDIR: parent,
+        }),
+      },
+    });
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+  }, 15_000);
+
   it.each([
     ["birth read", false, false, true],
     ["launch append", true, false, true],

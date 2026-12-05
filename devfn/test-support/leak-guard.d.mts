@@ -31,7 +31,8 @@ type Scope<T> = {
   excluded?: (entry: T) => boolean;
   vouch?: (entry: T) => boolean;
 };
-export declare function parseLaunchRecords(text: string, run?: string, file?: string): { records: Set<string>; notes: Set<string> };
+export declare function parseLaunchRecords(text: string, run?: string, file?: string): { records: Set<string>; notes: Set<string>; completed: Set<string> };
+export declare function unresolvedLaunchNotes(intents: ReadonlyMap<string, string>, completed: ReadonlySet<string>, run: string, file?: string): string[];
 export declare function attributeProcesses<T extends Listed>(processes: T[], scope: Scope<T>): { owned: T[]; ambiguous: T[] };
 export declare function classifyProcessSnapshot<T extends Listed>(list: () => T[] | undefined, scope: () => Scope<T>): { owned: T[]; ambiguous: T[] } | undefined;
 export declare function ownedProcesses<T extends Listed>(processes: T[], scope: Scope<T>): T[];

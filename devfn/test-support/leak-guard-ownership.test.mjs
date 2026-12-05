@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { attributeProcesses, classifyProcessSnapshot, parseLaunchRecords, FILE_MARKER, RUN_MARKER } from "./leak-guard.mjs";
+import { attributeProcesses, classifyProcessSnapshot, parseLaunchRecords, unresolvedLaunchNotes, FILE_MARKER, RUN_MARKER } from "./leak-guard.mjs";
 
 const run = "test-run";
 const file = "test-file";
@@ -129,21 +129,22 @@ test("directory cleanup accepts a run marker and honors a different file's marke
   }), { owned: [marked], ambiguous: [unknown] });
 });
 
-test("descent cannot transfer ownership across a recycled or equal-start link", () => {
-  const launcher = snapshot(271, 1200);
-  const tied = snapshot(272, 1200, { ppid: launcher.pid });
-  const intermediate = snapshot(273, 1201, { ppid: launcher.pid });
-  const child = snapshot(274, 1202, { ppid: intermediate.pid, cwd: "/run-a" });
+test("equal starts need a fresh PPID and matching identities to verify descent", () => {
+  const launcher = snapshot(271, "darwin-utc:Fri Dec 4 10:00:00 2026");
+  const tied = snapshot(272, launcher.started, { ppid: launcher.pid });
+  const intermediate = snapshot(273, "darwin-utc:Fri Dec 4 10:00:01 2026", { ppid: launcher.pid });
+  const child = snapshot(274, "darwin-utc:Fri Dec 4 10:00:02 2026", { ppid: intermediate.pid, cwd: "/run-a" });
   const processes = [launcher, tied, intermediate, child];
-  const scope = {
-    roots: ["/run-a"], run, launches: parseLaunchRecords(line(launcher), run).records,
-    readAncestry: () => new Map(processes.map((entry) => [entry.pid, entry])),
-  };
+  const scope = { roots: ["/run-a"], run, launches: parseLaunchRecords(line(launcher), run).records };
+  const states = new Map(processes.map((entry) => [entry.pid, entry]));
 
   assert.deepEqual(attributeProcesses(processes, scope), { owned: [launcher, intermediate, child], ambiguous: [tied] });
-  const readAncestry = () => new Map([
-    [launcher.pid, launcher], [tied.pid, tied], [intermediate.pid, { ...intermediate, started: 1203 }], [child.pid, child],
-  ]);
+  assert.deepEqual(attributeProcesses(processes, { ...scope, readAncestry: () => states }), {
+    owned: processes, ambiguous: [],
+  });
+  const readAncestry = () => new Map(states)
+    .set(tied.pid, { ...tied, ppid: 1 })
+    .set(intermediate.pid, { ...intermediate, started: child.started });
   assert.deepEqual(attributeProcesses(processes, { ...scope, readAncestry }), {
     owned: [launcher], ambiguous: [tied, intermediate, child],
   });
@@ -164,7 +165,7 @@ test("a marked launcher vouches for descendants only through verified parent lin
   };
 
   assert.deepEqual(attributeProcesses(processes, scope), {
-    owned: [launcher, child], ambiguous: [tied, reparented],
+    owned: [launcher, child, tied], ambiguous: [reparented],
   });
   const otherFile = { ...launcher, environment: `${marker} ${FILE_MARKER}=other-file` };
   const directoryChild = { ...child, cwd: "/run-a" };
@@ -183,4 +184,23 @@ test("a launch published while a snapshot is taken counts in that classification
   const scope = () => ({ roots: ["/run-a"], run, launches: parseLaunchRecords(text, run).records });
 
   assert.deepEqual(classifyProcessSnapshot(snapshotWithLaunch, scope), { owned: [child], ambiguous: [] });
+});
+
+test("an unfinished intent fails the check without attributing a child and a completion closes it", () => {
+  const launchId = "0".repeat(16);
+  const launcher = snapshot(295, 1199);
+  const orphan = snapshot(296, 1200);
+  const intents = new Map([[launchId, line(launcher)]]);
+  const scope = { roots: ["/run-a"], run };
+  const pending = parseLaunchRecords("", run);
+
+  const notes = unresolvedLaunchNotes(intents, pending.completed, run, file);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], new RegExp(`Unresolved launch from process ${launcher.pid}`));
+  assert.deepEqual(unresolvedLaunchNotes(intents, pending.completed, run, "other-file"), []);
+  assert.deepEqual(attributeProcesses([orphan], { ...scope, launches: pending.records }), { owned: [], ambiguous: [] });
+
+  const finished = parseLaunchRecords(line({ ...orphan, launchId }), run);
+  assert.deepEqual(unresolvedLaunchNotes(intents, finished.completed, run), []);
+  assert.deepEqual(attributeProcesses([orphan], { ...scope, launches: finished.records }), { owned: [orphan], ambiguous: [] });
 });
