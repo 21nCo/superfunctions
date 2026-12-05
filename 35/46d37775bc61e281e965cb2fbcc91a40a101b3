@@ -1,0 +1,25 @@
+authfn/oauth-provider/README.md
+  s_b638d2df679985::t_d745270bfa66f8 137
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_b638d2df679985::t_841695e0f45e6c 64-65,83,731,734-735,738,747-752,755,757,759,762-794
+authfn/oauth-provider/src/store.ts
+  s_b638d2df679985::t_d904748699dc97 9,378-384,394-395,402-417,419,426-442,444-496,532-548,788-791
+authfn/oauth-provider/src/token/refresh.ts
+  s_b638d2df679985::t_549be5f4811f50 8,70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3546d37775bc61e281e965cb2fbcc91a40a101b3",
+  "prompts": {},
+  "sessions": {
+    "s_b638d2df679985": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-e156-7ae0-8251-eed37362ae93",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+apifn/core/src/header-map.ts
+  s_2bae930c36a545::t_3321616eb445bf 76-77
+apifn/core/src/redact.ts
+  s_2bae930c36a545::t_7be680538e2793 922,961,965,1049
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32ce3532333c6a449af991ff64e9921aa5312697",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

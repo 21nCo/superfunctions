@@ -1,0 +1,27 @@
+packages/middleware/src/rate-limit.ts
+  s_f4e813b550c264::t_f93271c7ea1fcb 168,172,228-231,233,238-239,241-242
+  s_f4e813b550c264::t_0a9fa715329e71 234-237
+packages/middleware/README.md
+  s_f4e813b550c264::t_f93271c7ea1fcb 25-29,33-39
+packages/db/src/adapters/sql-kv/index.test.ts
+  s_f4e813b550c264::t_0a9fa715329e71 314
+packages/middleware/src/rate-limit.test.ts
+  s_f4e813b550c264::t_0a9fa715329e71 510-512
+  s_f4e813b550c264::t_f93271c7ea1fcb 438-483
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "45be7903f5816a9a7c2baa6b39fbe1f54dc2c8fa",
+  "prompts": {},
+  "sessions": {
+    "s_f4e813b550c264": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d42-5141-77f2-b7a1-b8c943014f32",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
