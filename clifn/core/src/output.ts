@@ -167,9 +167,9 @@ function formatTable(input: OutputTable): string {
 
   const widths = input.columns.map((column) => {
     let width = column.length;
-    for (const row of input.rows) {
+    input.rows.forEach((row) => {
       width = Math.max(width, String(row[column] ?? "").length);
-    }
+    });
     return width;
   });
 

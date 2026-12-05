@@ -674,6 +674,7 @@ async function runOperation(
   const json = runnerOptions.mode === "json";
   const { updateCheck } = runnerOptions;
   const quiet = runnerOptions.quiet === true;
+  const stderr = runnerOptions.stderr ?? ((text: string) => process.stderr.write(text));
   // As the runner does at its start: a run that will not read the notice says so before the call, so it claims none.
   if (json || quiet) {
     discardUpdateCheck(updateCheck);
@@ -686,7 +687,6 @@ async function runOperation(
 
   if (outcome.kind === "problem") {
     const { problem } = outcome;
-    const stderr = runnerOptions.stderr ?? ((text: string) => process.stderr.write(text));
     if (json) {
       (runnerOptions.stdout ?? ((text: string) => process.stdout.write(text)))(problemDocument(problem));
     } else {
@@ -713,6 +713,9 @@ async function runOperation(
     undefined,
     json || quiet ? { ...runnerOptions, updateCheck: undefined } : runnerOptions
   );
+  if (exitCode === 0 && outcome.kind === "data" && outcome.truncatedAt !== undefined) {
+    stderr(`Warning: Reached --max-pages (${outcome.truncatedAt}) with more pages available.\n`);
+  }
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for bad --data) applies, as in JSON mode.
   writeExitCode(outcome.kind === "error" && !json ? classifyRunnerError(outcome.error).exitCode : exitCode);
 }

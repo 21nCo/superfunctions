@@ -50,8 +50,8 @@ export function pageQuery(query: QueryParameter[], paging: Paging, operationId: 
   const cursorOption: QueryParameter = {
     name: paging.cursorParam,
     type: "string",
-    required: false,
     ...cursor,
+    required: false,
     flag: "cursor",
     attribute: "cursor",
     description: cursor?.description ?? "Start at this cursor",
@@ -87,7 +87,7 @@ export function pageLimit(value: unknown): number {
   });
 }
 
-export type CallResult = { kind: "data"; data: unknown } | { kind: "problem"; problem: MappedProblem };
+export type CallResult = { kind: "data"; data: unknown; truncatedAt?: number } | { kind: "problem"; problem: MappedProblem };
 
 /** Collect items in server order. Any failed page replaces the whole result. */
 export async function collectPages(
@@ -111,15 +111,15 @@ export async function collectPages(
     for (const item of batch) {
       items.push(item);
     }
-    if (count + 1 === limit) {
-      break;
-    }
     const cursor = ownField(page, nextField);
     if (cursor === undefined || cursor === null || cursor === "") {
       break;
     }
     if (typeof cursor !== "string") {
       throw new OpenApiCommandError("CLIFN_OPENAPI_INVALID_RESPONSE", "A next cursor must be a string.");
+    }
+    if (count + 1 === limit) {
+      return { kind: "data", data: items, truncatedAt: limit };
     }
     nextQuery = { ...query, [cursorParam]: cursor };
   }

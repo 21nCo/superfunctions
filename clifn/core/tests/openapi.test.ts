@@ -2224,10 +2224,12 @@ describe("commandsFromOpenApi: cursor paging", () => {
   }
 
   it.each([
-    [[], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }]],
-    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }]],
-    [["--cursor", "2"], ["2", "3"], [{ id: 2 }, { id: 3 }]],
-  ])("collects pages in one JSON document with flags %j", async (flags, cursors, items) => {
+    [[], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
+    [["--max-pages", "2"], [undefined, "2"], [{ id: 1 }, { id: 2 }],
+      ["Warning: Reached --max-pages (2) with more pages available.\n"]],
+    [["--max-pages", "3"], [undefined, "2", "3"], [{ id: 1 }, { id: 2 }, { id: 3 }], []],
+    [["--cursor", "2"], ["2", "3"], [{ id: 2 }, { id: 3 }], []],
+  ])("collects pages in one JSON document with flags %j", async (flags, cursors, items, stderr) => {
     const h = paged();
     expect(await h.run(...command, "--all", "--json", "--limit", "5", ...flags)).toBe(0);
     expect(h.calls).toEqual(cursors.map((pageToken) => ({
@@ -2235,7 +2237,19 @@ describe("commandsFromOpenApi: cursor paging", () => {
       input: { params: {}, query: pageToken === undefined ? { limit: 5 } : { limit: 5, pageToken }, body: undefined },
     })));
     expect(h.stdout).toEqual([`${JSON.stringify({ ok: true, data: items })}\n`]);
-    expect(h.stderr).toEqual([]);
+    expect(h.stderr).toEqual(stderr);
+  });
+
+  it.each([
+    [[], { limit: 20 }],
+    [["--all"], { limit: 20 }],
+    [["--cursor", "x"], { limit: 20, pageToken: "x" }],
+  ])("allows a spec-required cursor to be omitted or passed with flags %j", async (flags, query) => {
+    const spec = loadSpec();
+    spec.paths["/items/paged"].get.parameters[0].required = true;
+    const h = paged({ spec, respond: () => ({ status: 200, data: { items: [] } }) });
+    expect(await h.run(...command, "--json", ...flags)).toBe(0);
+    expect(h.calls.map(({ input }) => input.query)).toEqual([query]);
   });
 
   it.each([false, true])("resets paging options before the next parse (Commander reset %s)", async (resetBeforeParse) => {
@@ -2255,7 +2269,15 @@ describe("commandsFromOpenApi: cursor paging", () => {
     const h = paged({ respond: () => ({ status: 200, data: { items: [++page], nextCursor: "next" } }) });
     expect(await h.run(...command, "--all", "--json")).toBe(0);
     expect(h.calls).toHaveLength(10);
-    expect(JSON.parse(h.stdout[0]).data).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(h.stdout).toEqual(['{"ok":true,"data":[1,2,3,4,5,6,7,8,9,10]}\n']);
+    expect(h.stderr).toEqual(["Warning: Reached --max-pages (10) with more pages available.\n"]);
+  });
+
+  it("keeps the cap notice on stderr in text mode", async () => {
+    const h = paged();
+    expect(await h.run(...command, "--all", "--max-pages", "1")).toBe(0);
+    expect(h.stdout).toEqual(["id\n--\n1 \n"]);
+    expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
   });
 
   it.each([
@@ -2303,15 +2325,17 @@ describe("commandsFromOpenApi: cursor paging", () => {
   });
 
   it.each([
-    [{ nextCursor: "2" }, "missing items"],
-    [{ items: [], nextCursor: 2 }, "non-string cursor"],
-  ])("reports a malformed page as a single error (%j, %s)", async (data) => {
+    [{ nextCursor: "2" }, "missing items", []],
+    [{ items: [], nextCursor: 2 }, "non-string cursor", []],
+    [{ items: [], nextCursor: 2 }, "non-string cursor at the cap", ["--max-pages", "1"]],
+  ])("reports a malformed page as a single error (%j, %s)", async (data, _reason, flags) => {
     const h = paged({ respond: () => ({ status: 200, data }) });
-    expect(await h.run(...command, "--all", "--cursor", "1", "--json")).toBe(1);
+    expect(await h.run(...command, "--all", "--cursor", "1", "--json", ...flags)).toBe(1);
     expect(h.calls).toHaveLength(1);
     expect(h.stdout.map((line) => JSON.parse(line))).toEqual([
       { ok: false, error: { code: "CLIFN_OPENAPI_INVALID_RESPONSE", message: expect.any(String) } },
     ]);
+    expect(h.stderr).toEqual([]);
   });
 
   it("refuses a host option taking the page limit flag, including one added after generation", async () => {
