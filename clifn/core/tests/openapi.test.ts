@@ -2288,25 +2288,52 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(h.stderr).toEqual(["Warning: Reached --max-pages (1) with more pages available.\n"]);
   });
 
-  it.each([
-    { flags: [], stdout: "id\n--\n1 \n" },
-    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
-  ])("keeps successful capped output after the stderr reader closes ($flags)", async ({ flags, stdout }) => {
+  async function runPagingFixture(
+    flags: string[],
+    writer: "default" | "forward" | "async-forward",
+    closeStderr: boolean,
+    runs = 1,
+  ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
     const fixture = fileURLToPath(new URL("./fixtures/openapi-paging.mjs", import.meta.url));
-    const child = spawn(process.execPath, [fixture, ...command, "--all", "--max-pages", "1", ...flags], {
+    const args = [fixture, writer, String(runs), ...command, "--all", "--max-pages", "1", ...flags];
+    const child = spawn(process.execPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 5000,
     });
     const exited = once(child, "close");
-    let result = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { result += chunk; });
-    const stderrClosed = once(child.stderr, "close");
-    child.stderr.destroy();
-    await stderrClosed;
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    if (closeStderr) {
+      const stderrClosed = once(child.stderr, "close");
+      child.stderr.destroy();
+      await stderrClosed;
+    } else {
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    }
     child.stdin.end();
+    const exit = await exited;
+    return { stdout, stderr, exit };
+  }
 
-    expect(await exited).toEqual([0, null]);
-    expect(result).toBe(stdout);
+  it.each([
+    { flags: [], stdout: "id\n--\n1 \n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
+  ])("keeps successful capped output after the stderr reader closes ($flags)", async ({ flags, stdout }) => {
+    for (const writer of ["default", "forward", "async-forward"] as const) {
+      const result = await runPagingFixture(flags, writer, true);
+      expect(result, writer).toEqual({ stdout, stderr: "", exit: [0, null] });
+    }
+  }, 10_000);
+
+  it("writes one structured cap notice per overlapping run", async () => {
+    const runs = 12;
+    const result = await runPagingFixture(["--json"], "default", false, runs);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n'.repeat(runs),
+      stderr: pageCapWarning(1).repeat(runs),
+      exit: [0, null],
+    });
   }, 10_000);
 
   it.each([

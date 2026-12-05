@@ -546,31 +546,53 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
-function writeAdvisory(text: string, write?: (text: string) => void | PromiseLike<void>): void {
-  if (write !== undefined) {
-    try {
-      void Promise.resolve(write(text)).catch(() => undefined);
-    } catch {
-      // A host writer can also fail synchronously.
-    }
-    return;
-  }
+const pendingAdvisories = new WeakMap<typeof process.stderr, number>();
+const ignoreAdvisoryError = () => undefined;
 
-  const stderr = process.stderr;
-  const ignoreError = () => undefined;
-  const removeListener = () => stderr.off("error", ignoreError);
-  stderr.once("error", ignoreError);
-  try {
-    stderr.write(text, (error) => {
-      if (error) {
-        // Node can emit the stream error after calling back with the write error.
-        setImmediate(removeListener);
+/** Protects overlapping advisory writes with a single listener on the shared stream. */
+function holdAdvisoryStderr(stderr: typeof process.stderr): () => void {
+  const pending = pendingAdvisories.get(stderr) ?? 0;
+  if (pending === 0) {
+    stderr.on("error", ignoreAdvisoryError);
+  }
+  pendingAdvisories.set(stderr, pending + 1);
+  return () => {
+    // Node can emit the stream error after calling back with the write error.
+    setImmediate(() => {
+      const remaining = (pendingAdvisories.get(stderr) ?? 1) - 1;
+      if (remaining === 0) {
+        pendingAdvisories.delete(stderr);
+        stderr.off("error", ignoreAdvisoryError);
       } else {
-        removeListener();
+        pendingAdvisories.set(stderr, remaining);
       }
     });
+  };
+}
+
+function writeAdvisory(text: string, write?: (text: string) => void | PromiseLike<void>): void {
+  const stderr = process.stderr;
+  const release = holdAdvisoryStderr(stderr);
+  const finishHostWrite = () => {
+    try {
+      // A host can forward to stderr without waiting for the stream's write callback.
+      if (stderr.writableLength > 0) {
+        stderr.write("", release);
+        return;
+      }
+    } catch {
+      // The advisory stream may already be unusable.
+    }
+    release();
+  };
+  try {
+    if (write === undefined) {
+      stderr.write(text, release);
+    } else {
+      void Promise.resolve(write(text)).then(finishHostWrite, finishHostWrite);
+    }
   } catch {
-    removeListener();
+    finishHostWrite();
   }
 }
 

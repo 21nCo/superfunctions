@@ -1,18 +1,31 @@
 import { readFileSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { Command } from "commander";
 import { commandsFromOpenApi } from "../../dist/openapi/index.js";
 
 const spec = JSON.parse(readFileSync(new URL("../../src/openapi/__fixtures__/spec.json", import.meta.url), "utf8"));
-const program = new Command("demo").option("--json");
-commandsFromOpenApi(spec, {
-  program,
-  include: ["listPagedItems"],
-  paging: { listPagedItems: { cursorParam: "pageToken", nextField: "nextCursor" } },
-  call: () => ({ status: 200, data: { items: [{ id: 1 }], nextCursor: "2" } }),
-});
+const [writer, runs, ...args] = process.argv.slice(2);
+const writers = {
+  forward: (text) => { process.stderr.write(text); },
+  "async-forward": async (text) => {
+    await nextTurn();
+    process.stderr.write(text);
+  },
+};
+const runnerOptions = { stderr: writers[writer] };
 
-// The parent ends stdin once it has closed its end of the stderr pipe.
+// The parent ends stdin after setting up its end of the stderr pipe.
 for await (const _ of process.stdin) {
   // Wait for EOF.
 }
-await program.parseAsync(process.argv.slice(2), { from: "user" });
+await Promise.all(Array.from({ length: Number(runs) }, () => {
+  const program = new Command("demo").option("--json");
+  commandsFromOpenApi(spec, {
+    program,
+    include: ["listPagedItems"],
+    paging: { listPagedItems: { cursorParam: "pageToken", nextField: "nextCursor" } },
+    call: () => ({ status: 200, data: { items: [{ id: 1 }], nextCursor: "2" } }),
+    runnerOptions,
+  });
+  return program.parseAsync(args, { from: "user" });
+}));
