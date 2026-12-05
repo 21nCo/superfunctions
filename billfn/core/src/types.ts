@@ -37,8 +37,8 @@ export type CheckoutSessionStatus =
 
 export type BillFnOperationStatus = 'applied' | 'requires_action';
 /**
- * What a refund's dispatch reported: the provider's `applied` or `requires_action`, or `unknown` while no answer
- * decides it (before the provider answers, when the dispatch failed, or when it timed out after the request was sent).
+ * What the provider confirmed for a refund: `applied`, `requires_action`, or `unknown` when there is no
+ * conclusive answer. An accepted refund without a confirmed outcome can also be `unknown`.
  */
 export type BillFnRefundOperationStatus = BillFnOperationStatus | 'unknown';
 export type BillFnChangeEffectiveAt = 'immediate' | 'next_renewal';
@@ -362,8 +362,8 @@ export interface BillFnRefund {
   currency?: string;
   reason?: string;
   /**
-   * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
-   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   * `pending` until the provider confirms an outcome. A provider answer sets `requires_action` when the customer
+   * needs to act. A conclusive answer or refund event can set `succeeded` or `failed`.
    */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
@@ -489,6 +489,14 @@ export interface BillFnProviderOperationResult {
   clientAction?: BillFnClientAction;
   providerRefundId?: string;
   raw?: Record<string, unknown>;
+}
+
+export interface BillFnProviderRefundResult extends Omit<BillFnProviderOperationResult, 'operationStatus'> {
+  /**
+   * `unknown` when the provider accepted the refund but has yet to confirm its outcome. Return it only
+   * when `BillFnRefundChargeInput.acceptsPendingResult` is set.
+   */
+  operationStatus: BillFnRefundOperationStatus;
 }
 
 /**
@@ -640,6 +648,11 @@ export interface BillFnRefundChargeInput {
    */
   recordChargeTotal?: (amount: number) => Promise<void>;
   /**
+   * This caller can record an accepted refund as pending. Older core versions interpret an `unknown` adapter
+   * result as requiring customer action and release its charge hold, so adapters must not return it to them.
+   */
+  acceptsPendingResult?: true;
+  /**
    * The BillFn refund this dispatch sends. An adapter that can store it with the provider's refund returns it in that
    * refund's events (`BillFnParsedRefundSettlement.billfnRefundId`), so an event names its refund even when the
    * dispatch answer that would have named it was lost.
@@ -707,7 +720,7 @@ export interface BillFnProviderAdapter {
    * (`BillFnRefundDispatchPhase`); BillFn marks the refund failed only when the request was not sent or was refused,
    * and otherwise keeps it pending for the provider's refund event.
    */
-  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
+  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderRefundResult>;
   /**
    * Reads one refund's current status from the provider. BillFn reads it only before refusing a full refund because
    * of a refund an earlier release stored as `succeeded` or `pending` without following the provider's settlement:

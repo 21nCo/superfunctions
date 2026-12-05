@@ -61,6 +61,7 @@ import type {
   BillFnImportSubscriptionResponse,
   BillFnPriceDefinition,
   BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnProviderAdapter,
   BillFnQueueAdapter,
   BillFnQueuedJob,
@@ -1594,7 +1595,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // A concurrent call with this key reserved it first: its refund is authorized for this caller before it answers.
         return replayKeyedRefund(reservation.stored, billingAccount, request, options.authorize);
       }
-      let operation: BillFnProviderOperationResult;
+      let operation: BillFnProviderRefundResult;
       try {
         // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
         await admitRefund(deps, ledgerKey, reservation.refund, provider.capabilities.refundMarker === true);
@@ -1629,6 +1630,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             currency,
             reason,
             recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total),
+            acceptsPendingResult: true,
             refundId: reservation.refund.id
           });
         } catch (error) {
@@ -4744,6 +4746,8 @@ interface RefundLedgerEntry {
   amount?: number;
   status: BillFnRefund['status'];
   operationStatus: BillFnRefund['operationStatus'];
+  /** Dispatch status before settlement projection. Older entries may lack it. */
+  dispatchOperationStatus?: BillFnRefund['operationStatus'];
   /** When the refund was admitted for dispatch (or recorded as never sent). */
   sentAt: string;
   /** Whether the dispatch answered or failed. */
@@ -5246,6 +5250,7 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
+        dispatchOperationStatus: 'unknown',
         sentAt: toIsoString(deps.now()),
         ...(marked ? { marked: true } : {})
       };
@@ -5478,19 +5483,25 @@ function omitInactiveRefundAction(refund: BillFnRefund): BillFnRefund {
   return inactive;
 }
 
+const REFUND_STATUS_BY_OPERATION = {
+  applied: 'succeeded',
+  requires_action: 'requires_action',
+  unknown: 'pending'
+} as const;
+
 /**
  * Records what the provider answered in the ledger, then on the row. A settlement a provider event wrote first keeps
  * its status and the answer adds the details it carries, unless the settlement recorded another provider refund id:
  * it belonged to another refund, and the answer replaces it. The answer is returned even if these writes fail, since
- * the provider moved the money.
+ * the provider accepted the request.
  */
 async function recordRefundDispatchResult(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   refund: BillFnRefund,
-  operation: BillFnProviderOperationResult
+  operation: BillFnProviderRefundResult
 ): Promise<BillFnRefund> {
-  const status: BillFnRefund['status'] = operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action';
+  const status = REFUND_STATUS_BY_OPERATION[operation.operationStatus];
   let answer: BillFnRefund = {
     ...refund,
     status,
@@ -5514,10 +5525,8 @@ async function recordRefundDispatchResult(
         delete entry.settlement;
       }
       entry.answered = true;
-      // A successful settlement establishes that the operation applied, even if the answer was sent earlier.
-      if (entry.settlement?.outcome !== 'succeeded') {
-        entry.operationStatus = operation.operationStatus;
-      }
+      entry.dispatchOperationStatus = operation.operationStatus;
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.settlement) {
         entry.status = status;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
@@ -5544,6 +5553,11 @@ async function recordRefundDispatchResult(
   return answer;
 }
 
+/** A settlement takes precedence over the dispatch answer. Older entries may only have the stored projection. */
+function projectRefundOperationStatus(entry: RefundLedgerEntry): BillFnRefund['operationStatus'] {
+  return entry.settlement?.outcome === 'succeeded' ? 'applied' : entry.dispatchOperationStatus ?? entry.operationStatus;
+}
+
 /** The row fields a ledger entry decides, keeping the row's other metadata and adding `raw` from an answer. */
 function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: Record<string, unknown>): Partial<BillFnRefund> {
   const { [REFUND_SETTLEMENT_METADATA_KEY]: _settlement, dispatchError: _dispatchError, ...kept } = asRecord(row.metadata) ?? {};
@@ -5551,7 +5565,7 @@ function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: R
   const conflicting = readString(kept, 'providerRefundIdConflict');
   return {
     status: entry.status,
-    operationStatus: entry.operationStatus,
+    operationStatus: projectRefundOperationStatus(entry),
     ...(entry.providerRefundId && entry.providerRefundId !== conflicting ? { providerRefundId: entry.providerRefundId } : {}),
     ...(entry.status === 'requires_action' && entry.clientAction ? { clientAction: entry.clientAction } : {}),
     metadata: {
@@ -5740,9 +5754,7 @@ async function settleRefundFromEvent(
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
       entry.status = settlement.outcome;
-      if (settlement.outcome === 'succeeded') {
-        entry.operationStatus = 'applied';
-      }
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.providerRefundId && settlement.providerRefundId) {
         entry.providerRefundId = settlement.providerRefundId;
       }
