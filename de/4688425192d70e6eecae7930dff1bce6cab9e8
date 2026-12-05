@@ -1,0 +1,23 @@
+probefn/docs/artifacts.md
+  s_f62042b8adff2e::t_a49a97c3aa6fb0 90-94
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_f62042b8adff2e::t_855de3bc552a98 12,27,53,58,77,80-83,87,92-94,105,124-128,131,147-148,159,162,166-181,219,222,226-227,230
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_f62042b8adff2e::t_0f50df0e4ad329 88-92,96,99-104,107-127,131-144,146,154-156,158,163-165,168-176,179-180,184,188,194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de4688425192d70e6eecae7930dff1bce6cab9e8",
+  "prompts": {},
+  "sessions": {
+    "s_f62042b8adff2e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d29-7605-7dd0-b9af-93bcae33e651",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

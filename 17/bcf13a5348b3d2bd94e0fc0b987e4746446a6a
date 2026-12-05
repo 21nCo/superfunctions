@@ -1,0 +1,31 @@
+probefn/docs/artifacts.md
+  s_f4e813b550c264::t_fb7713f43d6c7f 81-85
+probefn/packages/browser-runner/src/browser-runner.ts
+  s_f4e813b550c264::t_d06386795972a7 175
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_f4e813b550c264::t_331843afbb4bef 11-12,39,237-243,250-271,273-280,282-304,308-317,319-330
+probefn/packages/browser-runner/src/event-capture.ts
+  s_f4e813b550c264::t_ea2ae43c77afed 81,117-119,193
+probefn/packages/browser-runner/src/playwright-chromium-protocol.ts
+  s_f4e813b550c264::t_625bfb72453fc3 1-69
+probefn/packages/browser-runner/test/action-settlement.test.ts
+  s_f4e813b550c264::t_73890e91b06fea 11,76,78-81,88,93,95-103,115-117,140
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_f4e813b550c264::t_64ab21a813c08c 2,6,11,251-268,270-281,283-287,289-298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "17bcf13a5348b3d2bd94e0fc0b987e4746446a6a",
+  "prompts": {},
+  "sessions": {
+    "s_f4e813b550c264": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d42-5141-77f2-b7a1-b8c943014f32",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

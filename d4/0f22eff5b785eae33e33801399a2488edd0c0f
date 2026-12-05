@@ -1,0 +1,41 @@
+probefn/packages/browser-runner/src/event-capture.ts
+  s_68dff8a37081dd::t_4e58d337466a7e 118,214
+probefn/docs/artifacts.md
+  s_05930f9c9d4db1::t_145162fc85d578 82-84,90-95
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_05930f9c9d4db1::t_1fd8b1e18c346b 1,11-12,31-45,48-50,52-53,69,80-109,111-114,116-185,187-202,204-242,244-247,249-292,294-312,314-317,319-322,324-329,331-336,339,343-344
+probefn/packages/browser-runner/test/browser-runner.test.ts
+  s_05930f9c9d4db1::t_2cd844698b7a8e 12,240-249,267-273,275-278,282-294,296-297,300-303,312-313,344-347,405-419,421-424,430,432,459,476-478,495-504,506-510,537-538
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_05930f9c9d4db1::t_3ade9b109e7c28 1-91
+probefn/packages/contracts/src/events.ts
+  s_05930f9c9d4db1::t_8757ffcb586f12 33,37-48
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_05930f9c9d4db1::t_563ce776a13bec 27
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_05930f9c9d4db1::t_db8e0ab4fc1cea 47-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d40f22eff5b785eae33e33801399a2488edd0c0f",
+  "prompts": {},
+  "sessions": {
+    "s_05930f9c9d4db1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c98-a10f-7fd0-b4d7-407427e496f7",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_68dff8a37081dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ad9b68e2-f845-434a-9c34-9110d47d5a20",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
