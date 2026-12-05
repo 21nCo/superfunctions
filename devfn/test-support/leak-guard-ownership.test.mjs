@@ -230,3 +230,26 @@ test("an unfinished intent fails the check without attributing a child and a com
   assert.deepEqual(unresolvedLaunchNotes(intents, finished.completed, run), []);
   assert.deepEqual(attributeProcesses([orphan], { ...scope, launches: finished.records }), { owned: [orphan], ambiguous: [] });
 });
+
+test("fallback evidence completes an intent and authorizes only the verified child identity", () => {
+  const launchId = "0".repeat(16);
+  const launcher = snapshot(298, 1199);
+  const verified = snapshot(299, 1200);
+  const unverified = snapshot(300, 1200);
+  const replaced = snapshot(301, 1201);
+  const foreign = snapshot(302, 1200);
+  const intents = new Map([[launchId, line(launcher)]]);
+  const failures = [
+    { pid: verified.pid, started: verified.started, launchId },
+    { pid: unverified.pid, unverified: true },
+    { pid: replaced.pid, started: 1200 },
+    { pid: foreign.pid, started: foreign.started, run: "other-run" },
+  ].map((entry) => line({ errorCode: "EIO", ...entry })).join("");
+  const { records, notes, completed } = parseLaunchRecords(failures, run, file, true);
+  const result = attributeProcesses([verified, unverified, replaced, foreign], { roots: [], run, launches: records });
+
+  assert.deepEqual(result, { owned: [verified], ambiguous: [] });
+  assert.equal(notes.size, 3);
+  assert.match([...notes].join("\n"), /Writing a launch record failed \(EIO\)/);
+  assert.deepEqual(unresolvedLaunchNotes(intents, completed, run, file), []);
+});

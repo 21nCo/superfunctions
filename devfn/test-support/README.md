@@ -35,9 +35,11 @@ calls `guardTestFile` as a setup file.
   An unreadable child start records a
   diagnostic without a signalable identity. A failed append is retried once, then the
   guard writes a separate failure record under the same run root and reports to stderr.
+  The fallback completes the intent and retains a verified start for the same
+  identity-checked cleanup as an ordinary record.
   If neither write path works, the launcher sends SIGKILL to the child it just spawned
   or its new detached group before returning the handle. The caller sees the child's exit.
-  A launcher in the guard process also keeps the diagnostic in memory. A torn append
+  A launcher in the guard process also keeps the failure record in memory. A torn append
   cannot hide a later record. Each check lists processes before reading launch evidence.
   It checks the current identity of any recorded PID and start missing from that listing.
   An exited or replaced process is discarded. An unreadable identity is reported without

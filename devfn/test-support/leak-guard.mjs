@@ -952,16 +952,22 @@ function processStates(pids) {
 }
 
 const unverifiedLaunch = (pid) => `Could not verify the start of launched process ${pid}; its launch cannot establish ownership.`;
-const failedPublication = ({ pid, errorCode }) => `Writing a launch record failed (${errorCode ?? "unknown error"}) for process ${pid}; its launch cannot establish ownership.`;
 const malformedLaunch = "An incomplete or malformed launch record could not establish process ownership.";
 const accessDenied = (error) => ["EACCES", "EPERM"].includes(error?.code);
 const validStart = (start) => (Number.isSafeInteger(start) && start >= 0) || Number.isFinite(darwinStartTime(start));
+const failedPublication = ({ pid, started, unverified, errorCode }) => {
+  const diagnostic = `Writing a launch record failed (${errorCode ?? "unknown error"}) for process ${pid}.`;
+  return unverified === true || !validStart(started) ? `${diagnostic} ${unverifiedLaunch(pid)}` : diagnostic;
+};
 
 /** Reads complete launch records belonging to this run and, when given, this file. */
 export function parseLaunchRecords(text, run, file, publicationFailure = false) {
-  const records = new Map();
-  const notes = new Set();
-  const completed = new Set();
+  const evidence = { records: new Map(), notes: new Set(), completed: new Set() };
+  collectLaunchRecords(evidence, text, run, file, publicationFailure);
+  return evidence;
+}
+
+function collectLaunchRecords({ records, notes, completed }, text, run, file, publicationFailure = false) {
   if (publicationFailure && file === undefined && !text.trim()) notes.add(malformedLaunch);
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -973,17 +979,17 @@ export function parseLaunchRecords(text, run, file, publicationFailure = false) 
       const { pid, started, unverified } = entry;
       if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid PID");
       if (publicationFailure) notes.add(failedPublication(entry));
-      else if (unverified === true) notes.add(unverifiedLaunch(pid));
-      else if (validStart(started)) records.set(keyOf(entry), { pid, started });
-      else throw new Error("Invalid process start");
-      if (!publicationFailure && typeof entry.launchId === "string" && LAUNCH_ID.test(entry.launchId)) completed.add(entry.launchId);
+      if (unverified === true) {
+        if (!publicationFailure) notes.add(unverifiedLaunch(pid));
+      } else if (validStart(started)) records.set(keyOf(entry), { pid, started });
+      else if (!(publicationFailure && started === undefined)) throw new Error("Invalid process start");
+      if (typeof entry.launchId === "string" && LAUNCH_ID.test(entry.launchId)) completed.add(entry.launchId);
     } catch {
       if (file === undefined || entry?.file === file) {
         notes.add(malformedLaunch);
       }
     }
   }
-  return { records, notes, completed };
 }
 
 /** An unfinished launch can fail the check but never identifies a child to signal. */
@@ -1032,17 +1038,31 @@ function siblingLaunches(root, notes) {
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(ROOT_PREFIX) || entry.name === path.basename(root)) continue;
     const sibling = path.join(parent, entry.name);
-    const store = path.join(sibling, LAUNCH_RECORD);
+    const read = (target) => {
+      try { return readFileSync(target, "utf8"); }
+      catch (error) { reportReadError(target, error); }
+    };
     try {
       const status = lstatSync(sibling);
       if (!status.isDirectory() || status.uid !== process.geteuid()) continue;
-      const { records } = parseLaunchRecords(readFileSync(store, "utf8"));
+      const { records } = readPublishedLaunches(sibling, readdirSync(sibling), read);
       for (const identity of records.keys()) result.add(identity);
     } catch (error) {
-      reportReadError(store, error);
+      reportReadError(sibling, error);
     }
   }
   return result;
+}
+
+function readPublishedLaunches(root, names, read, { run, file, failures = [] } = {}) {
+  const evidence = { records: new Map(), notes: new Set(), completed: new Set() };
+  for (const name of names.filter(isLaunchFailure)) {
+    const text = read(path.join(root, name));
+    if (text !== undefined) collectLaunchRecords(evidence, text, run, file, true);
+  }
+  for (const failure of failures) collectLaunchRecords(evidence, JSON.stringify(failure), run, file, true);
+  collectLaunchRecords(evidence, read(path.join(root, LAUNCH_RECORD)) ?? "", run, file);
+  return evidence;
 }
 
 /** A failed read fails the check. Keep verified records usable when another read failed. */
@@ -1067,7 +1087,6 @@ function launchEvidence(root, run, file) {
       }
     }
   };
-  const store = root && path.join(root, LAUNCH_RECORD);
   const names = () => read(root, readdirSync, true) ?? [];
   let intentNotes = [];
   const evidence = {
@@ -1088,18 +1107,12 @@ function launchEvidence(root, run, file) {
         }
         // An intent can disappear after a launcher writes a failure record. Refresh the names
         // in that case, then use the same final record read to complete intents and attribute PIDs.
-        for (const name of (pending.length > 0 ? names() : published).filter(isLaunchFailure)) {
-          const failure = read(path.join(root, name), contents);
-          if (failure === undefined) continue;
-          for (const note of parseLaunchRecords(failure, run, file, true).notes) notes.add(note);
-        }
-        const stored = parseLaunchRecords(read(store, contents) ?? "", run, file);
+        const stored = readPublishedLaunches(root, pending.length > 0 ? names() : published, (target) => read(target, contents), {
+          run, file, failures: launchPublicationFailures()?.get(root),
+        });
         launches = stored.records;
         for (const note of stored.notes) notes.add(note);
         intentNotes = unresolvedLaunchNotes(intents, stored.completed, run, file);
-      }
-      for (const failure of launchPublicationFailures()?.get(root) ?? []) {
-        if (file === undefined || failure.file === file) notes.add(failedPublication(failure));
       }
       return {
         launches,
@@ -1123,7 +1136,7 @@ function publishLaunch(root, record, abortLaunch) {
       return;
     } catch (error) {
       if (attempt === 0) continue;
-      const failure = { pid: record.pid, run: record.run, file: record.file, errorCode: error.code };
+      const failure = { ...record, errorCode: error.code };
       const failures = launchPublicationFailures();
       if (!failures.has(root)) failures.set(root, []);
       failures.get(root).push(failure);
