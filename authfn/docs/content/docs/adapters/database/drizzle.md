@@ -156,12 +156,15 @@ migrations:
 
 ```js
 // superfunctions.config.mjs
+import { schemaVersionsTable } from './src/db/schema.js';
+
 export default {
   adapter: {
     type: 'drizzle',
     drizzle: {
       dialect: 'mysql',
       connectionString: process.env.DATABASE_URL,
+      schemaVersionsTable,
     },
   },
   libraries: ['./src/auth.ts'],
@@ -182,12 +185,15 @@ step.
 ### AuthFn v4 token-table upgrades on MySQL
 
 `superfunctions generate-migration` refuses to advance a MySQL AuthFn namespace
-from below v4 to v4 or later. A namespace that reads as version 0 also hits this
-guard. The command stops before previewing or writing any migrations, including
-with `--dry-run` or when other libraries are selected in the same invocation.
-The guard allows AuthFn targets through v3, namespaces already at v4 or later,
-and invocations that select only other libraries. Track MySQL upgrade support in
-[AUTH-67](https://linear.app/21n/issue/AUTH-67).
+from a recorded version below v4 to v4 or later. For Drizzle, pass your MySQL
+Drizzle definition of `_superfunctions_schema_versions` as
+`adapter.drizzle.schemaVersionsTable`, as shown above. The CLI reads version 0
+if your Drizzle config omits the table definition or the table has no row for
+the namespace. The command stops before previewing or writing any migrations,
+including with `--dry-run` or when other libraries are selected in the same
+invocation. The guard allows AuthFn targets through v3, namespaces with a
+recorded version of v4 or later, and invocations that select only other
+libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
 
 ### Generating migrations with Drizzle Kit
 

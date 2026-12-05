@@ -208,11 +208,13 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
   }
 
   it.each([
-    { mixed: false, dryRun: false },
-    { mixed: false, dryRun: true },
-    { mixed: true, dryRun: false },
-    { mixed: true, dryRun: true },
-  ])('refuses v3 to v4 before planning (mixed=$mixed, dryRun=$dryRun)', async ({ mixed, dryRun }) => {
+    { mixed: false, dryRun: false, closeFails: false },
+    { mixed: false, dryRun: true, closeFails: false },
+    { mixed: true, dryRun: false, closeFails: false },
+    { mixed: true, dryRun: true, closeFails: false },
+    { mixed: false, dryRun: false, closeFails: true },
+  ])('refuses v3 to v4 before planning (mixed=$mixed, dryRun=$dryRun, closeFails=$closeFails)', async ({ mixed, dryRun, closeFails }) => {
+    if (closeFails) close.mockRejectedValueOnce(new Error('test disconnect failure'));
     const existingFile = path.join(migrationsDir, 'existing.sql');
     if (mixed) {
       fs.mkdirSync(migrationsDir);
@@ -223,6 +225,7 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
 
     expect(process.exitCode).toBe(1);
     expect(stderr).toMatch(/AuthFn v4 token-table upgrade is unsupported on MySQL.*AUTH-67/);
+    if (closeFails) expect(stderr).toMatch(/Failed to close database connection:\s+test disconnect failure/);
     expect(stdout).not.toMatch(/Generated:|File:|From version|(?:CREATE|ALTER|DROP) TABLE|Writing migration/);
     expect(getSchemaVersion.mock.calls).toEqual([[authNamespace]]);
     expect(query).not.toHaveBeenCalled();

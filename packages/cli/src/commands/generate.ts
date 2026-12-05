@@ -365,6 +365,7 @@ export async function generateMigrations(
     return;
   }
 
+  let generationFailed = false;
   try {
     // Initialize adapter
     await connection.adapter.initialize();
@@ -501,7 +502,15 @@ export async function generateMigrations(
       }
       console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
     }
+  } catch (error) {
+    generationFailed = true;
+    throw error;
   } finally {
-    await connection.close();
+    try {
+      await connection.close();
+    } catch (error) {
+      if (!generationFailed) throw error;
+      console.error('❌ Failed to close database connection:', error instanceof Error ? error.message : error);
+    }
   }
 }
