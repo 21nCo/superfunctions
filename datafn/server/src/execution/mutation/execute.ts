@@ -56,6 +56,7 @@ import {
 import {
   captureRevisionSnapshot,
   issuesRevisions,
+  readRevisions,
   recordedRevision,
   recordIdMismatch,
   revisionsEnabled,
@@ -71,7 +72,7 @@ import {
   enforceRelateConsentForInheritance,
 } from "../relations/inheritance.js";
 import { evaluateGuard } from "./guards.js";
-import type { DatafnLogger } from "../../logger.js";
+import { describeError, logWithoutFailing, type DatafnLogger } from "../../logger.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { SearchProvider } from "../../search-provider.js";
 import {
@@ -99,46 +100,66 @@ async function tryUpdateSearchIndex(
   searchProvider: SearchProvider,
   mutation: DFQLMutation,
   db: Adapter,
-  namespace: string | undefined,
+  namespace: string,
   snapshot?: ReturnType<typeof captureRevisionSnapshot>,
+  hasRevisionField = false,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<void> {
   const op = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
   try {
-    // A no-op or a superseded write can have no usable revision. An
-    // unversioned fallback could overwrite a newer document or tombstone.
-    if (snapshot && (snapshot.revision === undefined || (op === "upsert" && !snapshot.record))) return;
-    const storedRecord = snapshot
-      ? snapshot.record
-      : op === "upsert"
-        ? await db.findOne({
-            model: mutation.resource,
-            where: [{ field: "id", operator: "eq", value: mutation.id }],
-            namespace,
-          })
-        : null;
-    const record = storedRecord ?? (snapshot
-      ? { id: mutation.id }
-      : { id: mutation.id, ...(mutation.record || {}) });
-    const revision = snapshot?.revision;
+    const { resource, id } = mutation;
+    const readRecord = () => db.findOne<Record<string, unknown>>({
+      model: resource,
+      where: [{ field: "id", operator: "eq", value: id }],
+      namespace,
+    });
+    let stored = snapshot?.record;
+    let revision = snapshot?.revision;
+    if (!snapshot) {
+      if (op === "upsert") stored = await readRecord();
+    } else if (revision === undefined || stored === undefined) {
+      // Atomic writes allow a fresh read bracketed by the revision. This
+      // also repairs a missed delivery when a retry changed nothing. For
+      // split writes, an upsert needs the sample from its own raise.
+      if (op === "upsert" && !snapshot.transactional) return;
+      const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
+      const before = await readRevision();
+      if (!before || before.deleted !== (op === "delete") ||
+          (revision !== undefined && revision !== before.rev)) return;
+      stored = await readRecord();
+      const after = await readRevision();
+      if (before.rev !== after?.rev || before.deleted !== after.deleted ||
+          before.deleted === Boolean(stored)) return;
+      revision = before.rev;
+    }
+    const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
     await searchProvider.updateIndices({
-      resource: mutation.resource,
+      resource,
       records: [{
         ...record,
         __ns: namespace,
         ...(multiRegionRuntime?.regionId ? { __region: multiRegionRuntime.regionId } : {}),
-        ...(op === "upsert" && revision !== undefined ? { revision } : {}),
+        ...(op === "upsert" && revision !== undefined && !hasRevisionField &&
+          !Object.prototype.hasOwnProperty.call(record, "revision")
+          ? { revision }
+          : {}),
       }],
       operation: op,
-      ...(op === "delete" && revision !== undefined ? { revisions: { [mutation.id]: revision } } : {}),
+      ...(revision !== undefined ? { revisions: { [id]: revision } } : {}),
     });
-  } catch (e) {
-    logger?.error("Search index update failed (non-fatal)", {
-      error: String(e),
+  } catch (error) {
+    const context = {
       operation: "search-index-update",
       resource: mutation.resource,
+    };
+    logWithoutFailing(logger, "error", "Search index update failed (non-fatal)", {
+      ...context,
+      error: describeError(error),
+    }, {
+      message: "Search index failure could not be logged",
+      context,
     });
   }
 }
@@ -1207,19 +1228,23 @@ export async function executeMutation(
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
-  const versionSearchWrites = searchProvider && updatesSearchIndex(mutation) &&
+  const versionSearchWrites = searchProvider && !insideTransaction && updatesSearchIndex(mutation) &&
     revisionsEnabled(schema) && tracksRevisions(mutation.resource, schema);
+  const hasSearchRevisionField = Boolean(versionSearchWrites && schema.resources
+    .find((resource) => resource.name === mutation.resource)?.fields?.some((field) => field.name === "revision"));
   let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
     const writeDb = withWriteEvidence(adapter, inTransaction);
     if (versionSearchWrites) {
-      searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
+      searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id, inTransaction);
     }
     return writeDb;
   };
   const updateSearchAfterCommit = async () => {
     if (searchProvider && !insideTransaction) {
-      await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, searchSnapshot, logger, multiRegionRuntime);
+      await tryUpdateSearchIndex(
+        searchProvider, mutation, db, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime,
+      );
     }
   };
   let permissionDirectoryTaskId: string | null =

@@ -16,7 +16,7 @@ export function createMemorySearchProvider(): SearchProvider {
       const matches: string[] = [];
       for (const { record } of resources.get(resource)?.values() ?? []) {
         if (!record || typeof record.id !== "string") continue;
-        const { id, __ns, __region, revision, ...data } = record;
+        const { id, __ns, __region, ...data } = record;
         if (namespaceFilter && (typeof __ns !== "string" || !namespaceFilter.includes(__ns))) continue;
         if (regionFilter && (typeof __region !== "string" || !regionFilter.includes(__region))) continue;
         const values = fields ? fields.map((field) => data[field]) : Object.values(data);
@@ -38,9 +38,9 @@ export function createMemorySearchProvider(): SearchProvider {
           id,
         ]);
         const previous = entries.get(key);
-        const revision = operation === "upsert"
-          ? record.revision
-          : revisions && Object.prototype.hasOwnProperty.call(revisions, id) ? revisions[id] : undefined;
+        const revision = revisions && Object.prototype.hasOwnProperty.call(revisions, id)
+          ? revisions[id]
+          : undefined;
         if (revision !== undefined && (
           !Number.isSafeInteger(revision) || revision < 0 ||
           (previous?.revision !== undefined && revision <= previous.revision)

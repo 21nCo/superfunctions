@@ -376,6 +376,8 @@ interface RecordEvidence {
 const writeLogs = new WeakMap<object, WriteEvent[]>();
 
 interface RevisionSnapshot {
+  transactional: boolean;
+  /** The row sampled during a nontransactional raise, or null for a tombstone. */
   record?: Record<string, unknown> | null;
   revision?: number;
 }
@@ -386,9 +388,14 @@ const revisionSnapshots = new WeakMap<Adapter, {
   snapshot: RevisionSnapshot;
 }>();
 
-/** Capture the indexed row at revision assignment, before the provider is called. */
-export function captureRevisionSnapshot(db: Adapter, resource: string, id: string): RevisionSnapshot {
-  const snapshot: RevisionSnapshot = {};
+/** Capture search evidence from revision assignment without adding any transaction reads. */
+export function captureRevisionSnapshot(
+  db: Adapter,
+  resource: string,
+  id: string,
+  transactional: boolean,
+): RevisionSnapshot {
+  const snapshot: RevisionSnapshot = { transactional };
   revisionSnapshots.set(db, { resource, id, snapshot });
   return snapshot;
 }
@@ -1027,7 +1034,8 @@ async function raiseFromEvidence(
   snapshot?: RevisionSnapshot,
 ): Promise<void> {
   const recordsDelete = entry.op === "delete";
-  const countless = evidence.absentNow !== undefined;
+  const absentNow = evidence.absentNow;
+  const countless = absentNow !== undefined;
   // A write that may have changed nothing; an earlier proven write of the
   // same write (`before`) still changed the record.
   const unproven = (evidence.state === "unverified" || countless) && evidence.before?.state !== "applied";
@@ -1035,27 +1043,21 @@ async function raiseFromEvidence(
   const ownState = transactional && !countless && !rewritten;
   const where = [{ field: "id", operator: "eq" as const, value: entry.id }];
   const readRecord = () => db.findOne<Record<string, unknown>>({ model: entry.resource, where, namespace });
-  const absentNow = evidence.absentNow ??
-    (async () => (await readRecord()) === null);
   // Whether a count-less delete that leaves the row absent removed nothing:
   // only inside a transaction, where the row lock serializes deletes.
   const removedNothing = (row: Record<string, unknown> | null) => unproven && transactional && isTombstone(row);
   const decide: RaiseDecision = async (row) => {
-    if (countless) {
+    if (absentNow) {
       if (await absentNow()) return removedNothing(row) ? undefined : { deleted: true, byDelete: true };
       return evidence.before && !(unproven && isTombstone(row)) ? { deleted: false } : undefined;
     }
     if (unproven && isTombstone(row)) return undefined;
-    if (snapshot && !transactional && !recordsDelete) {
-      // Sample the row in the CAS attempt that decides live or deleted.
-      // A lost CAS resamples. Recovery via PendingRaise keeps the row from
-      // the attempt whose acknowledgement was lost.
-      const record = await readRecord();
-      snapshot.record = record && { ...record };
-      return { deleted: !record, byDelete: !record && evidence.deleted };
-    }
     if (ownState) return { deleted: evidence.deleted, byDelete: evidence.deleted };
-    const absent = await absentNow();
+    const record = await readRecord();
+    // A lost CAS resamples; PendingRaise retains the sample if the revision
+    // write committed but its acknowledgement was lost.
+    if (snapshot && !transactional && !recordsDelete) snapshot.record = record && { ...record };
+    const absent = record === null;
     return { deleted: absent, byDelete: absent && evidence.deleted };
   };
   const outcome: BumpOutcome = {};
@@ -1067,13 +1069,13 @@ async function raiseFromEvidence(
     inTransaction: transactional,
   });
   entry.rev = !rewritten && raised?.deleted === recordsDelete ? raised.rev : undefined;
-  if (snapshot && entry.rev !== undefined) {
-    if (recordsDelete) snapshot.record = null;
-    snapshot.revision = entry.rev;
-  }
   const unverified = evidence.state === "unverified" || evidence.before?.state === "unverified";
   if (raised && (entry.rev === undefined || outcome.staleView || unverified)) {
     entry.revUncertified = true;
+  }
+  if (snapshot && entry.rev !== undefined && !entry.revUncertified) {
+    if (recordsDelete) snapshot.record = null;
+    snapshot.revision = entry.rev;
   }
 }
 
@@ -1126,20 +1128,14 @@ export async function assignWriteRevisions(
       }
       const wholeRow = entry.op !== "delete" && (entry.op !== "merge" || isKvResource(entry.resource));
       const recordsWholeRow = entry.rev !== undefined && wholeRow && completeRow(entry.resource);
-      // The row is still held by the write's transaction. Share this read
-      // with change tracking when the change also records the whole row.
-      const capturesRow = transactional && snapshot?.revision !== undefined && entry.op !== "delete";
-      if (recordsWholeRow || capturesRow) {
+      if (recordsWholeRow) {
         const stored = await db.findOne<Record<string, unknown>>({
           model: entry.resource,
           where: [{ field: "id", operator: "eq", value: entry.id }],
           namespace,
         });
-        if (capturesRow) snapshot.record = stored && { ...stored };
-        if (recordsWholeRow) {
-          if (stored) entry.record = { ...stored };
-          else entry.rev = undefined;
-        }
+        if (stored) entry.record = { ...stored };
+        else entry.rev = undefined;
       }
     }
     write.done.add(entry);

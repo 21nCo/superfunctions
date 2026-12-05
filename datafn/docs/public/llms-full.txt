@@ -26592,6 +26592,7 @@ updateIndices(params: {
   resource: string;
   records: Record<string, unknown>[];
   operation: "upsert" | "delete";
+  revisions?: Record<string, number>;
 }): Promise<void>;
 ```
 
@@ -26602,6 +26603,9 @@ Called by DataFn after mutations to keep the search index current.
 | `resource` | `string` | Resource being updated. |
 | `records` | `Record<string, unknown>[]` | Records to index or remove. Each record includes an `id` field. |
 | `operation` | `"upsert" \| "delete"` | Whether to add/update or remove records from the index. |
+| `revisions` | `Record<string, number>` | Optional committed server revisions by record ID. |
+
+With server revisions enabled, use the revision in `revisions[id]` to order writes to the same record. Apply a write only when its revision is greater than the latest revision you have stored. Keep the latest revision after a delete so a delayed upsert cannot recreate the document. Upsert records also carry the numeric `revision` when the resource has no application field with that name. Use the map to distinguish server metadata from a record's own data.
 
 ## Optional Members
 

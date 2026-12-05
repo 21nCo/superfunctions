@@ -33,10 +33,10 @@ export interface SearchProvider {
   }): Promise<Array<{ resource: string; id: string; score: number }>>;
   updateIndices(params: {
     resource: string;
-    /** Upserts may carry a server-owned revision for the exact document. */
-    records: Array<Record<string, unknown> & { revision?: number }>;
+    /** Versioned upserts also carry a numeric revision when the field is free for metadata. */
+    records: Array<Record<string, unknown>>;
     operation: "upsert" | "delete";
-    /** Tombstone revisions by record ID, for deletes. Keep them to reject stale writes. */
+    /** Server revisions by record ID. Retain delete revisions as tombstones. */
     revisions?: Record<string, number>;
   }): Promise<void>;
   initialize?(config: {
