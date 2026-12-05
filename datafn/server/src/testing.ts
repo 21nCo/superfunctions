@@ -31,7 +31,7 @@ export function createMemorySearchProvider(): SearchProvider {
       if (!entries) resources.set(resource, (entries = new Map()));
       for (const record of records) {
         const { id, __ns, __region } = record;
-        if (typeof id !== "string" || id.length === 0) continue;
+        if (typeof id !== "string") continue;
         const key = JSON.stringify([
           typeof __ns === "string" ? __ns : null,
           typeof __region === "string" ? __region : null,
