@@ -28,7 +28,6 @@ export interface GrantDeps {
   catalog: BillFnCatalog;
   now: () => Date;
   metrics: MetricsEmitter;
-  invalidateEntitlementProjection(db: Adapter, billingAccountId: string): Promise<void>;
   /**
    * Records the event, and the lifecycle events it stands for, through `db` when given (a transaction), otherwise
    * through the service's adapter. `revoked`: the stored grant is revoked (its creation then records no
@@ -252,7 +251,7 @@ export async function listRepairedGrants(deps: GrantDeps, billingAccountId: stri
   const grants = await listGrantRecords(deps, billingAccountId);
   await repairGrantEvents(deps, billingAccountId, grants);
   const now = deps.now();
-  return grants.map((grant) => withStatus(grant, now));
+  return { grants: grants.map((grant) => withStatus(grant, now)), now };
 }
 
 /**
@@ -427,7 +426,6 @@ async function commitWithEvent(
       if (!(await write(db))) {
         return false;
       }
-      await deps.invalidateEntitlementProjection(db, grant.billingAccountId);
       await deps.recordBillingEvent(event, { db });
       return true;
     });
@@ -441,7 +439,6 @@ async function commitWithEvent(
   if (!(await write(deps.db))) {
     return false;
   }
-  await deps.invalidateEntitlementProjection(deps.db, grant.billingAccountId);
   // The flag stays until every event the stored grant derives is recorded: a revoke records its creation event
   // too (a no-op once recorded), which an earlier failed write may have left out. The flag also stays until the
   // grant checked the sweeps' positions (a revoke too: its creation's check may have failed), so a later repair does it.
@@ -487,17 +484,13 @@ async function recordCommittedEvent(deps: GrantDeps, event: BillFnBillingEvent, 
 }
 
 /** The account's grants, newest first, with their derived status. */
-export async function listGrants(
-  deps: Pick<GrantDeps, 'db' | 'namespace' | 'now'>,
-  billingAccountId: string
-): Promise<BillFnEntitlementGrant[]> {
-  const records = await listGrantRecords(deps, billingAccountId);
+async function listGrants(deps: GrantDeps, billingAccountId: string): Promise<BillFnEntitlementGrant[]> {
   const now = deps.now();
-  return records.map((record) => withStatus(record, now));
+  return (await listGrantRecords(deps, billingAccountId)).map((record) => withStatus(record, now));
 }
 
 /** The account's grants as stored, newest first. */
-async function listGrantRecords(deps: Pick<GrantDeps, 'db' | 'namespace'>, billingAccountId: string) {
+export async function listGrantRecords(deps: Pick<GrantDeps, 'db' | 'namespace'>, billingAccountId: string) {
   const records = await deps.db.findMany<GrantRecord>({
     model: GRANTS_TABLE,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],

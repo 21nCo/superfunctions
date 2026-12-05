@@ -180,8 +180,7 @@ export interface BillFnEntitlementSnapshot {
   /** As on `BillFnSubscription`. Internal. */
   lifecycleEventIds?: string | null;
   /**
-   * Identifies the active grant supplying the snapshot. Derived from the grant
-   * on every read of a grant-backed snapshot.
+   * Identifies the active grant supplying the served snapshot. Derived on read.
    */
   grant?: BillFnEntitlementSnapshotGrant;
   createdAt: string;
@@ -1391,7 +1390,7 @@ export interface BillFnInstance {
   syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse>;
   restorePurchases(input: BillFnRestorePurchasesRequest): Promise<BillFnRestorePurchasesResponse>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
-  /** Reprojects an existing account's snapshot from its subscriptions and grants. Server-only. */
+  /** Recomputes an existing account's paid snapshot and returns its effective entitlements. Server-only. */
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;

@@ -149,6 +149,13 @@ function setup(db: Adapter = memoryAdapter({ debug: false })) {
       if (!response.ok) throw new Error('expected entitlements');
       return response.data;
     },
+    snapshot() {
+      return db.findOne({
+        model: 'entitlementSnapshots',
+        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+        namespace: 'billfn'
+      });
+    },
     async subscribe(status: SubscriptionStatus = 'active') {
       providerState.status = status;
       const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval: 'month' });
@@ -244,23 +251,17 @@ describe('entitlement grants', () => {
     if (!canceled.ok) throw new Error('expected cancellation');
     expect(canceled.data.subscription.status).toBe('canceled');
     expect(canceled.data.entitlements).toMatchObject({ planKey: 'memotron', status: 'trialing' });
-    const stored = () => env.db.findOne({
-      model: 'entitlementSnapshots',
-      where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
-      namespace: 'billfn'
-    });
-    expect(await stored()).toMatchObject({
-      planKey: 'memotron',
-      status: 'trialing',
-      limits: { storage: 1000 },
-      sourceEventId: `grant:grant_trial_${ACCOUNT}`
+    expect(await env.snapshot()).toMatchObject({
+      planKey: 'nucleus',
+      status: 'inactive',
+      limits: { storage: 5000 }
     });
 
     env.advance(14);
     const expired = (await env.entitlements()).entitlements;
     expect(expired).toMatchObject({ planKey: 'nucleus', status: 'inactive', limits: { storage: 5000 } });
     await env.billfn.recomputeEntitlements(ACCOUNT);
-    expect(await stored()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
   });
 
   it('falls back to inactive or to the paid state once a grant expires', async () => {
@@ -299,7 +300,6 @@ describe('entitlement grants', () => {
     env.advance(1);
     const newest = await env.grant({ kind: 'comp', planKey: 'memotron', expiresAt: env.days(1) });
     if (!newest.ok) throw new Error('expected comp');
-    await env.billfn.recomputeEntitlements(ACCOUNT);
     env.advance(1);
 
     const fallback = {
@@ -307,6 +307,7 @@ describe('entitlement grants', () => {
     };
     expect((await env.entitlements()).entitlements).toMatchObject(fallback);
     expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(fallback);
+    expect(await env.snapshot()).toBeNull();
   });
 
   it('revokes a comp, refuses to revoke a trial, and keeps one active comp at a time', async () => {
