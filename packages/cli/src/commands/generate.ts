@@ -23,15 +23,20 @@ import {
 } from '../utils/generators.js';
 import {
   introspectPostgres,
+  introspectPostgresMarker,
   introspectMySQL,
   mysqlConnectionDatabase,
   introspectSQLite,
   type DatabaseTable,
 } from '../utils/introspection.js';
-import { parseLibraryInitializations } from '../utils/parse-library-init.js';
+import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
+import {
+  assertPostgresAuthFnMarker, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
+  type PostgresMarkerCatalog, type PostgresPlanClaim,
+} from '../utils/authfn-marker-schema.js';
 import type { TableSchema } from '@superfunctions/db';
 
 interface LibrarySchema {
@@ -116,12 +121,33 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
+function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
+  return dialect === 'postgres' && (library.libraryName ?? library.namespace) === 'authfn' &&
+    currentVersion < 4 && library.version >= 4;
+}
+
+function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
+  return diffs.flatMap((diff): PostgresPlanClaim[] => {
+    const claim = { schema: diff.tableSchema, namespace: library.namespace };
+    if (diff.action === 'create') {
+      const table = library.tables.find((candidate) => resolvePhysicalTableName(library.namespace, candidate.modelName) === diff.tableName);
+      return [
+        { ...claim, kind: 'table', name: diff.tableName },
+        ...(table?.indexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
+      ];
+    }
+    return [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? []].map(({ name }) => ({ ...claim, kind: 'index', name }));
+  });
+}
+
 export function createPendingMigration(input: {
   adapterType: 'drizzle' | 'prisma' | 'kysely';
   dialect: Dialect;
   library: LibrarySchema;
   currentVersion: number;
   currentTables: DatabaseTable[];
+  postgresMarker?: PostgresMarkerCatalog;
+  earlierClaims?: readonly PostgresPlanClaim[];
 }): {
   tableDiffs: ReturnType<typeof diffTables>;
   migrationFile: { filename: string; content: string };
@@ -139,6 +165,20 @@ export function createPendingMigration(input: {
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
+  if (needsPostgresAuthFnMarker(dialect, library, currentVersion)) {
+    const name = resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL);
+    const required = library.tables.find((table) => resolvePhysicalTableName(library.namespace, table.modelName) === name);
+    if (required || currentTables.some((table) => table.name === name)) {
+      const diff = tableDiffs.find((candidate) => candidate.tableName === name);
+      if (!input.postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
+      const siblingClaims = postgresPlanClaims(library, tableDiffs.filter((candidate) => candidate !== diff));
+      assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff, [...input.earlierClaims ?? [], ...siblingClaims]);
+      if (diff) {
+        diff.tableSchema = input.postgresMarker.schema;
+        diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
+      }
+    }
+  }
   const plan = createMigrationPlan(
     library.namespace,
     currentVersion,
@@ -270,7 +310,7 @@ export async function generateMigrations(
 
   // Parse library initialization files
   console.log('📖 Parsing library initialization files...');
-  const allLibraryInits: any[] = [];
+  const allLibraryInits: ParsedLibraryInit[] = [];
 
   for (const filePath of filesToParse) {
     if (!fs.existsSync(filePath)) {
@@ -312,46 +352,6 @@ export async function generateMigrations(
   }
   console.log('');
 
-  // Load library configs and generate schemas
-  const librarySchemas: LibrarySchema[] = [];
-
-  for (const init of libraryInitsToProcess) {
-    try {
-      console.log(`📖 Processing ${init.libraryName}...`);
-
-      // Import library's schema generator
-      const libraryPackage = await import(init.packageName);
-
-      if (!libraryPackage.getSchema) {
-        console.log(`   ⚠️  ${init.libraryName} doesn't export getSchema function`);
-        console.log(`   Library must export getSchema(config) for CLI integration`);
-        console.log(`   Skipping...\n`);
-        continue;
-      }
-
-      // Generate schema from extracted config
-      const schema = libraryPackage.getSchema(init.config);
-
-      librarySchemas.push({
-        libraryName: init.libraryName,
-        namespace: init.config.namespace || init.libraryName,
-        version: schema.version,
-        tables: schema.schemas,
-      });
-
-      console.log(`   ✅ Generated schema (v${schema.version}, ${schema.schemas.length} tables)\n`);
-    } catch (e: any) {
-      console.error(`   ❌ Error processing ${init.libraryName}:`, e.message);
-      console.log(`   Skipping...\n`);
-    }
-  }
-
-  if (librarySchemas.length === 0) {
-    console.log('❌ No valid schemas generated');
-    process.exitCode = 1;
-    return;
-  }
-
   // Connect to database
   let connection;
   try {
@@ -365,7 +365,55 @@ export async function generateMigrations(
     return;
   }
 
+  let generationFailed = false;
   try {
+    if (connection.dialect === 'postgres') {
+      const unresolved = libraryInitsToProcess.flatMap((init) => init.unresolvedPlugins ?? []);
+      if (unresolved.length) {
+        throw new Error(`Cannot resolve AuthFn plugin declarations (${[...new Set(unresolved)].join(', ')}). ` +
+          'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+      }
+    }
+    // Load library configs and generate schemas
+    const librarySchemas: LibrarySchema[] = [];
+
+    for (const init of libraryInitsToProcess) {
+      try {
+        console.log(`📖 Processing ${init.libraryName}...`);
+
+        // Import library's schema generator
+        const libraryPackage = await import(init.packageName);
+
+        if (!libraryPackage.getSchema) {
+          console.log(`   ⚠️  ${init.libraryName} doesn't export getSchema function`);
+          console.log(`   Library must export getSchema(config) for CLI integration`);
+          console.log(`   Skipping...\n`);
+          continue;
+        }
+
+        // Generate schema from extracted config
+        const schema = libraryPackage.getSchema(init.config);
+
+        librarySchemas.push({
+          libraryName: init.libraryName,
+          namespace: init.config.namespace || init.libraryName,
+          version: schema.version,
+          tables: schema.schemas,
+        });
+
+        console.log(`   ✅ Generated schema (v${schema.version}, ${schema.schemas.length} tables)\n`);
+      } catch (e: any) {
+        console.error(`   ❌ Error processing ${init.libraryName}:`, e.message);
+        console.log(`   Skipping...\n`);
+      }
+    }
+
+    if (librarySchemas.length === 0) {
+      console.log('❌ No valid schemas generated');
+      process.exitCode = 1;
+      return;
+    }
+
     // Initialize adapter
     await connection.adapter.initialize();
 
@@ -388,6 +436,7 @@ export async function generateMigrations(
 
     // Generate migrations for each library
     const generatedFiles: Array<{ namespace: string; filename: string; content: string }> = [];
+    const earlierClaims: PostgresPlanClaim[] = [];
 
     for (const lib of librarySchemas) {
       console.log(`📝 Analyzing ${lib.namespace}...`);
@@ -403,12 +452,25 @@ export async function generateMigrations(
         continue;
       }
 
+      let tables = currentTables;
+      let postgresMarker: PostgresMarkerCatalog | undefined;
+      if (needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion)) {
+        const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
+        const tokenTable = lib.tables.find((table) => resolvePhysicalTableName(lib.namespace, table.modelName) === name);
+        postgresMarker = await introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
+          tokenTable?.indexes?.map((index) => index.name) ?? []); // NOSONAR S9382: Read the catalog before building this namespace's plan.
+        tables = currentTables.filter((table) => table.name !== name);
+        if (postgresMarker.table) tables.push(postgresMarker.table);
+      }
+
       const pending = createPendingMigration({
         adapterType,
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
-        currentTables,
+        currentTables: tables,
+        postgresMarker,
+        earlierClaims,
       });
       if (pending === null) {
         console.log(`   ✅ Already up-to-date\n`);
@@ -416,6 +478,9 @@ export async function generateMigrations(
       }
 
       const { tableDiffs, migrationFile } = pending;
+      if (connection.dialect === 'postgres') {
+        earlierClaims.push(...postgresPlanClaims(lib, tableDiffs));
+      }
 
       if (tableDiffs.length === 0) {
         console.log(`   ℹ️  No physical schema changes detected; generating version-only migration`);
@@ -445,10 +510,9 @@ export async function generateMigrations(
         filename: migrationFile.filename,
         content: migrationFile.content,
       });
-
-      console.log(`   ✅ Generated: ${migrationFile.filename}\n`);
     }
 
+    for (const file of generatedFiles) console.log(`   ✅ Generated: ${file.filename}\n`);
     if (generatedFiles.length === 0) {
       console.log('✨ No migrations needed - all schemas are up-to-date!');
     } else if (dryRun) {
@@ -498,12 +562,14 @@ export async function generateMigrations(
       console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
     }
   } catch (generationError) {
+    generationFailed = true;
+    throw generationError;
+  } finally {
     try {
       await connection.close();
     } catch (closeError) {
+      if (!generationFailed) throw closeError;
       console.error('❌ Failed to close database connection:', closeError instanceof Error ? closeError.message : closeError);
     }
-    throw generationError;
   }
-  await connection.close();
 }

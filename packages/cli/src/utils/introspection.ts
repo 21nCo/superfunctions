@@ -4,6 +4,7 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
+import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
 
 export interface DatabaseColumn {
   dialect?: 'postgres' | 'mysql' | 'sqlite';
@@ -15,6 +16,8 @@ export interface DatabaseColumn {
   maxLength?: number | null;
   extra?: string | null;
   generationExpression?: string | null;
+  domainName?: string | null;
+  isGenerated?: boolean;
   isVisible?: boolean;
   characterSet?: string | null;
   /** MySQL bytes per character of `characterSet` (CHARACTER_SETS.MAXLEN). */
@@ -64,6 +67,11 @@ export interface DatabaseConstraint {
   referencedColumns?: string[];
 }
 
+function postgresQuery(db: any, sql: string, params: unknown[] = []): Promise<{ rows: any[] }> {
+  if (typeof db.query === 'function') return db.query(sql, params);
+  return db.$queryRawUnsafe(sql, ...params).then((rows: any[]) => ({ rows }));
+}
+
 /**
  * Introspect PostgreSQL database schema
  */
@@ -81,7 +89,7 @@ export async function introspectPostgres(
       ${tablePrefix ? `AND table_name LIKE $2` : ''}
     ORDER BY table_name
   `;
-  const tables = await db.query(
+  const tables = await postgresQuery(db,
     tablesQuery,
     tablePrefix ? [schema, `${tablePrefix}%`] : [schema]
   );
@@ -89,86 +97,189 @@ export async function introspectPostgres(
   const result: DatabaseTable[] = [];
 
   for (const { table_name } of tables.rows) {
-    // Query columns
-    const columnsQuery = `
-      SELECT 
-        c.column_name,
-        c.data_type,
-        c.character_maximum_length,
-        c.is_nullable,
-        c.column_default,
-        CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
-        CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
-      FROM information_schema.columns c
-      LEFT JOIN (
-        SELECT ku.column_name
-        FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage ku 
-          ON tc.constraint_name = ku.constraint_name
-        WHERE tc.table_schema = $1 
-          AND tc.table_name = $2
-          AND tc.constraint_type = 'PRIMARY KEY'
-      ) pk ON c.column_name = pk.column_name
-      LEFT JOIN (
-        SELECT ku.column_name
-        FROM information_schema.table_constraints tc
-        JOIN information_schema.key_column_usage ku 
-          ON tc.constraint_name = ku.constraint_name
-        WHERE tc.table_schema = $1 
-          AND tc.table_name = $2
-          AND tc.constraint_type = 'UNIQUE'
-      ) uq ON c.column_name = uq.column_name
-      WHERE c.table_schema = $1 
-        AND c.table_name = $2
-      ORDER BY c.ordinal_position
-    `;
-    const columns = await db.query(columnsQuery, [schema, table_name]);
-
-    // Query indexes
-    const indexesQuery = `
-      SELECT 
-        i.indexname as name,
-        i.tablename,
-        ARRAY_AGG(a.attname ORDER BY array_position(ix.indkey, a.attnum)) as columns,
-        ix.indisunique as is_unique
-      FROM pg_indexes i
-      JOIN pg_class c ON c.relname = i.indexname
-      JOIN pg_namespace index_ns ON index_ns.oid = c.relnamespace
-      JOIN pg_index ix ON ix.indexrelid = c.oid
-      JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ANY(ix.indkey)
-      WHERE i.schemaname = $1 
-        AND index_ns.nspname = $1
-        AND i.tablename = $2
-      GROUP BY i.indexname, i.tablename, ix.indisunique
-    `;
-    const indexes = await db.query(indexesQuery, [schema, table_name]);
-
-    result.push({
-      name: table_name,
-      columns: columns.rows.map((c: any) => ({
-        dialect: 'postgres' as const,
-        tableName: table_name,
-        columnName: c.column_name,
-        dataType: c.data_type,
-        maxLength: c.character_maximum_length == null
-          ? null
-          : Number(c.character_maximum_length),
-        isNullable: c.is_nullable === 'YES',
-        defaultValue: c.column_default,
-        isPrimaryKey: c.is_primary_key,
-        isUnique: c.is_unique,
-      })),
-      indexes: indexes.rows.map((idx: any) => ({
-        name: idx.name,
-        tableName: idx.tablename,
-        columns: idx.columns,
-        isUnique: idx.is_unique,
-      })),
-      constraints: [],
-    });
+    result.push(await introspectPostgresTable(db, schema, table_name));
   }
 
   return result;
+}
+
+async function introspectPostgresTable(db: any, schema: string, table_name: string): Promise<DatabaseTable> {
+  // Query columns
+  const columnsQuery = `
+    SELECT
+      c.column_name,
+      c.data_type,
+      c.character_maximum_length,
+      c.is_nullable,
+      c.column_default,
+      c.domain_name,
+      c.is_generated,
+      CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
+      CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
+    FROM information_schema.columns c
+    LEFT JOIN (
+      SELECT DISTINCT ku.column_name
+      FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage ku
+        USING (constraint_catalog, constraint_schema, constraint_name, table_catalog, table_schema, table_name)
+      WHERE tc.table_schema = $1
+        AND tc.table_name = $2
+        AND tc.constraint_type = 'PRIMARY KEY'
+    ) pk ON c.column_name = pk.column_name
+    LEFT JOIN (
+      SELECT DISTINCT ku.column_name
+      FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage ku
+        USING (constraint_catalog, constraint_schema, constraint_name, table_catalog, table_schema, table_name)
+      WHERE tc.table_schema = $1
+        AND tc.table_name = $2
+        AND tc.constraint_type = 'UNIQUE'
+    ) uq ON c.column_name = uq.column_name
+    WHERE c.table_schema = $1
+      AND c.table_name = $2
+    ORDER BY c.ordinal_position
+  `;
+  const columns = await postgresQuery(db, columnsQuery, [schema, table_name]);
+
+  // Query indexes
+  const indexesQuery = `
+    SELECT
+      i.indexname as name,
+      i.tablename,
+      ARRAY_AGG(a.attname::text ORDER BY key.position) as columns,
+      ix.indisunique as is_unique
+    FROM pg_catalog.pg_indexes i
+    JOIN pg_catalog.pg_class c ON c.relname = i.indexname
+    JOIN pg_catalog.pg_namespace index_ns ON index_ns.oid = c.relnamespace
+    JOIN pg_catalog.pg_index ix ON ix.indexrelid = c.oid
+    CROSS JOIN LATERAL pg_catalog.unnest(ix.indkey) WITH ORDINALITY AS key(attnum, position)
+    LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = key.attnum
+    WHERE i.schemaname = $1
+      AND index_ns.nspname = $1
+      AND i.tablename = $2
+      AND key.position <= ix.indnkeyatts
+    GROUP BY i.indexname, i.tablename, ix.indisunique
+  `;
+  const indexes = await postgresQuery(db, indexesQuery, [schema, table_name]);
+
+  return {
+    name: table_name,
+    schema,
+    columns: columns.rows.map((c: any) => ({
+      dialect: 'postgres' as const,
+      tableName: table_name,
+      columnName: c.column_name,
+      dataType: c.data_type,
+      maxLength: c.character_maximum_length == null
+        ? null
+        : Number(c.character_maximum_length),
+      isNullable: c.is_nullable === 'YES',
+      defaultValue: c.column_default,
+      domainName: c.domain_name,
+      isGenerated: c.is_generated === 'ALWAYS',
+      isPrimaryKey: c.is_primary_key,
+      isUnique: c.is_unique,
+    })),
+    indexes: indexes.rows.map((idx: any) => ({
+      name: idx.name,
+      tableName: idx.tablename,
+      columns: idx.columns.filter((column: string | null) => column !== null),
+      isUnique: idx.is_unique,
+    })).filter((index: DatabaseIndex) => index.columns.length > 0),
+    constraints: [],
+  };
+}
+
+/** Resolve the same relation the application would use, including search_path shadowing. */
+export async function introspectPostgresMarker(
+  db: any, name: string, marker: string, indexNames: string[],
+): Promise<PostgresMarkerCatalog> {
+  const { rows: [relation] } = await postgresQuery(db, `
+    SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
+      c.relrowsecurity OR c.relforcerowsecurity AS row_security,
+      EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid = c.oid OR inhparent = c.oid) AS inherits,
+      a.attnum, pg_catalog.current_schema()::text AS creation_schema,
+      pg_catalog.current_setting('server_encoding') AS encoding,
+      pg_catalog.current_setting('max_identifier_length')::integer AS identifier_limit
+    FROM (SELECT pg_catalog.to_regclass(pg_catalog.quote_ident($1)) AS oid) target
+    LEFT JOIN pg_catalog.pg_class c ON c.oid = target.oid
+    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
+  `, [name, marker]);
+  const schema = relation?.schema ?? relation?.creation_schema;
+  if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
+  const target = `${schema}.${name}`;
+  const { oid, attnum, encoding, creation_schema, identifier_limit } = relation;
+  if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
+    throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
+  }
+
+  const table = oid ? await introspectPostgresTable(db, schema, name) : undefined;
+  if (table && (!table.columns.length || (attnum != null) !== table.columns.some((c) => c.columnName === marker))) {
+    throw new Error(`Cannot read the AuthFn marker definition on ${target}. Check catalog visibility and retry.`);
+  }
+
+  // Use attribute numbers and catalog dependencies, since SQL literals may contain the marker name.
+  // PostgreSQL 14 can omit generated-expression column references from pg_depend.
+  // Read the serialized Var's attribute number as well, including whole-row Vars (0).
+  const dependencies = oid ? (await postgresQuery(db, `
+    WITH marker_ref AS (SELECT ':varattno (0' || COALESCE('|' || $2::smallint::text, '') || ') ' AS pattern)
+    SELECT 'index' AS kind, c.relname::text AS name
+    FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+    WHERE i.indrelid = $1::oid AND (
+      i.indexprs IS NOT NULL OR NOT i.indisvalid OR $2::smallint = ANY(i.indkey)
+      OR i.indpred::text ~ (SELECT pattern FROM marker_ref)
+      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass
+        AND d.objid = i.indexrelid AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.refobjid = i.indrelid AND d.refobjsubid = $2::smallint))
+    UNION ALL
+    SELECT 'generated column', a.attname::text
+    FROM pg_catalog.pg_attrdef f JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
+    WHERE f.adrelid = $1::oid AND a.attgenerated <> '' AND (f.adbin::text ~ (SELECT pattern FROM marker_ref)
+      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass
+        AND d.objid = f.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.refobjid = f.adrelid AND d.refobjsubid = $2::smallint))
+    UNION ALL
+    SELECT 'constraint', conname::text FROM pg_catalog.pg_constraint
+    WHERE (conrelid = $1::oid AND (NOT convalidated OR $2::smallint = ANY(conkey) OR conbin::text ~ (SELECT pattern FROM marker_ref)))
+      OR (contype = 'f' AND confrelid = $1::oid AND $2::smallint = ANY(confkey))
+    UNION ALL
+    SELECT 'policy', polname::text FROM pg_catalog.pg_policy WHERE polrelid = $1::oid
+    UNION ALL
+    SELECT 'write rule', rulename::text FROM pg_catalog.pg_rewrite
+    WHERE ev_class = $1::oid AND ev_type <> '1' AND ev_enabled <> 'D'
+    UNION ALL
+    SELECT 'trigger', tgname::text FROM pg_catalog.pg_trigger
+    WHERE tgrelid = $1::oid AND NOT tgisinternal AND tgenabled <> 'D'
+  `, [oid, attnum ?? null])).rows : [];
+  if (relation.row_security) dependencies.push({ kind: 'row-level security on', name: target });
+
+  const objects = indexNames.length ? (await postgresQuery(db, `
+    SELECT c.relname::text AS name,
+      CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table' WHEN 'v' THEN 'view'
+        WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index'
+        WHEN 'I' THEN 'partitioned index' WHEN 'f' THEN 'foreign table' ELSE 'relation' END AS kind,
+      i.indrelid::text AS owner_oid, con.conname::text AS constraint_name,
+      con.contype::text AS constraint_type, con.conrelid::regclass::text AS constraint_table,
+      i.indpred IS NOT NULL OR i.indnkeyatts <> i.indnatts OR am.amname <> 'btree' OR EXISTS (
+        SELECT FROM pg_catalog.generate_subscripts(i.indkey, 1) AS k
+        LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k]
+        LEFT JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k]
+        WHERE i.indoption[k] <> 0 OR a.attcollation IS DISTINCT FROM i.indcollation[k] OR NOT op.opcdefault
+      ) AS complex_index
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
+    LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+    LEFT JOIN pg_catalog.pg_constraint con ON con.conindid = c.oid
+    WHERE n.nspname = $1 AND c.relname::text = ANY($2::text[])
+    UNION ALL
+    SELECT t.tgname::text, 'trigger', NULL, NULL, NULL, NULL, NULL
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = $1 AND t.tgname::text = ANY($2::text[]) AND NOT t.tgisinternal
+  `, [schema, indexNames])).rows as PostgresSchemaObject[] : [];
+
+  return { schema, creationSchema: creation_schema, oid, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
 }
 
 type MySqlQuery = (sql: string, params: unknown[]) => Promise<[any[], unknown?]>;

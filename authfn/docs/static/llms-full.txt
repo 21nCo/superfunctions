@@ -323,6 +323,26 @@ invocation. The guard allows AuthFn targets through v3, namespaces with a
 recorded version of v4 or later, and invocations that select only other
 libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
 
+### AuthFn v4 token-table upgrades on PostgreSQL
+
+Set the CLI connection's `search_path` to the schema your application uses.
+`superfunctions generate-migration` verifies the resolved OAuth token table
+before writing or previewing a v4 upgrade. The `placement_retired_index_id`
+column must accept nullable text of at least 255 characters, default to NULL,
+and use a UTF-8 database. The command preserves unrelated validated checks.
+
+The CLI refuses restrictive markers, marker-dependent or unresolved catalog
+objects, expression indexes, unvalidated constraints, enabled write rules or
+triggers, and row security or policies on the token table. It also refuses
+index name collisions and replacements blocked by a constraint, including an
+incoming foreign key. Correct the named object in the resolved schema, then
+generate again. Coordinate any index or constraint changes with the owning
+application and apply the reviewed migration in a transaction without concurrent
+schema changes. Use the same schema version tracker for generation and apply.
+
+If the CLI names a plugin it cannot resolve, keep the current schema until
+CLI plugin schema discovery supports it ([AUTH-68](https://linear.app/21n/issue/AUTH-68)).
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and

@@ -301,7 +301,18 @@ function mysqlCurrentColumnDefinition(
  */
 function sqlIdentifier(name: string, dialect: Dialect): string {
   if (dialect !== 'postgres' || /^[a-z_][a-z0-9_$]*$/.test(name)) return name;
+  return quotePostgresIdentifier(name);
+}
+
+function quotePostgresIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
+}
+
+function sqlTableName(table: string | TableDiff): string {
+  if (typeof table === 'string') return table;
+  return table.tableSchema
+    ? `${quotePostgresIdentifier(table.tableSchema)}.${quotePostgresIdentifier(table.tableName)}`
+    : table.tableName;
 }
 
 /** The name PostgreSQL stores for an unquoted identifier (ASCII A-Z folded). */
@@ -344,9 +355,7 @@ function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | unde
         '. An earlier CLI may have stored any of them there unquoted; move the data and rename the columns by hand, then generate again.',
     );
   }
-  // The CLI inspects only the public schema, so the rename names it rather
-  // than whichever table search_path resolves first.
-  const table = `public.${sqlIdentifier(diff.tableName, dialect)}`;
+  const table = diff.tableSchema ? sqlTableName(diff) : `public.${sqlIdentifier(diff.tableName, dialect)}`;
   const renames = [...claims].map(
     ([folded, [column]]) =>
       `ALTER TABLE ${table} RENAME COLUMN ${sqlIdentifier(folded, dialect)} TO ${sqlIdentifier(column, dialect)};`,
@@ -426,14 +435,15 @@ function generateAlterTableSQL(
   dialect: Dialect
 ): string[] {
   const statements: string[] = [];
+  const table = sqlTableName(diff);
 
   if (dialect === 'mysql') {
     for (const index of diff.changedIndexes ?? []) {
-      statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+      statements.push(generateDropIndexSQL(diff, index.name, dialect));
     }
   }
   for (const index of diff.rebuiltIndexes ?? []) {
-    statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+    statements.push(generateDropIndexSQL(diff, index.name, dialect));
   }
 
   assertNoLegacyFoldedColumns(diff, schema, dialect);
@@ -451,7 +461,7 @@ function generateAlterTableSQL(
       if (field.required) parts.push('NOT NULL');
       if (field.unique) parts.push('UNIQUE');
 
-      statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${sqlIdentifier(colName, dialect)} ${parts.join(' ')};`);
+      statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect)} ${parts.join(' ')};`);
     }
   }
 
@@ -461,7 +471,7 @@ function generateAlterTableSQL(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
     for (const colName of diff.extraColumns) {
-      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${sqlIdentifier(colName, dialect)};`);
+      statements.push(`-- ALTER TABLE ${table} DROP COLUMN ${sqlIdentifier(colName, dialect)};`);
     }
   }
 
@@ -490,19 +500,19 @@ function generateAlterTableSQL(
   for (const index of diff.missingIndexes ?? []) {
     // On PostgreSQL a mixed-case name is quoted, so it never matches an index
     // an earlier CLI folded and the required definition is always created.
-    statements.push(generateCreateIndexSQL(diff.tableName, index, dialect, schema));
+    statements.push(generateCreateIndexSQL(diff, index, dialect, schema));
   }
   for (const index of diff.changedIndexes ?? []) {
     if (dialect !== 'mysql') {
-      statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+      statements.push(generateDropIndexSQL(diff, index.name, dialect));
     }
-    statements.push(generateCreateIndexSQL(diff.tableName, {
+    statements.push(generateCreateIndexSQL(diff, {
       name: index.name,
       ...index.required,
     }, dialect, schema));
   }
   for (const index of diff.rebuiltIndexes ?? []) {
-    statements.push(generateCreateIndexSQL(diff.tableName, {
+    statements.push(generateCreateIndexSQL(diff, {
       name: index.name,
       ...index.required,
     }, dialect, schema));
@@ -512,7 +522,7 @@ function generateAlterTableSQL(
 }
 
 function generateCreateIndexSQL(
-  tableName: string,
+  table: string | TableDiff,
   index: { name: string; columns: string[]; unique: boolean; indexType?: string },
   dialect: Dialect,
   schema?: TableSchema,
@@ -520,7 +530,8 @@ function generateCreateIndexSQL(
   knownPrefixLengths: readonly (number | null)[] = [],
   knownColumnMetadata: readonly (MySqlIndexColumnMetadata | null)[] = [],
 ): string {
-  const ifNotExists = dialect === 'mysql' ? '' : 'IF NOT EXISTS ';
+  const scoped = typeof table !== 'string' && table.tableSchema !== undefined;
+  const ifNotExists = dialect === 'mysql' || scoped ? '' : 'IF NOT EXISTS ';
   const mysqlIndexType = dialect === 'mysql' && index.indexType
     ? index.indexType.toUpperCase()
     : '';
@@ -543,7 +554,7 @@ function generateCreateIndexSQL(
       );
     }
     const keyword = mysqlIndexType === 'FULLTEXT' ? 'FULLTEXT' : 'SPATIAL';
-    return `CREATE ${keyword} INDEX ${index.name} ON ${tableName} (${index.columns.join(', ')});`;
+    return `CREATE ${keyword} INDEX ${index.name} ON ${sqlTableName(table)} (${index.columns.join(', ')});`;
   }
   const mysqlTextColumns = new Set(knownTextColumns);
   const mysqlPrefixLengths = new Map<string, number>();
@@ -642,16 +653,20 @@ function generateCreateIndexSQL(
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;
   });
   const mysqlUsing = mysqlIndexType ? ` USING ${mysqlIndexType}` : '';
-  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${sqlIdentifier(index.name, dialect)}${mysqlUsing} ON ${tableName} (${columns.join(', ')});`;
+  const name = scoped ? quotePostgresIdentifier(index.name) : sqlIdentifier(index.name, dialect);
+  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${name}${mysqlUsing} ON ${sqlTableName(table)} (${columns.join(', ')});`;
 }
 
 function generateDropIndexSQL(
-  tableName: string,
+  table: string | TableDiff,
   indexName: string,
   dialect: Dialect,
 ): string {
+  if (typeof table !== 'string' && table.tableSchema) {
+    return `DROP INDEX ${quotePostgresIdentifier(table.tableSchema)}.${quotePostgresIdentifier(indexName)};`;
+  }
   return dialect === 'mysql'
-    ? `DROP INDEX ${indexName} ON ${tableName};`
+    ? `DROP INDEX ${indexName} ON ${sqlTableName(table)};`
     : `DROP INDEX IF EXISTS ${sqlIdentifier(indexName, dialect)};`;
 }
 
@@ -687,6 +702,31 @@ function generateDropTableSQL(tableName: string, ifExists: boolean = true): stri
   return `-- DROP TABLE ${ifExistsClause}${tableName}; -- Commented out for safety`;
 }
 
+function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[], dialect: Dialect): string[] {
+  const statements: string[] = [];
+  for (const diff of plan.changes) {
+    if (diff.action === 'create') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      if (schema) {
+        statements.push(generateCreateTableSQL(schema, dialect, !diff.tableSchema, sqlTableName(diff)));
+        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)));
+        statements.push('');
+      }
+    } else if (diff.action === 'alter') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      if (schema) {
+        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
+        statements.push(...alterStatements);
+        statements.push('');
+      }
+    } else if (diff.action === 'drop') {
+      statements.push(generateDropTableSQL(sqlTableName(diff)));
+      statements.push('');
+    }
+  }
+  return statements;
+}
+
 // ============================================================================
 // Drizzle Migration Generator
 // ============================================================================
@@ -712,26 +752,7 @@ export function generateDrizzleMigration(
   statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
   statements.push('');
 
-  for (const diff of plan.changes) {
-    if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, true, diff.tableName));
-        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff.tableName, index, dialect, schema)));
-        statements.push('');
-      }
-    } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
-        statements.push(...alterStatements);
-        statements.push('');
-      }
-    } else if (diff.action === 'drop') {
-      statements.push(generateDropTableSQL(diff.tableName));
-      statements.push('');
-    }
-  }
+  statements.push(...generateMigrationStatements(plan, schemas, dialect));
 
   // Add schema version update
   statements.push(`-- Update schema version`);
@@ -773,26 +794,7 @@ export function generatePrismaMigration(
   statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
   statements.push('');
 
-  for (const diff of plan.changes) {
-    if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, true, diff.tableName));
-        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff.tableName, index, dialect, schema)));
-        statements.push('');
-      }
-    } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
-        statements.push(...alterStatements);
-        statements.push('');
-      }
-    } else if (diff.action === 'drop') {
-      statements.push(generateDropTableSQL(diff.tableName));
-      statements.push('');
-    }
-  }
+  statements.push(...generateMigrationStatements(plan, schemas, dialect));
 
   // Add schema version update
   statements.push(`-- Update schema version`);
@@ -818,6 +820,26 @@ export interface KyselyMigrationFile {
   content: string;
 }
 
+function scopedPostgresKyselyStatements(diff: TableDiff, schema: TableSchema): { up: string[]; down: string[] } {
+  const table = sqlTableName(diff);
+  if (diff.action === 'create') {
+    return {
+      up: [generateCreateTableSQL(schema, 'postgres', false, table),
+        ...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, 'postgres', schema))],
+      down: [`DROP TABLE ${table};`],
+    };
+  }
+  const down = [
+    ...(diff.missingIndexes ?? []).map((index) => generateDropIndexSQL(diff, index.name, 'postgres')),
+    ...(diff.changedIndexes ?? []).flatMap(({ name, current }) => [
+      generateDropIndexSQL(diff, name, 'postgres'),
+      generateCreateIndexSQL(diff, { name, ...current }, 'postgres', schema),
+    ]),
+    ...(diff.missingColumns ?? []).map((column) => `ALTER TABLE ${table} DROP COLUMN ${quotePostgresIdentifier(column)};`),
+  ];
+  return { up: generateAlterTableSQL(diff, schema, 'postgres'), down };
+}
+
 /**
  * Generate Kysely TypeScript migration file from migration plan
  */
@@ -831,8 +853,22 @@ export function generateKyselyMigration(
 
   const upStatements: string[] = [];
   const downStatements: string[] = [];
+  let usesRawSql = dialect === 'mysql';
 
   for (const diff of plan.changes) {
+    if (dialect === 'postgres' && diff.tableSchema && diff.action !== 'drop') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      if (schema) {
+        const { up, down } = scopedPostgresKyselyStatements(diff, schema);
+        const render = (sql: string) => sql.startsWith('--')
+          ? `  // ${sql.slice(3).replace(/[\r\n]/g, ' ')}`
+          : `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
+        upStatements.push(...up.map(render));
+        downStatements.push(...down.map(render));
+        usesRawSql = true;
+      }
+      continue;
+    }
     if (diff.action === 'create') {
       const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
       if (schema) {
@@ -1022,7 +1058,7 @@ export function generateKyselyMigration(
   downStatements.push(`    .where('namespace', '=', '${plan.namespace}')`);
   downStatements.push(`    .execute();`);
 
-  const content = `import { Kysely${dialect === 'mysql' ? ', sql' : ''} } from 'kysely';
+  const content = `import { Kysely${usesRawSql ? ', sql' : ''} } from 'kysely';
 
 export async function up(db: Kysely<any>): Promise<void> {
 ${upStatements.join('\n')}

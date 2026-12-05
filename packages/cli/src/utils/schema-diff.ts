@@ -119,6 +119,7 @@ export interface LibrarySchemaRequirement {
 
 export interface TableDiff {
   tableName: string;
+  tableSchema?: string;
   action: 'create' | 'alter' | 'drop';
   missingColumns?: string[];
   extraColumns?: string[];

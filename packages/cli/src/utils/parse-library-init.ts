@@ -15,6 +15,7 @@ export interface ParsedLibraryInit {
   packageName: string;
   functionName: string;
   config: any;
+  unresolvedPlugins?: string[];
   location: { line: number; column: number };
 }
 
@@ -61,6 +62,7 @@ export function parseLibraryInitializations(
               packageName,
               functionName,
               config,
+              ...(libraryName === 'authfn' && { unresolvedPlugins: authFnPluginDeclarations(configArg, sourceFile) }),
               location: { line: line + 1, column: character + 1 },
             });
           } catch (e: any) {
@@ -75,6 +77,59 @@ export function parseLibraryInitializations(
   
   visit(sourceFile);
   return results;
+}
+
+function unwrapExpression(node: ts.Node): ts.Node {
+  while (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ||
+         ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function authFnPluginDeclarations(config: ts.Node, source: ts.SourceFile): string[] {
+  // Schema discovery cannot execute a declared plugin. Keep its name from the
+  // AST even when static config evaluation replaced the value with undefined.
+  const describe = (node: ts.Node): string => {
+    node = unwrapExpression(node);
+    if (ts.isCallExpression(node) || ts.isSpreadElement(node)) return describe(node.expression);
+    if (ts.isIdentifier(node)) return node.text;
+    if (ts.isPropertyAccessExpression(node)) return `${describe(node.expression)}.${node.name.text}`;
+    return ts.SyntaxKind[node.kind];
+  };
+  const resolving = new Set<ts.Node>();
+  const resolve = (node: ts.Node, list: boolean): string[] | undefined => {
+    node = unwrapExpression(node);
+    if (resolving.has(node)) return [describe(node)];
+    resolving.add(node);
+    try {
+      if (ts.isIdentifier(node)) {
+        const declaration = resolveVariable(node.text, source);
+        return declaration ? resolve(declaration, list) : [describe(node)];
+      }
+      if (list && ts.isArrayLiteralExpression(node)) {
+        return node.elements.flatMap((entry) => ts.isSpreadElement(entry) ? resolve(entry.expression, true) ?? [] : [describe(entry)]);
+      }
+      if (!list && ts.isObjectLiteralExpression(node)) {
+        for (const property of [...node.properties].reverse()) {
+          if (ts.isSpreadAssignment(property)) {
+            const declarations = resolve(property.expression, false);
+            if (declarations !== undefined) return declarations;
+            continue;
+          }
+          if (!property.name || getPropertyName(property.name) !== 'plugins') continue;
+          if (ts.isPropertyAssignment(property)) return resolve(property.initializer, true);
+          if (ts.isShorthandPropertyAssignment(property)) return resolve(property.name, true);
+          return [describe(property.name)];
+        }
+        return undefined;
+      }
+      return [describe(node)];
+    } finally {
+      resolving.delete(node);
+    }
+  };
+  return [...new Set(resolve(config, false) ?? [])];
 }
 
 function extractConfigObject(node: ts.Node, sourceFile: ts.SourceFile): any {
