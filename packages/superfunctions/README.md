@@ -134,6 +134,14 @@ npx superfunctions generate-migration
 It connects to the database, compares each library's schema with the tables there, and writes a migration file into
 `migrationsDir` for each library that is behind.
 
+On MySQL, `generate-migration` refuses to move an AuthFn namespace from a recorded schema version below v4
+to v4 or later. A namespace that reads as version 0 also hits this guard. The whole command stops before
+previewing or writing migrations, even when other libraries are selected or `--dry-run` is set. AuthFn
+targets through v3, namespaces with a recorded version of v4 or later, and invocations that select only
+other libraries continue through normal migration planning. With Drizzle, configure
+`adapter.drizzle.schemaVersionsTable` so the CLI can read the recorded version. MySQL support for the
+v4 token-table upgrade is tracked in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
+
 ### 4. Apply Migrations
 
 Review the generated files, then apply them to the database `generate-migration` connected to. These steps are for the
