@@ -2258,14 +2258,24 @@ describe("commandsFromOpenApi: cursor paging", () => {
     expect(JSON.parse(h.stdout[0]).data).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it.each([undefined, "0", "1.5", "9007199254740992"])("rejects an invalid page limit %s before calling", async (count) => {
+  it.each([
+    { flags: ["--max-pages"] },
+    { flags: ["--max-pages", "--json"] },
+    { flags: ["--max-pages", "-1"] },
+    { flags: ["--max-pages=-1"] },
+    { flags: ["--max-pages", "invalid"] },
+    { flags: ["--max-pages=0"] },
+    { flags: ["--max-pages=1.5"] },
+    { flags: ["--max-pages=9007199254740992"] },
+  ])("rejects an invalid page limit $flags before calling", async ({ flags }) => {
     const h = paged();
-    const flags = count === undefined ? ["--max-pages"] : [`--max-pages=${count}`];
-    expect(await h.run(...command, "--json", "--all", ...flags)).toBe(2);
+    const json = flags.includes("--json") ? [] : ["--json"];
+    expect(await h.run(...command, "--all", ...flags, ...json)).toBe(2);
     expect(h.calls).toEqual([]);
     expect(h.stdout).toEqual([
       '{"ok":false,"error":{"code":"CLIFN_OPENAPI_INVALID_PAGE_LIMIT","message":"--max-pages needs a positive safe integer."}}\n',
     ]);
+    expect(h.stderr).toEqual([]);
   });
 
   it("outputs the HTTP problem alone when a later page is forbidden", async () => {
@@ -2358,10 +2368,13 @@ describe("commandsFromOpenApi: results and problems", () => {
   const circular: unknown[] = [];
   circular.push(circular);
   it.each([
-    ["a scalar BigInt", 9007199254740993n, 'value: "9007199254740993"\n'],
-    ["a BigInt table cell", [{ id: 1n }], 'id \n---\n"1"\n'],
+    ["a scalar BigInt", 9007199254740993n, "value: 9007199254740993\n"],
+    ["a BigInt table cell", [{ id: 1n }], "id\n--\n1 \n"],
     ["a circular record field", { loop: circular }, 'loop: ["[Circular]"]\n'],
-  ])("prints %s using the shared serializer", async (_, data, expected) => {
+    ["a list of dates", [new Date(0)], 'value: ["1970-01-01T00:00:00.000Z"]\n'],
+    ["a record with toJSON", { raw: "hidden", toJSON: () => ({ label: "projected" }) }, "label: projected\n"],
+    ["a sparse list", Array<unknown>(1), "value: [null]\n"],
+  ])("prints %s from its JSON representation", async (_, data, expected) => {
     const h = harness({ respond: () => ({ status: 200, data }) });
     expect(await h.run("items", "list")).toBe(0);
     expect(h.stdout).toEqual([expected]);

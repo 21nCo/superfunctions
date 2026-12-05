@@ -959,12 +959,13 @@ function refusalOptions(command: RefusalCommand): readonly GlobalOption[] {
 }
 
 /** Read option tokens without emitting events that assign values or call host parsers. */
-function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
+function scanRefusalOptions(command: RefusalCommand, words: readonly string[], joinNegativePageLimits = false) {
   const options = refusalOptions(command);
   const typed: GlobalOption[] = [];
   const operands: string[] = [];
   const unknown: string[] = [];
   const tokens = [...words];
+  let rewritten: (string | undefined)[] | undefined;
   let dest = operands;
   const isOption = (word: string | undefined): boolean => word !== undefined && word.length > 1 && word.startsWith("-");
   // Commander 14 introduces optionsGroup and accepts negative number values unless an ancestor owns a numeric flag.
@@ -1005,7 +1006,17 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
       }
       if (option !== undefined) {
         typed.push(option);
-        if (!attachedValue && (option.required || (option.optional && isValue(tokens[i + 1])))) {
+        const next = tokens[i + 1];
+        // Commander 12 and 13 treat a negative count as an option. Join it so the action can report a usage error.
+        if (
+          joinNegativePageLimits && arg === "--max-pages" && next !== undefined && /^-(?:\d|\.\d)/.test(next) &&
+          findOption(next) === undefined && findOption(next.slice(0, 2)) === undefined
+        ) {
+          rewritten ??= [...words];
+          rewritten[i] = `${arg}=${next}`;
+          rewritten[i + 1] = undefined;
+          i += 1;
+        } else if (!attachedValue && (option.required || (option.optional && isValue(next)))) {
           i += 1;
         }
         // An attached value does not activate Commander's variadic collection of following tokens.
@@ -1038,7 +1049,7 @@ function scanRefusalOptions(command: RefusalCommand, words: readonly string[]) {
     }
     dest.push(arg);
   }
-  return { operands, unknown, typed };
+  return { operands, unknown, typed, words: rewritten?.filter((word) => word !== undefined) ?? words };
 }
 
 /** Follow the command's operands and forwarded options to find the refused invocation's mount. */
@@ -1369,6 +1380,10 @@ function trackDispatch(command: Record<string, unknown>): void {
       const dispatch = (): unknown => {
         const shadowed = shadowedAt(this);
         if (shadowed === undefined) {
+          const forwarded = rest[1];
+          if (leafPlans.get(this)?.paging && Array.isArray(forwarded) && forwarded.includes("--max-pages")) {
+            rest[1] = scanRefusalOptions(this as RefusalCommand, forwarded, true).words;
+          }
           return (parseCommand as (...rest: unknown[]) => unknown).apply(this, rest);
         }
         // Use the output options already parsed by the commands above the conflict.

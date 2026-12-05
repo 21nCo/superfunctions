@@ -4,13 +4,15 @@ import { isObject } from "./params.js";
 import { terminalSafe } from "./problems.js";
 
 function textValue(value: unknown): string {
-  return terminalSafe(typeof value === "string" ? value : serializeJson(value));
+  return terminalSafe(typeof value === "string" ? value : JSON.stringify(value));
 }
 
-export function writeTextResult(data: unknown, stdout?: (text: string) => void): void {
-  if (data === undefined) {
+export function writeTextResult(result: unknown, stdout?: (text: string) => void): void {
+  if (result === undefined) {
     return;
   }
+  // Choose the layout from the shared output serializer's projection, including nulls for array holes.
+  const data: unknown = JSON.parse(serializeJson(result));
   const write = stdout ?? ((text: string) => process.stdout.write(text));
   if (Array.isArray(data) && data.every(isObject)) {
     const keys = new Set(data.flatMap(Object.keys));
