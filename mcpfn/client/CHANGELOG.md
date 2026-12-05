@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.4
+
+### Changed
+
+- `streamableHttpTarget()` sends its requests through the auth provider's
+  `coordinateFetch()` when the provider has one, as the `@mcpfn/auth` 0.2.0
+  OAuth client provider does. Token refreshes of one session are then
+  single-flight across the workers sharing its store.
+- `finishAuthorization()` completes one callback at a time per auth provider,
+  across every target opened with that provider, and a
+  callback whose state validation fails no longer calls the provider's
+  `invalidatePendingAuthorization()`: only a callback that took its
+  authorization abandons it (by its state) when the code exchange fails, so a
+  retried callback cannot clear the one in progress.
+  Closing a target fails its callbacks (`MCPFN_TARGET_CLOSED`): one queued
+  never takes its state, and one in progress has every request, body and body
+  cancel it waits for ended, so a later answer is never applied and the
+  provider's next callback runs. A caller's abort likewise ends a request made
+  while a callback runs, whatever its body does.
+- While a target's callback runs, its code exchange goes through the
+  provider's `authorizationProvider(state)` when it has one (the `@mcpfn/auth`
+  0.2.0 provider does), so the SDK exchanges the code with the client
+  registration that flow's authorization request bound; other targets sharing
+  the provider keep using the provider itself.
+
 ## 0.1.3
 
 ### Changed
