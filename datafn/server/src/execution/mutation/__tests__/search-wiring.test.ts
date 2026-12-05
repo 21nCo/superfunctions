@@ -37,6 +37,17 @@ function expectUnversionedIndexCall(provider: SearchProvider) {
   expect(call).not.toHaveProperty("revisions");
 }
 
+async function expectSearchConvergence(
+  provider: SearchProvider,
+  resource: string,
+  obsoleteTitle: string,
+  currentTitle: string,
+  expectedIds: readonly string[],
+) {
+  await expect(provider.search({ resource, query: obsoleteTitle })).resolves.toEqual([]);
+  await expect(provider.search({ resource, query: currentTitle })).resolves.toEqual(expectedIds);
+}
+
 async function postMutation(server: any, body: object, endpoint = "mutation"): Promise<any> {
   const req = new Request(`http://localhost/datafn/${endpoint}`, {
     method: "POST",
@@ -423,8 +434,7 @@ describe("committed search revisions", () => {
     } else {
       expect(secondCall.records).toMatchObject([{ id, title: newer, revision: 3 }]);
     }
-    await expect(provider.search({ resource, query: older })).resolves.toEqual([]);
-    await expect(provider.search({ resource, query: newer })).resolves.toEqual(matches);
+    await expectSearchConvergence(provider, resource, older, newer, matches);
   });
 
   it.each([
@@ -475,8 +485,7 @@ describe("committed search revisions", () => {
       records: [deleted ? { id } : { id, title: newer, revision: 3 }],
       revisions: { [id]: 3 },
     });
-    await expect(provider.search({ resource, query: initial })).resolves.toEqual([]);
-    await expect(provider.search({ resource, query: newer })).resolves.toEqual(deleted ? [] : [id]);
+    await expectSearchConvergence(provider, resource, initial, newer, deleted ? [] : [id]);
   });
 
   it("repairs a missed tombstone on a fresh delete and rejects it after recreation", async () => {
@@ -535,8 +544,7 @@ describe("committed search revisions", () => {
       records: [operation === "upsert" ? { id: targetId, title: older, revision: 0 } : { id: targetId }],
       revisions: { [targetId]: 0 },
     });
-    await expect(provider.search({ resource, query: older })).resolves.toEqual([]);
-    await expect(provider.search({ resource, query: newer })).resolves.toEqual(superseding === "insert" ? [targetId] : []);
+    await expectSearchConvergence(provider, resource, older, newer, superseding === "insert" ? [targetId] : []);
   });
 
   it.each(["stale snapshot", "read failure"] as const)(
