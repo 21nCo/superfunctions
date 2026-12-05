@@ -168,7 +168,9 @@ const panelPolicy = object({
   requirementsSlot: nullable(slotId), maxConcurrentSlots: numeric(true, 1, 8), incremental: oneOf(defs.panelPolicy.properties.incremental.enum),
   profiles: record(PANEL_PROFILE_NAME_PATTERN, harnessProfile),
   contextPairs: array(object({ when: nonblank, include: array(nonblank, { min: 1 }) }, ["when", "include"])), contextExcludeGlobs: array(nonblank),
-  gates: (value, path, issues) => { issues.push(...panelGateStructureIssues(value, path)); },
+  gates: (value, path, issues) => {
+    for (const issue of panelGateStructureIssues(value, path)) issues.push(issue);
+  },
 }, defs.panelPolicy.required);
 const slotIdentity = object({
   harnessAdapter: nonblank, harnessVersion: nonblank, provider: nonblank, model: nonblank, auth: nonblank, credentialFingerprint: string(PANEL_CREDENTIAL_FINGERPRINT_PATTERN),

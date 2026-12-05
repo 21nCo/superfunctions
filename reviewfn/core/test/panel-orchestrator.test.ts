@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, ReviewFnError, applyRepositoryPanelPolicy, buildReviewPrompt, buildSlotPrompt,
-  defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelPolicy, type PanelSlot,
+  defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, validatePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelGate, type PanelPolicy, type PanelSlot,
 } from "../src/index.js";
 
 /** Holds every Git `read-tree` while `gate` is set, so a test can keep a comparison open; otherwise runs Git unchanged. */
@@ -163,6 +163,26 @@ describe("panel policy loading", () => {
     const broken = await commitAll(repo, "broken");
     await expect(loadPanelPolicy({ root: repo, base: broken, head: broken, trustedFromBase: true })).rejects.toMatchObject({ code: "REVIEWFN_CONFIG_INVALID", message: expect.stringMatching(/is not JSON/) });
     await rm(path.join(repo, ".reviewfn", "panel.json"));
+  });
+
+  it("reports schema issues when a policy within the file size limit has many unknown gate fields", async () => {
+    const { trusted: [gate] } = JSON.parse(await readFile(new URL("./fixtures/rev37-gates.json", import.meta.url), "utf8")) as { trusted: PanelGate[] };
+    // Short field names let the policy fit within 1 MiB while producing many independent diagnostics.
+    const fields = Object.fromEntries(Array.from({ length: 43_000 }, (_, index) => [index.toString(36).padStart(3, "0"), 0]));
+    const invalid = { ...trusted, gates: [0, 1, 2].map(index => ({ ...gate, ...fields, id: `lint-${index}` })) };
+    expect(Buffer.byteLength(JSON.stringify(invalid))).toBeLessThan(1024 * 1024);
+
+    const validation = validatePanelPolicy(invalid);
+    expect(validation.valid).toBe(false);
+    expect(validation.issues).toHaveLength(129_000);
+    expect(validation.issues.find(issue => issue.path === "/gates/0/000")?.code).toBe("REVIEWFN_PANEL_SCHEMA");
+
+    const base = await revision(trusted, "trusted policy");
+    const head = await revision(invalid, "policy with unknown gate fields");
+    await expect(loadPanelPolicy({ root: repo, base, head, trustedFromBase: true })).rejects.toMatchObject({
+      code: "REVIEWFN_CONFIG_INVALID",
+      message: expect.stringContaining("/gates/0/000 is not an allowed property."),
+    });
   });
 
   it("rejects absolute and drive-qualified policy paths in POSIX and Windows form before reading", async () => {
