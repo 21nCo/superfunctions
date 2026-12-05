@@ -1,0 +1,33 @@
+flowfn/spec/cron-vectors.json
+  s_bf7098f96d70b8::t_807abe6b25461b 27-29
+flowfn/typescript/README.md
+  s_bf7098f96d70b8::t_9fc7390c7138bb 137-140
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_960bd04ba07d2a::t_cc806953d82fe1 37,40-41,43,52,58-68
+flowfn/typescript/src/cron/grammar.ts
+  s_bf7098f96d70b8::t_d0624763ebcbce 78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9221b88b5fc2acd0e0e1262e5836d1c159ff4569",
+  "prompts": {},
+  "sessions": {
+    "s_960bd04ba07d2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a247d4-1cc2-7662-aac7-97ce554a1d4a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bf7098f96d70b8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2460e-d010-7c30-97af-c70f3ee30aaf",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
