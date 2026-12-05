@@ -30,6 +30,7 @@ it("runs the offline ownership check in DevFn CI", () => {
 // Whether the process runs: an unreaped zombie, which a container's PID 1 may leave, does not.
 // The same check runs in every script this file generates, which require it from here.
 const liveness = fileURLToPath(new URL("./liveness.cjs", import.meta.url));
+const guardFaults = fileURLToPath(new URL("../../test-support/leak-guard-fixture-faults.cjs", import.meta.url));
 type Fixture = { pid: number; started?: string };
 type Liveness = { fixture: (pid: number) => { pid: number; started?: string | null; gone?: true }; live: (pid: number) => boolean; started: (pid: number) => string | undefined; stop: (fixture: Fixture) => "stopped" | "gone" | "unknown"; system: Record<"readFileSync" | "spawnSync", unknown> };
 const livenessModule = createRequire(import.meta.url)(liveness) as Liveness;
@@ -154,6 +155,7 @@ const { tmpdir } = require("node:os");
 const path = require("node:path");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const { fixture, live } = require(${JSON.stringify(liveness)});
+const { afterProcessListing, failCall, interceptIdentityReads } = require(${JSON.stringify(guardFaults)});
 // Each process ID it records, with its start while it runs, so that the self-test signals only that process.
 const record = (value) => writeFileSync(${JSON.stringify(record)}, JSON.stringify({ root: process.env.SFN_TEST_LEAK_GUARD_ROOT, ...value,
   fixtures: Object.values(value).flat().filter(Number.isInteger).map(fixture) }));
@@ -200,6 +202,11 @@ async function runProject(dir: string, record: string, interrupt?: "signal" | "c
   // What it names is stopped after the test however its record reads then.
   fixtures.push(...namedIn(recorded));
   return { code, output, recorded };
+}
+
+function expectGuardFailure({ code, output }: { code: number | null; output: string }, { interrupted = false } = {}) {
+  expect(code, output).not.toBe(0);
+  if (!interrupted) expect(output).toMatch(/Tests\s+1 passed/);
 }
 
 describe("pathsNamedUnder", () => {
@@ -548,17 +555,15 @@ describe.skipIf(process.platform === "win32")("DevFn test leak guard", { timeout
         files: { "fail-launch-read.mjs": `
 export default () => {
   const fs = require("node:fs");
-  const original = fs.readFileSync;
   const store = path.join(process.env.SFN_TEST_LEAK_GUARD_ROOT, ".leak-guard-launches");
   let unreadable = ${failures};
-  fs.readFileSync = (name, ...options) => {
+  failCall(fs, "readFileSync", (name) => {
     if (name === store && unreadable-- > 0) {
       fs.writeSync(2, "Injected launch-store read failure\\n");
-      throw Object.assign(new Error("launch store read failed (test)"), { code: "EIO" });
+      return true;
     }
-    return original(name, ...options);
-  };
-  require("node:module").syncBuiltinESMExports();
+    return false;
+  }, Object.assign(new Error("launch store read failed (test)"), { code: "EIO" }));
 };
 ` },
       });
@@ -590,15 +595,10 @@ export default () => {
   const fs = require("node:fs");
   const root = process.env.SFN_TEST_LEAK_GUARD_ROOT;
   const store = path.join(root, ".leak-guard-launches");
-  const read = fs.readFileSync;
   // Also exercise the permission recovery when the test runner itself is uid 0.
-  fs.readFileSync = (name, ...options) => {
-    if (name === store && [root, store].some((target) => (fs.lstatSync(target).mode & 0o400) === 0)) {
-      throw Object.assign(new Error("launch store not readable (test)"), { code: "EACCES" });
-    }
-    return read(name, ...options);
-  };
-  require("node:module").syncBuiltinESMExports();
+  failCall(fs, "readFileSync",
+    (name) => name === store && [root, store].some((target) => (fs.lstatSync(target).mode & 0o400) === 0),
+    Object.assign(new Error("launch store not readable (test)"), { code: "EACCES" }));
 };
 ` },
     });
@@ -607,6 +607,28 @@ export default () => {
     expect(output).toContain(`process ${recorded.pid} `);
     expect(await gone(recorded.pid!)).toBe(true);
     expect(existsSync(recorded.root)).toBe(false);
+  });
+
+  it("stops an exact-environment orphan recorded after the runner's process listing", async () => {
+    const outside = tempDir("devfn-guard-late-launch-");
+    const { dir, record } = project(`test("finishes before runner teardown", () => expect(true).toBe(true));`, {
+      options: `, globalSetup: [${JSON.stringify(guard)}, "./late-launch.mjs"]`,
+      files: { "late-launch.mjs": `
+export default () => () => {
+  afterProcessListing(() => {
+    const pid = ${recordedOrphan(JSON.stringify(outside))};
+    if (!(pid > 1 && live(pid))) throw new Error("Expected a live exact-environment orphan");
+    record({ pid });
+  });
+};
+` },
+    });
+    const result = await runProject(dir, record);
+    expectGuardFailure(result);
+    expect(result.output).toContain(`This test run (temp root ${result.recorded.root}) left these behind.`);
+    expect(result.output).toContain(`process ${result.recorded.pid} `);
+    expect(await gone(result.recorded.pid!)).toBe(true);
+    expect(existsSync(result.recorded.root)).toBe(false);
   });
 
   it.each([["teardown", false], ["interruption", true]] as const)("reports a launch interrupted before recording the child during %s", async (_, interrupted) => {
@@ -623,34 +645,21 @@ export default () => {
   ${interrupted ? "await new Promise(() => {});" : ""}
 }, 25_000);`, { files: { "launcher.mjs": `
 const fs = require("node:fs");
-const cp = require("node:child_process");
-const stopLauncher = (pid) => {
+interceptIdentityReads(([pid]) => {
+  if (!pid || pid === process.pid) return;
   fs.writeSync(1, String(pid));
   process.exit(0);
-};
-const read = fs.readFileSync;
-fs.readFileSync = (name, ...options) => {
-  const pid = typeof name === "string" && /^\\/proc\\/(\\d+)\\/stat$/.exec(name)?.[1];
-  if (pid && Number(pid) !== process.pid) stopLauncher(pid);
-  return read(name, ...options);
-};
-const spawnSync = cp.spawnSync;
-cp.spawnSync = (command, args, ...options) => {
-  if (command === "ps" && args.includes("-p") && Number(args.at(-1)) !== process.pid) stopLauncher(args.at(-1));
-  return spawnSync(command, args, ...options);
-};
-require("node:module").syncBuiltinESMExports();
+});
 ${launchProcess(JSON.stringify(outside))};
 throw new Error("Expected the launcher to exit during the child identity read");
 ` } });
     const { code, output, recorded } = await runProject(dir, record, interrupted ? "signal" : undefined);
-    expect(code, output).not.toBe(0);
+    expectGuardFailure({ code, output }, { interrupted });
     const subject = interrupted ? "This interrupted test run" : `This test run (temp root ${recorded.root})`;
     const runReport = output.slice(output.indexOf(subject));
     expect(output).toContain(`DevFn test leak guard: ${subject} left these behind.`);
     expect(runReport).toContain(`Unresolved launch from process ${recorded.child}`);
     expect(runReport).not.toContain(`process ${recorded.pid} `);
-    if (!interrupted) expect(output).toMatch(/Tests\s+1 passed/);
     expect(alive(recorded.pid!)).toBe(true);
     expect(existsSync(recorded.root)).toBe(false);
   });
@@ -714,31 +723,17 @@ assert.equal(readdirSync(parent).some((name) => name.startsWith(".leak-guard-"))
   ` : 'expect(signal).toBeNull();'}
 }, 25_000);`, { files: { "launcher.mjs": `
 const fs = require("node:fs");
-const cp = require("node:child_process");
-const { spawnSync } = cp;
 const error = Object.assign(new Error("launch evidence failed (test)"), { code: ${JSON.stringify(aborts ? "EACCES" : "EIO")} });
 ${appendFails ? `
 const root = process.env.SFN_TEST_LEAK_GUARD_ROOT;
-const append = fs.appendFileSync;
-fs.appendFileSync = (file, ...options) => {
-  if (file === path.join(root, ".leak-guard-launches")) throw error;
-  return append(file, ...options);
-};
+failCall(fs, "appendFileSync", (file) => file === path.join(root, ".leak-guard-launches"), error);
 ${aborts ? `
-fs.writeFileSync = (file, ...options) => {
-  if (typeof file === "string" && file.startsWith(path.join(root, ".leak-guard-launch-failure-"))) throw error;
-  return writeFileSync(file, ...options);
-};
+failCall(fs, "writeFileSync",
+  (file) => typeof file === "string" && file.startsWith(path.join(root, ".leak-guard-launch-failure-")), error);
 ` : ""}
 ` : `
-fs.readFileSync = (file, ...options) => {
-  if (typeof file === "string" && file.startsWith("/proc/") && file.endsWith("/stat")) throw error;
-  return readFileSync(file, ...options);
-};
-cp.spawnSync = (command, args, ...options) =>
-  command === "ps" && args.includes("-p") ? { error } : spawnSync(command, args, ...options);
+interceptIdentityReads(() => error);
 `}
-require("node:module").syncBuiltinESMExports();
 const groupSignals = [];
 ${aborts ? `
 const kill = process.kill;
@@ -792,8 +787,7 @@ test("stops processes under its directory without another file's diagnostics", a
   expect(await stopProcessesUnder([tmpdir()], Date.now())).toEqual({ unstopped: [], ambiguous: [], notes: [] });
 });`);
     const { code, output, recorded } = await runProject(dir, record);
-    expect(code, output).not.toBe(0);
-    expect(output).toMatch(/Tests\s+1 passed/);
+    expectGuardFailure({ code, output });
     expect(output).not.toContain(`DevFn test leak guard: ${path.join(dir, "fixture.test.mjs")} left these behind.`);
     expect(output).toContain(`This test run (temp root ${recorded.root}) left these behind.`);
     expect(output).toContain("Could not verify the start of launched process 9000252");
@@ -814,8 +808,7 @@ test("uses its run marker for a process named only by an argument", async () => 
   expect(live(other)).toBe(true);
 }, 25_000);`);
     const { code, output, recorded } = await runProject(dir, record);
-    expect(code, output).not.toBe(0);
-    expect(output).toMatch(/Tests\s+1 passed/);
+    expectGuardFailure({ code, output });
     const runReport = `DevFn test leak guard: This test run (temp root ${recorded.root}) left these behind.`;
     expect(output).toContain(runReport);
     expect(output.slice(output.indexOf(runReport))).toContain(`process ${recorded.named} `);
@@ -858,8 +851,7 @@ test("reports an unverified match separately from a process that did not stop", 
 }, 25_000);`);
     const { code, output, recorded } = await runProject(dir, record, undefined, { env: { TMPDIR: shared, TMP: shared, TEMP: shared } });
     expect(recorded.pid).toBeGreaterThan(1);
-    expect(code, output).not.toBe(0);
-    expect(output).toMatch(/Tests\s+1 passed/);
+    expectGuardFailure({ code, output });
     expect(output).toContain("The guard could not verify that these processes belonged to this scope");
     expect(alive(recorded.pid!)).toBe(true);
     expect(existsSync(recorded.root)).toBe(false);

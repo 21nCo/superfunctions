@@ -21,7 +21,7 @@ calls `guardTestFile` as a setup file.
   ancestry to its worker, runner or a marked or recorded launch. A cooperating Node launcher records the PID and process start
   of a child launched without the scope's marker. This allows cleanup after reparenting
   even when the child has a different working directory and no run temp variables.
-  Both the recorded PID and start must match the process listing. The scope's own
+  Both the recorded PID and start must match the current process identity. The scope's own
   markers, records and ancestry establish ownership, including for a nested run's
   descendants. The guard suppresses reports for a peer's markers, matching launch
   records in the shared temp parent, and verified descendants of either. Before using
@@ -38,8 +38,11 @@ calls `guardTestFile` as a setup file.
   If neither write path works, the launcher sends SIGKILL to the child it just spawned
   or its new detached group before returning the handle. The caller sees the child's exit.
   A launcher in the guard process also keeps the diagnostic in memory. A torn append
-  cannot hide a later record. Each check takes its process listing before reading the
-  records so it can see evidence published while the listing was taken.
+  cannot hide a later record. Each check lists processes before reading launch evidence.
+  It checks the current identity of any recorded PID and start missing from that listing.
+  An exited or replaced process is discarded. An unreadable identity is reported without
+  sending a signal. Directory cleanup also needs a path match before stopping a process.
+  Launches that start after the final evidence read are outside the snapshot.
   Teardown and exit cleanup remove the run's evidence, restore the setup environment,
   and release the launch hook if setup installed it.
   The guard restores owner access on its own evidence and retries reads. If a read

@@ -186,6 +186,32 @@ test("a launch published while a snapshot is taken counts in that classification
   assert.deepEqual(classifyProcessSnapshot(snapshotWithLaunch, scope), { owned: [child], ambiguous: [] });
 });
 
+test("records missing from the listing need a current matching identity", () => {
+  const live = snapshot(292, 1200);
+  const exited = snapshot(293, 1200);
+  const replaced = snapshot(294, 1200);
+  const unreadable = snapshot(297, 1200);
+  const launches = parseLaunchRecords([live, exited, replaced, unreadable].map(line).join(""), run).records;
+  const states = new Map([[live.pid, live], [exited.pid, null], [replaced.pid, { ...replaced, started: 1201 }]]);
+  const scope = { roots: ["/run-a"], run, launches, readAncestry: (pids) => new Map(pids.map((pid) => [pid, states.get(pid)])) };
+
+  const classify = (list, extra) => classifyProcessSnapshot(list, () => ({ ...scope, ...extra }));
+  const { owned, ambiguous } = classify(() => []);
+  assert.deepEqual(owned.map(({ pid, started }) => [pid, started]), [[live.pid, live.started]]);
+  assert.deepEqual(ambiguous.map(({ pid }) => pid), [unreadable.pid]);
+  assert.match(ambiguous[0].command, /current identity/);
+
+  const directoryMatch = { ...live, cwd: "/run-a" };
+  let listed = false;
+  const withRefresh = classify(() => {
+    if (listed) return [directoryMatch];
+    listed = true;
+    return [];
+  }, { onlyNamedPaths: true });
+  assert.deepEqual(withRefresh.owned, [directoryMatch]);
+  assert.equal(classify(() => [], { onlyNamedPaths: true }).owned.length, 0);
+});
+
 test("an unfinished intent fails the check without attributing a child and a completion closes it", () => {
   const launchId = "0".repeat(16);
   const launcher = snapshot(295, 1199);
