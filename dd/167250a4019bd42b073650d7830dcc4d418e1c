@@ -1,0 +1,45 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_2cf426cffae69a::t_659ee57e4e124e 198-217
+packages/cli/src/__tests__/generate-command.test.ts
+  s_92cf599c496a60::t_8a37b76b79e6db 9-11,65-68,150,174-175,202-211,219,223-235,307-453
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_2cf426cffae69a::t_52f06560dbdcd6 185,197
+packages/cli/src/commands/generate.ts
+  s_2cf426cffae69a::t_17ba762275e557 26,32,36-39,124-142,149-150,168-181,313,368,370-416,439,455-465,471-473,481-483,515,565-567,571
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_2cf426cffae69a::t_5c66aaa151f1e8 1-118
+packages/cli/src/utils/generators.ts
+  s_2cf426cffae69a::t_d36fedc76c4209 304-307,311-317,358,438,442,446,464,474,503,507,509,515,525,533-534,557,656-657,661,665-667,669,705-729,755,797,823-842,856,859-871,1061
+packages/cli/src/utils/parse-library-init.ts
+  s_2cf426cffae69a::t_0e7ac1b6e79a93 18,65,82-134
+packages/cli/src/utils/schema-diff.ts
+  s_92cf599c496a60::t_b93ace44f67825 122
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  s_2cf426cffae69a::t_09b1ef4a641f1d 1-86
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_2cf426cffae69a::t_34b3b6a3fc7f10 1-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd167250a4019bd42b073650d7830dcc4d418e1c",
+  "prompts": {},
+  "sessions": {
+    "s_2cf426cffae69a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2483c-4d95-7512-ad91-25bce5a739a5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_92cf599c496a60": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2477f-4f2b-7191-9b2c-5cbec7184b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
