@@ -3502,7 +3502,7 @@ async function findRefundSubscription(
   return chargeSubscription ?? findActiveSubscription(deps, billingAccountId);
 }
 
-/** The account's subscription that holds a charge, in any status; the most recently updated when several do. */
+/** The account's latest subscription holding a charge, in any status, when the charge identifies one provider. */
 async function findChargeSubscription(deps: ServiceDeps, billingAccountId: string, providerChargeId: string) {
   const candidates = await deps.db.findMany<BillFnSubscription>({
     model: TABLES.subscriptions,
@@ -3513,7 +3513,16 @@ async function findChargeSubscription(deps: ServiceDeps, billingAccountId: strin
     orderBy: [{ field: 'updatedAt', direction: 'desc' }],
     namespace: deps.namespace
   });
-  return candidates.find((candidate) => !isImportPending(candidate)) ?? null;
+  const subscriptions = candidates.filter((candidate) => !isImportPending(candidate));
+  const [subscription] = subscriptions;
+  if (subscription && subscriptions.some((candidate) => candidate.provider !== subscription.provider)) {
+    throw createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'More than one provider uses this refund charge ID. Specify a subscriptionId.',
+      details: { reason: 'refund_charge_ambiguous' }
+    });
+  }
+  return subscription ?? null;
 }
 
 async function findSubscriptionByProviderRef(
