@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { sha256 } from "../src/canonical.ts";
-import { verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
+import { isVerifiedGateProof, verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
 import { redactText } from "../src/redaction.ts";
 import { gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
@@ -30,16 +30,37 @@ test("only a completed exact execution with retained logs produces a live proof"
   }
 });
 
+test("only the verifier can construct a proof", async () => {
+  const { expected, receipt, store } = await fixture();
+  const result = await verifyLiveGateReceipt(expected, receipt, store);
+  assert.equal(result.status, "verified");
+  assert.equal(isVerifiedGateProof(result.proof), true);
+
+  const unchecked = { ...receipt, commit: "a".repeat(40) };
+  assert.throws(() => new result.proof.constructor(unchecked), /Only the verifier/);
+  assert.equal(isVerifiedGateProof(Object.create(Object.getPrototypeOf(result.proof))), false);
+});
+
 test("rejects replay, reordered or redaction-equivalent argv, and display receipts before reading logs", async () => {
   const { expected, receipt, store, reads } = await fixture();
   const display = argv => argv.map(part => redactText(part, []));
   const otherArgv = [...receipt.argv.slice(0, -1), "token fixture-other"];
   assert.deepEqual(display(otherArgv), display(receipt.argv));
 
+  const runId = "same-deterministic-panel-run";
+  const priorAttempt = { ...receipt, runId, attemptId: "earlier-attempt" };
+  assert.deepEqual(await verifyLiveGateReceipt({ ...expected, runId }, priorAttempt, store), {
+    status: "failed", reason: "binding-mismatch",
+  });
+  const { attemptId: _expectedAttempt, ...runOnlyExpected } = { ...expected, runId };
+  const { attemptId: _receiptAttempt, ...runOnlyReceipt } = { ...receipt, runId };
+  assert.deepEqual(await verifyLiveGateReceipt(runOnlyExpected, runOnlyReceipt, store), {
+    status: "failed", reason: "binding-mismatch",
+  });
+
   const cases = [
     [{ ...receipt, gateId: "other-gate" }, "binding-mismatch"],
     [{ ...receipt, commit: "a".repeat(40) }, "binding-mismatch"],
-    [{ ...receipt, runId: "earlier-run" }, "binding-mismatch"],
     [{ ...receipt, argv: otherArgv }, "argv-mismatch"],
     [{ ...receipt, argv: [...receipt.argv].reverse() }, "argv-mismatch"],
     [{ ...receipt, argv: new Array(receipt.argv.length) }, "argv-mismatch"],

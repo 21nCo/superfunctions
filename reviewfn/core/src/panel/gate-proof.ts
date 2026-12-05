@@ -11,11 +11,11 @@ export interface GateLogReference {
 type CompletedExecution = { readonly status: "completed"; readonly exitCode: number };
 type InterruptedExecution = "not-run" | "timed-out" | "canceled" | "crashed" | "output-limited";
 
-/** Returned by the trusted execution adapter. A run ID identifies one execution attempt. */
+/** Returned by the trusted execution adapter for a fresh execution attempt. */
 export type LiveGateReceipt = {
   readonly kind: "live-gate-receipt";
   readonly gateId: string;
-  readonly runId: string;
+  readonly attemptId: string;
   readonly commit: string;
   readonly argv: readonly string[];
 } & (
@@ -24,18 +24,29 @@ export type LiveGateReceipt = {
 );
 
 type CompletedReceipt = Extract<LiveGateReceipt, { terminal: CompletedExecution }>;
+const verifiedGateProofToken = Symbol();
 
 /** Only the verifier can construct a proof. The raw arguments are available in memory for display conversion. */
 class VerifiedGateProof {
   readonly #receipt: CompletedReceipt;
 
-  constructor(receipt: CompletedReceipt) { this.#receipt = receipt; }
+  constructor(token: typeof verifiedGateProofToken, receipt: CompletedReceipt) {
+    if (token !== verifiedGateProofToken) throw new TypeError("Only the verifier can construct a live gate proof.");
+    this.#receipt = receipt;
+    Object.freeze(this);
+  }
+
+  static isVerified(value: unknown): value is VerifiedGateProof {
+    return typeof value === "object" && value !== null && #receipt in value;
+  }
 
   get receipt(): CompletedReceipt { return this.#receipt; }
 
   toJSON(): never { throw new Error("A live gate proof cannot be serialized."); }
 }
 
+Object.freeze(VerifiedGateProof.prototype);
+export const isVerifiedGateProof = VerifiedGateProof.isVerified;
 export type { VerifiedGateProof };
 
 type GateProofFailure = InterruptedExecution | "missing-receipt" | "invalid-receipt" | "binding-mismatch" | "argv-mismatch" | "unverified-logs";
@@ -67,9 +78,9 @@ async function logMatches(store: Pick<ArtifactStore, "get">, reference: GateLogR
   return bytes instanceof Uint8Array && createHash("sha256").update(bytes).digest("hex") === reference.digest;
 }
 
-/** Verify a live adapter reply against the selected gate and current attempt before preparing any display receipt. */
+/** Verify a live adapter reply before display conversion. Supply a fresh attempt ID for each execution, including retries. */
 export async function verifyLiveGateReceipt(
-  expected: { gate: Pick<PanelGate, "id" | "argv">; commit: string; runId: string },
+  expected: { gate: Pick<PanelGate, "id" | "argv">; commit: string; attemptId: string },
   result: unknown,
   artifacts: Pick<ArtifactStore, "get">,
 ): Promise<GateProofResult> {
@@ -77,9 +88,10 @@ export async function verifyLiveGateReceipt(
   const receipt = record(result);
   if (receipt?.kind !== "live-gate-receipt") return failed("invalid-receipt");
 
-  const { gate, commit, runId } = expected;
+  const { gate, commit, attemptId } = expected;
   const gateId = gate.id;
-  if (receipt.gateId !== gateId || receipt.commit !== commit || receipt.runId !== runId) return failed("binding-mismatch");
+  if (typeof attemptId !== "string" || attemptId.length === 0 ||
+      receipt.gateId !== gateId || receipt.commit !== commit || receipt.attemptId !== attemptId) return failed("binding-mismatch");
   const argv = Object.freeze([...gate.argv]);
   if (!matchesArgv(receipt.argv, argv)) return failed("argv-mismatch");
 
@@ -113,8 +125,8 @@ export async function verifyLiveGateReceipt(
 
   return {
     status: "verified",
-    proof: new VerifiedGateProof(Object.freeze({
-      kind: "live-gate-receipt", gateId, argv, commit, runId, terminal: Object.freeze({ status: "completed", exitCode }), stdout, stderr,
+    proof: new VerifiedGateProof(verifiedGateProofToken, Object.freeze({
+      kind: "live-gate-receipt", gateId, argv, commit, attemptId, terminal: Object.freeze({ status: "completed", exitCode }), stdout, stderr,
     })),
   };
 }
