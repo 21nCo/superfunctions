@@ -28,6 +28,7 @@ type Scope<T> = {
   file?: string;
   launches?: Launches;
   otherLaunches?: () => ReadonlySet<string> | Launches;
+  activePeer?: (marker: string, entry: T) => boolean;
   readAncestry?: (pids: number[]) => Map<number, { ppid: number; pgid: number; started: number | string; zombie: boolean } | null | undefined>;
   onlyNamedPaths?: boolean;
   excluded?: (entry: T) => boolean;

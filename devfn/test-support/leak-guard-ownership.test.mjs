@@ -26,10 +26,23 @@ test("the current identity of an exact-environment orphan links it to its run", 
 
   const result = attributeProcesses(processes, {
     roots: ["/run-a"], run, launches: parseLaunchRecords(records, run).records,
+    activePeer: (marker) => marker === `${RUN_MARKER}=other-run`,
     otherLaunches: () => parseLaunchRecords(line({ ...otherLaunch, run: "other-run" })).records,
   });
   assert.deepEqual(result.owned.map(({ pid }) => pid), [owned.pid, descendant.pid]);
   assert.equal(result.ambiguous.length, 0);
+});
+
+test("a peer marker alone cannot hide a process naming the run root", () => {
+  const marker = `${RUN_MARKER}=other-run`;
+  const peer = snapshot(209, 1201, {
+    environment: `${marker} ${FILE_MARKER}=peer-file`, cwd: "/run-a",
+  });
+  const scope = { roots: ["/run-a"], run, file };
+  assert.deepEqual(attributeProcesses([peer], scope), { owned: [], ambiguous: [peer] });
+  assert.deepEqual(attributeProcesses([peer], {
+    ...scope, activePeer: (candidate) => candidate === marker,
+  }), { owned: [], ambiguous: [] });
 });
 
 test("file attribution requires a matching file record and Darwin start", () => {
@@ -66,6 +79,7 @@ test("the scope's links beat peer evidence, and a peer launch tree beats path hi
   const processes = [parent, ...signals, peerLaunch, peerChild, peerMarked, peerMarkedChild, olderChild];
   const scope = {
     roots: ["/run-a"], run, marker, parent: parent.pid, launches: parseLaunchRecords(line(ownLaunch), run).records,
+    activePeer: (candidate) => candidate === peerMarker,
     otherLaunches: () => parseLaunchRecords(line({ ...peerLaunch, run: "other-run" })).records,
   };
 

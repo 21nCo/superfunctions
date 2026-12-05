@@ -23,8 +23,10 @@ calls `guardTestFile` as a setup file.
   even when the child has a different working directory and no run temp variables.
   Both the recorded PID and start must match the current process identity. The scope's own
   markers, records and ancestry establish ownership, including for a nested run's
-  descendants. The guard suppresses reports for a peer's markers, matching launch
-  records in the shared temp parent, and verified descendants of either. Before using
+  descendants. The guard suppresses reports for verified active peers, matching launch
+  records in the shared temp parent, and verified descendants of either. It checks an
+  active peer's run record against the main process's current birth identity. A peer
+  marker alone leaves a process naming this run's paths reportable but untouched. Before using
   a parent link, it checks both process starts and the current parent ID. Equal starts
   require a fresh read that confirms both identities and that parent link. A path under a run root or registered directory, including
   an exact working directory, can flag an unresolved process for reporting.
@@ -47,7 +49,9 @@ calls `guardTestFile` as a setup file.
   Launches that start after the final evidence read are outside the snapshot.
   Teardown and exit cleanup remove the run's evidence, restore the setup environment,
   and release the launch hook if setup installed it.
-  The guard restores owner access on its own evidence and retries reads. If a read
+  The guard reads and appends launch evidence through non-blocking, no-follow opens of
+  regular files owned by its effective user. It restores owner access on its own evidence
+  and retries reads. If a read
   keeps failing, teardown fails and preserves the root for inspection instead of erasing
   the launch records. File checks report launch diagnostics with their file token, and
   the run check reports malformed lines that cannot be attributed to a file.

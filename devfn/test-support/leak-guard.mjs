@@ -17,7 +17,7 @@
 
 import { ChildProcess, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,13 +38,14 @@ const FILE_PREFIX = "f-";
 const DIRECTORY_RECORD = ".leak-guard-directories";
 const LOCK_RECORD = ".leak-guard-locks";
 const FOLDER_RECORD = ".leak-guard-folders";
+const RUN_RECORD = ".leak-guard-run";
 const LAUNCH_RECORD = ".leak-guard-launches";
 const LAUNCH_FAILURE_PREFIX = ".leak-guard-launch-failure-";
 const LAUNCH_INTENT_PREFIX = ".leak-guard-launch-intent-";
 const LAUNCH_ID = /^[0-9a-f]{16}$/;
 const isLaunchFailure = (name) => name.startsWith(LAUNCH_FAILURE_PREFIX) && /^\d+-[0-9a-f]{16}$/.test(name.slice(LAUNCH_FAILURE_PREFIX.length));
 const isLaunchIntent = (name) => name.startsWith(LAUNCH_INTENT_PREFIX) && LAUNCH_ID.test(name.slice(LAUNCH_INTENT_PREFIX.length));
-const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, LAUNCH_RECORD].includes(name) ||
+const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, RUN_RECORD, LAUNCH_RECORD].includes(name) ||
   isLaunchFailure(name) || isLaunchIntent(name) || (name.endsWith(".tmp") && isLaunchIntent(name.slice(0, -4)));
 // Entries a tool creates in TMPDIR for its own reuse rather than for a test: Node's compile
 // cache and tsx's per-user cache, which the tsx loader that runs TypeScript fixtures names
@@ -514,18 +515,20 @@ function namesPathUnder(entry, roots) {
 }
 
 /**
- * A scope's marker, launch records and verified descendants establish ownership. Peer
- * markers, launch records and verified descendants suppress unrelated reports. A path
+ * A scope's marker, launch records and verified descendants establish ownership. Verified
+ * active peers, peer launch records and their verified descendants suppress unrelated reports. A path
  * alone can only be reported. The guard's process, its ancestors and `excluded` processes
  * are never included, though their descendants may be.
  */
 export function attributeProcesses(processes, {
-  marker, roots, parent, run, file, launches, otherLaunches, readAncestry, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
+  marker, roots, parent, run, file, launches, otherLaunches, activePeer, readAncestry, onlyNamedPaths = false, excluded = () => false, vouch = () => false,
 }) {
   const ancestors = ancestorsOf(process.pid, processes);
   const markers = Array.isArray(marker) ? marker : [marker];
   const outsideScope = (entry) => entry.pid === process.pid || ancestors.has(entry.pid);
-  const hasOtherFileMarker = (environment) => file && environment.some((value) => value.startsWith(`${FILE_MARKER}=`) && value !== `${FILE_MARKER}=${file}`);
+  const peerMarkers = (environment) => run ? environment.filter((value) => value.startsWith(`${RUN_MARKER}=`) && value !== `${RUN_MARKER}=${run}`) : [];
+  const hasOtherFileMarker = (environment) => file && peerMarkers(environment).length === 0 &&
+    environment.some((value) => value.startsWith(`${FILE_MARKER}=`) && value !== `${FILE_MARKER}=${file}`);
   const recorded = processes.filter((entry) => launches?.has(keyOf(entry)) && !outsideScope(entry)).map(({ pid }) => pid);
   const direct = new Set(recorded);
   const descentRoots = new Set(recorded);
@@ -543,11 +546,11 @@ export function attributeProcesses(processes, {
     : new Set();
   const owned = [];
   const ambiguous = [];
-  const hasPeerMarker = (environment) => run && environment.some((value) => value.startsWith(`${RUN_MARKER}=`) && value !== `${RUN_MARKER}=${run}`);
   let peerTree;
   const readPeerTree = () => {
     const records = otherLaunches?.();
-    const pids = processes.filter((entry) => records?.has(keyOf(entry)) || hasPeerMarker(environmentEntries(entry))).map(({ pid }) => pid);
+    const pids = processes.filter((entry) => records?.has(keyOf(entry)) ||
+      peerMarkers(environmentEntries(entry)).some((marker) => activePeer?.(marker, entry))).map(({ pid }) => pid);
     return new Set([...pids, ...verifiedDescendants(pids, descendantsOf(pids, processes), processes, readAncestry)]);
   };
   for (const entry of processes) {
@@ -560,13 +563,13 @@ export function attributeProcesses(processes, {
       owned.push(entry);
       continue;
     }
-    if (!linked && (otherFile || hasPeerMarker(environment))) continue;
+    if (!linked && otherFile) continue;
     const named = namesPathUnder(entry, roots);
     const uncertainAncestry = possible.has(entry.pid) && !linked;
     if (!named && (onlyNamedPaths || !uncertainAncestry)) continue;
     if (!linked && peerTree === undefined) peerTree = readPeerTree();
     if (!linked && peerTree?.has(entry.pid)) continue;
-    if (linked || vouch(entry)) owned.push(entry);
+    if (linked || (peerMarkers(environment).length === 0 && vouch(entry))) owned.push(entry);
     else ambiguous.push(entry);
   }
   return { owned, ambiguous };
@@ -1022,16 +1025,54 @@ function restoreOwnerAccess(target, isDirectory) {
   } catch { /* the evidence read reports errors that persist */ }
 }
 
+// Opening first and checking the descriptor avoids races between validating a path and using it.
+function withEvidenceFile(target, flags, use) {
+  const fd = openSync(target, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const status = fstatSync(fd);
+    if (!status.isFile() || status.uid !== process.geteuid()) {
+      const code = status.isDirectory() ? "EISDIR" : status.isFile() ? "EACCES" : "EINVAL";
+      throw Object.assign(new Error("Expected a regular file owned by the guard user"), { code });
+    }
+    return use(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const readEvidenceFile = (target) => withEvidenceFile(target, constants.O_RDONLY, (fd) => readFileSync(fd, "utf8"));
+
+function reportPeerReadError(notes, target, error) {
+  if (!["ENOENT", "ENOTDIR"].includes(error?.code)) {
+    notes.add(`Reading peer launch records at ${target} failed (${error.code ?? "unknown error"}).`);
+  }
+}
+
+/** The peer root is a lookup hint. The run record must still name the marker and a live identity. */
+function peerRunIsActive(marker, entry, notes) {
+  // Linux has exact environment entries. On macOS, keep spaces inside the candidate root.
+  const assignments = entry.environment.split(entry.separated ? "\0" : /\s+(?=[A-Za-z_][A-Za-z0-9_]*=)/);
+  const root = assignments.find((value) => value.startsWith(`${ROOT_VARIABLE}=`))?.slice(ROOT_VARIABLE.length + 1);
+  if (!root || !path.isAbsolute(root) || !path.basename(root).startsWith(ROOT_PREFIX)) return false;
+  const target = path.join(root, RUN_RECORD);
+  try {
+    const status = lstatSync(root);
+    if (!status.isDirectory() || status.uid !== process.geteuid()) return false;
+    const record = JSON.parse(readEvidenceFile(target));
+    return record?.marker === marker && Number.isSafeInteger(record.pid) && record.pid > 1 &&
+      validStart(record.started) && identityOf(record)?.same === true;
+  } catch (error) {
+    reportPeerReadError(notes, target, error);
+    return false;
+  }
+}
+
 /** Shared temp parents can hold peer launch records. Those identities suppress path-only reports. */
 function siblingLaunches(root, notes) {
   const result = new Set();
   if (!root) return result;
   const parent = path.dirname(root);
-  const reportReadError = (target, error) => {
-    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) {
-      notes.add(`Reading peer launch records at ${target} failed (${error.code ?? "unknown error"}).`);
-    }
-  };
+  const reportReadError = (target, error) => reportPeerReadError(notes, target, error);
   let entries;
   try { entries = readdirSync(parent, { withFileTypes: true }); }
   catch (error) { reportReadError(parent, error); return result; }
@@ -1039,7 +1080,7 @@ function siblingLaunches(root, notes) {
     if (!entry.isDirectory() || !entry.name.startsWith(ROOT_PREFIX) || entry.name === path.basename(root)) continue;
     const sibling = path.join(parent, entry.name);
     const read = (target) => {
-      try { return readFileSync(target, "utf8"); }
+      try { return readEvidenceFile(target); }
       catch (error) { reportReadError(target, error); }
     };
     try {
@@ -1069,7 +1110,6 @@ function readPublishedLaunches(root, names, read, { run, file, failures = [] } =
 function launchEvidence(root, run, file) {
   const notes = new Set();
   const peerNotes = new Set();
-  const contents = (target) => readFileSync(target, "utf8");
   const read = (target, reader, isDirectory = false) => {
     for (let attempt = 1; ; attempt += 1) {
       try { return reader(target); } catch (error) {
@@ -1102,12 +1142,12 @@ function launchEvidence(root, run, file) {
         const pending = ending ? published.filter(isLaunchIntent) : [];
         const intents = new Map();
         for (const name of pending) {
-          const text = read(path.join(root, name), contents);
+          const text = read(path.join(root, name), readEvidenceFile);
           if (text !== undefined) intents.set(name.slice(LAUNCH_INTENT_PREFIX.length), text);
         }
         // An intent can disappear after a launcher writes a failure record. Refresh the names
         // in that case, then use the same final record read to complete intents and attribute PIDs.
-        const stored = readPublishedLaunches(root, pending.length > 0 ? names() : published, (target) => read(target, contents), {
+        const stored = readPublishedLaunches(root, pending.length > 0 ? names() : published, (target) => read(target, readEvidenceFile), {
           run, file, failures: launchPublicationFailures()?.get(root),
         });
         launches = stored.records;
@@ -1117,6 +1157,7 @@ function launchEvidence(root, run, file) {
       return {
         launches,
         otherLaunches: () => siblingLaunches(root, peerNotes),
+        activePeer: (marker, entry) => peerRunIsActive(marker, entry, peerNotes),
         readAncestry: processStates,
       };
     },
@@ -1132,7 +1173,8 @@ function publishLaunch(root, record, abortLaunch) {
   const line = `\n${JSON.stringify(record)}\n`;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      appendFileSync(path.join(root, LAUNCH_RECORD), line, { mode: 0o600 });
+      withEvidenceFile(path.join(root, LAUNCH_RECORD), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT,
+        (fd) => appendFileSync(fd, line));
       return;
     } catch (error) {
       if (attempt === 0) continue;
@@ -1424,13 +1466,22 @@ export async function setup(project) {
   const original = os.tmpdir();
   const root = mkdtempSync(path.join(original, ROOT_PREFIX));
   const rootAliases = pathAliases(root);
+  const marker = `${RUN_MARKER}=${newToken()}`;
+  if (SUPPORTED) {
+    try {
+      const started = processStates([process.pid]).get(process.pid)?.started;
+      writeFileSync(path.join(root, RUN_RECORD), JSON.stringify({ pid: process.pid, started, marker }), { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      removeTree(root);
+      throw error;
+    }
+  }
   const previousEnv = new Map([
     ORIGINAL_TEMP_VARIABLE, RUN_MARKER, ROOT_VARIABLE, MAIN_PID_VARIABLE, FILE_MARKER, "NODE_OPTIONS", ...TEMP_VARIABLES,
   ].map((name) => [name, process.env[name]]));
   // A run nested in a guarded test keeps the outer run's original temp folder for machine-wide locks.
   process.env[ORIGINAL_TEMP_VARIABLE] ||= original;
   linkToolCaches(root, process.env[ORIGINAL_TEMP_VARIABLE]);
-  const marker = `${RUN_MARKER}=${newToken()}`;
   const [name, value] = marker.split("=");
   process.env[name] = value;
   process.env[ROOT_VARIABLE] = root;
