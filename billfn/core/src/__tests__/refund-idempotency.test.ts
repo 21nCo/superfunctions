@@ -3353,6 +3353,43 @@ describe('full refund events correlated by the BillFn refund the provider record
     expect((await env.refunds()).find((row) => row.id !== refundId)).toMatchObject({ status: 'pending' });
   });
 
+  it.each([
+    ['exact', 'ref_event', 'failed'],
+    ['unbound', undefined, 'pending']
+  ] as const)('settles only the exact charge-ledger match when the indexed refund row is stale (%s)', async (_kind, refundReference, expectedStatus) => {
+    const other = { principalId: 'refund_user_other' };
+    const env = await setup([SUBJECT, other]);
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: 'ref_corrected' });
+    await env.billfn.refundCharge({ subject: SUBJECT });
+    const refundId = await fullRefundId(env);
+    // Simulate a late answer already reflected in the ledger, with its row still carrying the old provider refund ID.
+    await env.db.updateMany({
+      model: 'refunds',
+      where: [{ field: 'id', operator: 'eq', value: refundId }],
+      data: { providerRefundId: 'ref_event' },
+      namespace: 'billfn'
+    });
+    env.hooks.beforeUpdateMany = ({ model, data }) => {
+      if (model === 'refunds' && data?.providerRefundId === 'ref_event') {
+        throw new DuplicateKeyError('refunds', 'providerRefundId');
+      }
+    };
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: refundReference });
+    await env.billfn.refundCharge({ subject: other, mode: 'custom', amount: 300 });
+    const stale = (await env.refunds()).find((row) => row.id === refundId);
+
+    await env.deliver([refundEvent('evt_named_charge', env.charges[1], {
+      providerRefundId: 'ref_event',
+      outcome: 'failed',
+      amount: 300
+    })]);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.id === refundId)).toEqual(stale);
+    expect(rows.find((row) => row.providerChargeId === env.charges[1])).toMatchObject({ status: expectedStatus });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it("settles nothing by an event naming another charge's refund or another billing account, and the full refund by its own", async () => {
     const other = { principalId: 'refund_user_other' };
     const env = await setup([SUBJECT, other]);

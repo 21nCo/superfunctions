@@ -5703,14 +5703,16 @@ async function settleRefundFromEvent(
   // than leaving a terminal ambiguous or unmatched decision made without it.
   let chosen: { ledger: RefundLedger; result: ReturnType<typeof correlateRefundSettlement> } | undefined;
   let results: Array<NonNullable<typeof chosen>> = [];
+  let exactMatchOnly = false;
   for (let pass = 0; ; pass += 1) {
     const now = deps.now().getTime();
-    const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
+    const snapshot = await findSettlementLedgers(deps, provider, event, settlement);
+    exactMatchOnly = snapshot.exactMatchOnly;
     // Taken as read: a later read may fold legacy refunds into the same entries.
-    const readIdentity = settlementLedgerIdentities(ledgers);
-    results = ledgers.map((ledger) => ({
+    const readIdentity = settlementLedgerIdentities(snapshot);
+    results = snapshot.ledgers.map((ledger) => ({
       ledger,
-      result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
+      result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt, exactMatchOnly)
     }));
     // A ledger holding the event's refund id is the event's; otherwise the first that names refunds for it.
     chosen =
@@ -5749,7 +5751,7 @@ async function settleRefundFromEvent(
   // Each pass decides by the clock read before its own ledger read, as the first scan does: a terminal ambiguous or
   // unmatched result here writes nothing, so no revision check would catch an answer recorded during the read.
   await updateRefundLedger(deps, key, (ledger, decidedAt) => {
-    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt);
+    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt, exactMatchOnly);
     if (result === 'defer') {
       throw refundSettlementDeferred(settlement, receivedAt, decidedAt);
     }
@@ -5780,8 +5782,8 @@ async function settleRefundFromEvent(
 }
 
 /** The ledgers a refund event decision read, by their read identity, to tell whether any changed since. */
-function settlementLedgerIdentities(ledgers: RefundLedger[]) {
-  return ledgers.map(refundLedgerReadIdentity).join(',');
+function settlementLedgerIdentities(snapshot: { ledgers: RefundLedger[]; exactMatchOnly: boolean }) {
+  return [snapshot.exactMatchOnly, ...snapshot.ledgers.map(refundLedgerReadIdentity)].join(',');
 }
 
 /**
@@ -5803,8 +5805,8 @@ async function namesOwnRefund(deps: ServiceDeps, provider: BillingProviderName, 
 /**
  * The ledgers a refund event may settle a refund in: that of the row holding its provider refund id, and that of the
  * charge it names. A refund lives only in the ledger of the provider transaction it was sent against
- * (`dispatchReference`). When a known refund id and the event's charge point to different ledgers, the event is
- * unmatched.
+ * (`dispatchReference`). Conflicting identities are unmatched. If the indexed row lags its ledger, the named charge
+ * can settle the event only by an exact provider refund id match.
  */
 async function findSettlementLedgers(
   deps: ServiceDeps,
@@ -5813,6 +5815,7 @@ async function findSettlementLedgers(
   settlement: BillFnParsedRefundSettlement
 ) {
   const keys = new Map<string, RefundLedgerKey>();
+  const chargeKey = event.providerChargeId ? buildRefundLedgerKey(provider, event.providerChargeId) : undefined;
   if (settlement.providerRefundId) {
     const byId = await deps.db.findOne<BillFnRefund>({
       model: TABLES.refunds,
@@ -5824,15 +5827,18 @@ async function findSettlementLedgers(
     });
     if (byId) {
       const key = await storedRefundLedgerKey(deps, byId);
-      if (event.providerChargeId && event.providerChargeId !== key.reference) {
-        return [];
+      if (chargeKey && chargeKey.reference !== key.reference) {
+        const indexedLedger = await readRefundLedgerOrLegacy(deps, key);
+        if (findLedgerRefundById(indexedLedger, settlement.providerRefundId)) {
+          return { ledgers: [], exactMatchOnly: true };
+        }
+        return { ledgers: [await readRefundLedgerOrLegacy(deps, chargeKey)], exactMatchOnly: true };
       }
       keys.set(key.id, key);
     }
   }
-  if (event.providerChargeId) {
-    const key = buildRefundLedgerKey(provider, event.providerChargeId);
-    keys.set(key.id, key);
+  if (chargeKey) {
+    keys.set(chargeKey.id, chargeKey);
   }
   const ledgers: RefundLedger[] = [];
   for (const key of keys.values()) {
@@ -5841,7 +5847,7 @@ async function findSettlementLedgers(
       ledgers.push(ledger);
     }
   }
-  return ledgers;
+  return { ledgers, exactMatchOnly: false };
 }
 
 /**
@@ -6070,12 +6076,16 @@ function correlateRefundSettlement(
   event: ParsedProviderEvent,
   settlement: BillFnParsedRefundSettlement,
   now: number,
-  receivedAt: number
+  receivedAt: number,
+  exactMatchOnly: boolean
 ): string[] | 'defer' | 'unmatched' | 'ambiguous' {
   const byId = settlement.providerRefundId ? findLedgerRefundById(ledger, settlement.providerRefundId) : undefined;
   const named = settlement.billfnRefundId;
   if (byId) {
     return named && named !== byId ? 'unmatched' : [byId];
+  }
+  if (exactMatchOnly) {
+    return 'unmatched';
   }
   if (named) {
     const entry = ledger.entries[named];
