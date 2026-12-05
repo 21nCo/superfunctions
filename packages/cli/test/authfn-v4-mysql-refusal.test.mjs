@@ -37,8 +37,22 @@ for (const [scenario, dialect, library] of [
   });
 }
 
-test('a failed namespace-version read aborts preflight', async () => {
-  const readFailure = new Error('test version read failed');
+for (const [scenario, error] of [
+  ['a driver error code', Object.assign(new Error('test tracker table is missing'), { code: 'ER_NO_SUCH_TABLE' })],
+  ['a wrapped driver error number', new Error('test query failed', {
+    cause: Object.assign(new Error('test tracker table is missing'), { errno: 1146 }),
+  })],
+]) {
+  test(`MySQL refuses an AuthFn upgrade when the tracker read reports ${scenario}`, async () => {
+    await assert.rejects(preflightAuthFnV4MySqlUpgrade('mysql', auth, async () => {
+      throw error;
+    }), /AuthFn v4 token-table upgrade is unsupported on MySQL.*AUTH-67/);
+  });
+}
+
+test('a different namespace-version read failure aborts preflight unchanged', async () => {
+  const cause = Object.assign(new Error('test version read denied'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
+  const readFailure = new Error('test query failed', { cause });
   await assert.rejects(preflightAuthFnV4MySqlUpgrade('mysql', auth, async () => {
     throw readFailure;
   }), (error) => error === readFailure);

@@ -146,6 +146,13 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
   const authNamespace = 'tenant_auth';
   const initialize = vi.fn(async () => {});
   const close = vi.fn(async () => {});
+  const refusalDiagnostic = /AuthFn v4 token-table upgrade is unsupported on MySQL.*AUTH-67/;
+  const missingTracker = Object.assign(new Error('test version tracker table is missing'), {
+    code: 'ER_NO_SUCH_TABLE',
+  });
+  const permissionDenied = Object.assign(new Error('test version tracker read denied'), {
+    code: 'ER_TABLEACCESS_DENIED_ERROR',
+  });
   let authVersion: number;
   const getSchemaVersion = vi.fn(async (namespace: string) => namespace === authNamespace ? authVersion : 1);
   const query = vi.fn(async (sql: string) => sql === 'SELECT DATABASE() AS database_name'
@@ -208,13 +215,24 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
   }
 
   it.each([
-    { mixed: false, dryRun: false, closeFails: false },
-    { mixed: false, dryRun: true, closeFails: false },
-    { mixed: true, dryRun: false, closeFails: false },
-    { mixed: true, dryRun: true, closeFails: false },
-    { mixed: false, dryRun: false, closeFails: true },
-  ])('refuses v3 to v4 before planning (mixed=$mixed, dryRun=$dryRun, closeFails=$closeFails)', async ({ mixed, dryRun, closeFails }) => {
+    { scenario: 'a standalone migration', mixed: false, dryRun: false },
+    { scenario: 'a standalone dry run', mixed: false, dryRun: true },
+    { scenario: 'a mixed-library migration', mixed: true, dryRun: false },
+    { scenario: 'a mixed-library dry run', mixed: true, dryRun: true },
+    { scenario: 'a disconnect failure after refusal', mixed: false, dryRun: false, closeFails: true },
+    { scenario: 'a missing tracker table', mixed: false, dryRun: false, readFailure: missingTracker },
+    {
+      scenario: 'a rejected tracker read',
+      mixed: false,
+      dryRun: false,
+      readFailure: permissionDenied,
+      diagnostic: /test version tracker read denied/,
+    },
+  ])('stops before planning with $scenario', async ({
+    mixed, dryRun, closeFails, readFailure, diagnostic = refusalDiagnostic,
+  }) => {
     if (closeFails) close.mockRejectedValueOnce(new Error('test disconnect failure'));
+    if (readFailure) getSchemaVersion.mockRejectedValueOnce(readFailure);
     const existingFile = path.join(migrationsDir, 'existing.sql');
     if (mixed) {
       fs.mkdirSync(migrationsDir);
@@ -224,7 +242,8 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
     const { stdout, stderr } = await runCli({ mixed, args: dryRun ? ['--dry-run'] : [] });
 
     expect(process.exitCode).toBe(1);
-    expect(stderr).toMatch(/AuthFn v4 token-table upgrade is unsupported on MySQL.*AUTH-67/);
+    expect(stderr).toMatch(diagnostic);
+    if (readFailure === permissionDenied) expect(stderr).not.toMatch(refusalDiagnostic);
     if (closeFails) expect(stderr).toMatch(/Failed to close database connection:\s+test disconnect failure/);
     expect(stdout).not.toMatch(/Generated:|File:|From version|(?:CREATE|ALTER|DROP) TABLE|Writing migration/);
     expect(getSchemaVersion.mock.calls).toEqual([[authNamespace]]);
@@ -242,17 +261,26 @@ describe('generate-migration AuthFn v4 MySQL preflight', () => {
   it.each([
     { scenario: 'already at v4', current: 4, args: ['--dry-run'], namespaces: ['plugfn', authNamespace] },
     { scenario: 'filtered to PlugFn', current: 3, args: ['plugfn', '--dry-run'], namespaces: ['plugfn'] },
-  ])('plans the unrelated migration when $scenario', async ({ current, args, namespaces }) => {
+    {
+      scenario: 'disconnect fails after planning',
+      current: 4,
+      args: ['--dry-run'],
+      namespaces: ['plugfn', authNamespace],
+      closeFails: true,
+    },
+  ])('plans the unrelated migration when $scenario', async ({ current, args, namespaces, closeFails }) => {
     authVersion = current;
+    if (closeFails) close.mockRejectedValueOnce(new Error('test disconnect failure'));
 
     const { stdout, stderr } = await runCli({ mixed: true, args });
 
-    expect(process.exitCode).toBeUndefined();
-    expect(stderr).toBe('');
+    expect(process.exitCode).toBe(closeFails ? 1 : undefined);
+    expect(stderr).toBe(closeFails ? '❌ Error:\ntest disconnect failure' : '');
     expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
     expect(stdout).toContain('-- From version 1 to 2');
     expect(getSchemaVersion.mock.calls.map(([namespace]) => namespace).sort()).toEqual(namespaces);
     expect(query).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(migrationsDir)).toBe(false);
   });
 });
