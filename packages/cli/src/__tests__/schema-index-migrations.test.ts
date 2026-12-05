@@ -304,21 +304,22 @@ describe("schema index migrations", () => {
   it("preserves SQLite index uniqueness during introspection", async () => {
     const db = {
       all: async (query: string, params: unknown[]) => {
-        if (query.includes("FROM sqlite_master") && query.includes("type = 'table'")) {
+        if (query.includes('FROM "main".sqlite_schema') && query.includes("type = 'table'")) {
           return [{ table_name: "plugfn_sync_jobs" }];
         }
-        if (query.includes("PRAGMA table_info")) {
+        if (query.includes("pragma_table_info")) {
+          expect(params).toEqual(["plugfn_sync_jobs", "main"]);
           return [
             { name: "id", type: "TEXT", notnull: 1, dflt_value: null, pk: 1 },
             { name: "claim_token", type: "TEXT", notnull: 0, dflt_value: null, pk: 0 },
           ];
         }
         if (query.includes("pragma_index_list")) {
-          expect(params).toEqual(["plugfn_sync_jobs"]);
+          expect(params).toEqual(["plugfn_sync_jobs", "main"]);
           return [{ name: "plugfn_sync_jobs_claim_token_idx", is_unique: 1 }];
         }
         if (query.includes("pragma_index_info")) {
-          expect(params).toEqual(["plugfn_sync_jobs_claim_token_idx"]);
+          expect(params).toEqual(["plugfn_sync_jobs_claim_token_idx", "main"]);
           return [{ name: "claim_token", seqno: 0 }];
         }
         throw new Error(`Unexpected query: ${query}`);
