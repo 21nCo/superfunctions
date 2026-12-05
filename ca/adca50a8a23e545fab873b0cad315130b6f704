@@ -1,0 +1,37 @@
+package-lock.json
+  s_d9eb13673e2604::t_a496e33c8c20b5 52165-52166,61681-61688
+release-packages.json
+  s_d9eb13673e2604::t_cbd0c0f1bf354f 52
+searchfn/bare/README.md
+  s_d9eb13673e2604::t_6c795f1b23e714 1-169
+searchfn/bare/front-door.template.md
+  s_d9eb13673e2604::t_999febd77752e9 1-47
+searchfn/bare/index.d.ts
+  s_d9eb13673e2604::t_bf5b539e60548b 1
+searchfn/bare/index.js
+  s_d9eb13673e2604::t_cf22cdc488c89d 1
+searchfn/bare/package.json
+  s_d9eb13673e2604::t_2ae9168fe3b0cc 1-38
+searchfn/bare/test/front-door.test.mjs
+  s_d9eb13673e2604::t_46912c62bf35aa 1-35
+searchfn/client/README.md
+  s_d9eb13673e2604::t_b63de92edde84d 11,134-135
+superfunctions.owners.json
+  s_d9eb13673e2604::t_3d2ee81bd9ce46 185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "caadca50a8a23e545fab873b0cad315130b6f704",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

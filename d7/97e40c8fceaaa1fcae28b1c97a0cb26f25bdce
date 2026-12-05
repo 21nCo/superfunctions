@@ -1,0 +1,29 @@
+reviewfn/core/src/panel/gates.ts
+  s_233d11e8c99fe5::t_8873ddd2a0e480 550-556
+reviewfn/core/test/gates.test.ts
+  s_233d11e8c99fe5::t_7c5964f1350900 1803-1825
+reviewfn/docs/gates.md
+  s_233d11e8c99fe5::t_3f1b50cd7c7939 77
+reviewfn/testing/test/panel-gates.test.ts
+  s_233d11e8c99fe5::t_ee3c5b256beff2 730-785
+reviewfn/docs/content/docs/reference/gates.md
+  s_233d11e8c99fe5::t_e11dd8f2e34843 80
+reviewfn/docs/static/llms-full.txt
+  s_233d11e8c99fe5::t_541e67b9943f02 247
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d797e40c8fceaaa1fcae28b1c97a0cb26f25bdce",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

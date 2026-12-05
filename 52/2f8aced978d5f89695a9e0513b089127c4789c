@@ -1,0 +1,19 @@
+filefn/python/filefn/server/upload_sessions/service.py
+  s_39f3b492818e13::t_f891af61ab1187 1156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "522f8aced978d5f89695a9e0513b089127c4789c",
+  "prompts": {},
+  "sessions": {
+    "s_39f3b492818e13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "abb2a161-0799-45e2-b87e-683b65617a02",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

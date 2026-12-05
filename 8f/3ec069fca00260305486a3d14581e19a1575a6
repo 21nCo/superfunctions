@@ -1,0 +1,21 @@
+clifn/create/turbo.json
+  s_8844a259d588e3::t_9fe6dabb2a896e 5-10,12-16
+.github/workflows/clifn-openapi.yml
+  s_8844a259d588e3::t_620056f7632043 1-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f3ec069fca00260305486a3d14581e19a1575a6",
+  "prompts": {},
+  "sessions": {
+    "s_8844a259d588e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24019-be70-74b3-b367-a614edea8d0e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

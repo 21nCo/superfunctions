@@ -1,0 +1,25 @@
+authfn/core/src/__tests__/credential-placement.test.ts
+  s_b7c7b541295b66::t_551d2c31854b5a 152-169
+authfn/core/src/__tests__/gateway-resource-routing.test.ts
+  s_b7c7b541295b66::t_635fac511006a1 188-189,271-305,464,469-471,477,479-496
+authfn/core/src/core/credential-placement.ts
+  s_b7c7b541295b66::t_16e11c282383cd 56-60,86,96,99,139,141-151,214-215,222-233,236
+authfn/core/src/core/gateway-routing.ts
+  s_b7c7b541295b66::t_2c3029d6a8cf1d 31-32,525-536,586,603-606,655-656,799-803,1138-1143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f72deb2b5658b1d2b1088750642a2efeb5a3a993",
+  "prompts": {},
+  "sessions": {
+    "s_b7c7b541295b66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5affc3c-e2ee-4ac5-b787-0fe66a1260c5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

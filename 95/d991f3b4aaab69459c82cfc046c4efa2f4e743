@@ -1,0 +1,19 @@
+browsefn/typescript/README.md
+  s_e39c270823eb1c::t_1c960b14e9d7b5 138-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95d991f3b4aaab69459c82cfc046c4efa2f4e743",
+  "prompts": {},
+  "sessions": {
+    "s_e39c270823eb1c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c6bb65e8-5738-4b7b-8737-27c28358a289",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

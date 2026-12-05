@@ -1,0 +1,19 @@
+reviewfn/testing/test/panel-gates.test.ts
+  s_6e2481f24f45be::t_88ea2de8b9e3bc 527
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "176ad62ae7b394d14fd565786690e46e92458819",
+  "prompts": {},
+  "sessions": {
+    "s_6e2481f24f45be": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a1bf724-0b74-491e-9822-e19554914203",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

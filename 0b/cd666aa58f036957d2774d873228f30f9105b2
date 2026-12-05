@@ -1,0 +1,19 @@
+devfn/proxy/test/oauth-relay-service.test.ts
+  s_ef8230c5a373d2::t_383b0337fbdca9 572,574-579,583,589,597-603,622-624,626-631
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0bcd666aa58f036957d2774d873228f30f9105b2",
+  "prompts": {},
+  "sessions": {
+    "s_ef8230c5a373d2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23dfe-af65-7321-bfe5-ce8d24beb0a1",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

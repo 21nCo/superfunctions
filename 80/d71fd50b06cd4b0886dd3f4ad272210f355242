@@ -1,0 +1,21 @@
+langfn/admin/src/__tests__/admin.test.ts
+  s_435b3c147dd745::t_31cf2fd973ce42 2,8,22-32,73-106
+langfn/admin/src/operator-service.ts
+  s_435b3c147dd745::t_8b3834fc63cb15 1,72-76,82-140,237,346
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80d71fd50b06cd4b0886dd3f4ad272210f355242",
+  "prompts": {},
+  "sessions": {
+    "s_435b3c147dd745": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a229da-0a27-7521-ab53-7cad8e204b5c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

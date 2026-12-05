@@ -1,0 +1,16 @@
+mcpfn/auth/src/oauth-client.ts
+  h_bdc5b81c173ee9 473,480
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  h_bdc5b81c173ee9 2512-2520,2570-2571,2978
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "714dc36fa0b8ef032e5c0b380c5780d95956734f",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

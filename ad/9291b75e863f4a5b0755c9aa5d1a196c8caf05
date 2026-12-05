@@ -1,0 +1,21 @@
+apifn/core/__tests__/redact-families.test.ts
+  s_2bae930c36a545::t_a5afcc31e9beb7 3470-3502
+apifn/core/src/redact-syntax.ts
+  s_2bae930c36a545::t_de3980adc03d8f 659,661-662,666
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad9291b75e863f4a5b0755c9aa5d1a196c8caf05",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

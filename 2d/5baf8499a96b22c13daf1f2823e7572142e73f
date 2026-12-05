@@ -1,0 +1,117 @@
+billfn/admin/package.json
+  s_a8f85e19c3c8e6::t_e0744d8cc21b7f 3,43
+billfn/bare/package.json
+  s_a8f85e19c3c8e6::t_f4057f6ce80702 3,23
+billfn/client/package.json
+  s_a8f85e19c3c8e6::t_ed65819aca2a56 3,36
+billfn/client/src/types.ts
+  s_1ca19949d7346a::t_2d89af37679037 75-79
+billfn/core/package.json
+  s_a8f85e19c3c8e6::t_81949c19b345a1 3
+billfn/core/src/__tests__/billfn.test.ts
+  s_66bcf020c8b827::t_faf86f46948558 207
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_f31cb298f994da::t_c99ea6cefd29dd 1-438
+billfn/core/src/__tests__/router-subject-refund.test.ts
+  s_a8f85e19c3c8e6::t_395ac5bf724bab 260-293
+billfn/core/src/router.ts
+  s_1ca19949d7346a::t_65986f3fac8782 418,428-429
+billfn/core/src/schema.ts
+  s_66bcf020c8b827::t_09142616a9c000 266,270,274,282-283,370
+billfn/core/src/service.ts
+  s_a8f85e19c3c8e6::t_34169bd4fce8dd 71,127-128,280,322-330,635-685,1239,1242-1250,1303-1305,1310,1315-1318,1320-1341,2084-2087,2268,4233-4333,4336,4338,4341-4485,4487-4488,4491-4589,6257,6272,6296,6301-6310
+billfn/core/src/types.ts
+  s_7c4662d244deab::t_a255dec49e0a0e 39-43,351-352,356-357,359-362,364-365,469-473,477-483,501-502,999-1004,1031-1035,1170
+billfn/docs/content/docs/clients/typescript.mdx
+  s_f31cb298f994da::t_322ddd1d8b0b9e 96
+billfn/docs/content/docs/reference/schema.mdx
+  s_a8f85e19c3c8e6::t_539df9b9ac2e37 6,49,61,65-68
+billfn/docs/content/docs/server/routes.mdx
+  s_f31cb298f994da::t_a8dc844b2da1d5 33
+billfn/docs/content/docs/server/setup.mdx
+  s_f31cb298f994da::t_9f3cd1bf6806a5 170-224
+billfn/docs/package.json
+  s_a8f85e19c3c8e6::t_b3f966024c2c34 31-33
+billfn/provider-apple/package.json
+  s_a8f85e19c3c8e6::t_0a47dd468070b8 3,36
+billfn/provider-apple/src/__tests__/sandbox-and-billing-retry.test.ts
+  s_a8f85e19c3c8e6::t_cdd546144dc7bb 238-253
+billfn/provider-apple/src/index.ts
+  s_c0fd0d5ca96800::t_e3bd087a541767 1111-1112
+billfn/provider-dodo/package.json
+  s_a8f85e19c3c8e6::t_bf4b3aa9039cf5 3,36
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_a8f85e19c3c8e6::t_d3e9623b32c34b 880-894
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  s_a8f85e19c3c8e6::t_4a17c947a8a709 1-165
+billfn/python/billfn/__init__.py
+  s_f31cb298f994da::t_1bfa8999ad3418 3
+billfn/python/billfn/schema.py
+  s_66bcf020c8b827::t_f15b95a74c7b4c 7,180,184,188,201-205
+billfn/python/pyproject.toml
+  s_a8f85e19c3c8e6::t_5428c9421016a7 7
+billfn/python/tests/test_schema.py
+  s_66bcf020c8b827::t_81c208f4d56ce2 7
+billfn/svelte/package.json
+  s_a8f85e19c3c8e6::t_35b6cd33b2a85d 3,35-36,40-41
+package-lock.json
+  s_a8f85e19c3c8e6::t_4def61c3309cb0 4216,4219,4233,4236,4241,4244,4265,4365-4367,5308,5311,5331,5334,5356,5359-5360,5367-5368
+billfn/provider-dodo/src/index.ts
+  s_a8f85e19c3c8e6::t_c9a63e92f411da 7,514,522-524,560,666,696,1084-1106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d5baf8499a96b22c13daf1f2823e7572142e73f",
+  "prompts": {},
+  "sessions": {
+    "s_1ca19949d7346a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c75-8ddd-76a2-9e21-d81f7606e1f0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_66bcf020c8b827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a25b78b-ccc7-4e93-b022-2ff9a46e4c83",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_7c4662d244deab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c74-8857-7cf2-b8d0-b924bf4d1c7f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a8f85e19c3c8e6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98198ccb-ac49-479d-a133-8d7c6cb718b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c0fd0d5ca96800": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9b9925ea-46e9-46ab-ab08-2954bc494dcf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f31cb298f994da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aeaa829d-5f18-4423-9e73-a02a73171754",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

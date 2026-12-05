@@ -1,0 +1,21 @@
+scripts/ci-vitest-junit.mjs
+  s_238b44db5a2b4e::t_541c054c79a18e 16-18,58-62,68-77,96-104
+scripts/ci-vitest-junit.test.mjs
+  s_238b44db5a2b4e::t_ce775e94478e39 92-100,110-112,132-133,143-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "696b6b78b1a0738496328ce70cac944e5296967d",
+  "prompts": {},
+  "sessions": {
+    "s_238b44db5a2b4e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f62d7d2-2372-49d3-bbd7-2bb0ef51740f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

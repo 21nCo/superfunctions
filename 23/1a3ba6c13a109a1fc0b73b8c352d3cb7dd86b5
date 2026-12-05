@@ -1,0 +1,19 @@
+datafn/server/src/namespace-erase.ts
+  s_0d9d280ba31f51::t_af5047b56c066e 1733-1734,1738,1740
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "231a3ba6c13a109a1fc0b73b8c352d3cb7dd86b5",
+  "prompts": {},
+  "sessions": {
+    "s_0d9d280ba31f51": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_0d9d280ba31f51",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

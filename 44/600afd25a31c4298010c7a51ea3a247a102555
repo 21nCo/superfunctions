@@ -1,0 +1,54 @@
+filefn/python/filefn/processing/limits.py
+  s_f775015d59bd2f::t_e912b7b4d2b5bd 142-143,145-149,372,398-401,727-728,973-978
+  s_f775015d59bd2f::t_02c689528c5e72 979-981
+  s_1883f4674c876b::t_b6aa0917e81bb8 982-1010,1072-1073,1217-1229,1232,1235-1236,1238
+filefn/python/filefn/processing/processors/pdf_preview.py
+  s_f775015d59bd2f::t_64fb8dd23841c6 11,52-56,61
+filefn/docs/content/docs/sdk/python.md
+  s_c19ee389baaeb2::t_443753d914b952 111
+filefn/python/README.md
+  s_f775015d59bd2f::t_1730fca2b4c7b6 245
+filefn/docs/content/docs/reference/changelog.md
+  s_c19ee389baaeb2::t_f2a98cd254cec8 12
+filefn/docs/static/llms-full.txt
+  s_c19ee389baaeb2::t_6d095b7c51a220 8290,9468
+filefn/python/tests/test_processing_limits.py
+  s_c19ee389baaeb2::t_b914a492093e9a 2904-2917
+  s_1883f4674c876b::t_337241582e90b4 14-16,2885-2889,2891-2892,3797-3813,3817,3823-3858
+  s_f775015d59bd2f::t_256cf51e6cc8a5 35-41,3814-3816,3818-3822,3859-3873
+  s_c19ee389baaeb2::t_393926f96f047d 2918
+  s_f775015d59bd2f::t_d83c335e6c52ca 3874-3876
+  s_1883f4674c876b::t_7be24f6c80dd97 3877-3931
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "44600afd25a31c4298010c7a51ea3a247a102555",
+  "prompts": {},
+  "sessions": {
+    "s_1883f4674c876b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8e6d3dce-1f5d-4404-8422-cd193f434228",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c19ee389baaeb2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce1f604d-2cf3-4729-a64d-f4f8f576895e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f775015d59bd2f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_f775015d59bd2f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
