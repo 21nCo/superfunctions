@@ -4,12 +4,12 @@ import { Command } from "commander";
 import { commandsFromOpenApi } from "../../dist/openapi/index.js";
 
 const spec = JSON.parse(readFileSync(new URL("../../src/openapi/__fixtures__/spec.json", import.meta.url), "utf8"));
-const [writer, runs, ...args] = process.argv.slice(2);
+const [scenario, runs, ...args] = process.argv.slice(2);
 const writers = {
-  forward: (text) => { process.stderr.write(text); },
+  "independent-custom": () => undefined,
   stalled: () => new Promise(() => undefined),
 };
-const runnerOptions = { stderr: writers[writer] };
+const runnerOptions = { stderr: writers[scenario] };
 const initialListeners = process.stderr.listenerCount("error");
 process.once("beforeExit", () => {
   strictEqual(process.stderr.listenerCount("error"), initialListeners);
@@ -30,3 +30,6 @@ await Promise.all(Array.from({ length: Number(runs) }, () => {
   });
   return program.parseAsync(args, { from: "user" });
 }));
+if (scenario.startsWith("independent-")) {
+  process.stderr.write("independent stderr write\n");
+}

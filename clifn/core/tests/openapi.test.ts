@@ -2290,12 +2290,12 @@ describe("commandsFromOpenApi: cursor paging", () => {
 
   async function runPagingFixture(
     flags: string[],
-    writer: "default" | "forward" | "stalled",
+    scenario: "default" | "independent-default" | "independent-custom" | "stalled",
     closeStderr: boolean,
     runs = 1,
   ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
     const fixture = fileURLToPath(new URL("./fixtures/openapi-paging.mjs", import.meta.url));
-    const args = [fixture, writer, String(runs), ...command, "--all", "--max-pages", "1", ...flags];
+    const args = [fixture, scenario, String(runs), ...command, "--all", "--max-pages", "1", ...flags];
     const child = spawn(process.execPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 5000,
@@ -2317,13 +2317,22 @@ describe("commandsFromOpenApi: cursor paging", () => {
   }
 
   it.each([
-    { flags: [], stdout: "id\n--\n1 \n" },
-    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n' },
-  ])("keeps successful capped output after the stderr reader closes ($flags)", async ({ flags, stdout }) => {
-    for (const writer of ["default", "forward"] as const) {
-      const result = await runPagingFixture(flags, writer, true);
-      expect(result, writer).toEqual({ stdout, stderr: "", exit: [0, null] });
-    }
+    { flags: [], stdout: "id\n--\n1 \n", stderr: "Warning: Reached --max-pages (1) with more pages available.\n" },
+    { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
+  ])("delivers the cap notice when stderr is open and preserves success when it closes ($flags)", async ({ flags, stdout, stderr }) => {
+    const open = await runPagingFixture(flags, "default", false);
+    const closed = await runPagingFixture(flags, "default", true);
+    expect(open).toEqual({ stdout, stderr, exit: [0, null] });
+    expect(closed).toEqual({ stdout, stderr: "", exit: [0, null] });
+  }, 15_000);
+
+  it.each(["independent-default", "independent-custom"] as const)("leaves an unrelated stderr failure visible (%s)", async (scenario) => {
+    const result = await runPagingFixture(["--json"], scenario, true);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
+      exit: [1, null],
+    });
   }, 10_000);
 
   it("writes one structured cap notice per overlapping run", async () => {
@@ -2336,7 +2345,7 @@ describe("commandsFromOpenApi: cursor paging", () => {
     });
   }, 10_000);
 
-  it("releases the stderr listener even when a custom writer stalls", async () => {
+  it("exits without leaving a stderr listener when a custom writer stalls", async () => {
     const result = await runPagingFixture(["--json"], "stalled", false);
     expect(result).toEqual({
       stdout: '{"ok":true,"data":[{"id":1}]}\n',

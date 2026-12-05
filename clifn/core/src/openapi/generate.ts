@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { write } from "node:fs";
 import { classifyRunnerError } from "../errors.js";
 import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
@@ -546,54 +547,18 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
-const pendingAdvisories = new WeakMap<typeof process.stderr, number>();
-const ignoreAdvisoryError = () => undefined;
-
-/** Protects overlapping advisory writes with a single listener on the shared stream. */
-function holdAdvisoryStderr(stderr: typeof process.stderr): () => void {
-  const pending = pendingAdvisories.get(stderr) ?? 0;
-  if (pending === 0) {
-    stderr.on("error", ignoreAdvisoryError);
-  }
-  pendingAdvisories.set(stderr, pending + 1);
-  return () => {
-    // Node can emit the stream error after calling back with the write error.
-    setImmediate(() => {
-      const remaining = (pendingAdvisories.get(stderr) ?? 1) - 1;
-      if (remaining === 0) {
-        pendingAdvisories.delete(stderr);
-        stderr.off("error", ignoreAdvisoryError);
-      } else {
-        pendingAdvisories.set(stderr, remaining);
-      }
-    });
-  };
-}
-
-function writeAdvisory(text: string, write?: (text: string) => void | PromiseLike<void>): void {
-  const stderr = process.stderr;
-  const release = holdAdvisoryStderr(stderr);
-  const bufferedBefore = stderr.writableLength;
+function writeAdvisory(text: string, stderr?: (text: string) => void | PromiseLike<void>): void {
   try {
-    if (write === undefined) {
-      stderr.write(text, release);
+    if (stderr === undefined) {
+      // A write to the stderr descriptor reports its failure to its own callback.
+      write(2, text, () => undefined);
       return;
     }
-    // A host owns its asynchronous delivery and can report failure by rejecting.
-    void Promise.resolve(write(text)).catch(() => undefined);
+    // Custom writers own their stream events and can report a delivery failure by rejecting.
+    void Promise.resolve(stderr(text)).catch(() => undefined);
   } catch {
-    // A writer can fail after forwarding text synchronously.
+    // Synchronous delivery failures are advisory too.
   }
-  try {
-    if (stderr.writableLength > bufferedBefore) {
-      // Wait for a synchronous forwarding call's buffered write to complete.
-      stderr.write("", release);
-      return;
-    }
-  } catch {
-    // The advisory stream may already be unusable.
-  }
-  release();
 }
 
 function writePageLimitWarning(maxPages: number, json: boolean, stderr: RunnerOptions["stderr"]): void {
