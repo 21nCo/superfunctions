@@ -245,6 +245,11 @@ async function expectOwnedLeakCleaned({ output, recorded }: ProjectResult) {
   expect(existsSync(recorded.root)).toBe(false);
 }
 
+function expectProcessKeptAndRunRemoved(recorded: ProjectResult["recorded"]) {
+  expect(alive(recorded.pid!)).toBe(true);
+  expect(existsSync(recorded.root)).toBe(false);
+}
+
 describe("pathsNamedUnder", () => {
   const root = "/tmp/review-repo";
   it.each([
@@ -557,8 +562,7 @@ process.kill(process.pid, "SIGKILL");
     expect(result.output).toContain(`process ${result.recorded.pid} `);
     expectGuardFailure(result);
     expect(fileReportOf(dir, result.output)).toContain("The guard could not verify that these processes belonged to this scope");
-    expect(alive(result.recorded.pid!)).toBe(true);
-    expect(existsSync(result.recorded.root)).toBe(false);
+    expectProcessKeptAndRunRemoved(result.recorded);
   });
 
   it.each([
@@ -757,8 +761,7 @@ throw new Error("Expected the launcher to exit during the child identity read");
     const runReport = runReportOf({ code, output, recorded }, { interrupted });
     expect(runReport).toContain(`Unresolved launch from process ${recorded.child}`);
     expect(runReport).not.toContain(`process ${recorded.pid} `);
-    expect(alive(recorded.pid!)).toBe(true);
-    expect(existsSync(recorded.root)).toBe(false);
+    expectProcessKeptAndRunRemoved(recorded);
   });
 
   it.each([["teardown", false], ["exit cleanup", true]] as const)("restores the launch hook and environment after %s", (_, interrupted) => {
@@ -869,8 +872,7 @@ report(null);
     if (appendFails) {
       await expectOwnedLeakCleaned({ code, output, recorded });
     } else {
-      expect(alive(recorded.pid!)).toBe(true);
-      expect(existsSync(recorded.root)).toBe(false);
+      expectProcessKeptAndRunRemoved(recorded);
     }
   });
 
@@ -948,8 +950,7 @@ test("reports an unverified match separately from a process that did not stop", 
     expect(recorded.pid).toBeGreaterThan(1);
     expectGuardFailure({ code, output });
     expect(output).toContain("The guard could not verify that these processes belonged to this scope");
-    expect(alive(recorded.pid!)).toBe(true);
-    expect(existsSync(recorded.root)).toBe(false);
+    expectProcessKeptAndRunRemoved(recorded);
   });
 
   it("lets a process it can only report exit by itself within the same grace as one it would stop", async () => {
@@ -1523,8 +1524,7 @@ test("names the locks", async () => {
     const { code, output, recorded } = await result;
     expect(code, output).toBe(0);
     expect(output).not.toContain(`process ${recorded.pid} `);
-    expect(alive(recorded.pid!)).toBe(true);
-    expect(existsSync(recorded.root)).toBe(false);
+    expectProcessKeptAndRunRemoved(recorded);
   });
 
   it.runIf(["linux", "darwin"].includes(process.platform))("attributes exact-environment orphans and temp entries to concurrent runs", async () => {
