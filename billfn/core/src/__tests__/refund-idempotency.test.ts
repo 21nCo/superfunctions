@@ -232,7 +232,7 @@ function refusedAfterCreate() {
 
 function refundEvent(
   providerEventId: string,
-  providerChargeId: string,
+  providerChargeId: string | undefined,
   refund: NonNullable<BillFnParsedWebhookEvent['refund']>,
   occurredAt = '2026-11-30T10:00:00.000Z'
 ): BillFnParsedWebhookEvent {
@@ -3314,6 +3314,43 @@ describe('full refund events correlated by the BillFn refund the provider record
     ]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full' });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['marked', true],
+    ['unmarked', false]
+  ] as const)('leaves both charges unchanged when a %s event contradicts a known provider refund ID', async (_kind, marked) => {
+    const other = { principalId: 'refund_user_other' };
+    const track = vi.fn();
+    const env = await setup([SUBJECT, other], { metrics: { track } });
+    env.refundCharge
+      .mockResolvedValueOnce({ operationStatus: 'unknown', providerRefundId: 'ref_known' })
+      .mockRejectedValueOnce(unknownOutcome());
+    await env.billfn.refundCharge({ subject: SUBJECT });
+    await expect(env.billfn.refundCharge({ subject: other, mode: 'custom', amount: 300 })).rejects.toBeDefined();
+    const beforeRows = structuredClone(await env.refunds());
+    const beforeLedgers = structuredClone(await env.rows('refundLedgers'));
+    const refundId = await fullRefundId(env);
+    const settlement = {
+      providerRefundId: 'ref_known',
+      outcome: 'failed' as const,
+      amount: 300,
+      ...(marked ? { billfnRefundId: refundId } : {})
+    };
+
+    await env.deliver([refundEvent('evt_conflicting_charge', env.charges[1], settlement)]);
+
+    expect(await env.refunds()).toEqual(beforeRows);
+    expect(await env.rows('refundLedgers')).toEqual(beforeLedgers);
+    expect(track).toHaveBeenCalledWith(expect.stringMatching(/refund\.settlement\.unmatched$/), expect.objectContaining({
+      providerEventId: 'evt_conflicting_charge'
+    }));
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+
+    await env.deliver([refundEvent('evt_correct_refund', marked ? env.charge : undefined, settlement)]);
+    expect((await env.refunds()).find((row) => row.id === refundId)).toMatchObject({ status: 'failed' });
+    expect((await env.refunds()).find((row) => row.id !== refundId)).toMatchObject({ status: 'pending' });
   });
 
   it("settles nothing by an event naming another charge's refund or another billing account, and the full refund by its own", async () => {

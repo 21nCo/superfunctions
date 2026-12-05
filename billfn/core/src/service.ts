@@ -5803,7 +5803,8 @@ async function namesOwnRefund(deps: ServiceDeps, provider: BillingProviderName, 
 /**
  * The ledgers a refund event may settle a refund in: that of the row holding its provider refund id, and that of the
  * charge it names. A refund lives only in the ledger of the provider transaction it was sent against
- * (`dispatchReference`), which is the transaction the provider's event for it names.
+ * (`dispatchReference`). When a known refund id and the event's charge point to different ledgers, the event is
+ * unmatched.
  */
 async function findSettlementLedgers(
   deps: ServiceDeps,
@@ -5823,6 +5824,9 @@ async function findSettlementLedgers(
     });
     if (byId) {
       const key = await storedRefundLedgerKey(deps, byId);
+      if (event.providerChargeId && event.providerChargeId !== key.reference) {
+        return [];
+      }
       keys.set(key.id, key);
     }
   }
