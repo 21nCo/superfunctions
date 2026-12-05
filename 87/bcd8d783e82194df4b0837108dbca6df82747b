@@ -1,0 +1,23 @@
+flowfn/python/flowfn/core/telemetry.py
+  s_726bc961d2c3d8::t_4a8f97145e2325 10,35
+flowfn/python/tests/test_cron.py
+  s_726bc961d2c3d8::t_5c1d9209b2a2b1 5-6,15,44-54,61-63,75-102,104-106,111-113,115,130-150,153-155,158-167
+flowfn/python/tests/test_telemetry.py
+  s_726bc961d2c3d8::t_cf7d0b823587e1 6,81-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87bcd8d783e82194df4b0837108dbca6df82747b",
+  "prompts": {},
+  "sessions": {
+    "s_726bc961d2c3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2482c-ec0a-71b3-8a5a-e42521a222c4",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
