@@ -47,13 +47,8 @@ test("rejects replay, reordered or redaction-equivalent argv, and display receip
   const otherArgv = [...receipt.argv.slice(0, -1), "token fixture-other"];
   assert.deepEqual(display(otherArgv), display(receipt.argv));
 
-  const runId = "same-deterministic-panel-run";
-  const priorAttempt = { ...receipt, runId, attemptId: "earlier-attempt" };
-  assert.deepEqual(await verifyLiveGateReceipt({ ...expected, runId }, priorAttempt, store), {
-    status: "failed", reason: "binding-mismatch",
-  });
-  const { attemptId: _expectedAttempt, ...runOnlyExpected } = { ...expected, runId };
-  const { attemptId: _receiptAttempt, ...runOnlyReceipt } = { ...receipt, runId };
+  const { attemptId: _expectedAttempt, ...runOnlyExpected } = expected;
+  const { attemptId: _receiptAttempt, ...runOnlyReceipt } = receipt;
   assert.deepEqual(await verifyLiveGateReceipt(runOnlyExpected, runOnlyReceipt, store), {
     status: "failed", reason: "binding-mismatch",
   });
@@ -61,6 +56,8 @@ test("rejects replay, reordered or redaction-equivalent argv, and display receip
   const cases = [
     [{ ...receipt, gateId: "other-gate" }, "binding-mismatch"],
     [{ ...receipt, commit: "a".repeat(40) }, "binding-mismatch"],
+    [{ ...receipt, runId: "other-run" }, "binding-mismatch"],
+    [{ ...receipt, attemptId: "earlier-attempt" }, "binding-mismatch"],
     [{ ...receipt, argv: otherArgv }, "argv-mismatch"],
     [{ ...receipt, argv: [...receipt.argv].reverse() }, "argv-mismatch"],
     [{ ...receipt, argv: new Array(receipt.argv.length) }, "argv-mismatch"],
