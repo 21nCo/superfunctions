@@ -1,0 +1,159 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { flattenTokens, parseDtcgTokens, resolveTokenReferences, validateTokenTheme } from '../index';
+import { completeTheme } from './helpers';
+
+describe('parseDtcgTokens', () => {
+  it.each([
+    ['color', '#123', '#123'],
+    ['color', '#123a', '#123a'],
+    ['color', '#123abc', '#123abc'],
+    ['color', '#123abc80', '#123abc80'],
+    ['color', 'rgb(1 2 3 / 40%)', 'rgb(1 2 3 / 40%)'],
+    ['color', 'hsl(260, 80%, 55%)', 'hsl(260, 80%, 55%)'],
+    ['color', 'oklch(65% 0.2 290)', 'oklch(65% 0.2 290)'],
+    ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050' }, '#304050'],
+    ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4] }, 'color(srgb 0.2 0.3 0.4)'],
+    ['color', { colorSpace: 'srgb-linear', components: [0.1, 0.2, 0.3] }, 'color(srgb-linear 0.1 0.2 0.3)'],
+    ['color', { colorSpace: 'display-p3', components: [1, 0.2, 0.3], alpha: 0.5 }, 'color(display-p3 1 0.2 0.3 / 0.5)'],
+    ['color', { colorSpace: 'oklch', components: [0.6, 0.2, 280] }, 'oklch(0.6 0.2 280)'],
+    ['dimension', '-2px', '-2px'],
+    ['dimension', { value: 0.5, unit: 'rem' }, '0.5rem'],
+    ['fontFamily', 'system-ui, sans-serif', 'system-ui, sans-serif'],
+    ['fontFamily', ['Example Sans', 'system-ui'], '"Example Sans", system-ui'],
+    ['duration', '120ms', '120ms'],
+    ['duration', { value: 0.2, unit: 's' }, '0.2s'],
+    ['number', 0.9, 0.9],
+    ['cubicBezier', [0.2, -1, 1, 1], 'cubic-bezier(0.2, -1, 1, 1)'],
+  ])('imports %s %j', (type, value, expected) => {
+    const json = JSON.stringify({ group: { $type: type, token: { $value: value } } });
+    expect(parseDtcgTokens(json)).toEqual({ group: { token: { $type: type, $value: expected } } });
+  });
+
+  it('inherits the nearest group type and retains token and group metadata', () => {
+    const extension = { uifn: { reducedMotionValue: '0ms' }, 'test.vendor': { category: 'motion' } };
+    const duration = { $value: { value: 120, unit: 'ms' }, $description: 'Interact', $extensions: extension };
+    const tokens = parseDtcgTokens({
+      $type: 'number',
+      timing: { $type: 'duration', $description: 'Run time', group: { quick: duration } },
+      number: { $value: 1 },
+      override: { $type: 'dimension', $value: '2px' },
+    });
+    expect(tokens).toMatchObject({ timing: { $description: 'Run time' } });
+    expect(flattenTokens(tokens).map(({ token }) => token)).toEqual([
+      { $type: 'duration', $value: '120ms', $description: 'Interact', $extensions: extension },
+      { $type: 'number', $value: 1 },
+      { $type: 'dimension', $value: '2px' },
+    ]);
+  });
+
+  it('rewrites aliases for a selected mode or an explicit map', () => {
+    const json = {
+      $type: 'color',
+      palettes: {
+        light: {
+          solid: { $value: '#123' },
+          linked: { $value: '{palettes.light.solid}', $extensions: { uifn: { fallbackValue: '#123' } } },
+        },
+        dark: { solid: { $value: '#fff' } },
+      },
+    };
+    const mode = 'palettes.light';
+    expect(parseDtcgTokens(json, { mode })).toMatchObject({ linked: { $value: '{solid}' } });
+    const tokens = parseDtcgTokens(json, {
+      mode,
+      map: { 'palettes.light.linked': 'color.accent.solid', 'palettes.light.solid': 'color.text.primary' },
+    });
+    expect(tokens).toMatchObject({ color: { accent: { solid: { $value: '{color.text.primary}' } } } });
+    expect(resolveTokenReferences({ name: 'test', tokens }).resolvedReferences).toBe(1);
+  });
+
+  it.each([
+    ['typography', {}],
+    ['color', 'rgb(bad)'],
+    ['color', { colorSpace: 'srgb', components: [0, 0] }],
+    ['color', { colorSpace: 'srgb', components: [0, 0, 0], alpha: -1 }],
+    ['color', { colorSpace: 'lab', components: [0, 0, 0] }],
+    ['dimension', { value: 0.5, unit: 'em' }],
+    ['duration', { value: '120', unit: 'ms' }],
+    ['fontFamily', ['sans-serif', false]],
+    ['number', '12'],
+    ['cubicBezier', [1, 1, 2, 1]],
+    [undefined, null],
+  ])('reports the source path of malformed %s tokens', (type, value) => {
+    expect(() => parseDtcgTokens({ nested: { broken: { $type: type, $value: value } } })).toThrowError(
+      expect.objectContaining({ code: 'UIFN_TOKEN_TYPE_INVALID', details: { path: 'nested.broken' } }),
+    );
+  });
+
+  it('rejects invalid JSON, missing mappings and colliding destinations', () => {
+    const json = { $type: 'number', first: { $value: 1 }, second: { $value: 2 } };
+    expect(() => parseDtcgTokens('{')).toThrowError(expect.objectContaining({ code: 'UIFN_TOKEN_TYPE_INVALID' }));
+    expect(() => parseDtcgTokens(json, { map: { missing: 'number.value' } })).toThrowError(
+      expect.objectContaining({ details: { path: 'missing' } }),
+    );
+    expect(() => parseDtcgTokens(json, { map: { first: 'number.value', second: 'number.value.child' } })).toThrowError(
+      expect.objectContaining({ details: { path: 'number.value.child' } }),
+    );
+  });
+
+  it.each([
+    ['light', '#7c28db'],
+    ['dark', '#ad5cf6'],
+  ])('imports a %s theme from a published brand excerpt', (mode, accent) => {
+    // Excerpt from https://cdn.21n.org/skillplane/brand/v2/tokens.json.
+    const json = readFileSync(new URL('./fixtures/skillplane-brand-v2-tokens.json', import.meta.url), 'utf8');
+    const group = `color.ui.${mode}`;
+    const colors = parseDtcgTokens(json, {
+      mode: group,
+      map: {
+        [`${group}.accent`]: 'color.accent.solid',
+        [`${group}.accent-soft`]: 'color.accent.subtle',
+        [`${group}.canvas`]: 'color.surface.canvas',
+        [`${group}.text`]: 'color.text.primary',
+        [`${group}.text-muted`]: 'color.text.secondary',
+      },
+    });
+    const foundations = parseDtcgTokens(json, {
+      map: { 'font.family.sans': 'typography.family.sans', 'radius.sm': 'radius.sm' },
+    });
+    expect(colors).toMatchObject({ color: { accent: { solid: { $value: accent } } } });
+    expect(foundations).toMatchObject({
+      typography: { family: { sans: { $value: expect.stringContaining('"Twenty One Native"') } } },
+      radius: { sm: { $value: '0.375rem' } },
+    });
+    const theme = completeTheme();
+    const defaults = theme.tokens;
+    const color = defaults.color as Record<string, typeof defaults>;
+    const imported = colors.color as typeof color;
+    theme.tokens = {
+      ...defaults,
+      typography: foundations.typography,
+      color: {
+        ...color,
+        surface: { ...color.surface, ...imported.surface },
+        text: { ...color.text, ...imported.text },
+        accent: {
+          ...color.accent,
+          ...imported.accent,
+          // The brand's accent-text is for tinted surfaces. Pick on-solid text separately.
+          contrast: { $type: 'color', $value: mode === 'dark' ? '#000' : '#fff' },
+        },
+      },
+      radius: { ...defaults.radius, ...foundations.radius },
+    };
+    expect(validateTokenTheme(theme).ok).toBe(true);
+  });
+
+  it('imports a 1 MB JSON document within the time budget', () => {
+    const file = JSON.stringify({
+      $type: 'number',
+      ...Object.fromEntries(Array.from({ length: 33_000 }, (_, index) => [`number-${index}`, { $value: index }])),
+    });
+    expect(Buffer.byteLength(file)).toBeGreaterThan(1_000_000);
+    const start = performance.now();
+    const tokens = parseDtcgTokens(file);
+    expect(Object.keys(tokens)).toHaveLength(33_000);
+    expect(performance.now() - start).toBeLessThan(3_000);
+  });
+});

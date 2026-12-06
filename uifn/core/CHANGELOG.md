@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.6
 
 - Keep the core version aligned with the UIfn CLI and front-door package.

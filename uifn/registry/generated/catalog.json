@@ -54,17 +54,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -153,17 +153,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -193,17 +193,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -261,17 +261,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -405,17 +405,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -445,17 +445,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -513,17 +513,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -603,17 +603,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -643,17 +643,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -711,17 +711,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -837,17 +837,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -877,17 +877,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -945,17 +945,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1017,17 +1017,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1057,17 +1057,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -1125,17 +1125,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1206,17 +1206,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1246,17 +1246,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -1314,17 +1314,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1431,17 +1431,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1471,17 +1471,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -1539,17 +1539,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1629,17 +1629,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1669,17 +1669,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -1737,17 +1737,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1845,17 +1845,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -1885,17 +1885,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -1953,17 +1953,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2025,17 +2025,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2065,17 +2065,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -2133,17 +2133,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2205,17 +2205,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2245,17 +2245,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -2313,17 +2313,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2466,17 +2466,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2506,17 +2506,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -2574,17 +2574,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2727,17 +2727,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2767,17 +2767,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -2835,17 +2835,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -2979,17 +2979,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3019,17 +3019,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -3087,17 +3087,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3177,17 +3177,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3217,17 +3217,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -3285,17 +3285,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3465,17 +3465,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3505,17 +3505,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -3573,17 +3573,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3699,17 +3699,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3739,17 +3739,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -3807,17 +3807,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3942,17 +3942,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -3982,17 +3982,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -4050,17 +4050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4176,17 +4176,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4216,17 +4216,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -4284,17 +4284,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4383,17 +4383,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4423,17 +4423,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -4491,17 +4491,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4581,17 +4581,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4621,17 +4621,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -4689,17 +4689,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4842,17 +4842,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -4882,17 +4882,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -4950,17 +4950,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5085,17 +5085,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5125,17 +5125,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -5193,17 +5193,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5265,17 +5265,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5305,17 +5305,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -5373,17 +5373,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5463,17 +5463,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5503,17 +5503,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -5571,17 +5571,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5679,17 +5679,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5719,17 +5719,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -5787,17 +5787,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5841,17 +5841,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -5881,17 +5881,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -5949,17 +5949,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6066,17 +6066,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6106,17 +6106,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -6174,17 +6174,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6255,17 +6255,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6295,17 +6295,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -6363,17 +6363,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6507,17 +6507,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6547,17 +6547,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -6615,17 +6615,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6723,17 +6723,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6763,17 +6763,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -6831,17 +6831,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6921,17 +6921,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -6961,17 +6961,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -7029,17 +7029,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7146,17 +7146,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7186,17 +7186,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -7254,17 +7254,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7380,17 +7380,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7420,17 +7420,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -7488,17 +7488,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7596,17 +7596,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7636,17 +7636,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -7704,17 +7704,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7803,17 +7803,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -7843,17 +7843,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -7911,17 +7911,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8010,17 +8010,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8050,17 +8050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -8118,17 +8118,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8244,17 +8244,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8284,17 +8284,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -8352,17 +8352,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8451,17 +8451,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8491,17 +8491,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -8559,17 +8559,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8631,17 +8631,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8671,17 +8671,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -8739,17 +8739,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8847,17 +8847,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -8887,17 +8887,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -8955,17 +8955,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9063,17 +9063,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9103,17 +9103,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -9171,17 +9171,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9270,17 +9270,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9310,17 +9310,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -9378,17 +9378,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9477,17 +9477,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9517,17 +9517,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -9585,17 +9585,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9756,17 +9756,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9796,17 +9796,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -9864,17 +9864,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9918,17 +9918,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -9958,17 +9958,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -10026,17 +10026,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10134,17 +10134,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10174,17 +10174,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -10242,17 +10242,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10359,17 +10359,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10399,17 +10399,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -10467,17 +10467,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10548,17 +10548,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10588,17 +10588,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -10656,17 +10656,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10773,17 +10773,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10813,17 +10813,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -10881,17 +10881,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -10971,17 +10971,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11011,17 +11011,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -11079,17 +11079,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11169,17 +11169,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11209,17 +11209,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -11277,17 +11277,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11412,17 +11412,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11452,17 +11452,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -11520,17 +11520,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11619,17 +11619,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11659,17 +11659,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -11727,17 +11727,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11826,17 +11826,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11866,17 +11866,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -11934,17 +11934,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -11988,17 +11988,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12028,17 +12028,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -12096,17 +12096,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12159,17 +12159,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12199,17 +12199,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -12267,17 +12267,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12357,17 +12357,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12397,17 +12397,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -12465,17 +12465,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12555,17 +12555,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12595,17 +12595,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -12663,17 +12663,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12825,17 +12825,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -12865,17 +12865,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -12933,17 +12933,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13050,17 +13050,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13090,17 +13090,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -13158,17 +13158,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13212,17 +13212,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13252,17 +13252,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -13320,17 +13320,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13428,17 +13428,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13468,17 +13468,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -13536,17 +13536,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13644,17 +13644,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13684,17 +13684,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -13752,17 +13752,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13914,17 +13914,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -13954,17 +13954,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -14022,17 +14022,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14130,17 +14130,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14170,17 +14170,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -14238,17 +14238,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14292,17 +14292,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14332,17 +14332,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -14400,17 +14400,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14526,17 +14526,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14566,17 +14566,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -14634,17 +14634,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/react",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14688,17 +14688,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.7",
+              "version": "0.0.8",
               "relationship": "runtime"
             },
             {
@@ -14728,17 +14728,17 @@
           "dependencies": [
             {
               "name": "@uifn/components",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/recipes",
-              "version": "0.0.3",
+              "version": "0.0.4",
               "relationship": "runtime"
             },
             {
               "name": "@uifn/solid",
-              "version": "0.0.5",
+              "version": "0.0.6",
               "relationship": "runtime"
             },
             {
@@ -14759,5 +14759,5 @@
       }
     }
   ],
-  "catalogSha256": "1442c7c570f847b2419702dc296cfe548bee0e0dcd62e571aa4c4492b901e506"
+  "catalogSha256": "f1eb91d31e527ff7f9182c6f79a2fffd8bb29708395bbed3c109dcc122cad6ac"
 }

@@ -8,6 +8,29 @@ Public tokens are semantic W3C Design Tokens-style entries such as `color.surfac
 
 Status: `ga-candidate`.
 
+## Import design tokens
+
+`parseDtcgTokens(json, options?)` accepts JSON text or a decoded object. It imports
+color, dimension, font family, duration, number and cubic Bézier tokens from the
+[DTCG 2025.10 format](https://www.designtokens.org/TR/2025.10/format/). It picks up
+`$type` from the nearest group when the token omits it.
+
+```ts
+import { parseDtcgTokens } from '@uifn/tokens';
+
+const tokens = parseDtcgTokens(brandJson, {
+  mode: 'color.ui.light',
+  map: { 'color.ui.light.accent': 'color.accent.solid' },
+});
+```
+
+Use `mode` to pick a group. Without a map, the returned paths are relative to
+that group. A map imports only the named tokens and uses their full source paths.
+Aliases pointing to imported tokens follow the new paths. UIfn's theme validator
+still requires a complete set of public roles, an explicit `$extensions.uifn.fallbackValue`
+on each alias and a reduced-motion value for each motion duration. Contrast-checked
+roles should use opaque hex or OKLCH, the formats the contrast checker understands.
+
 ## Swift tokens
 
 `generateSwiftTokens(themes, { name })` turns a uifn theme into one Swift source file for the `UIFnSwiftUI` library. The file declares `UIFnTheme.<name>` with colors, spacing, radius, type and motion tokens. The `uifn-swift-tokens` command does the same from theme JSON files:

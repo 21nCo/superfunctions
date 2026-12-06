@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.6
 
 - Update the signed registry catalog to match its UIfn dependency pins.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.3
 
 - Update the exact workspace dependencies to @uifn/recipes 0.0.3, @uifn/theme 0.0.3.

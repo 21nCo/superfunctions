@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.2
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.2.0-experimental.1
 
 - Update the runtime pin to `@uifn/components` 0.0.3.

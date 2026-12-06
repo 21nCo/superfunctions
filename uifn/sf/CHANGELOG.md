@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.1
+
+- Update exact UIfn package versions for the token import.
+
 ## Unreleased
 
 - Pin `@uifn/patterns` 0.2.0-experimental.1.
