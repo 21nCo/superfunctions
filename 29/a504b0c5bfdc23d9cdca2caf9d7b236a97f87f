@@ -1,0 +1,27 @@
+flowfn/typescript/docs/durable-scheduling.md
+  s_fb5d1f2e3cb5d7::t_bfaba42005ee8e 43-44,52-53
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_fb5d1f2e3cb5d7::t_f46a878a0ac46d 34,69,74-79,211,221,223-237
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_fb5d1f2e3cb5d7::t_cdbebec55fdaad 224,226-228,230,235,244-245,247-248,250,264-268
+flowfn/typescript/src/core/scheduler.test.ts
+  s_fb5d1f2e3cb5d7::t_213ec44741055f 257-260
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_fb5d1f2e3cb5d7::t_07e410512957af 202-206,218,225-231,246,257,260,265-276,286,395-397,399-400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29a504b0c5bfdc23d9cdca2caf9d7b236a97f87f",
+  "prompts": {},
+  "sessions": {
+    "s_fb5d1f2e3cb5d7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24931-0fa0-73d1-9ef3-2735b9e346cd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
