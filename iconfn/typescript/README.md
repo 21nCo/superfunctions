@@ -26,3 +26,44 @@ Instances within one Svelte root get distinct IDs automatically. If you combine
 independently server-rendered roots in one document, pass a distinct `idNamespace`
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
+
+## Local SVG sets
+
+Install `@iconify/tools` 5.0.14 or later in the 5.x series to generate icons from a
+local folder. IconFn loads it when the configuration defines a custom set.
+
+```json
+{
+  "icons": ["brand:wordmark"],
+  "custom": {
+    "brand": {
+      "dir": "./icons/brand",
+      "license": "LicenseRef-ExampleBrand",
+      "author": "Example Brand"
+    }
+  },
+  "targets": [{ "framework": "svg", "outDir": "./generated/icons" }]
+}
+```
+
+Choose a prefix that is unused by your installed `@iconify-json` sets and
+`@iconify/json`. Keep regular SVG files directly in a folder inside the config
+directory. Use a separate folder for generated output. Icon names come from
+filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names
+and reports filenames that need renaming. It reports and skips symlinks,
+subdirectories and other file types. Use inline styles on the SVG elements.
+If a file contains an embedded stylesheet, generation stops before writing
+output and names the file. Inline its styles directly on the SVG elements
+before importing. IconFn accepts declarations that the importer can preserve
+as supported SVG attributes on that element, such as `fill`,
+`stroke` and `opacity`. For properties such as `paint-order`, use the SVG
+attribute directly. CSS escapes, `all` resets and `!important` declarations
+are unsupported. Keep dimensions and metadata on the root and put presentation
+attributes such as `paint-order` and `transform-origin` on the elements they
+affect. When the root has direct definitions such as a mask, put all paint
+declarations on the affected elements so they keep their colours during import.
+
+Declare a license for each set. Use `LicenseRef-*` for your own license terms.
+The generated license manifest records the declared license and author. Set
+`"monochrome": true` to use `currentColor` for a single opaque paint colour.
+Multi-colour icons and gradients retain their colours.

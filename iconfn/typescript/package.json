@@ -67,9 +67,13 @@
     "saxes": "6.0.0"
   },
   "peerDependencies": {
+    "@iconify/tools": "^5.0.14",
     "svelte": ">=5.20.0"
   },
   "peerDependenciesMeta": {
+    "@iconify/tools": {
+      "optional": true
+    },
     "svelte": {
       "optional": true
     }
@@ -78,6 +82,7 @@
     "@iconfn/react-19-test": "0.0.0",
     "@iconify-json/lucide": "1.2.154",
     "@iconify-json/mdi": "1.2.3",
+    "@iconify/tools": "5.0.14",
     "@types/node": "^20.0.0",
     "@types/react": "18.3.31",
     "jsdom": "26.1.0",

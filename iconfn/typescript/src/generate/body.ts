@@ -65,6 +65,12 @@ function checkValue(name: string, value: string): void {
   }
 }
 
+/** Apply the shared presentation allowlist before a custom SVG's styles are cleaned. */
+export function checkSvgStyleDeclaration(property: string, value: string): void {
+  if (!presentation.has(property)) throw new Error(`unsupported inline SVG property ${JSON.stringify(property)}`);
+  checkValue(property, value);
+}
+
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
 export function prepareIconBody(body: string, ref: string, component: string): {
   body: string;
