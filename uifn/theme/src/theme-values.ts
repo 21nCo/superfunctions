@@ -22,11 +22,11 @@ export function colorToken(value: string, contrastAgainst?: string): ColorToken 
 export function assertSingleCssValue(path: string, value: unknown, allowQuotes = false): asserts value is string {
   const kind = path.startsWith('color.') ? 'CSS color value' : 'CSS value';
   const invalidValue = () => new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', `Expected a complete ${kind}.`, { path });
-  if (typeof value !== 'string' || !value.trim() || /[[\]{};<>\\!]|\/\*/.test(value)) {
+  if (typeof value !== 'string' || !value.trim() || /[<>]/.test(value)) {
     throw invalidValue();
   }
-  const unquoted = allowQuotes ? value.replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, '') : value;
-  if (/['"]/.test(unquoted)) throw invalidValue();
+  const unquoted = allowQuotes ? value.replace(/"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'/g, '') : value;
+  if (/['"[\]{};\\!]|\/\*/.test(unquoted)) throw invalidValue();
 
   let depth = 0;
   for (const [parenthesis] of unquoted.matchAll(/[()]/g)) {

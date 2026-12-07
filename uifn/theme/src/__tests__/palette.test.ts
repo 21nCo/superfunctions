@@ -100,6 +100,15 @@ describe('brand palettes', () => {
     }
   });
 
+  it('derives a raised surface independently of a supplied depth-1 color', () => {
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, surface: '#e7e0f0' } });
+    const vars = mountTheme(theme).vars;
+    expect(vars['--uifn-color-surface-depth-1']).toBe('#e7e0f0');
+    expect(vars['--uifn-color-surface-raised']).toBe(
+      mountTheme(createThemeFromPalette(options).light).vars['--uifn-color-surface-raised'],
+    );
+  });
+
   it.each([
     [{ accentText: '#eee', accentSoft: '#fff' }, 'color.accent.text', 'color.accent.subtle'],
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
@@ -140,6 +149,19 @@ describe('brand palettes', () => {
       expect(measureContrastRatio(vars['--uifn-color-text-primary'], vars[`--uifn-color-surface-${role}`])).toBeGreaterThanOrEqual(4.5);
     }
     expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
+  });
+
+  it('falls back when a depth tint loses readability after Swift gamut mapping', () => {
+    const canvas = 'oklch(50.3% 0.34 250)';
+    const themes = createThemeFromPalette({ ...options, dark: { ...dark, canvas, text: '#fff', textMuted: '#fff' } });
+    expect(mountTheme(themes.dark).vars['--uifn-color-surface-depth-4']).toBe(canvas);
+    expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
+  });
+
+  it('preserves punctuation and escapes inside quoted font-family names', () => {
+    const fontFamily = '"Example; Bold! \\"Display\\" \\\\ Family", serif';
+    const { light: theme } = createThemeFromPalette({ ...options, foundations: { fontFamily } });
+    expect(mountTheme(theme).vars['--uifn-typography-family-sans']).toBe(fontFamily);
   });
 
   it('preserves CSS variables while validating their surrounding declarations', () => {
@@ -183,6 +205,8 @@ describe('brand palettes', () => {
     [{ fontFamily: '16px' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '-, serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '-, var(--brand, serif)' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '"Example"; color: red' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '"</style>", serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
   ])('rejects invalid foundations %j', (foundations, code, path) => {
     expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
       code,

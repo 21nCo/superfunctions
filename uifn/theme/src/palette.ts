@@ -123,6 +123,12 @@ function labelOn(background: string): ReturnType<typeof colorToken> {
   return colorToken(light.web >= dark.web ? light.label : dark.label);
 }
 
+function readsOn(text: string, surface: string): boolean {
+  return measureContrastRatio(text, surface) >= CONTRAST_MINIMUM &&
+    swiftColorContrastRatios(themeColorToSwiftValue(text), themeColorToSwiftValue(surface))
+      .every(([, ratio]) => ratio >= CONTRAST_MINIMUM);
+}
+
 function paletteColorGroups(palette: ThemePalette, appearance: Appearance): ColorGroups {
   const values = readPalette(palette, appearance);
   const { canvas: canvasValue, text: textValue, accent: accentValue } = values;
@@ -132,11 +138,11 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const towardInk = (strength: number) => colorToken(tint(canvas, ink, strength));
   const readableSurface = (target: OklchColor, strength: number) => {
     const value = tint(canvas, target, strength);
-    return measureContrastRatio(textValue, value) >= CONTRAST_MINIMUM ? value : canvasValue;
+    return readsOn(textValue, value) ? value : canvasValue;
   };
   const muted = values.textMuted ?? tint(canvas, ink, 0.77);
-  const mutedText = measureContrastRatio(muted, canvasValue) >= CONTRAST_MINIMUM ? muted : textValue;
-  const raisedValue = values.surfaceRaised ?? values.surface ?? readableSurface(LIGHTEST, 0.07);
+  const mutedText = readsOn(muted, canvasValue) ? muted : textValue;
+  const raisedValue = values.surfaceRaised ?? readableSurface(LIGHTEST, 0.07);
   const sunkenValue = values.surfaceMuted ?? readableSurface(DARKEST, 0.07);
   const overlayValue = readableSurface(LIGHTEST, 0.12);
   const depths = {
@@ -145,9 +151,8 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     'depth-3': readableSurface(depthTarget, 0.10),
     'depth-4': readableSurface(depthTarget, 0.13),
   };
-  const secondary = [raisedValue, sunkenValue, overlayValue, ...Object.values(depths)].every((surface) =>
-    measureContrastRatio(mutedText, surface) >= CONTRAST_MINIMUM
-  ) ? mutedText : textValue;
+  const secondary = [raisedValue, sunkenValue, overlayValue, ...Object.values(depths)]
+    .every((surface) => readsOn(mutedText, surface)) ? mutedText : textValue;
 
   const colors: ColorGroups = {
     surface: {
