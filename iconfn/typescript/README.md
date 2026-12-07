@@ -58,9 +58,10 @@ output and names the file. Inline its styles first, for example with SVGO's
 can preserve as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
 attribute directly. CSS escapes, `all` resets and `!important` declarations
-are unsupported. If an SVG has definitions such as a mask directly under its
-root, put paint declarations on the affected elements so they keep their
-colours during import.
+are unsupported. Keep dimensions and metadata on the root and put presentation
+attributes such as `paint-order` and `transform-origin` on the elements they
+affect. When the root has direct definitions such as a mask, put all paint
+declarations on the affected elements so they keep their colours during import.
 
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set

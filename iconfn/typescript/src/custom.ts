@@ -22,6 +22,11 @@ const svgNamespace = "http://www.w3.org/2000/svg";
 const xmlnsNamespace = "http://www.w3.org/2000/xmlns/";
 const defaultFill = { type: "rgb", r: 0, g: 0, b: 0, alpha: 1 } as const;
 const blockedElements = new Set(["script", "image", "foreignobject"]);
+// Geometry and metadata on the source root are not inherited paint.
+const rootAttributes = new Set([
+  "width", "height", "viewBox", "preserveAspectRatio", "x", "y", "version",
+  "baseProfile", "id", "class", "role", "focusable", "contentScriptType", "contentStyleType", "zoomAndPan",
+]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
 
@@ -142,11 +147,15 @@ function checkSource(file: string, tools: SourceTools): void {
       if (name === "style") {
         const hasDeclarations = checkInlineStyle(value, tag.local, tools);
         if (atRoot && hasDeclarations) hasRootPaint = true;
-      } else if (atRoot && tools.presentationByElement.g.has(name)) {
-        hasRootPaint = true;
       }
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
+      }
+      if (atRoot && !uri && name !== "style" && !rootAttributes.has(name) && !/^(?:aria|data)-/.test(name)) {
+        if (!tools.presentationByElement.svg.has(name) || !tools.presentationByElement.g.has(name)) {
+          throw new Error(`unsupported root SVG attribute ${JSON.stringify(name)}. Put presentation attributes on the affected SVG elements.`);
+        }
+        hasRootPaint = true;
       }
     }
   });

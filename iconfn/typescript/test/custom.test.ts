@@ -223,6 +223,19 @@ describe("local SVG sets", () => {
     expect(existsSync(join(project, "svg"))).toBe(false);
   });
 
+  it.each([
+    ["paint-order", 'paint-order="stroke"'],
+    ["transform-origin", 'transform="rotate(90)" transform-origin="6 8"'],
+  ])("refuses %s that cleanup would discard from the root", async (property, attrs) => {
+    linkTools();
+    source("Mark.svg", '<path fill="red" stroke="blue" stroke-width="2" d="M1 1L10 1L10 10z"/>', attrs);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`unsupported root SVG attribute "${property}"`));
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*Put presentation attributes on the affected SVG elements/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
   it("refuses inherited root colour in a direct gradient", async () => {
     linkTools();
     source("Mark.svg", '<linearGradient id="paint"><stop stop-color="currentColor"/></linearGradient>'
@@ -244,7 +257,7 @@ describe("local SVG sets", () => {
 
   it("keeps root paint when all artwork stays within the generated wrapper", async () => {
     linkTools();
-    source("Mark.svg", '<path d="M1 1L10 1L10 10z"/>', 'style="fill:red"');
+    source("Mark.svg", '<path d="M1 1L10 1L10 10z"/>', 'style="fill:red" width="12" height="16" role="img" aria-label="Test mark"');
     config();
     expect(await run()).toBe(0);
     expect(read("svg/BrandMark.svg")).toContain('<g fill="red"><path');
