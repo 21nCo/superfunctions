@@ -71,6 +71,8 @@ Versioned presets are documented in [docs/PRESET.md](https://github.com/21nCo/su
 
 `--dry-run` returns the exact public plan and writes nothing. Repeating an unchanged install is byte-idempotent.
 
+When `uifn update` replaces older components, it can advance an exact UIfn runtime dependency pin within the same major version. The consumer pin must match each installed component's recorded version, and the update must include every installed component that uses it. A single update can include components from multiple frameworks. Conflicting npm overrides or custom pins require a change to the consumer's `package.json`. If a preset tracks the previous manifest, the same transaction refreshes its recorded hash.
+
 ## Upgrading from uifn 0.0.1
 
 `uifn` 0.0.1 shipped uifn's earlier behavior API under the bare name. From 0.0.4, `uifn` re-exports `@uifn/core` at the
