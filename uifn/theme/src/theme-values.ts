@@ -25,15 +25,35 @@ export function assertSingleCssValue(path: string, value: unknown, allowQuotes =
   if (typeof value !== 'string' || !value.trim() || /[<>]/.test(value)) {
     throw invalidValue();
   }
-  const unquoted = allowQuotes ? value.replace(/"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'/g, '') : value;
-  if (/['"[\]{};\\!]|\/\*/.test(unquoted)) throw invalidValue();
-
+  let quote: string | undefined;
   let depth = 0;
-  for (const [parenthesis] of unquoted.matchAll(/[()]/g)) {
-    depth += parenthesis === '(' ? 1 : -1;
-    if (depth < 0) throw invalidValue();
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (quote) {
+      if (character === '\\') {
+        const escaped = value[++index];
+        if (escaped === undefined || /[\r\n\f]/.test(escaped)) throw invalidValue();
+      } else if (character === quote) {
+        quote = undefined;
+      } else if (/[\r\n\f]/.test(character)) {
+        throw invalidValue();
+      }
+      continue;
+    }
+
+    if (character === '"' || character === "'") {
+      if (!allowQuotes) throw invalidValue();
+      quote = character;
+    } else if ('[]{};\\!'.includes(character) || (character === '/' && value[index + 1] === '*')) {
+      throw invalidValue();
+    } else if (character === '(') {
+      depth += 1;
+    } else if (character === ')') {
+      depth -= 1;
+      if (depth < 0) throw invalidValue();
+    }
   }
-  if (depth !== 0) throw invalidValue();
+  if (depth !== 0 || quote) throw invalidValue();
 }
 
 export function cssColorToken(path: string, value: string): ColorToken {

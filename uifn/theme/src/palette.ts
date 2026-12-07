@@ -188,8 +188,17 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     group.subtle ??= colorToken(tint(canvas, parseColorToOklch(solid), 0.16));
     group.contrast = labelOn(solid);
   }
-  colors.accent.text ??= labelOn(colors.accent.subtle.$value);
-  if (colors.accent.hover) colors.accent['hover-contrast'] = labelOn(colors.accent.hover.$value);
+  const accent = colors.accent;
+  accent.text ??= labelOn(accent.subtle.$value);
+  if (!values.accentSoft && !readsOn(accent.text.$value, accent.subtle.$value)) {
+    if (values.accentText) {
+      accent.subtle = labelOn(values.accentText);
+    } else {
+      accent.subtle = colorToken(canvasValue);
+      accent.text = colorToken(textValue);
+    }
+  }
+  if (accent.hover) accent['hover-contrast'] = labelOn(accent.hover.$value);
   return colors;
 }
 

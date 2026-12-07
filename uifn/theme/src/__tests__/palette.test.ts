@@ -111,6 +111,19 @@ describe('brand palettes', () => {
   });
 
   it.each([
+    [undefined, '#0000ff', '#fff'],
+    ['#000', '#fff', '#000'],
+  ])('keeps an omitted soft accent readable with label %s', (accentText, soft, label) => {
+    const themes = createThemeFromPalette({
+      ...options, dark: { canvas: '#0000ff', text: '#fff', accent: '#00aa99', accentText },
+    });
+    const vars = mountTheme(themes.dark).vars;
+    expect(vars['--uifn-color-accent-solid']).toBe('#00aa99');
+    expect(vars['--uifn-color-accent-subtle']).toBe(soft);
+    expect(vars['--uifn-color-accent-text']).toBe(label);
+  });
+
+  it.each([
     [{ accentText: '#eee', accentSoft: '#fff' }, 'color.accent.text', 'color.accent.subtle'],
     [{ accent: 'oklch(0.57850655 0.31 60)' }, 'color.accent.contrast', 'color.accent.solid'],
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
@@ -210,6 +223,7 @@ describe('brand palettes', () => {
     [{ fontFamily: '-, var(--brand, serif)' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '"Example"; color: red' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '"</style>", serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '"Unfinished Example' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
   ])('rejects invalid foundations %j', (foundations, code, path) => {
     expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
       code,
