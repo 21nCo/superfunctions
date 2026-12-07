@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { extname, join } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, loadConfig, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -79,8 +79,6 @@ export function checkIcons(configPath: string): CheckResult {
   const imports = configuredImports(config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: config.targets.some(({ framework }) => framework === "sprite"),
     stringProps: new Set(config.check?.stringProps) };
-  const outputDirs = config.targets.map(({ outDir }, index) =>
-    resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`));
   const result: CheckResult = { missing: [], unused: [], unknown: [] };
   const used = new Set<string>();
   const require = createRequire(join(configDir, "iconfn.config.json"));
@@ -91,7 +89,7 @@ export function checkIcons(configPath: string): CheckResult {
     const path = realpathSync.native(join(configDir, file));
     if (!isWithinDirectory(configDir, path)) throw new Error(`Source file "${file}" must stay inside the config directory.`);
     const source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-    if (isGenerated(source) && outputDirs.some((output) => isWithinDirectory(output, path))) continue;
+    if (isGenerated(source)) continue;
     let tree: unknown;
     try {
       if (extension === ".svelte") {

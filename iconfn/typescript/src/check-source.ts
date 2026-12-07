@@ -129,12 +129,12 @@ export function scanIconSource(
 
 export function parseJavaScript(source: string, file: string): unknown {
   const extension = extname(file).toLowerCase();
-  const plugins: ParserPlugin[] = ["decoratorAutoAccessors", "deferredImportEvaluation"];
+  const plugins: ParserPlugin[] = ["decoratorAutoAccessors", "deferredImportEvaluation", "deprecatedImportAssert"];
   if ([".ts", ".tsx", ".mts", ".cts"].includes(extension)) {
     plugins.push(["typescript", { dts: /\.d\.[cm]?ts$/i.test(file) }]);
   }
   if ([".js", ".jsx", ".tsx"].includes(extension)) plugins.push("jsx");
-  const sourceType = extension === ".cjs" || extension === ".cts" ? "commonjs" : "unambiguous";
+  const sourceType = extension === ".cjs" ? "commonjs" : "unambiguous";
   const options: ParserOptions = { sourceType, createImportExpressions: true, attachComment: false };
   try {
     // Legacy mode accepts TypeScript's parameter decorators. Standard mode
