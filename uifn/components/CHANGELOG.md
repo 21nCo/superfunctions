@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Read the modal scrim and focus ring from public theme tokens.
+
 ## 0.0.4
 
 - Update exact UIfn package versions for the token import.
