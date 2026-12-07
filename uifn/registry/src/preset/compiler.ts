@@ -281,28 +281,28 @@ function menuCss(preset: UIFnPresetV1, scope: string): string {
 function frameworkPackages(preset: UIFnPresetV1): Array<{ name: string; version: string; relationship: 'runtime' | 'peer' }> {
   if (preset.framework === 'svelte') {
     return [
-      { name: '@uifn/components-svelte', version: '0.0.5', relationship: 'runtime' },
-      { name: '@uifn/svelte', version: '0.0.7', relationship: 'runtime' },
-      { name: '@uifn/recipes', version: '0.0.3', relationship: 'runtime' },
-      { name: '@uifn/theme', version: '0.0.3', relationship: 'runtime' },
+      { name: '@uifn/components-svelte', version: '0.0.6', relationship: 'runtime' },
+      { name: '@uifn/svelte', version: '0.0.8', relationship: 'runtime' },
+      { name: '@uifn/recipes', version: '0.0.4', relationship: 'runtime' },
+      { name: '@uifn/theme', version: '0.0.4', relationship: 'runtime' },
       { name: 'svelte', version: '5.46.4', relationship: 'peer' },
     ];
   }
   if (preset.framework === 'solid') {
     return [
-      { name: '@uifn/components-solid', version: '0.0.5', relationship: 'runtime' },
-      { name: '@uifn/solid', version: '0.0.5', relationship: 'runtime' },
-      { name: '@uifn/recipes', version: '0.0.3', relationship: 'runtime' },
-      { name: '@uifn/theme', version: '0.0.3', relationship: 'runtime' },
+      { name: '@uifn/components-solid', version: '0.0.6', relationship: 'runtime' },
+      { name: '@uifn/solid', version: '0.0.6', relationship: 'runtime' },
+      { name: '@uifn/recipes', version: '0.0.4', relationship: 'runtime' },
+      { name: '@uifn/theme', version: '0.0.4', relationship: 'runtime' },
       { name: 'solid-js', version: '1.9.13', relationship: 'peer' },
     ];
   }
   return [
-    ...(preset.installMode === 'package' ? [{ name: '@uifn/components-react', version: '0.0.5', relationship: 'runtime' as const }] : []),
-    { name: '@uifn/components', version: '0.0.3', relationship: 'runtime' },
-    { name: '@uifn/react', version: '0.0.7', relationship: 'runtime' },
-    { name: '@uifn/recipes', version: '0.0.3', relationship: 'runtime' },
-    { name: '@uifn/theme', version: '0.0.3', relationship: 'runtime' },
+    ...(preset.installMode === 'package' ? [{ name: '@uifn/components-react', version: '0.0.6', relationship: 'runtime' as const }] : []),
+    { name: '@uifn/components', version: '0.0.4', relationship: 'runtime' },
+    { name: '@uifn/react', version: '0.0.8', relationship: 'runtime' },
+    { name: '@uifn/recipes', version: '0.0.4', relationship: 'runtime' },
+    { name: '@uifn/theme', version: '0.0.4', relationship: 'runtime' },
     { name: 'react', version: '18.3.1', relationship: 'peer' },
     { name: 'react-dom', version: '18.3.1', relationship: 'peer' },
   ];
