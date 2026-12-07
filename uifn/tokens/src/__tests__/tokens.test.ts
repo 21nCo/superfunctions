@@ -155,6 +155,8 @@ describe('semantic token validation', () => {
     expect(parseOklch('oklch(0.5 none none)')).toEqual({ l: 0.5, c: 0, h: 0 });
     expect(parseOklch('oklch(0.4 none 0.5turn / 100%)')).toEqual({ l: 0.4, c: 0, h: 180 });
     expect(parseOklch('oklch(0.4 25% 100grad / 1)')).toEqual({ l: 0.4, c: 0.1, h: 90 });
+    expect(parseOklch('oklch(+50% +0.1 240 / 1.5)')).toEqual({ l: 0.5, c: 0.1, h: 240 });
+    expect(parseOklch('oklch(110% -0.1 240)')).toEqual({ l: 1, c: 0, h: 240 });
   });
 
   it('TV-STYLE-003 rejects malformed and non-finite OKLCH components', () => {

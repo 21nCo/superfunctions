@@ -53,6 +53,16 @@ function matchesNumbers(value: string, pattern: RegExp): boolean {
   return !!match && match.slice(1).every((number) => number === undefined || finite(Number(number)));
 }
 
+function colorComponentsInRange(colorSpace: unknown, components: unknown[]): boolean {
+  return Array.from(components).every((component, index) => {
+    if (component === 'none') return true;
+    if (!finite(component) || component < 0) return false;
+    if (colorSpace === 'oklch' && index === 1) return true;
+    if (colorSpace === 'oklch' && index === 2) return component < 360;
+    return component <= 1;
+  });
+}
+
 function color(value: unknown, path: string): string {
   if (typeof value === 'string') {
     const css = value.trim();
@@ -61,7 +71,7 @@ function color(value: unknown, path: string): string {
   if (isObject(value)) {
     const { colorSpace, components, hex, alpha = 1 } = value;
     if (!Array.isArray(components) || components.length !== 3
-      || !Array.from(components).every((component) => finite(component) || component === 'none')
+      || !colorComponentsInRange(colorSpace, components)
       || !finite(alpha) || alpha < 0 || alpha > 1
       || (hex !== undefined && (typeof hex !== 'string' || !HEX_FALLBACK.test(hex)))) {
       return invalid(path, 'Invalid DTCG color object.');

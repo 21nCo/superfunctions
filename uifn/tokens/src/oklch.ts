@@ -16,8 +16,8 @@ const UNSIGNED_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const SIGNED_NUMBER = String.raw`[+-]?${UNSIGNED_NUMBER}`;
 const HUE_TO_DEGREES = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
 const OKLCH_PATTERN = new RegExp(
-  String.raw`^oklch\(\s*(?:(?<lightness>${UNSIGNED_NUMBER})(?<lightnessPercent>%)?|none)\s+`
-    + String.raw`(?:(?<chroma>${UNSIGNED_NUMBER})(?<chromaPercent>%)?|none)\s+`
+  String.raw`^oklch\(\s*(?:(?<lightness>${SIGNED_NUMBER})(?<lightnessPercent>%)?|none)\s+`
+    + String.raw`(?:(?<chroma>${SIGNED_NUMBER})(?<chromaPercent>%)?|none)\s+`
     + String.raw`(?:(?<hue>${SIGNED_NUMBER})(?<unit>deg|grad|rad|turn)?|none)`
     + String.raw`(?:\s*/\s*(?<alpha>${SIGNED_NUMBER})(?<alphaPercent>%)?)?\s*\)$`,
   'i',
@@ -47,16 +47,16 @@ export function parseOklch(input: string): OklchColor {
   const unit = (components.unit?.toLowerCase() ?? 'deg') as keyof typeof HUE_TO_DEGREES;
   const h = Number(components.hue ?? 0) * HUE_TO_DEGREES[unit];
   const alpha = Number(components.alpha ?? 1) / (components.alphaPercent ? 100 : 1);
-  if (alpha !== 1) {
-    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an opaque OKLCH color.', { input });
-  }
-  if (![l, c, h].every(Number.isFinite)) {
+  if (![l, c, h, alpha].every(Number.isFinite)) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite OKLCH components.', {
       input,
     });
   }
+  if (alpha < 1) {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an opaque OKLCH color.', { input });
+  }
 
-  return { l, c, h: normalizeHue(h) };
+  return { l: clamp(l, 0, 1), c: Math.max(0, c), h: normalizeHue(h) };
 }
 
 function parseHexColor(input: string): [number, number, number] {
