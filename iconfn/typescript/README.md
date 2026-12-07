@@ -54,8 +54,11 @@ and reports filenames that need renaming. It reports and skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
 If a file contains an embedded stylesheet, generation stops before writing
 output and names the file. Inline its styles first, for example with SVGO's
-`inlineStyles` plugin. Inline styles cannot use CSS escapes, `all` resets or
-`!important` declarations.
+`inlineStyles` plugin. IconFn accepts inline declarations that the importer
+can preserve as supported SVG attributes on that element, such as `fill`,
+`stroke` and `opacity`. For properties such as `paint-order`, use the SVG
+attribute directly. CSS escapes, `all` resets and `!important` declarations
+are unsupported.
 
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set

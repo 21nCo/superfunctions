@@ -4,13 +4,17 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
-import { prepareIconBody } from "./generate/body.js";
+import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
 import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
-type Tools = typeof import("@iconify/tools") & { getCssTokens: CssTokens };
+type InlineStyleTools = {
+  getCssTokens: CssTokens;
+  presentationByElement: typeof import("@iconify/tools/lib/svg/data/attributes")["tagSpecificPresentationalAttributes"];
+};
+type Tools = typeof import("@iconify/tools") & InlineStyleTools;
 type SvgElement = InstanceType<Tools["SVG"]>["$svg"];
 const iconName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -28,9 +32,16 @@ async function loadTools(require: NodeRequire): Promise<Tools> {
   } catch (error) {
     throw new Error("Custom icon sets need @iconify/tools 5.0.14 or later in the 5.x series. Install it in the project containing the IconFn config.", { cause: error });
   }
-  const tools = await import(pathToFileURL(entry).href);
-  const css = await import(pathToFileURL(join(dirname(entry), "css/parser/tokens.js")).href);
-  return { ...tools, getCssTokens: css.getTokens } as Tools;
+  const [tools, css, attributes] = await Promise.all([
+    import(pathToFileURL(entry).href),
+    import(pathToFileURL(join(dirname(entry), "css/parser/tokens.js")).href),
+    import(pathToFileURL(join(dirname(entry), "svg/data/attributes.js")).href),
+  ]);
+  return {
+    ...tools,
+    getCssTokens: css.getTokens,
+    presentationByElement: attributes.tagSpecificPresentationalAttributes,
+  } as Tools;
 }
 
 function customDirectory(configDir: string, dir: string): string {
@@ -69,7 +80,8 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
-function checkInlineStyle(css: string, getCssTokens: CssTokens): void {
+function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: InlineStyleTools): void {
+  const supported = Object.hasOwn(presentationByElement, element) ? presentationByElement[element] : undefined;
   // The tokenizer finds punctuation in a lowercased copy. Preserve offsets
   // when a character such as İ expands during lowercasing.
   const tokenSource = Array.from(css, (character) => {
@@ -89,12 +101,17 @@ function checkInlineStyle(css: string, getCssTokens: CssTokens): void {
     if (token.important || /!\s*important\s*$/i.test(token.value)) {
       throw new Error("CSS !important is unsupported in imported SVG styles");
     }
+    // Iconify can discard a declaration when it cannot lower it to an attribute on this element.
+    if (!supported?.has(property)) {
+      throw new Error(`unsupported inline SVG property ${JSON.stringify(property)} on <${element}>`);
+    }
+    checkSvgStyleDeclaration(property, token.value);
   }
 }
 
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
-function checkSource(file: string, getCssTokens: CssTokens): void {
+function checkSource(file: string, inlineStyles: InlineStyleTools): void {
   const parser = new SaxesParser({ xmlns: true });
   let atRoot = true;
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
@@ -112,7 +129,7 @@ function checkSource(file: string, getCssTokens: CssTokens): void {
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
-      if (name === "style") checkInlineStyle(value, getCssTokens);
+      if (name === "style") checkInlineStyle(value, tag.local, inlineStyles);
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
       }
@@ -161,7 +178,7 @@ async function importSet(
   for (const file of files.values()) {
     const path = join(directory, file);
     try {
-      checkSource(path, tools.getCssTokens);
+      checkSource(path, tools);
     } catch (error) {
       throw invalidFile(path, error);
     }

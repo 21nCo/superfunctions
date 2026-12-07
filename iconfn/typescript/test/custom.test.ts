@@ -136,6 +136,9 @@ describe("local SVG sets", () => {
     ["the CSS all reset", '<path style="all:initial" d="M1 1L10 1L10 10z"/>', "", 'CSS "all" reset is unsupported'],
     ["inline CSS priority", '<path style="fill:red !important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
     ["inline CSS priority separated by a comment", '<path style="fill:red ! /* priority */ important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
+    ["inline paint order", '<path fill="#f00" stroke="#00f" style="paint-order:stroke" d="M1 1L10 1L10 10z"/>', "", 'unsupported inline SVG property "paint-order" on <path>'],
+    ["inline blend mode", '<path style="mix-blend-mode:multiply" d="M1 1L10 1L10 10z"/>', "", 'unsupported inline SVG property "mix-blend-mode" on <path>'],
+    ["colour substitution", '<path style="fill:var(--example-color)" d="M1 1L10 1L10 10z"/>', "", "unsupported function var in fill"],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();
@@ -200,11 +203,12 @@ describe("local SVG sets", () => {
 
   it("imports colours declared as inline styles", async () => {
     linkTools();
-    source("Mark.svg", '<path style="fill:blue;stroke:red" d="M1 1L10 1L10 10z"/>');
+    source("Mark.svg", '<path paint-order="stroke" style="fill:blue;stroke:red" d="M1 1L10 1L10 10z"/>');
     config();
     expect(await run()).toBe(0);
     expect(read("svg/BrandMark.svg")).toContain('fill="blue"');
     expect(read("svg/BrandMark.svg")).toContain('stroke="red"');
+    expect(read("svg/BrandMark.svg")).toContain('paint-order="stroke"');
   });
 
   it("reports the original filename when Iconify rejects a source", async () => {
