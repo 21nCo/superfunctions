@@ -177,6 +177,19 @@ describe("IconFn lock", () => {
     expect(io.log).not.toHaveBeenCalled();
   });
 
+  it("uses a healthy aggregate fallback when an incomplete dedicated package redirects its data", async () => {
+    const manifest = join(setFiles(project, "example"), "package.json");
+    writeFileSync(manifest, JSON.stringify({
+      name: "@iconify-json/example", version: "1.0.0",
+      exports: { "./icons.json": "./missing-icons.json", "./info.json": "./info.json" },
+    }));
+    aggregateFixtureSet(project, "example", { icons: initialIcons });
+    expect(await run("generate")).toBe(0);
+    expect(snapshot().sets.example).toEqual({ package: "@iconify/json", version: "1.0.0" });
+    expect(await run("diff")).toBe(0);
+    expect(io.log).toHaveBeenLastCalledWith("No icon changes.");
+  });
+
   it("reports a missing aggregate set file when the installed index still lists it", async () => {
     rmSync(setFiles(project, "example"), { recursive: true });
     const data = aggregateFixtureSet(project, "example", { icons: initialIcons });

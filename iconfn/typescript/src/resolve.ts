@@ -73,10 +73,15 @@ function locateData(
   if (!manifest || !existsSync(manifest)) {
     if (reportIncomplete && name !== "@iconify/json") {
       for (const path of [iconsPath, infoPath]) {
-        const present = resolveOptional(require, `${name}/${path}`, path);
-        if (!present || !existsSync(present)) continue;
-        reportIncomplete(join(dirname(present), "package.json"));
-        break;
+        try {
+          const present = resolveOptional(require, `${name}/${path}`, path);
+          if (!present || !existsSync(present)) continue;
+          reportIncomplete(join(dirname(present), "package.json"));
+          break;
+        } catch (error) {
+          // This probe supplies diagnostics only after ordinary fallback fails.
+          reportIncomplete((error as NodeJS.ErrnoException).path ?? `${name}/${path}`);
+        }
       }
     }
     return undefined;
