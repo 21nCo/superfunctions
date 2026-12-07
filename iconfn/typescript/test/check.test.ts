@@ -216,6 +216,27 @@ describe("iconfn check", () => {
     expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "MissingIcon" }]);
   });
 
+  it("scans CommonJS .js files with a top-level guard", async () => {
+    file("src/config.js", "if (!process.env.ENABLED) return; module.exports = {};");
+    file("src/consumer.ts", "import { TestHouse, MissingIcon } from '$lib/icons';");
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: "src/consumer.ts", line: 1, kind: "import", name: "MissingIcon" }]);
+  });
+
+  it("honours a configured name prop without confusing it with a sprite symbol", async () => {
+    configure({ check: { stringProps: ["name"] } });
+    file("src/consumer.tsx", [
+      'const references = <><Icon name="test:house"/><Icon name="test:missing"/><Icon name="star-mark"/></>;',
+      'const unknown = <Icon name="example:unresolved" {...props}/>;',
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: "src/consumer.tsx", line: 1, kind: "prop", name: "test:missing" }],
+      unused: [],
+      unknown: [{ file: "src/consumer.tsx", line: 2, kind: "sprite" }],
+    });
+  });
+
   it("ignores type-only imports and matches real code after regexes, quoted text and comments", async () => {
     file("src/app.tsx", [
       "import type { ExampleType } from '$lib/icons';",

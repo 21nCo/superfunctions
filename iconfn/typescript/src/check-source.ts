@@ -87,10 +87,11 @@ function scanAttributes(node: SyntaxNode, settings: ScanSettings, emit: (use: So
     const key = attributeName(attribute.name);
     if (key === undefined) continue;
     if (sprite && key === "name") {
-      spriteUse = { kind: "sprite", offset: offset(attribute), name: attributeText(attribute.value) };
-    } else if (settings.stringProps.has(key)) {
       const name = attributeText(attribute.value);
-      propUses.set(key, { kind: "prop", offset: offset(attribute), name });
+      const kind = name !== undefined && settings.stringProps.has(key) && referencePattern.test(name) ? "prop" : "sprite";
+      spriteUse = { kind, offset: offset(attribute), name };
+    } else if (settings.stringProps.has(key)) {
+      propUses.set(key, { kind: "prop", offset: offset(attribute), name: attributeText(attribute.value) });
     }
   }
   if (spriteUse) emit(spriteUse);
@@ -135,7 +136,11 @@ export function parseJavaScript(source: string, file: string): unknown {
   }
   if ([".js", ".jsx", ".tsx"].includes(extension)) plugins.push("jsx");
   const sourceType = extension === ".cjs" ? "commonjs" : "unambiguous";
-  const options: ParserOptions = { sourceType, createImportExpressions: true, attachComment: false };
+  const options: ParserOptions = {
+    sourceType, createImportExpressions: true, attachComment: false,
+    // A .js file can run inside Node's CommonJS wrapper without a .cjs suffix.
+    allowReturnOutsideFunction: extension === ".js",
+  };
   try {
     // Legacy mode accepts TypeScript's parameter decorators. Standard mode
     // additionally allows `export @decorator class`, which legacy mode rejects.

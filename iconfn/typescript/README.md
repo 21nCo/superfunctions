@@ -96,8 +96,10 @@ By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relat
 sources, use the Svelte compiler installed in the project. The check recognises
 named index imports, literal sprite names such as `<Icon name="lucide-house">`
 or `<Icon name={'lucide-house'}>`, and references such as `icon="lucide:house"`
-when their prop names are in `check.stringProps`. Comments and strings outside
-those usages are ignored.
+when their prop names are in `check.stringProps`. When `name` is a configured
+string prop, a `prefix:name` literal uses that check, and a kebab-case name on
+`<Icon>` still uses the sprite check. Comments and strings outside those
+usages are ignored.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
 default and also fail with `--unused-fail`. When a name cannot be resolved
