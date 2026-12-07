@@ -62,6 +62,6 @@ export async function generate(
   return applyOutputs(outputs, check, {
     directory: configDir,
     file: { path: lockName, contents },
-    changed: contents !== previous?.contents,
+    previous: previous?.contents,
   });
 }

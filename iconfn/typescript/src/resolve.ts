@@ -70,15 +70,33 @@ function locateData(
 ): PackageFiles | undefined {
   const manifest = resolveOptional(require, `${name}/package.json`);
   // require.resolve can remember a path across commands in the same process.
-  if (!manifest || !existsSync(manifest)) return undefined;
+  if (!manifest || !existsSync(manifest)) {
+    if (reportIncomplete && name !== "@iconify/json") {
+      for (const path of [iconsPath, infoPath]) {
+        const present = resolveOptional(require, `${name}/${path}`, path);
+        if (!present || !existsSync(present)) continue;
+        reportIncomplete(join(dirname(present), "package.json"));
+        break;
+      }
+    }
+    return undefined;
+  }
 
   // A package without exports can fall through to an ancestor installation
   // for a missing subpath. All three files must come from the selected copy.
   const root = dirname(manifest);
   const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
   if (!icons || !isWithinDirectory(root, icons) || !existsSync(icons)) {
-    // An aggregate installation can legitimately omit an entire set.
-    if (name !== "@iconify/json") reportIncomplete?.(join(root, iconsPath));
+    if (!reportIncomplete) return undefined;
+    if (name === "@iconify/json") {
+      // An aggregate installation can legitimately omit an entire set.
+      const index = resolveOptional(require, `${name}/${infoPath}`, infoPath);
+      if (!index || !isWithinDirectory(root, index) || !existsSync(index)) return undefined;
+      const entries = readJson<unknown>(index);
+      if (!isRecord(entries)) throw new Error(`Invalid Iconify collections at ${index}`);
+      if (!Object.hasOwn(entries, basename(iconsPath, ".json"))) return undefined;
+    }
+    reportIncomplete(join(root, iconsPath));
     return undefined;
   }
   const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);

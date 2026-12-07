@@ -135,6 +135,25 @@ describe("iconfn generate", () => {
     expect(outputs.map(read)).toEqual(before);
   });
 
+  it.each(["lock", "target"])("restores the old pin when the %s replacement fails", async (blocked) => {
+    expect(await run()).toBe(0);
+    const lockPath = join(project, "iconfn.lock.json");
+    const beforeLock = readFileSync(lockPath, "utf8");
+    const before = outputs.map(read);
+    config(["plain:mark", "fixture:arrow"]);
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const blockedName = blocked === "lock" ? "iconfn.lock.json" : "FixtureArrow.svg";
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith(blockedName)) throw new Error("test replacement failure");
+      realRename(source, destination);
+    });
+    await expect(generate(configPath)).rejects.toThrow("test replacement failure");
+    expect(readFileSync(lockPath, "utf8")).toBe(beforeLock);
+    expect(readdirSync(out).sort()).toEqual(outputs);
+    expect(outputs.map(read)).toEqual(before);
+    expect(readdirSync(project).filter((entry) => entry.startsWith(".iconfn-"))).toEqual([]);
+  });
+
   it("refuses a hand-written name clash before writing any files", async () => {
     mkdirSync(out);
     writeFileSync(join(out, "PlainMark.svg"), "<svg/>");
@@ -293,9 +312,14 @@ describe("iconfn generate", () => {
 
   it("converges after an interrupted rename without leaving a partial file", async () => {
     const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(renameSync).mockImplementationOnce(realRename).mockImplementationOnce(() => { throw new Error("test interruption"); });
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith("FixtureTurned.svg")) throw new Error("test interruption");
+      realRename(source, destination);
+    });
     await expect(generate(configPath)).rejects.toThrow("test interruption");
     expect(readdirSync(out)).toEqual(["FixtureShape.svg"]);
+    expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
+    vi.mocked(renameSync).mockReset();
     expect(await run()).toBe(0);
     expect(await run("--check")).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);

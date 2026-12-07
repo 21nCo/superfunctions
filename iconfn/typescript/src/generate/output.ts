@@ -15,7 +15,7 @@ export interface OutputTarget {
 interface LockOutput {
   directory: string;
   file: GeneratedFile;
-  changed: boolean;
+  previous?: string;
 }
 
 type OutputWrite = GeneratedFile & { previousName?: string };
@@ -111,6 +111,25 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
   });
 }
 
+function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
+  if (lock.previous !== undefined) accessSync(lockPath, constants.W_OK);
+  const apply = (restore: () => void) => {
+    // A failed lock replacement should leave every output untouched.
+    atomicWrite(lock.directory, lock.file);
+    try {
+      applyTargets();
+    } catch (error) {
+      restore();
+      throw error;
+    }
+  };
+  if (lock.previous === undefined) {
+    apply(() => rmSync(lockPath));
+  } else {
+    withStagedWrite(lock.directory, lock.previous, (backup) => apply(() => renameSync(backup, lockPath)));
+  }
+}
+
 export function applyOutputs(targets: OutputTarget[], check: boolean, lock: LockOutput): string[] {
   const destinations: string[][] = [];
   for (const { directory } of targets) {
@@ -150,16 +169,9 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
       for (const file of notices) atomicWrite(directory, file);
     }
   };
-  if (lock.changed) changed.push(lockPath);
-  if (check || !lock.changed) {
-    applyTargets();
-  } else {
-    if (lookup(lockPath)) accessSync(lockPath, constants.W_OK);
-    // Validate that the lock can be staged before writing any target.
-    withStagedWrite(lock.directory, lock.file.contents, (temp) => {
-      applyTargets();
-      renameSync(temp, lockPath);
-    });
-  }
+  const lockChanged = lock.previous !== lock.file.contents;
+  if (lockChanged) changed.push(lockPath);
+  if (check || !lockChanged) applyTargets();
+  else applyWithLock(lock, lockPath, applyTargets);
   return changed.sort();
 }

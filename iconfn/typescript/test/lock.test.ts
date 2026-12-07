@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import outputSchema from "../schema/cli-output.schema.json";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
-import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
+import { aggregateFixtureSet, fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 let project: string;
 let configPath: string;
@@ -168,13 +168,23 @@ describe("IconFn lock", () => {
     expect(await run("generate", "--check")).toBe(0);
   });
 
-  it.each(["icons.json", "info.json"])("reports missing %s in an otherwise installed set", async (name) => {
+  it.each(["icons.json", "info.json", "package.json"])("reports missing %s in an otherwise installed set", async (name) => {
     expect(await run("generate")).toBe(0);
     rmSync(join(setFiles(project, "example"), name));
     expect(await run("diff", "--json")).toBe(2);
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("Incomplete Iconify installation"));
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(name));
     expect(io.log).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing aggregate set file when the installed index still lists it", async () => {
+    rmSync(setFiles(project, "example"), { recursive: true });
+    const data = aggregateFixtureSet(project, "example", { icons: initialIcons });
+    expect(await run("generate")).toBe(0);
+    rmSync(data);
+    expect(await run("diff", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("Incomplete Iconify installation"));
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(data));
   });
 
   it("distinguishes a removed set from malformed data", async () => {
