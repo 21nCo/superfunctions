@@ -301,7 +301,7 @@ export function createFileService(config: FileServiceConfig) {
    * Deletes one stored object a file deletion recorded (see
    * `recordFileDeletionObject`) and then its record. An object storage
    * reports missing counts as deleted. A failed delete is logged and keeps the
-   * record, so `cleanupOrphanedArtifacts` deletes the object later. Never
+   * record (see `fileDeletionObjectOf` for what happens to it). Never
    * throws: the file is already gone, so a retried call would not find it.
    */
   async function deleteRecordedObject(ref: string, recordId: string, fileId: string): Promise<void> {
@@ -828,8 +828,9 @@ export function createFileService(config: FileServiceConfig) {
       // Each object this deletion removes is recorded (see
       // `recordFileDeletionObject`) before the rows naming it go, and the
       // record is retired once storage confirms the delete. A failed delete
-      // keeps it, so `cleanupOrphanedArtifacts` deletes the object later, and
-      // its bytes are released here all the same.
+      // keeps it: `cleanupOrphanedArtifacts` deletes a version's object later
+      // (its bytes are released here all the same), and a server artifact's
+      // object stays recorded (see `fileDeletionObjectOf`).
       //
       // Versions go before artifacts are listed. A queued processing job checks
       // its version after writing, so an artifact it writes before the version
@@ -858,6 +859,7 @@ export function createFileService(config: FileServiceConfig) {
           { db, namespace },
           { fileId, versionId: versionIdByStorageRef.get(ref)!, storageKey: key },
           fileStorageTarget,
+          'version',
         ));
       }
 
@@ -920,7 +922,7 @@ export function createFileService(config: FileServiceConfig) {
       const artifactRecordIds = new Map<string, string>();
       for (const [ref, artifact] of serverArtifactByRef) {
         if (artifactRefsReferencedElsewhere.has(ref)) continue;
-        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, artifactStorageTarget));
+        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, artifactStorageTarget, 'artifact'));
       }
 
       // A client object's key is its upload's alone, so the record of one

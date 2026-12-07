@@ -159,7 +159,7 @@ export interface FileFn extends FileProvider {
   /**
    * Deletes artifact objects left recorded for versions that no longer exist,
    * such as a client upload that finished after its file was deleted, and the
-   * version and artifact objects a file deletion could not delete. Call it
+   * version objects a file deletion could not delete. Call it
    * from a scheduled job; FileFn does not run it on its own.
    */
   cleanupOrphanedArtifacts(): ReturnType<ProcessingService['cleanupOrphanedArtifacts']>;
