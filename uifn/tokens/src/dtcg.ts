@@ -23,13 +23,15 @@ const CSS_COLORS = [
   new RegExp(`^rgb\\(\\s*(?:${commaRgb(CSS_CHANNEL)}|${commaRgb(`${CSS_CHANNEL}%`)})(?:\\s*,\\s*${ALPHA})?\\s*\\)$`, 'i'),
   new RegExp(`^rgb\\(\\s*${RGB_CHANNEL}\\s+${RGB_CHANNEL}\\s+${RGB_CHANNEL}(?:\\s*/\\s*${ALPHA})?\\s*\\)$`, 'i'),
   new RegExp(`^hsl\\(\\s*${CSS_CHANNEL}${ANGLE}(?:\\s*,\\s*${CSS_CHANNEL}%\\s*,\\s*${CSS_CHANNEL}%(?:\\s*,\\s*${ALPHA})?|\\s+${CSS_CHANNEL}%\\s+${CSS_CHANNEL}%(?:\\s*/\\s*${ALPHA})?)\\s*\\)$`, 'i'),
-  new RegExp(`^oklch\\(\\s*${CSS_CHANNEL}%?\\s+${CSS_CHANNEL}%?\\s+${CSS_CHANNEL}${ANGLE}(?:\\s*/\\s*${ALPHA})?\\s*\\)$`, 'i'),
+  new RegExp(`^oklch\\(\\s*(?:${CSS_CHANNEL}%?|none)\\s+(?:${CSS_CHANNEL}%?|none)\\s+(?:${CSS_CHANNEL}${ANGLE}|none)(?:\\s*/\\s*${ALPHA})?\\s*\\)$`, 'i'),
 ];
 const REFERENCE = /^\{([^{}]+)\}$/;
 const DIMENSION = new RegExp(`^${CSS_CHANNEL}(?:px|rem)$`, 'i');
 const DURATION = new RegExp(`^${CSS_CHANNEL}(?:ms|s)$`, 'i');
-const FONT_NAME = /^[-_\p{L}\p{N}]+(?: +[-_\p{L}\p{N}]+)*$/u;
-const FONT_FAMILY = /^(?:"[^"\\\x00-\x1f]+"|'[^'\\\x00-\x1f]+'|[-_\p{L}\p{N}]+(?: +[-_\p{L}\p{N}]+)*)(?:\s*,\s*(?:"[^"\\\x00-\x1f]+"|'[^'\\\x00-\x1f]+'|[-_\p{L}\p{N}]+(?: +[-_\p{L}\p{N}]+)*))*$/u;
+const FONT_WORD = String.raw`(?!(?:default|inherit|initial|unset|revert|revert-layer)(?![-_\p{L}\p{N}]))(?:--|-?[_\p{L}])[-_\p{L}\p{N}]*`;
+const FONT_IDENTIFIER = new RegExp(`^${FONT_WORD}$`, 'iu');
+const CSS_FONT_NAME = String.raw`(?:"[^"\\\x00-\x1f]+"|'[^'\\\x00-\x1f]+'|${FONT_WORD}(?: +${FONT_WORD})*)`;
+const FONT_FAMILY = new RegExp(String.raw`^${CSS_FONT_NAME}(?:\s*,\s*${CSS_FONT_NAME})*$`, 'iu');
 
 function invalid(path: string, message: string): never {
   throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', message, { path: path || '$' });
@@ -86,17 +88,20 @@ function amount(value: unknown, type: 'dimension' | 'duration', path: string): s
   return invalid(path, `Invalid DTCG ${type}.`);
 }
 
-function fontFamily(value: unknown, path: string): string {
-  if (typeof value === 'string' && FONT_FAMILY.test(value.trim())) return value.trim();
-  if (Array.isArray(value) && value.length > 0) {
-    return Array.from(value, (entry) => {
-      if (typeof entry !== 'string' || !FONT_NAME.test(entry.trim())) {
-        return invalid(path, 'Invalid DTCG font family name.');
-      }
-      const name = entry.trim();
-      return name.includes(' ') ? `"${name}"` : name;
-    }).join(', ');
+function fontFamilyName(value: unknown, path: string): string {
+  if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f]/.test(value)) {
+    return invalid(path, 'Invalid DTCG font family name.');
   }
+  const name = value.trim();
+  return FONT_IDENTIFIER.test(name) ? name : `"${name.replace(/["\\]/g, '\\$&')}"`;
+}
+
+function fontFamily(value: unknown, path: string): string {
+  if (typeof value === 'string') {
+    if (FONT_FAMILY.test(value.trim())) return value.trim();
+    if (!value.includes(',')) return fontFamilyName(value, path);
+  }
+  if (Array.isArray(value) && value.length > 0) return Array.from(value, (entry) => fontFamilyName(entry, path)).join(', ');
   return invalid(path, 'Expected a font family or an array of font family names.');
 }
 
@@ -282,10 +287,16 @@ export function parseDtcgTokens(json: unknown, options: DtcgTokenOptions = {}): 
   const types = new Map<string, ImportedType>();
   for (const [path, { node, alias, write }] of sources) {
     const type = resolveType(path, sources, types);
+    const metadata = readMetadata(node, path);
+    const extension = metadata.$extensions?.uifn;
+    const contrastTarget = extension?.contrastAgainst && sources.get(extension.contrastAgainst)?.destination;
+    if (contrastTarget && contrastTarget !== extension.contrastAgainst) {
+      metadata.$extensions = { ...metadata.$extensions, uifn: { ...extension, contrastAgainst: contrastTarget } };
+    }
     write({
       $type: type,
       $value: alias ? `{${sources.get(alias)!.destination}}` : normaliseValue(type, node.$value, path),
-      ...readMetadata(node, path),
+      ...metadata,
     });
   }
   return tree;

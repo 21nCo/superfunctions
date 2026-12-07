@@ -23,7 +23,9 @@ describe('parseDtcgTokens', () => {
     ['dimension', '-2px', '-2px'],
     ['dimension', { value: 0.5, unit: 'rem' }, '0.5rem'],
     ['fontFamily', 'system-ui, sans-serif', 'system-ui, sans-serif'],
+    ['fontFamily', '123', '"123"'],
     ['fontFamily', ['Example Sans', 'system-ui'], '"Example Sans", system-ui'],
+    ['fontFamily', ['123', 'A "Quoted" Name', 'serif'], '"123", "A \\"Quoted\\" Name", serif'],
     ['duration', '120ms', '120ms'],
     ['duration', { value: 0.2, unit: 's' }, '0.2s'],
     ['number', 0.9, 0.9],
@@ -105,6 +107,23 @@ describe('parseDtcgTokens', () => {
     const theme = { ...defaults, tokens: { ...defaults.tokens, ...tokens } };
     expect(validateTokenTheme(theme).resolvedReferences).toBe(2);
     expect(resolveTokenReferences(theme).theme.tokens.density).toMatchObject({ compact: { $value: 1.125 } });
+  });
+
+  it('updates imported contrast targets when their source paths are remapped', () => {
+    const extension = { contrastAgainst: 'brand.background' };
+    const parsed = parseDtcgTokens({
+      brand: {
+        $type: 'color',
+        foreground: { $value: '#fff', $extensions: { uifn: extension } },
+        background: { $value: '#fff' },
+      },
+    }, {
+      map: { 'brand.foreground': 'color.custom.solid', 'brand.background': 'color.custom.subtle' },
+    });
+    expect(extension.contrastAgainst).toBe('brand.background');
+    const theme = completeTheme();
+    theme.tokens.color = { ...theme.tokens.color, ...parsed.color } as typeof parsed;
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({ code: 'UIFN_CONTRAST_BUDGET' }));
   });
 
   it('imports explicitly typed leaves beneath unsupported group defaults', () => {

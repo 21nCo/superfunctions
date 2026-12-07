@@ -15,7 +15,7 @@ export interface OklchRampOptions {
 const UNSIGNED_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const SIGNED_NUMBER = String.raw`[+-]?${UNSIGNED_NUMBER}`;
 const OKLCH_PATTERN = new RegExp(
-  String.raw`^oklch\(\s*(${UNSIGNED_NUMBER})(%)?\s+(${UNSIGNED_NUMBER})\s+(${SIGNED_NUMBER})(?:deg)?\s*\)$`,
+  String.raw`^oklch\(\s*(?:(${UNSIGNED_NUMBER})(%)?|none)\s+(?:(${UNSIGNED_NUMBER})|none)\s+(?:(${SIGNED_NUMBER})(?:deg)?|none)\s*\)$`,
   'i',
 );
 const HEX_COLOR_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -37,9 +37,10 @@ export function parseOklch(input: string): OklchColor {
     });
   }
 
-  const l = Number(match[1]) / (match[2] ? 100 : 1);
-  const c = Number(match[3]);
-  const h = Number(match[4]);
+  // Missing components contribute zero outside of color interpolation.
+  const l = Number(match[1] ?? 0) / (match[2] ? 100 : 1);
+  const c = Number(match[3] ?? 0);
+  const h = Number(match[4] ?? 0);
   if (![l, c, h].every(Number.isFinite)) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite OKLCH components.', {
       input,

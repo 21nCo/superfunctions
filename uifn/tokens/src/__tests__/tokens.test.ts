@@ -152,6 +152,7 @@ describe('semantic token validation', () => {
   it('TV-STYLE-003 preserves unitless OKLCH lightness', () => {
     expect(parseOklch('oklch(0.5 0.1 240)')).toMatchObject({ l: 0.5, c: 0.1, h: 240 });
     expect(parseOklch('oklch(50% 0.1 240)')).toMatchObject({ l: 0.5, c: 0.1, h: 240 });
+    expect(parseOklch('oklch(0.5 none none)')).toEqual({ l: 0.5, c: 0, h: 0 });
   });
 
   it('TV-STYLE-003 rejects malformed and non-finite OKLCH components', () => {
