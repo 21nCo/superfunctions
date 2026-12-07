@@ -32,7 +32,8 @@ export function assertSingleCssValue(path: string, value: unknown, allowQuotes =
     if (quote) {
       if (character === '\\') {
         const escaped = value[++index];
-        if (escaped === undefined || /[\r\n\f]/.test(escaped)) throw invalidValue();
+        if (escaped === undefined) throw invalidValue();
+        if (escaped === '\r' && value[index + 1] === '\n') index += 1;
       } else if (character === quote) {
         quote = undefined;
       } else if (/[\r\n\f]/.test(character)) {

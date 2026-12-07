@@ -180,6 +180,12 @@ describe('brand palettes', () => {
     expect(mountTheme(theme).vars['--uifn-typography-family-sans']).toBe(fontFamily);
   });
 
+  it.each(['\n', '\r', '\r\n', '\f'])('preserves an escaped line continuation %j in a quoted font', (newline) => {
+    const fontFamily = '"Example\\' + newline + 'Family", serif';
+    const { light: theme } = createThemeFromPalette({ ...options, foundations: { fontFamily } });
+    expect(mountTheme(theme).vars['--uifn-typography-family-sans']).toBe(fontFamily);
+  });
+
   it('preserves CSS variables while validating their surrounding declarations', () => {
     const { light: theme } = createThemeFromPalette({
       ...options,
@@ -224,6 +230,7 @@ describe('brand palettes', () => {
     [{ fontFamily: '"Example"; color: red' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '"</style>", serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '"Unfinished Example' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '"Broken\nFamily", serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
   ])('rejects invalid foundations %j', (foundations, code, path) => {
     expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
       code,
