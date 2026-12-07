@@ -1,0 +1,31 @@
+uifn/core/scripts/build.mjs
+  s_8c40d00433950a::t_28210c1545583a 15
+uifn/core/src/primitives/field-control-binding.test.ts
+  s_8c40d00433950a::t_c67cb7a908bc61 8,59,66-86
+uifn/core/src/primitives/field.ts
+  s_8c40d00433950a::t_a9948dfc7ff1b4 113-114,120-129,132-135,137-139,141-148
+uifn/core/src/primitives/foundation-extensions.ts
+  s_8c40d00433950a::t_00f48795bb2fc3 316-319,323-324,329-332,340
+uifn/core/src/primitives/index.ts
+  s_8c40d00433950a::t_7bd5d10aceafca 212
+uifn/core/src/primitives/input.ts
+  s_8c40d00433950a::t_9bb9a25f989956 17-20,22-25,32
+uifn/svelte/README.md
+  s_8c40d00433950a::t_c1fa13063d99ba 81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3da593fe09c5904153083a0bd9d77f3226be9eba",
+  "prompts": {},
+  "sessions": {
+    "s_8c40d00433950a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_8c40d00433950a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
