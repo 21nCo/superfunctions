@@ -41,6 +41,10 @@ const unavailable = new Set(["none", "noassertion", "unknown", "unlicensed"]);
 const nonCommercial = /(?:^|-)(?:nc|non-?commercial)(?:-|$)/i;
 const operators = new Set(["AND", "and", "OR", "or", "WITH", "with"]);
 
+function licenseIdentifier(value?: string): string | null {
+  return value?.trim() ? value : null;
+}
+
 function licenseTerms(spdx: string | null): string[] {
   return spdx?.split(/[()\s]+/)
     .filter((term) => term && !operators.has(term))
@@ -74,7 +78,7 @@ export function checkLicenses(
   const violations: LicenseViolation[] = [];
   for (const { prefix, name, set } of icons) {
     const icon = `${prefix}:${name}`;
-    const spdx = set.license?.spdx || null;
+    const spdx = licenseIdentifier(set.license?.spdx);
     const subject = `${icon} (set ${JSON.stringify(set.name)}, SPDX ${spdx ? JSON.stringify(spdx) : "missing"})`;
     const reason = refusalReason(licenseTerms(spdx));
     let message: string;
@@ -97,8 +101,8 @@ export function buildManifest(
 ): LicenseManifestEntry[] {
   const allowed = new Set(config.allowLicenses ?? []);
   return icons.map(({ prefix, name, set }) => {
-    const spdx = set.license?.spdx ?? null;
-    const category = classifyLicense(set.license?.spdx);
+    const spdx = licenseIdentifier(set.license?.spdx);
+    const category = classifyLicense(spdx ?? undefined);
     // Keep attribution for explicitly allowed licenses without inferring the
     // terms of a custom identifier or choosing a branch of an SPDX expression.
     const terms = licenseTerms(spdx);

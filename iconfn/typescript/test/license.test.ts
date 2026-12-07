@@ -35,6 +35,7 @@ describe("classifyLicense", () => {
     ["GPL-3.0", "restricted"],
     ["GPL-3.0-only", "restricted"],
     ["LGPL-2.1-or-later", "restricted"],
+    ["AGPL-3.0-only", "refused"],
     ["MPL-2.0", "restricted"],
     ["CC-BY-NC-4.0", "refused"],
     ["LicenseRef-example", "refused"],
@@ -65,7 +66,7 @@ describe("checkLicenses", () => {
   });
 
   it.each([
-    "GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example",
+    "GPL-3.0", "AGPL-3.0-only", "MIT OR Apache-2.0", "LicenseRef-example",
     "DocumentRef-NC-Archive:LicenseRef-Permissive", "MIT WITH DocumentRef-NC-Archive:AdditionRef-Example",
   ])(
     "allows an exact opt-in for %s", (spdx) => {
@@ -89,6 +90,12 @@ describe("checkLicenses", () => {
 });
 
 describe("license manifest and notices", () => {
+  it.each([undefined, "", " "])("records missing SPDX metadata as null for %j", (spdx) => {
+    const icons = [icon("fixture", spdx)];
+    expect(checkLicenses(icons, {})[0].spdx).toBeNull();
+    expect(buildManifest(icons)[0].spdx).toBeNull();
+  });
+
   it("records each icon in order and groups attribution by set inside the aggregate package", () => {
     const manifest = buildManifest([
       icon("share-alike", "CC-BY-SA-4.0"),
