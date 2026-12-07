@@ -846,7 +846,9 @@ export function createFileService(config: FileServiceConfig) {
         const ref = storageRef(fileStorageTarget, version.storageKey);
         const existing = versionBytesByStorageRef.get(ref) ?? 0;
         versionBytesByStorageRef.set(ref, Math.max(existing, version.size));
-        versionIdByStorageRef.set(ref, version.versionId);
+        // The smallest version ID, so a retry, whatever order it reads the rows in, writes the same record.
+        const recorded = versionIdByStorageRef.get(ref);
+        if (recorded === undefined || version.versionId < recorded) versionIdByStorageRef.set(ref, version.versionId);
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
         { db, namespace, policies },
@@ -911,7 +913,9 @@ export function createFileService(config: FileServiceConfig) {
         if (artifact.kind !== PROCESSING_RUN_KIND && !displacedServerObject(artifact)) {
           artifactStorageRefs.add(refOf(artifact));
           if (artifactSourceOf(artifact) !== 'client' && !RECORD_KINDS.includes(artifact.kind)) {
-            serverArtifactByRef.set(refOf(artifact), artifact);
+            const recorded = serverArtifactByRef.get(refOf(artifact));
+            // The smallest version ID, as for version objects above.
+            if (recorded === undefined || artifact.versionId < recorded.versionId) serverArtifactByRef.set(refOf(artifact), artifact);
           }
         }
       }
