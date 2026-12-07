@@ -1,1 +1,1 @@
-export { toSvelteKitHandler, toSvelteKitHandlers } from './adapter';
+export { toSvelteKitHandler, toSvelteKitHandlers } from './adapter.js';
