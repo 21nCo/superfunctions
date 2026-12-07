@@ -1,0 +1,46 @@
+mdfn/examples/react/package.json
+  h_bdc5b81c173ee9 15
+mdfn/examples/solid/package.json
+  h_bdc5b81c173ee9 15
+mdfn/examples/svelte/package.json
+  h_bdc5b81c173ee9 16
+superconsole/package.json
+  h_bdc5b81c173ee9 30,33
+uifn/components-react/package.json
+  h_bdc5b81c173ee9 19
+uifn/components-solid/package.json
+  h_bdc5b81c173ee9 19
+uifn/components-svelte/package.json
+  h_bdc5b81c173ee9 21
+uifn/components/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/components/package.json
+  h_bdc5b81c173ee9 3,28
+uifn/create/package.json
+  h_bdc5b81c173ee9 28
+uifn/patterns/package.json
+  h_bdc5b81c173ee9 24
+uifn/recipes/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/recipes/package.json
+  h_bdc5b81c173ee9 3
+uifn/storybook/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/storybook/package.json
+  h_bdc5b81c173ee9 3
+uifn/theme-tailwind/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/theme-tailwind/package.json
+  h_bdc5b81c173ee9 3,24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2e7361489d1c4fb889c1a4cb7fb080949336b591",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
