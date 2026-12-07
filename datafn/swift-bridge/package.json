@@ -1,6 +1,6 @@
 {
   "name": "@datafn/swift-bridge",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "WKWebView bridge primitives for native-backed DataFn clients",
   "repository": {
@@ -23,8 +23,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@datafn/client": "0.1.12",
-    "@datafn/core": "0.1.5"
+    "@datafn/client": "0.1.13",
+    "@datafn/core": "0.2.0"
   },
   "files": [
     "dist"
