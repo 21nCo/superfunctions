@@ -1,4 +1,4 @@
-import { generateSwiftTokens, measureContrastRatio, parseColorToOklch, validateTokenTheme } from '@uifn/tokens';
+import { generateSwiftTokens, measureContrastRatio, parseColorToOklch, parseDtcgTokens, validateTokenTheme, type DesignToken } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
 import { createThemeFromPalette, mountTheme, type ThemePalette } from '../index';
 import fixture from '../../../tokens/src/__tests__/fixtures/skillplane-brand-v2-tokens.json';
@@ -38,6 +38,13 @@ describe('brand palettes', () => {
     }
   });
 
+  it('keeps a resolved DTCG accent value in its original CSS form', () => {
+    const parsed = parseDtcgTokens(fixture, { mode: 'color.ui.light' });
+    const accent = String((parsed.accent as DesignToken).$value);
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, accent } });
+    expect(mountTheme(theme).vars['--uifn-color-accent-solid']).toBe(accent);
+  });
+
   it('maps supplied roles exactly and picks an independent hover label', () => {
     const themes = createThemeFromPalette({ ...options, light: {
       ...light,
@@ -45,7 +52,7 @@ describe('brand palettes', () => {
       border: '#aaa6ae', borderStrong: '#68646f', textSubtle: '#555', accentHover: '#ece4f1',
       danger: '#a31528', dangerSoft: '#ffdbe7', warning: '#734410', warningSoft: '#fff0d1',
       success: '#165b43', successSoft: '#e1fff0', info: '#174091', infoSoft: '#e4ecff',
-      overlay: 'rgb(0 0 0 / 48%)', focus: 'color-mix(in srgb, gold 90%, white)',
+      overlay: 'rgb(0 0 0 / 48%)', focus: 'color-mix(in srgb, var(--example-focus, gold) 90%, white)',
     } });
     const vars = mountTheme(themes.light).vars;
     expect(vars).toMatchObject({
@@ -56,7 +63,7 @@ describe('brand palettes', () => {
       '--uifn-color-warning-solid': '#734410', '--uifn-color-warning-subtle': '#fff0d1',
       '--uifn-color-success-solid': '#165b43', '--uifn-color-success-subtle': '#e1fff0',
       '--uifn-color-info-solid': '#174091', '--uifn-color-info-subtle': '#e4ecff',
-      '--uifn-color-overlay-scrim': 'rgb(0 0 0 / 48%)', '--uifn-color-focus-ring': 'color-mix(in srgb, gold 90%, white)',
+      '--uifn-color-overlay-scrim': 'rgb(0 0 0 / 48%)', '--uifn-color-focus-ring': 'color-mix(in srgb, var(--example-focus, gold) 90%, white)',
     });
     expect(measureContrastRatio(vars['--uifn-color-accent-hover-contrast'], vars['--uifn-color-accent-hover'])).toBeGreaterThanOrEqual(4.5);
     expect(validateTokenTheme(themes.light).ok).toBe(true);
@@ -102,11 +109,24 @@ describe('brand palettes', () => {
     }));
   });
 
+  it('uses primary text for secondary labels when the muted color only reads on canvas', () => {
+    const themes = createThemeFromPalette({ ...options, light: {
+      ...light, text: '#000', surfaceRaised: '#777', textMuted: '#767676',
+    } });
+    const vars = mountTheme(themes.light).vars;
+    expect(vars['--uifn-color-text-muted']).toBe('#767676');
+    expect(vars['--uifn-color-text-secondary']).toBe('#000');
+    expect(measureContrastRatio(vars['--uifn-color-text-secondary'], '#777')).toBeGreaterThanOrEqual(4.5);
+  });
+
   it.each([
     [{ accent: 'rebeccapurple' }, 'color.accent.solid'],
     [{ textSubtle: 'rgb(80 80 80)' }, 'color.text.subtle'],
     [{ surfaceRaised: 'red blue' }, 'color.surface.raised'],
-  ])('reports the invalid opaque role and appearance for %j', (roles, path) => {
+    [{ text: 'color(srgb 0. 0 0)' }, 'color.text.primary'],
+    [{ focus: '16px' }, 'color.focus.ring'],
+    [{ overlay: 'banana' }, 'color.overlay.scrim'],
+  ])('reports the invalid role and appearance for %j', (roles, path) => {
     expect(() => createThemeFromPalette({ ...options, dark: { ...dark, ...roles } })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_TYPE_INVALID',
       details: { path, appearance: 'dark' },
@@ -114,9 +134,10 @@ describe('brand palettes', () => {
   });
 
   it.each([
-    [{ raduis: '8px' }, 'UIFN_TOKEN_PUBLIC_NAME_INVALID', 'foundations.raduis'],
+    [{ radius: '6px', raduis: '8px' }, 'UIFN_TOKEN_PUBLIC_NAME_INVALID', 'foundations.raduis'],
     [{ radius: 'red' }, 'UIFN_TOKEN_TYPE_INVALID', 'radius.md'],
     [{ fontFamily: '16px' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '-, serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
   ])('rejects invalid foundations %j', (foundations, code, path) => {
     expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
       code,

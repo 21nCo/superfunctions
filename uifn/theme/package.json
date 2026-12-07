@@ -21,7 +21,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/tokens": "0.0.5"
+    "@uifn/tokens": "0.0.5",
+    "css-tree": "3.2.1"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

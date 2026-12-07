@@ -13,7 +13,8 @@ import {
   type TokenTree,
 } from '@uifn/tokens';
 import { createFoundationalTokens } from './foundations';
-import { assertSingleCssValue, colorToken, createBrandFoundationDefaults, DEFAULT_SCRIM } from './theme-values';
+import { assertPaletteCssValue } from './palette-css';
+import { colorToken, createBrandFoundationDefaults, DEFAULT_SCRIM } from './theme-values';
 
 const ROLE_PATHS = {
   canvas: ['surface', 'canvas'],
@@ -45,10 +46,6 @@ const REQUIRED_ROLES = ['canvas', 'text', 'accent'] as const;
 const TONES = ['accent', 'danger', 'warning', 'success', 'info'] as const;
 const DARKEST: OklchColor = { l: 0, c: 0, h: 0 };
 const LIGHTEST: OklchColor = { l: 1, c: 0, h: 0 };
-const RADIUS_VALUE = /^(?:0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|%))$/i;
-const FONT_WORD = '[-_\\p{L}][-_\\p{L}\\p{N}]*';
-const FONT_NAME = '(?:' + FONT_WORD + '(?:\\s+' + FONT_WORD + ')*|"[^"]+"|\'[^\']+\')';
-const FONT_FAMILIES = new RegExp('^' + FONT_NAME + '(?:\\s*,\\s*' + FONT_NAME + ')*$', 'u');
 type PaletteRole = keyof typeof ROLE_PATHS;
 type ColorGroup = (typeof ROLE_PATHS)[PaletteRole][0];
 type ColorGroups = Record<ColorGroup, Record<string, ReturnType<typeof colorToken>>>;
@@ -85,12 +82,9 @@ function readPalette(palette: ThemePalette, appearance: Appearance): ThemePalett
     if (value === undefined) continue;
     const [group, name] = ROLE_PATHS[role as PaletteRole];
     const path = `color.${group}.${name}`;
-    assertSingleCssValue(path, value);
+    assertPaletteCssValue('color', path, value);
     if (group !== 'overlay' && group !== 'focus') {
       try {
-        if (/^(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(value.trim())) {
-          throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a leading # on the hex color.');
-        }
         parseColorToOklch(value);
       } catch (error) {
         if (!(error instanceof UIFnTokenError)) throw error;
@@ -139,11 +133,13 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const towardInk = (strength: number) => colorToken(tint(canvas, ink, strength));
   const muted = values.textMuted ?? tint(canvas, ink, 0.77);
   const mutedText = measureContrastRatio(muted, canvasValue) >= CONTRAST_MINIMUM ? muted : textValue;
+  const raisedValue = values.surfaceRaised ?? values.surface ?? tint(canvas, LIGHTEST, 0.07);
+  const secondary = measureContrastRatio(mutedText, raisedValue) >= CONTRAST_MINIMUM ? mutedText : textValue;
 
   const colors: ColorGroups = {
     surface: {
       canvas: colorToken(canvasValue),
-      raised: colorToken(values.surface ?? tint(canvas, LIGHTEST, 0.07)),
+      raised: colorToken(raisedValue),
       sunken: colorToken(tint(canvas, DARKEST, 0.07)),
       overlay: colorToken(tint(canvas, LIGHTEST, 0.12)),
       'depth-0': colorToken(canvasValue),
@@ -154,7 +150,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     },
     text: {
       primary: colorToken(textValue, 'color.surface.raised'),
-      secondary: colorToken(mutedText),
+      secondary: colorToken(secondary, 'color.surface.raised'),
       muted: colorToken(mutedText, 'color.surface.canvas'),
       disabled: towardInk(0.44),
     },
@@ -170,7 +166,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
 
   for (const [role, value] of Object.entries(values)) {
     const [group, name] = ROLE_PATHS[role as PaletteRole];
-    colors[group][name] = colorToken(value, role === 'textMuted' ? 'color.surface.canvas' : undefined);
+    colors[group][name] = colorToken(value, colors[group][name]?.$extensions?.uifn?.contrastAgainst);
   }
   for (const tone of TONES) {
     const group = colors[tone];
@@ -211,20 +207,14 @@ function foundationOverrides(foundations: PaletteFoundations): TokenTree {
     const path = `radius.${name}`;
     if (!Object.hasOwn(radius, name)) throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Unknown radius name.', { path });
     if (value === undefined) continue;
-    assertSingleCssValue(path, value);
-    if (!RADIUS_VALUE.test(value.trim())) {
-      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected zero or a non-negative radius in px, rem, em, or percent.', { path });
-    }
+    assertPaletteCssValue('border-radius', path, value);
     radius[name] = { $type: 'dimension', $value: value };
   }
   for (const [name, value] of foundationEntries(foundations.fontFamily, 'sans', 'foundations.fontFamily')) {
     const path = `typography.family.${name}`;
     if (!Object.hasOwn(family, name)) throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Unknown font family name.', { path });
     if (value === undefined) continue;
-    assertSingleCssValue(path, value, true);
-    if (!FONT_FAMILIES.test(value.trim())) {
-      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a list of CSS font families.', { path });
-    }
+    assertPaletteCssValue('font-family', path, value);
     family[name] = { $type: 'fontFamily', $value: value };
   }
   return { ...base, ...defaults, radius, typography: { ...typography, family } };
