@@ -53,9 +53,9 @@ filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names
 and reports filenames that need renaming. It reports and skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
 If a file contains an embedded stylesheet, generation stops before writing
-output and names the file. Inline its styles first, for example with SVGO's
-`inlineStyles` plugin. IconFn accepts inline declarations that the importer
-can preserve as supported SVG attributes on that element, such as `fill`,
+output and names the file. Inline its styles directly on the SVG elements
+before importing. IconFn accepts declarations that the importer can preserve
+as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
 attribute directly. CSS escapes, `all` resets and `!important` declarations
 are unsupported. Keep dimensions and metadata on the root and put presentation

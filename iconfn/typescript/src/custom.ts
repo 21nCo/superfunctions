@@ -137,7 +137,7 @@ function checkSource(file: string, tools: SourceTools): void {
       throw new Error(`root SVG paint can change the artwork in <${tag.name}>. Put the paint on the affected SVG elements.`);
     }
     if (tag.local.toLowerCase() === "style") {
-      throw new Error("embedded SVG stylesheets are unsupported. Inline the styles on the SVG elements, for example with SVGO's inlineStyles plugin.");
+      throw new Error("embedded SVG stylesheets are unsupported. Inline the styles directly on the SVG elements.");
     }
     if (tag.prefix && tag.uri === svgNamespace) throw new Error(`unsupported prefixed SVG element ${tag.name}`);
     if (blockedElements.has(tag.local.toLowerCase())) throw new Error(`unsupported element ${tag.name}`);
