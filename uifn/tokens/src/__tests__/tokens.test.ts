@@ -94,6 +94,7 @@ describe('semantic token validation', () => {
 
   it.each([
     ['overlay', 'scrim'], ['focus', 'ring'], ['info', 'solid'], ['info', 'subtle'], ['info', 'contrast'],
+    ['accent', 'hover'], ['accent', 'hover-contrast'], ['accent', 'text'], ['text', 'subtle'],
   ])('requires color tokens at color.%s.%s', (group, name) => {
     const theme = completeTheme();
     Object.assign(theme.tokens.color, { [group]: { [name]: { $type: 'number', $value: 1 } } });
@@ -101,6 +102,56 @@ describe('semantic token validation', () => {
     expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_TYPE_INVALID',
       details: expect.objectContaining({ path: `color.${group}.${name}` }),
+    }));
+  });
+
+  it('accepts older themes and themes with optional hover and subtle text', () => {
+    const theme = completeTheme();
+    const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+
+    const oldNames = validateTokenTheme(theme).publicNames;
+    expect(oldNames).not.toContain('text.subtle');
+    expect(oldNames).not.toContain('accent.hover');
+
+    colors.text.subtle = { $type: 'color', $value: '#555' };
+    colors.accent.hover = { $type: 'color', $value: '#174091' };
+    expect(validateTokenTheme(theme).publicNames).toEqual(expect.arrayContaining(['text.subtle', 'accent.hover']));
+  });
+
+  it.each([
+    ['text', 'subtle', 'oklch(0.568246372676221 0 0)', 'color.text.subtle', 'color.surface.canvas'],
+    ['accent', 'hover', '#ddd', 'color.accent.contrast', 'color.accent.hover'],
+  ])('requires 4.5:1 for the text exposed by color.%s.%s', (group, name, $value, foreground, background) => {
+    const theme = completeTheme();
+    const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+    colors.surface.canvas = { $type: 'color', $value: '#fff' };
+    colors[group][name] = { $type: 'color', $value };
+
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: expect.objectContaining({ foreground, background, minimum: 4.5 }),
+    }));
+  });
+
+  it('checks the supplied hover label and soft accent label against their own backgrounds', () => {
+    const theme = completeTheme();
+    const { accent } = theme.tokens.color as Record<string, Record<string, unknown>>;
+    const color = ($value: string) => ({ $type: 'color', $value });
+    Object.assign(accent, {
+      hover: color('#eee'),
+      'hover-contrast': color('#222'),
+      text: color('#333'),
+    });
+    expect(validateTokenTheme(theme).ok).toBe(true);
+
+    accent['hover-contrast'] = color('#fff');
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      details: expect.objectContaining({ foreground: 'color.accent.hover-contrast', background: 'color.accent.hover' }),
+    }));
+    accent['hover-contrast'] = color('#222');
+    accent.text = color('#ddd');
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      details: expect.objectContaining({ foreground: 'color.accent.text', background: 'color.accent.subtle' }),
     }));
   });
 

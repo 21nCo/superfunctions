@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.5
+
+- Update exact UIfn package versions for brand palette support.
+
 ## 0.2.0-experimental.4
 
 - Update `@uifn/components` to 0.0.6.

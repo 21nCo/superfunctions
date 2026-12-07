@@ -2,13 +2,13 @@ import {
   contrastRatio,
   formatOklch,
   parseColorToOklch,
-  UIFnTokenError,
   validateContrastPair,
   type DesignToken,
   type DesignTokenTheme,
   type OklchColor,
 } from '@uifn/tokens';
 import { createFoundationalTokens } from './foundations';
+import { colorToken, createBrandFoundationDefaults, cssColorToken, DEFAULT_SCRIM } from './theme-values';
 
 export interface CreateBrandThemeOptions {
   name: string;
@@ -25,50 +25,6 @@ export interface CreateBrandThemeOptions {
 }
 
 type ToneName = 'accent' | 'danger' | 'warning' | 'success' | 'info';
-
-function colorToken(value: string, contrastAgainst?: string): DesignToken {
-  return {
-    $type: 'color',
-    $value: value,
-    ...(contrastAgainst
-      ? {
-          $extensions: {
-            uifn: {
-              contrastAgainst,
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-function cssColorToken(path: string, value: string): DesignToken {
-  const invalidValue = () => new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a complete CSS color value.', { path });
-  if (typeof value !== 'string' || !value.trim() || /[[\]{};<>\\'"!]|\/\*/.test(value)) {
-    throw invalidValue();
-  }
-
-  let depth = 0;
-  for (const [parenthesis] of value.matchAll(/[()]/g)) {
-    depth += parenthesis === '(' ? 1 : -1;
-    if (depth < 0) throw invalidValue();
-  }
-  if (depth !== 0) throw invalidValue();
-
-  return colorToken(value);
-}
-
-function dimensionToken(value: string): DesignToken {
-  return { $type: 'dimension', $value: value };
-}
-
-function durationToken(value: string): DesignToken {
-  return { $type: 'duration', $value: value, $extensions: { uifn: { reducedMotionValue: '0ms' } } };
-}
-
-function numberToken(value: number): DesignToken {
-  return { $type: 'number', $value: value };
-}
 
 function shift(color: OklchColor, next: Partial<OklchColor>): string {
   return formatOklch({
@@ -196,33 +152,10 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
         info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
-        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? 'color-mix(in srgb, #0f172a 56%, transparent)') },
+        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? DEFAULT_SCRIM) },
         focus: { ring: cssColorToken('color.focus.ring', options.focusRing ?? 'initial') },
       },
-      radius: {
-        sm: dimensionToken('4px'),
-        md: dimensionToken('6px'),
-        lg: dimensionToken('8px'),
-        xl: dimensionToken('12px'),
-        full: dimensionToken('9999px'),
-      },
-      density: {
-        compact: numberToken(0.875),
-        comfortable: numberToken(1),
-        spacious: numberToken(1.125),
-      },
-      motion: {
-        duration: {
-          fast: durationToken('120ms'),
-          normal: durationToken('180ms'),
-          slow: durationToken('260ms'),
-        },
-        easing: {
-          standard: { $type: 'cubicBezier', $value: 'cubic-bezier(0.2, 0, 0, 1)' } as DesignToken,
-          entrance: { $type: 'cubicBezier', $value: 'cubic-bezier(0, 0, 0.2, 1)' } as DesignToken,
-          exit: { $type: 'cubicBezier', $value: 'cubic-bezier(0.4, 0, 1, 1)' } as DesignToken,
-        },
-      },
+      ...createBrandFoundationDefaults(),
     },
   };
 
