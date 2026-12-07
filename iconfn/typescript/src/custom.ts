@@ -18,6 +18,7 @@ const xmlnsNamespace = "http://www.w3.org/2000/xmlns/";
 const defaultFill = { type: "rgb", r: 0, g: 0, b: 0, alpha: 1 } as const;
 const blockedElements = new Set(["script", "image", "foreignobject"]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
+const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -117,7 +118,7 @@ function invalidFile(file: string, error: unknown): Error {
 function paintsFill(element: SvgElement): boolean {
   if (fillable.has(element.tag)) return true;
   return element.children.some((child) => child.type === "tag" &&
-    (child.attribs.fill === undefined || child.attribs.fill === "inherit") && paintsFill(child));
+    inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
 }
 
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
