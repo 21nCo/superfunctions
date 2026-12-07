@@ -16,3 +16,20 @@ export function fixtureSet(project: string, prefix: string, spdx: string, data: 
     license: { spdx, title: spdx, url: "https://example.com/license" },
   }));
 }
+
+export function writeFrameworkFixture(project: string, framework: "react" | "svelte"): string {
+  fixtureSet(project, "fixture", "CC-BY-4.0", {
+    icons: {
+      shape: { body: '<defs><path id="shape"/></defs><use href="#shape" fill="url(#shape)"/>' },
+      arrow: { body: '<path d="M0 0"/>' },
+    },
+    aliases: { turned: { parent: "arrow", rotate: 1 } },
+  });
+  fixtureSet(project, "plain", "MIT", { icons: { mark: { body: "<circle/>" } } });
+  const configFile = join(project, "iconfn.config.json");
+  writeFileSync(configFile, JSON.stringify({
+    icons: ["plain:mark", "fixture:turned", "fixture:shape"],
+    targets: [{ framework, outDir: "generated" }],
+  }));
+  return configFile;
+}
