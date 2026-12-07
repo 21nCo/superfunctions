@@ -1,5 +1,5 @@
 import { createFoundationalTokens } from './foundations';
-import { oklchToGamutMappedRgb, rgbRelativeLuminance, type RgbGamut, type RgbTriple } from './gamut';
+import { oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbGamut, type RgbTriple } from './gamut';
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
 import {
   PUBLIC_TOKEN_GROUPS,
@@ -114,16 +114,11 @@ function swiftString(value: string): string {
   return JSON.stringify(value);
 }
 
-// Swift source carries six decimals; contrast is measured on the same values.
-function serializedNumber(value: number): number {
-  return Number(value.toFixed(6));
-}
-
 function swiftNumber(value: number, path: string): string {
   if (!Number.isFinite(value)) {
     throw unsupported('Swift numeric tokens must be finite.', { path, value: String(value) });
   }
-  const rounded = serializedNumber(value);
+  const rounded = roundSwiftNumber(value);
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
@@ -372,7 +367,7 @@ const EMITTED_GAMUTS: ReadonlyArray<[keyof SwiftColorValue, RgbGamut]> = [
 ];
 
 function serializedLuminance(rgb: RgbTriple, gamut: RgbGamut): number {
-  return rgbRelativeLuminance(rgb.map(serializedNumber) as RgbTriple, gamut);
+  return rgbRelativeLuminance(rgb.map(roundSwiftNumber) as RgbTriple, gamut);
 }
 
 /** Contrast in both gamuts at the precision used by generated Swift colors. */

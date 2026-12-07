@@ -23,6 +23,8 @@ it('keeps the CSS parser out of the CommonJS root', async () => {
 
 it('keeps the CSS parser out of a browser bundle using the theme root', async () => {
   const result = await build({
+    absWorkingDir: packageRoot,
+    tsconfig: 'tsconfig.json',
     stdin: {
       contents: 'import { getTheme, themeToVars } from "./src/index.ts"; window.themeVars = themeToVars(getTheme("uifn-light"));',
       resolveDir: packageRoot,

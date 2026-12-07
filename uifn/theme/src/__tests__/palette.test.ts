@@ -112,6 +112,7 @@ describe('brand palettes', () => {
 
   it.each([
     [{ accentText: '#eee', accentSoft: '#fff' }, 'color.accent.text', 'color.accent.subtle'],
+    [{ accent: 'oklch(0.57850655 0.31 60)' }, 'color.accent.contrast', 'color.accent.solid'],
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
     [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
     [{ surfaceRaised: light.text }, 'color.text.primary', 'color.surface.raised'],

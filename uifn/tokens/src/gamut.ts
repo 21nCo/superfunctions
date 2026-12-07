@@ -5,6 +5,11 @@ export type RgbTriple = [number, number, number];
 
 export type RgbGamut = 'srgb' | 'display-p3';
 
+/** Precision used when writing numeric tokens to Swift. */
+export function roundSwiftNumber(value: number): number {
+  return Number(value.toFixed(6));
+}
+
 type Matrix = readonly [
   readonly [number, number, number],
   readonly [number, number, number],

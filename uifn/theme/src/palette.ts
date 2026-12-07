@@ -4,8 +4,6 @@ import {
   measureDisplayContrastRatio,
   parseColorToOklch,
   PUBLIC_TOKEN_GROUPS,
-  swiftColorContrastRatios,
-  themeColorToSwiftValue,
   UIFnTokenError,
   validateTokenTheme,
   type DesignTokenTheme,
@@ -116,9 +114,7 @@ function labelOn(background: string): ReturnType<typeof colorToken> {
 }
 
 function readsOn(text: string, surface: string): boolean {
-  return measureDisplayContrastRatio(text, surface) >= CONTRAST_MINIMUM &&
-    swiftColorContrastRatios(themeColorToSwiftValue(text), themeColorToSwiftValue(surface))
-      .every(([, ratio]) => ratio >= CONTRAST_MINIMUM);
+  return measureDisplayContrastRatio(text, surface) >= CONTRAST_MINIMUM;
 }
 
 function paletteColorGroups(palette: ThemePalette, appearance: Appearance): ColorGroups {
