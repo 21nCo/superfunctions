@@ -127,23 +127,18 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       expect(fake.indices.get(INDEX)?.docs.size).toBe(1);
     });
 
-    it("does not create a missing index it may not check", async () => {
+    it("fails a remove without versions when the role may not check the index", async () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 403 }));
-      await adapter.remove({ resource: "absent", ids: ["d1"] });
-      expect(fake.bulkItems.map(({ kind }) => kind)).toEqual(["delete"]);
+      await expect(adapter.remove({ resource: "absent", ids: ["d1"] })).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("indices:admin/get"),
+      });
+      expect(fake.bulkItems).toEqual([]);
       expect(fake.indices.has("searchfn_versioned_absent")).toBe(false);
-    });
 
-    it("sends plain deletes when the role may not check whether the index exists", async () => {
-      await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" } }] });
-      fake.bulkItems.length = 0;
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 403 }));
-      await adapter.remove({ resource: "docs", ids: ["d1", "d2"], versions: { d2: 3 } });
-      expect(fake.bulkItems.map(({ kind, action }) => [kind, action._id])).toEqual([
-        ["delete", "d1"],
-        ["update", "d2"],
-      ]);
-      expect(fake.indices.get(INDEX)?.docs.has("d1")).toBe(false);
+      // Versioned removes need no check.
+      await adapter.remove({ resource: "docs", ids: ["d2"], versions: { d2: 3 } });
+      expect(fake.bulkItems.map(({ kind, action }) => [kind, action._id])).toEqual([["update", "d2"]]);
     });
 
     it("refreshes before clearing so delete-by-query sees every tombstone", async () => {

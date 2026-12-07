@@ -78,7 +78,9 @@ export function installFakeOpenSearch(): FakeOpenSearch {
 
   function applyBulkItem(kind: string, action: BulkAction, body?: Record<string, unknown>) {
     // Like the engine, a delete never auto-creates its index; index and update do.
-    if (kind === "delete" && !indices.has(action._index)) return { status: 404 };
+    if (kind === "delete" && !indices.has(action._index)) {
+      return { status: 404, error: { type: "index_not_found_exception" } };
+    }
     const index = getIndex(action._index);
     const stored = index.docs.get(action._id);
     if (kind === "index") {
@@ -109,7 +111,8 @@ export function installFakeOpenSearch(): FakeOpenSearch {
       bulkItems.push({ kind, action, body: itemBody });
       items.push({ [kind]: { _index: action._index, _id: action._id, ...applyBulkItem(kind, action, itemBody) } });
     }
-    return json(200, { errors: false, items });
+    const errors = items.some((item) => Object.values(item).some((result) => (result as { error?: unknown }).error));
+    return json(200, { errors, items });
   }
 
   function search(indexName: string, body: string): Response {
