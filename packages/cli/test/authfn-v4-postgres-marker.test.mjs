@@ -82,6 +82,20 @@ test('names both claims when a planned table and index share a name', () => {
     /index Tenant\.OAuth\.test_token_lookup.*tenant_auth migration plan.*table Tenant\.OAuth\.test_token_lookup.*sibling migration plan/);
 });
 
+test('a standalone type reserves a table name only in its own schema', async () => {
+  const schema = 'Tenant.OAuth';
+  const object = { kind: 'domain', name: tokenIndex, type_only: true };
+  const claims = [{ kind: 'table', name: tokenIndex, table: tokenIndex, namespace: 'sibling' }];
+  for (const objectSchema of [schema, 'other_schema']) {
+    const db = { query: postgresMarkerFixture({ objects: [{ ...object, schema: objectSchema }] }) };
+    const objects = await introspectPostgresSchemaObjects(db, schema, [tokenIndex]);
+    const plan = () => assertPostgresPlanClaims(schema, 63, claims, objects);
+    if (objectSchema === schema) assert.throws(plan, /occupied by domain test_token_lookup/);
+    else plan();
+  }
+  await verify({ objects: [object] });
+});
+
 test('refuses replacement of a unique index supporting an incoming foreign key on another column', async () => {
   await assert.rejects(verify({ objects: [incomingForeignKey] }, replaceIndex),
     /cannot replace index Tenant\.OAuth\.test_token_lookup because foreign key test_token_parent_fk on test_child depends on it/);
@@ -99,6 +113,13 @@ for (const [metadata, description] of [
       new RegExp(`cannot replace ${description} index Tenant\\.OAuth\\.test_token_lookup`));
   });
 }
+
+test('names both indexes when a partition prevents replacement', async () => {
+  const parent_index = '"Tenant.OAuth".test_parent_index';
+  const index = { kind: 'index', name: tokenIndex, owner_table: tokenTable, parent_index };
+  await assert.rejects(verify({ objects: [index] }, replaceIndex),
+    /cannot replace index Tenant\.OAuth\.test_token_lookup attached to partitioned index "Tenant\.OAuth"\.test_parent_index/);
+});
 
 test('refuses an index planned on the retirement marker itself', async () => {
   const index = { name: tokenIndex, fields: [markerColumn] };

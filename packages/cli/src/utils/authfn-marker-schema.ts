@@ -17,6 +17,8 @@ export interface PostgresSchemaObject {
   complex_index?: boolean | null;
   replica_identity?: boolean | null;
   nulls_not_distinct?: boolean | null;
+  parent_index?: string | null;
+  type_only?: boolean;
 }
 
 export interface PostgresMarkerCatalog {
@@ -29,7 +31,7 @@ export interface PostgresMarkerCatalog {
 }
 
 export interface PostgresPlanClaim {
-  kind: 'table' | 'index';
+  kind: 'table' | 'index' | 'column';
   name: string;
   table: string;
   namespace: string;
@@ -44,7 +46,7 @@ function assertPostgresIdentifier(identifier: string, limit: number): void {
   }
 }
 
-/** Validate all explicit table and index names against one schema's catalog and the whole batch. */
+/** Validate explicit table, index and column names in a batch scoped to one PostgreSQL schema. */
 export function assertPostgresPlanClaims(
   schema: string,
   identifierLimit: number,
@@ -58,25 +60,31 @@ export function assertPostgresPlanClaims(
     if (matching) matching.push(object);
     else byName.set(object.name, [object]);
   }
-  const describe = (claim: PostgresPlanClaim) =>
-    `${claim.kind} ${schema}.${claim.name} for table ${schema}.${claim.table} in the ${claim.namespace} migration plan`;
+  const describe = ({ kind, name, table, namespace }: PostgresPlanClaim) => {
+    const target = kind === 'column' ? `${schema}.${table}.${name}` : `${schema}.${name} for table ${schema}.${table}`;
+    return `${kind} ${target} in the ${namespace} migration plan`;
+  };
   for (const claim of claims) {
     const { name, table, replaces } = claim;
     assertPostgresIdentifier(name, identifierLimit);
     const qualified = `${schema}.${name}`;
-    const previous = reserved.get(name);
+    const key = JSON.stringify([claim.kind === 'column' ? table : null, name]);
+    const previous = reserved.get(key);
     const refuse = (reason: string): never => {
       throw new Error(`Cannot plan ${describe(claim)}: ${reason}. Correct the PostgreSQL schema or migration plan and retry.`);
     };
     if (previous) refuse(`name is also claimed by ${describe(previous)}`);
-    reserved.set(name, claim);
+    reserved.set(key, claim);
+    if (claim.kind === 'column') continue;
 
     let foundReplacement = false;
     for (const object of byName.get(name) ?? []) {
+      if (object.type_only && claim.kind !== 'table') continue;
       if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
         refuse(`name is occupied by ${object.kind} ${object.name}${object.owner_table ? ` on ${schema}.${object.owner_table}` : ''}`);
       }
       foundReplacement = true;
+      if (object.parent_index) refuse(`cannot replace index ${qualified} attached to partitioned index ${object.parent_index}`);
       if (object.replica_identity) refuse(`cannot replace replica identity index ${qualified}`);
       if (object.nulls_not_distinct) refuse(`cannot replace NULLS NOT DISTINCT index ${qualified}`);
       if (object.constraint_name) {

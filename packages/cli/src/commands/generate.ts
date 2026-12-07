@@ -166,6 +166,7 @@ function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof dif
       ];
     }
     return [
+      ...(diff.missingColumns ?? []).map((name) => ({ ...claim, kind: 'column' as const, name })),
       ...(diff.missingIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
       ...(diff.changedIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name, replaces: true })),
     ];
@@ -578,7 +579,7 @@ export async function generateMigrations(
 
     if (batchMarker) {
       const { schema, identifierLimit } = batchMarker;
-      const names = [...new Set(claims.map(({ name }) => name))];
+      const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects);
     }

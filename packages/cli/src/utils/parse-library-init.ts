@@ -57,9 +57,6 @@ export function parseLibraryInitializations(
         const configArg = node.arguments[0];
         if (configArg) {
           try {
-            // Extract config object
-            const config = extractConfigObject(configArg, sourceFile);
-            
             const registryEntry = registry[functionName];
             const packageName =
               typeof registryEntry === 'string' ? registryEntry : registryEntry.packageName;
@@ -67,6 +64,11 @@ export function parseLibraryInitializations(
               typeof registryEntry === 'string'
                 ? packageName.split('/').pop()!.replace('@superfunctions/', '')
                 : registryEntry.libraryName;
+            const authFnChecker = libraryName === 'authfn' ? getChecker() : undefined;
+            const config = extractConfigObject(configArg, (identifier) =>
+              authFnChecker
+                ? bindingDeclaration(identifier, authFnChecker)?.initializer ?? null
+                : resolveVariable(identifier.text, sourceFile));
             
             const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
             
@@ -75,8 +77,8 @@ export function parseLibraryInitializations(
               packageName,
               functionName,
               config,
-              ...(libraryName === 'authfn' && authFnConfigFacts(
-                configArg, getChecker(), bindingReferences ??= collectBindingReferences(sourceFile, getChecker()),
+              ...(authFnChecker && authFnConfigFacts(
+                configArg, authFnChecker, bindingReferences ??= collectBindingReferences(sourceFile, authFnChecker),
               )),
               location: { line: line + 1, column: character + 1 },
             });
@@ -115,6 +117,15 @@ function bindingSymbol(node: ts.Identifier, checker: ts.TypeChecker): ts.Symbol 
     return checker.getExportSpecifierLocalTargetSymbol(parent);
   }
   return checker.getSymbolAtLocation(node);
+}
+
+function bindingDeclaration(node: ts.Identifier, checker: ts.TypeChecker): ts.VariableDeclaration | undefined {
+  const declaration = bindingSymbol(node, checker)?.valueDeclaration;
+  return declaration && ts.isVariableDeclaration(declaration) ? declaration : undefined;
+}
+
+function isPrototypeEntry(entry: ts.Node): boolean {
+  return ts.isPropertyAssignment(entry) && getPropertyName(entry.name) === '__proto__';
 }
 
 function collectBindingReferences(sourceFile: ts.SourceFile, checker: ts.TypeChecker) {
@@ -181,7 +192,8 @@ function authFnConfigFacts(
     node = unwrapExpression(node);
     while (ts.isIdentifier(node)) {
       const initializer = constInitializer(bindingSymbol(node, checker));
-      if (!initializer) break;
+      // A shadowed config binding may have produced a different schema with the old parser.
+      if (!initializer || initializer !== resolveVariable(node.text, node.getSourceFile())) break;
       node = unwrapExpression(initializer);
     }
     return node;
@@ -190,6 +202,8 @@ function authFnConfigFacts(
     node = dereference(node);
     // Preserve unknown spreads and computed properties, since they might supply this key.
     if (!ts.isObjectLiteralExpression(node) || seen.has(node)) return node;
+    const prototype = node.properties.find(isPrototypeEntry);
+    if (prototype) return prototype;
     seen.add(node);
     for (const entry of [...node.properties].reverse()) {
       if (ts.isSpreadAssignment(entry)) {
@@ -216,6 +230,7 @@ function authFnConfigFacts(
     node = unwrapExpression(node);
     if (ts.isCallExpression(node) || ts.isSpreadElement(node)) return describe(node.expression);
     if (ts.isIdentifier(node)) return node.text;
+    if (isPrototypeEntry(node)) return '__proto__';
     if (ts.isPropertyAccessExpression(node)) return `${describe(node.expression)}.${node.name.text}`;
     return ts.SyntaxKind[node.kind];
   };
@@ -227,7 +242,13 @@ function authFnConfigFacts(
       if (ts.isSpreadElement(entry)) return unresolvedPlugins(entry.expression, seen);
       const plugin = dereference(entry);
       if (ts.isObjectLiteralExpression(plugin)) {
-        if (!property(plugin, 'schema')) return [];
+        const schema = property(plugin, 'schema');
+        if (!schema) return [];
+        if (isPrototypeEntry(schema)) {
+          const label = plugin.properties.find((prop) => prop.name && getPropertyName(prop.name) === 'name');
+          const declaredName = label && ts.isPropertyAssignment(label) && literalString(label.initializer);
+          return [declaredName ? `${declaredName}.__proto__` : '__proto__'];
+        }
         return [literalString(property(plugin, 'name')) ?? describe(entry)];
       }
       return [describe(plugin)];
@@ -245,47 +266,48 @@ function authFnConfigFacts(
   };
 }
 
-function extractConfigObject(node: ts.Node, sourceFile: ts.SourceFile): any {
+type ResolveInitializer = (identifier: ts.Identifier) => ts.Node | null;
+
+function extractConfigObject(node: ts.Node, resolve: ResolveInitializer): any {
   node = unwrapExpression(node);
 
   // Handle direct object literals
   if (ts.isObjectLiteralExpression(node)) {
-    return parseObjectLiteral(node, sourceFile);
+    return parseObjectLiteral(node, resolve);
   }
   
   // Handle variable references
   if (ts.isIdentifier(node)) {
     // Try to resolve the variable
-    const varName = node.text;
-    const resolved = resolveVariable(varName, sourceFile);
+    const resolved = resolve(node);
     if (resolved) {
-      return extractConfigObject(resolved, sourceFile);
+      return extractConfigObject(resolved, resolve);
     }
-    throw new Error(`Cannot resolve variable: ${varName}`);
+    throw new Error(`Cannot resolve variable: ${node.text}`);
   }
   
   // Handle spread operators
   if (ts.isSpreadElement(node)) {
-    return extractConfigObject(node.expression, sourceFile);
+    return extractConfigObject(node.expression, resolve);
   }
   
   throw new Error('Config must be an object literal or resolvable variable');
 }
 
-function parseObjectLiteral(node: ts.ObjectLiteralExpression, sourceFile: ts.SourceFile): any {
+function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveInitializer): any {
   const obj: any = {};
   
   for (const prop of node.properties) {
     if (ts.isPropertyAssignment(prop)) {
       const key = getPropertyName(prop.name);
       if (key) {
-        obj[key] = evaluateExpression(prop.initializer, sourceFile);
+        obj[key] = evaluateExpression(prop.initializer, resolve);
       }
     } else if (ts.isShorthandPropertyAssignment(prop)) {
-      obj[prop.name.text] = evaluateExpression(prop.name, sourceFile);
+      obj[prop.name.text] = evaluateExpression(prop.name, resolve);
     } else if (ts.isSpreadAssignment(prop)) {
       // Handle spread in object literal
-      const spreadValue = evaluateExpression(prop.expression, sourceFile);
+      const spreadValue = evaluateExpression(prop.expression, resolve);
       if (typeof spreadValue === 'object' && spreadValue !== null) {
         Object.assign(obj, spreadValue);
       }
@@ -312,7 +334,7 @@ function getPropertyName(name: ts.PropertyName): string | null {
   return null;
 }
 
-function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
+function evaluateExpression(node: ts.Node, resolve: ResolveInitializer): any {
   node = unwrapExpression(node);
   // Primitives
   if (ts.isStringLiteralLike(node)) {
@@ -336,24 +358,23 @@ function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
   
   // Object literals
   if (ts.isObjectLiteralExpression(node)) {
-    return parseObjectLiteral(node, sourceFile);
+    return parseObjectLiteral(node, resolve);
   }
   
   // Arrays
   if (ts.isArrayLiteralExpression(node)) {
     return node.elements.flatMap((element) => {
-      if (!ts.isSpreadElement(element)) return [evaluateExpression(element, sourceFile)];
-      const spread = evaluateExpression(element.expression, sourceFile);
+      if (!ts.isSpreadElement(element)) return [evaluateExpression(element, resolve)];
+      const spread = evaluateExpression(element.expression, resolve);
       return Array.isArray(spread) ? spread : [undefined];
     });
   }
   
   // Identifiers (variable references)
   if (ts.isIdentifier(node)) {
-    const varName = node.text;
-    const resolved = resolveVariable(varName, sourceFile);
+    const resolved = resolve(node);
     if (resolved) {
-      return evaluateExpression(resolved, sourceFile);
+      return evaluateExpression(resolved, resolve);
     }
     // Cannot resolve - return placeholder
     return undefined;
@@ -374,10 +395,10 @@ function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
   // Function calls (e.g., plugin() calls)
   if (ts.isCallExpression(node)) {
     // Return placeholder object indicating it's a function call
-    const fnName = node.expression.getText(sourceFile);
+    const fnName = node.expression.getText();
     return {
       __functionCall: fnName,
-      __args: node.arguments.map((arg) => evaluateExpression(arg, sourceFile))
+      __args: node.arguments.map((arg) => evaluateExpression(arg, resolve))
     };
   }
   

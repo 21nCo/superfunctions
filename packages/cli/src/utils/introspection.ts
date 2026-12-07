@@ -75,7 +75,8 @@ function postgresQuery(db: any, sql: string, params: unknown[] = []): Promise<{ 
 const postgresRelationKind = `CASE c.relkind
   WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table' WHEN 'v' THEN 'view'
   WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index'
-  WHEN 'I' THEN 'partitioned index' WHEN 'f' THEN 'foreign table' ELSE 'relation' END`;
+  WHEN 'I' THEN 'partitioned index' WHEN 'f' THEN 'foreign table'
+  WHEN 'c' THEN 'composite type' ELSE 'relation' END`;
 
 /**
  * Introspect PostgreSQL database schema
@@ -282,7 +283,7 @@ export async function introspectPostgresMarker(
   return { schema, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
 }
 
-/** PostgreSQL tables and indexes share a relation namespace within a schema. */
+/** Tables and indexes share a relation namespace. Tables also create a row type. */
 export async function introspectPostgresSchemaObjects(db: any, schema: string, names: string[]): Promise<PostgresSchemaObject[]> {
   if (!names.length) return [];
   const { rows } = await postgresQuery(db, `
@@ -296,18 +297,31 @@ export async function introspectPostgresSchemaObjects(db: any, schema: string, n
         LEFT JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k]
         WHERE i.indoption[k] <> 0 OR a.attcollation IS DISTINCT FROM i.indcollation[k] OR NOT op.opcdefault
       ) AS complex_index, i.indisreplident AS replica_identity,
-      COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct
+      COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct,
+      CASE WHEN parent.oid IS NOT NULL
+        THEN pg_catalog.format('%I.%I', parent_ns.nspname, parent.relname) END AS parent_index,
+      false AS type_only
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
     LEFT JOIN pg_catalog.pg_class owner ON owner.oid = i.indrelid
     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
     LEFT JOIN pg_catalog.pg_constraint con ON con.conindid = c.oid
+    LEFT JOIN pg_catalog.pg_inherits inherited ON inherited.inhrelid = i.indexrelid
+    LEFT JOIN pg_catalog.pg_class parent ON parent.oid = inherited.inhparent
+    LEFT JOIN pg_catalog.pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace
     WHERE n.nspname = $1 AND c.relname::text = ANY($2::text[])
     UNION ALL
-    SELECT t.tgname::text, 'trigger', c.relname::text, NULL, NULL, NULL, NULL, NULL, NULL
+    SELECT t.tgname::text, 'trigger', c.relname::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND t.tgname::text = ANY($2::text[]) AND NOT t.tgisinternal
+    UNION ALL
+    SELECT t.typname::text, CASE t.typtype
+        WHEN 'd' THEN 'domain' WHEN 'e' THEN 'enum type' WHEN 'r' THEN 'range type'
+        WHEN 'm' THEN 'multirange type' WHEN 'b' THEN 'base type' ELSE 'type' END,
+      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true
+    FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname = $1 AND t.typname::text = ANY($2::text[]) AND t.typrelid = 0
   `, [schema, names]);
   return rows;
 }

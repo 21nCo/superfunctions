@@ -22,7 +22,7 @@ export type Dialect = 'postgres' | 'mysql' | 'sqlite';
 /**
  * Map FieldSchema type to SQL type for given dialect
  */
-function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
+function fieldTypeToSQL(field: FieldSchema, dialect: Dialect, scoped = false): string {
   const baseType = field.type;
 
   if (isDateField(field)) {
@@ -32,8 +32,6 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
   switch (dialect) {
     case 'postgres':
       switch (baseType) {
-        case 'string':
-          return 'TEXT';
         case 'number':
           return 'INTEGER';
         case 'bigint':
@@ -43,7 +41,7 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
         case 'json':
           return 'JSONB';
         default:
-          return 'TEXT';
+          return scoped ? 'pg_catalog.text' : 'TEXT';
       }
 
     case 'mysql':
@@ -380,7 +378,7 @@ function generateCreateTableSQL(
   // Add columns
   for (const [fieldName, field] of Object.entries(schema.fields)) {
     const colName = field.fieldName ?? fieldName;
-    const sqlType = fieldTypeToSQL(field, dialect);
+    const sqlType = fieldTypeToSQL(field, dialect, scoped);
     const parts = [sqlIdentifier(colName, dialect, scoped), sqlType];
 
     if (field.required) {
@@ -456,7 +454,7 @@ function generateAlterTableSQL(
       )?.[1];
       if (!field) continue;
 
-      const sqlType = fieldTypeToSQL(field, dialect);
+      const sqlType = fieldTypeToSQL(field, dialect, scoped);
       const parts = [sqlType];
       if (field.required) parts.push('NOT NULL');
       if (field.unique) parts.push('UNIQUE');

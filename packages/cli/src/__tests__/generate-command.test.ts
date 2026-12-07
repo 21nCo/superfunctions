@@ -206,18 +206,22 @@ describe('generate-migration AuthFn v4 preflight', () => {
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
-  async function runCli({ mixed, authFirst = false, args = [], extraAuthConfig = [], indexId, setup = '' }: {
+  async function runCli({
+    mixed, authFirst = false, args = [], extraAuthConfig = [], indexId, setup = '', authCall, plugNamespace,
+  }: {
     mixed: boolean;
     authFirst?: boolean;
     args?: string[];
     extraAuthConfig?: string[];
     indexId?: string;
     setup?: string;
+    authCall?: string;
+    plugNamespace?: string;
   }) {
     const properties = [`namespace: '${authNamespace}'`, ...extraAuthConfig];
     if (indexId !== undefined) properties.push(`credentialPlacement: { indexId: ${JSON.stringify(indexId)} }`);
-    const authInit = `authfn({ ${properties.join(', ')} });`;
-    const inits = mixed ? ['plugFn({});', authInit] : [authInit];
+    const authInit = authCall ?? `authfn({ ${properties.join(', ')} });`;
+    const inits = mixed ? [`plugFn(${JSON.stringify({ namespace: plugNamespace })});`, authInit] : [authInit];
     fs.writeFileSync(librariesPath, [setup, ...(authFirst ? inits.reverse() : inits)].join('\n'));
     const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -361,6 +365,28 @@ describe('generate-migration AuthFn v4 preflight', () => {
         'Object["assign"](placement, { indexId: process.env.TEST_INDEX_ID });'),
       pluginListEscape('an exported plugin list', 'export const plugins = [];'),
       placementEscape('a placement object exported under another name', 'export { placement as sharedPlacement };'),
+      {
+        scenario: 'placement inherited from a config prototype',
+        extraAuthConfig: ['__proto__: { credentialPlacement: { indexId: "test-id" } }'],
+        diagnostic: /plugin declarations \(__proto__\).*AUTH-68/,
+      },
+      {
+        scenario: 'an inherited placement index ID',
+        extraAuthConfig: ['credentialPlacement: { __proto__: { indexId: "test-id" } }'],
+        diagnostic: /credentialPlacement\.indexId is not statically known \(__proto__\)/,
+      },
+      {
+        scenario: 'schema supplied by a plugin prototype',
+        extraAuthConfig: ['plugins: [{ name: "test-plugin", __proto__: { schema: {} } }]'],
+        diagnostic: /plugin declarations \(test-plugin\.__proto__\).*AUTH-68/,
+      },
+      {
+        scenario: 'a shadowed config binding',
+        setup: 'const migrationConfig = { namespace: "test-outer-namespace" };',
+        authCall: `{ const migrationConfig = { namespace: "${authNamespace}", credentialPlacement: { indexId: "test-id" } };
+          authfn(migrationConfig); }`,
+        diagnostic: /plugin declarations \(migrationConfig\).*AUTH-68/,
+      },
     ];
 
     it.each(configEscapes)('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
@@ -443,6 +469,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
     const plugTable = 'plugfn_test_plug_table';
     const siblingSchema: TableSchema = { modelName: plugTable, fields: { id: { type: 'string', required: true } } };
+    const duplicateMarkerTable = { ...tokenSchema, modelName: 'auth_oauth_provider_tokens', indexes: [] };
+    const duplicateMarkerClaim =
+      /column .*tenant_auth_oauth_provider_tokens\.placement_retired_index_id in the tenant_auth migration plan.*also claimed by column .*placement_retired_index_id in the tenant migration plan/;
     const siblingIndex = 'test_sibling_lookup';
     const newPlugTable = `${plugTable}_created`;
     const reservedColumns: TableSchema['fields'] = { order: { type: 'number' }, user: { type: 'string' } };
@@ -486,7 +515,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
       await expectPostgresRefusal(/Tenant\.OAuth.*public\.plugfn_test_plug_table.*search_path/);
     });
 
-    it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table and index DDL for %s', async (adapterType) => {
+    it('names both namespaces that add the same column to one PostgreSQL table', async () => {
+      plugFnCliTables = [duplicateMarkerTable];
+      connectPostgres(postgresMarkerFixture());
+      await expectPostgresRefusal(duplicateMarkerClaim, { plugNamespace: 'tenant' });
+    });
+
+    it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table, column type and index DDL for %s', async (adapterType) => {
       plugFnCliTables = reservedNameTables;
       const raw = postgresMarkerFixture({
         indexes: [unsafeExistingIndex],
@@ -499,13 +534,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
       const { stdout, stderr } = await runCli({ mixed: true, args: ['--dry-run'] });
       expect(stderr).toBe('');
-      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" TEXT`);
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" pg_catalog.text`);
       expect(stdout).toContain(`DROP INDEX "Tenant.OAuth"."${tokenIndex}"`);
       expect(stdout).toContain(`CREATE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" ("grant_id")`);
       expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" ADD COLUMN "order" INTEGER`);
-      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" ADD COLUMN "user" TEXT`);
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" ADD COLUMN "user" pg_catalog.text`);
       expect(stdout).toContain(`CREATE INDEX "test_plug_order_idx" ON "Tenant.OAuth"."${plugTable}" ("order")`);
-      expect(stdout).toContain(`CREATE TABLE "Tenant.OAuth"."${newPlugTable}" (\n  "order" INTEGER,\n  "user" TEXT,\n  PRIMARY KEY ("order")`);
+      expect(stdout).toContain(`CREATE TABLE "Tenant.OAuth"."${newPlugTable}" (\n  "order" INTEGER,\n  "user" pg_catalog.text,\n  PRIMARY KEY ("order")`);
       expect(stdout).toContain(`CREATE INDEX "test_new_plug_order_idx" ON "Tenant.OAuth"."${newPlugTable}" ("order")`);
       const authMigration = stdout.slice(stdout.search(new RegExp(`^File: \\d+_${authNamespace}_v4`, 'm')));
       const createIndex = authMigration.indexOf(`CREATE INDEX "${tokenIndex}"`);
@@ -518,6 +553,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(down).toContain(`CREATE UNIQUE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" ("legacy_id")`);
       }
       expect(fs.existsSync(migrationsDir)).toBe(false);
+
+      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
+      const fresh = await runCli({ mixed: false, args: ['--dry-run'] });
+      expect(fresh.stderr).toBe('');
+      expect(fresh.stdout).toContain(`"${markerColumn}" pg_catalog.text`);
     });
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('applies a corrected v3 fixture and generates no migration on retry', async () => {
@@ -545,6 +585,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
             CONSTRAINT test_unrelated_check CHECK (grant_id <> '${markerColumn}'));
           CREATE TABLE ${otherAuthTable} (id text PRIMARY KEY);
           CREATE TABLE ${sibling}.${tokenTable} (id text PRIMARY KEY);
+          CREATE TYPE ${sibling}.${newPlugTable} AS ENUM ('test-status');
+          CREATE DOMAIN ${sibling}.text AS pg_catalog.text CHECK (length(VALUE) < 100);
           INSERT INTO ${tokenTable} (id, legacy_id) VALUES ('test-existing-id', 'test-legacy-id');
           CREATE UNIQUE INDEX ${tokenIndex} ON ${tokenTable} (legacy_id);
           CREATE SEQUENCE ${sibling}.${tokenIndex};
@@ -558,7 +600,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await refuseAtVersionThree(/test_token_lookup.*foreign key test_token_parent_fk/);
         await client.query('ALTER TABLE test_child DROP CONSTRAINT test_token_parent_fk');
 
-        plugFnCliTables = [siblingSchema];
+        plugFnCliTables = [duplicateMarkerTable];
+        await refuseAtVersionThree(duplicateMarkerClaim, { plugNamespace: 'tenant' });
+
+        const leafIndex = 'test_partition_leaf_idx';
+        const parentIndex = 'test_partition_parent_idx';
+        plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: leafIndex, fields: ['id'] }] }];
         for (const { diagnostic, ...options } of configEscapes) {
           await refuseAtVersionThree(diagnostic, options);
         }
@@ -584,6 +631,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
           [nameCollision(`CREATE SEQUENCE ${tokenIndex}`), /occupied by sequence test_token_lookup/],
           [`CREATE SEQUENCE ${siblingIndex}`, /test_sibling_lookup.*occupied by sequence test_sibling_lookup/],
           [`CREATE VIEW ${plugTable} AS SELECT 1 AS id`, /table .*plugfn_test_plug_table.*plugfn migration plan.*occupied by view plugfn_test_plug_table/],
+          [`CREATE TYPE ${plugTable} AS ENUM ('test-status')`, /occupied by enum type plugfn_test_plug_table/],
+          [`CREATE TABLE test_partition_parent (id text NOT NULL, legacy_id text) PARTITION BY RANGE (id);
+            CREATE TABLE ${plugTable} PARTITION OF test_partition_parent FOR VALUES FROM (MINVALUE) TO (MAXVALUE);
+            CREATE INDEX ${parentIndex} ON ONLY test_partition_parent (legacy_id);
+            CREATE INDEX ${leafIndex} ON ${plugTable} (legacy_id);
+            ALTER INDEX ${parentIndex} ATTACH PARTITION ${leafIndex}`,
+          /cannot replace index .*test_partition_leaf_idx attached to partitioned index .*test_partition_parent_idx/],
           [nameCollision(`CREATE FUNCTION test_trigger_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
             CREATE TRIGGER ${tokenIndex} BEFORE INSERT ON test_child FOR EACH ROW EXECUTE FUNCTION test_trigger_fn()`), /occupied by trigger test_token_lookup/],
           ...(Number(serverVersion) >= 150000
@@ -605,7 +659,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(result.stdout).not.toContain(`CREATE table ${otherAuthTable}`);
         const files = fs.readdirSync(migrationsDir);
         expect(files).toHaveLength(2);
-        await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
+        await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`);
         for (const file of files) {
           await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
         }
