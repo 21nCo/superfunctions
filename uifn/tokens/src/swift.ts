@@ -363,7 +363,7 @@ function colorValue(token: DesignToken, path: string): SwiftColorValue {
   try {
     return themeColorToSwiftValue(String(token.$value));
   } catch {
-    throw unsupported('Swift colors must be OKLCH or hex values.', { path, value: token.$value });
+    throw unsupported('Swift colors must use supported opaque OKLCH, hex, or sRGB values.', { path, value: token.$value });
   }
 }
 
