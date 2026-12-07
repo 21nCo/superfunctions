@@ -7,7 +7,7 @@
   "requiredSectionCount": 897,
   "mappedFieldCount": 12376,
   "sampleCount": 414,
-  "definitionSha256": "8d4564632186fa9f959f3d10f4143a803980c7dc0d0006928e3cfaf90cfe7867",
+  "definitionSha256": "3dbc4068e7122b9d240b5f85f82cd21907a40a0175bb59645598f111f9cf5b6b",
   "generatorSha256": "17fbc15ea8bb9955f6a63e2d2fef3be8d4cdda0ad03047e86fd8b58979955a95",
   "pages": [
     {
@@ -1491,8 +1491,8 @@
         "alert-dialog-solid-package",
         "alert-dialog-solid-source"
       ],
-      "markdownSha256": "820beb8c1f0e5828e68b32d42d51aebaf33c406f5de2c14efced8e5663060436",
-      "htmlSha256": "48bdf6e62d856d8bdc32fb0fdb9bc106e149f2f96ddd6c3fbb3b7566e783faa5"
+      "markdownSha256": "e49c82f7bacdad73e2ffc9571333d1051329ea9dc37297fe27eff16e7e94f037",
+      "htmlSha256": "d73673921448ba0cbf0a6703e1a4f790dde91b21b1c4d2923d20d155800e8d41"
     },
     {
       "primitive": "angle-slider",
@@ -13335,8 +13335,8 @@
         "dialog-solid-package",
         "dialog-solid-source"
       ],
-      "markdownSha256": "9639a36c234970e2b74b72bf5adb2e6c308ae4a4894ee27d19a0cfc6e91378ad",
-      "htmlSha256": "288042b12a64e160c31bfac21ba3a7f4c6a0077c584db1392f857e38697b8fa0"
+      "markdownSha256": "2e302d7674579e082db466bd6a6692fce029cc4d20cd5619ae51d41363d7e160",
+      "htmlSha256": "7725dc5ba0b4376c7431e0eb6c0e4444aa007e0c1790d60f0d9317cbf8755217"
     },
     {
       "primitive": "drawer",
@@ -14159,8 +14159,8 @@
         "drawer-solid-package",
         "drawer-solid-source"
       ],
-      "markdownSha256": "9b6666f8cd170eb380cbe3c494f0ba6209df0286853d182cd6457f5844ccc43d",
-      "htmlSha256": "c265b203a2b5b765a02817f6ec16d1643cea35501b0982a60bcdc6acb30d613c"
+      "markdownSha256": "6cb3bae086391ce330aefde55ace4166c8435de3bc6531cb988e3dd72e840549",
+      "htmlSha256": "dfabd4e5bd1135343c6c5bc71ac27b9366cd3ea4b48305095c8519e9f8f00e65"
     },
     {
       "primitive": "editable",
@@ -15739,8 +15739,8 @@
         "field-solid-package",
         "field-solid-source"
       ],
-      "markdownSha256": "4f4dd5132a640d6a227eccb06ad02feec792a5db06fc68cd3228bb8ca203ae1c",
-      "htmlSha256": "3ffc35027c90aadacdc4aafa936d820f10f9fdd9702a5c76258210af9663f37c"
+      "markdownSha256": "e5bc6ef2d06f496fb48872630eb1644f96cac10826a835b06c0c394229773a38",
+      "htmlSha256": "af53ab83727f5a597ffde6b34d70033047fe7fdf16e5b29cbc9e110891c56597"
     },
     {
       "primitive": "fieldset",
@@ -50291,8 +50291,8 @@
         "command-solid-package",
         "command-solid-source"
       ],
-      "markdownSha256": "c3fad24ca9833fd830c2d4064c4ca980c2687fc16f264e83832064ae73bcf33e",
-      "htmlSha256": "2f4b86c094e4e343a260b901d5556587a18cb0df991b92435c2dc89881e523d1"
+      "markdownSha256": "78d8ca12d0bb8c0c3ccf02fbf2f434397fec0e0d12149c4e18bf543ec6ce6995",
+      "htmlSha256": "339fa00ded41c675b639615c3c5a07ed60aa5bd21928c250d90ccffef8e7a039"
     },
     {
       "primitive": "input-group",
@@ -50959,8 +50959,8 @@
         "input-group-solid-package",
         "input-group-solid-source"
       ],
-      "markdownSha256": "69b02b1d82b7e69c21e8e619870112f63aff32de8fecc599764d05d5e0a58332",
-      "htmlSha256": "15de32077bfc5f706a1f556582a2ee42c468ccc988cb87f311af96e107a4ac39"
+      "markdownSha256": "af41905d529ac3291e90b5dab1ffb93183510c5d1699cef1b2ba0794f352f745",
+      "htmlSha256": "b90a7de31e17bb3402552fd33780dc1e3ee023629e9b325925f38deb31b6a0dd"
     },
     {
       "primitive": "skeleton",

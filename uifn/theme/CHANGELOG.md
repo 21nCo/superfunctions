@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Expose scrim, focus ring and info colors in first-party and brand themes.
+
 ## 0.0.4
 
 - Resolve token aliases when emitting CSS variables. Invalid aliases now raise the corresponding token reference error.
