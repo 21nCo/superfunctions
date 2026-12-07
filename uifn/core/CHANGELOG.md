@@ -2,7 +2,7 @@
 
 ## 0.0.8
 
-- Update exact UIfn package versions for the public color roles.
+- Align the core version with `@uifn/registry` and the `uifn` front-door package.
 
 ## 0.0.7
 

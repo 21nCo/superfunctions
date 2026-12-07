@@ -76,7 +76,7 @@ function createSemanticColorMap(): Record<string, string> {
       names.map((name) => [`uifn-${group}-${name}`, `var(--uifn-color-${group}-${name})`])
     )
   );
-  colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-color-accent-solid))';
+  colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
   return colors;
 }
 

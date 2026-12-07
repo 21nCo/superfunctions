@@ -2,6 +2,7 @@ import {
   contrastRatio,
   formatOklch,
   parseColorToOklch,
+  UIFnTokenError,
   validateContrastPair,
   type DesignToken,
   type DesignTokenTheme,
@@ -39,6 +40,13 @@ function colorToken(value: string, contrastAgainst?: string): DesignToken {
         }
       : {}),
   };
+}
+
+function cssColorToken(path: string, value: string): DesignToken {
+  if (typeof value !== 'string' || !value.trim() || /[{};<>\\]|\/\*/.test(value)) {
+    throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a CSS color without declaration delimiters.', { path });
+  }
+  return colorToken(value);
 }
 
 function dimensionToken(value: string): DesignToken {
@@ -179,8 +187,8 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
         info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
-        overlay: { scrim: colorToken(options.scrim ?? 'color-mix(in srgb, #0f172a 56%, transparent)') },
-        focus: { ring: colorToken(options.focusRing ?? 'initial') },
+        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? 'color-mix(in srgb, #0f172a 56%, transparent)') },
+        focus: { ring: cssColorToken('color.focus.ring', options.focusRing ?? 'initial') },
       },
       radius: {
         sm: dimensionToken('4px'),

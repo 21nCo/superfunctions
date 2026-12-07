@@ -54,7 +54,7 @@ describe('theme-tailwind integration', () => {
     expect(preset.theme.extend.colors['uifn-danger-solid']).toBe('var(--uifn-color-danger-solid)');
     expect(preset.theme.extend.colors['uifn-warning-contrast']).toBe('var(--uifn-color-warning-contrast)');
     expect(preset.theme.extend.colors['uifn-success-subtle']).toBe('var(--uifn-color-success-subtle)');
-    expect(preset.theme.extend.colors['uifn-focus-ring']).toBe('var(--uifn-color-focus-ring, var(--uifn-color-accent-solid))');
+    expect(preset.theme.extend.colors['uifn-focus-ring']).toBe('var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))');
     expect(preset.safelist).toContain('uifn-hover--stripe');
     expect(preset.safelist).toContain('uifn-button--danger');
     expect(preset.plugins[0]?.utilities['.uifn-surface']).toEqual({

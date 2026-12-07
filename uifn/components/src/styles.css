@@ -2165,7 +2165,7 @@
 
   :where([data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea, select):focus-visible) {
     border-color: var(--uifn-component-accent);
-    outline: max(2px, .125rem) solid color-mix(in srgb, var(--uifn-color-focus-ring, var(--uifn-component-accent)) 28%, transparent);
+    outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 28%, transparent));
     outline-offset: 1px;
   }
 
@@ -2757,7 +2757,7 @@
 
   :where([data-uifn-component="input-group"][data-uifn-part="root"]:focus-within) {
     border-color: var(--uifn-component-accent);
-    box-shadow: 0 0 0 .1875rem color-mix(in srgb, var(--uifn-component-accent) 18%, transparent);
+    box-shadow: 0 0 0 .1875rem var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 18%, transparent));
   }
 
   :where([data-uifn-component="input-group"][data-uifn-part="addon"]) {

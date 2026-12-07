@@ -14593,7 +14593,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "InputGroup owns shared geometry and state styling; the nested native input or textarea owns the submitted form value.",
       "Render one primary control per group unless the application supplies an explicit multi-control accessible name.",

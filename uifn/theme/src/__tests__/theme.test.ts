@@ -48,6 +48,18 @@ describe('runtime theme mounting', () => {
     expect(custom['--uifn-color-overlay-scrim']).toBe('rgb(0 0 0 / 40%)');
   });
 
+  it.each([
+    ['focusRing', 'color.focus.ring'],
+    ['scrim', 'color.overlay.scrim'],
+  ])('requires a single CSS value for %s', (key, path) => {
+    const options = { name: 'example', mode: 'light', accent: '#2563eb' } as const;
+
+    expect(() => createBrandTheme({ ...options, [key]: 'red;' })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: { path },
+    }));
+  });
+
   it('TV-STYLE-003 creates contrast-checked brand themes from OKLCH and hex inputs', () => {
     const theme = createBrandTheme({
       name: 'acme',
