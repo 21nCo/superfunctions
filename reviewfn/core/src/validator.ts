@@ -96,16 +96,26 @@ export function anchorCommitChecker(report: Pick<ReviewReport, "change" | "chang
     || (verifiedDelta !== undefined && anchor.commit === since && deltaRemoved.has(anchor.path) && await absentAtHead(anchor.path));
 }
 
+/** Inspected paths can exist at head or in an earlier tree when the reviewed change removed them. */
+export function inspectedPathChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl: SourceControlAdapter, root: string): (path: string) => Promise<boolean> {
+  const { change } = report;
+  const since = report.changeDetail?.since;
+  const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
+  const changedPaths = new Set(change.changedPaths);
+  const exists = (commit: string, path: string) => sourceControl.verifyAnchor(root, { commit, path, startLine: 1 });
+  return async path => await exists(change.headCommit, path)
+    || (changedPaths.has(path) && await exists(change.mergeBaseCommit, path))
+    || (since !== undefined && deltaRemoved.has(path) && await exists(since, path));
+}
+
 export async function validateReport(report: ReviewReport, policy: ReviewPolicy, sourceControl?: SourceControlAdapter, root?: string, context?: ContextManifest, artifacts?: ArtifactStore): Promise<ValidationResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
   const changeDetail = await verifyChangeDetail(report, artifacts);
-  const since = report.changeDetail?.since;
   // Paths the verified delta `since..head` lists: removed paths (deleted, or binary) may exist only at `since`,
   // e.g. a file added after the merge base and deleted by a fix push, which the full change never lists.
   const verifiedDelta = verifiedDeltaOf(report, changeDetail);
   const deltaPathSet = new Set(verifiedDelta?.files.map(file => file.path) ?? []);
-  const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
   if (context && context.digest !== report.contextManifestDigest) errors.push("Frozen context digest does not match the report.");
   const referenceValid = sourceReferenceChecker(context, policy);
   if (report.execution === "completed") {
@@ -197,11 +207,9 @@ export async function validateReport(report: ReviewReport, policy: ReviewPolicy,
   }
   if (sourceControl && root) {
     const allowedCommit = anchorCommitChecker(report, verifiedDelta, sourceControl, root);
+    const inspectedPathValid = inspectedPathChecker(report, verifiedDelta, sourceControl, root);
     for (const inspected of report.inspectedPaths) {
-      const inHead = await sourceControl.verifyAnchor(root, { commit: report.change.headCommit, path: inspected, startLine: 1 });
-      const deletedFromBase = !inHead && report.change.changedPaths.includes(inspected) && await sourceControl.verifyAnchor(root, { commit: report.change.mergeBaseCommit, path: inspected, startLine: 1 });
-      const deletedSince = !inHead && !deletedFromBase && since !== undefined && deltaRemoved.has(inspected) && await sourceControl.verifyAnchor(root, { commit: since, path: inspected, startLine: 1 });
-      if (!inHead && !deletedFromBase && !deletedSince) errors.push(`Inspected path ${inspected} does not exist in the reviewed change.`);
+      if (!(await inspectedPathValid(inspected))) errors.push(`Inspected path ${inspected} does not exist in the reviewed change.`);
     }
     for (const item of report.evidence) {
       if (item.code && !(await allowedCommit(item.code))) errors.push(`Evidence ${item.id} does not reference reviewed head ${report.change.headCommit}.`);

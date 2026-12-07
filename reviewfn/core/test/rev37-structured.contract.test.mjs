@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { redactHarnessOutput } from "../src/redaction.ts";
+import { redactHarnessOutput, verifyHarnessReferences } from "../src/redaction.ts";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
 const harness = {
@@ -78,42 +78,104 @@ test("handles absent collections and redacts malformed collection entries as fre
 test("keeps known references in their typed fields and redacts unknown references and credential echoes", async () => {
   const raw = await harness.run("diff");
   const [code, diff, source, receipt, artifact] = raw.evidence;
-  const path = "src/diff.ts";
+  const changed = "src/diff.ts";
+  const unchanged = "test/value.test.ts";
+  const missing = "test/missing.test.ts";
   const sourceId = "source:fixture";
   const anchor = "L12";
   const receiptId = "test-receipt";
   const artifactDigest = "face".repeat(16);
-  const ref = { sourceId, anchor, excerpt: "source" };
-  diff.code.path = path;
-  code.code.path = "src/unknown-diff.ts";
+  const content = "Add a test";
+  const ref = { sourceId, anchor, excerpt: content };
+  const badExcerpt = { ...ref, excerpt: "Other test" };
+  const unusedAnchor = { ...ref, anchor: "test label" };
+  const badSymbol = { ...code.code, path: unchanged, symbol: "diffMissing" };
+  diff.code.path = changed;
+  code.code = { ...code.code, path: unchanged, symbol: "diffLines" };
   source.source = ref;
   receipt.receiptId = receiptId;
   artifact.artifactDigest = artifactDigest;
-  raw.evidence.push({ ...artifact, id: "E6", artifactDigest: "face" + "00".repeat(30) });
-  raw.requirements[0].sources = [ref, { sourceId: "source:unknown", anchor }];
-  raw.assessments[0].waiverReference = ref;
-  raw.findings[0].anchor = { ...diff.code, symbol: "diff" };
-  raw.inspectedPaths = [path, code.code.path];
-  raw.uninspected = [{ scope: path, reason: "diff" }];
+  raw.evidence.push(
+    { ...artifact, id: "E6", artifactDigest: "face" + "00".repeat(30) },
+    { ...code, id: "E7", code: badSymbol },
+    { ...code, id: "E8", code: { ...code.code, path: missing } },
+  );
+  raw.requirements[0].sources = [ref, badExcerpt, { sourceId: "source:unknown", anchor }];
+  raw.assessments[0].waiverReference = unusedAnchor;
+  raw.findings[0].anchor = { ...code.code };
+  raw.inspectedPaths = [changed, unchanged, missing];
+  raw.uninspected = [{ scope: unchanged, reason: "diff" }];
 
-  const output = redactHarnessOutput(raw, ["diff", "test", "source", "L12", "face"], {
-    paths: new Set([path]),
-    sourceIds: new Set([sourceId]),
-    sourceAnchor: (id, line) => id === sourceId && line === anchor,
+  const secrets = ["diff", "test", "source", "L12", "face"];
+  const files = new Map([[changed, "changed"], [unchanged, "function diffLines() {}"]]);
+  const verified = await verifyHarnessReferences(raw, secrets, {
+    anchor: async ({ commit, path, symbol }) => commit === "fixture-head" && files.has(path) && (!symbol || files.get(path).includes(symbol)),
+    path: async path => files.has(path),
+  });
+  const output = redactHarnessOutput(raw, secrets, {
+    ...verified,
+    source: candidate => candidate.sourceId === sourceId && (candidate.excerpt ? content.includes(candidate.excerpt) : candidate.anchor === anchor),
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
-  const redactedRef = { ...ref, excerpt: "[REDACTED]" };
-  assert.equal(output.evidence[0].code.path, "src/unknown-[REDACTED].ts");
-  assert.equal(output.evidence[1].code.path, path);
-  assert.deepEqual(output.evidence[2].source, redactedRef);
+  assert.deepEqual(output.evidence[0].code, code.code);
+  assert.equal(output.evidence[1].code.path, changed);
+  assert.deepEqual(output.evidence[2].source, ref);
   assert.equal(output.evidence[3].receiptId, receiptId);
   assert.equal(output.evidence[4].artifactDigest, artifactDigest);
   assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
-  assert.deepEqual(output.requirements[0].sources, [redactedRef, { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" }]);
-  assert.deepEqual(output.assessments[0].waiverReference, redactedRef);
-  assert.deepEqual(output.findings[0].anchor, { ...diff.code, symbol: "[REDACTED]" });
-  assert.deepEqual(output.inspectedPaths, [path, "src/unknown-[REDACTED].ts"]);
-  assert.deepEqual(output.uninspected, [{ scope: path, reason: "[REDACTED]" }]);
+  assert.equal(output.evidence[6].code.symbol, "[REDACTED]Missing");
+  assert.equal(output.evidence[7].code.path, "[REDACTED]/missing.[REDACTED].ts");
+  assert.deepEqual(output.requirements[0].sources, [
+    ref, { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
+    { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" },
+  ]);
+  assert.deepEqual(output.assessments[0].waiverReference, { ...ref, anchor: "[REDACTED] label" });
+  assert.deepEqual(output.findings[0].anchor, code.code);
+  assert.deepEqual(output.inspectedPaths, [changed, unchanged, "[REDACTED]/missing.[REDACTED].ts"]);
+  assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
   assert.deepEqual(output.events[0].data, { nested: [{ "[REDACTED]": "Echo [REDACTED]" }] });
+});
+
+test("redacts colliding IDs without changing link targets or resolving a dangling reference", () => {
+  const raw = structuredClone(fixture);
+  const ids = ["item-title", "item-diff", "item-[REDACTED]", "item-[REDACTED]~1"];
+  const dangling = "item-source";
+  raw.evidence = ids.map(id => ({ ...raw.evidence[0], id, description: id }));
+  raw.requirements = ids.slice(0, 2).map((id, index) => ({ ...raw.requirements[0], id, dependencies: index ? [ids[0]] : [] }));
+  raw.assessments = ids.slice(0, 2).map(id => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [id] }));
+  raw.findings = ids.slice(0, 2).map(id => ({ ...raw.findings[0], fingerprint: id, requirementIds: [id], evidenceIds: [id, dangling] }));
+
+  const secrets = ["title", "diff", "source"];
+  const output = redactHarnessOutput(raw, secrets);
+  const evidenceIds = output.evidence.map(item => item.id);
+  const requirementIds = output.requirements.map(item => item.id);
+  assert.equal(new Set(evidenceIds).size, ids.length);
+  assert.deepEqual(evidenceIds.slice(2), ids.slice(2));
+  assert.deepEqual(output.evidence.slice(0, 2).map(item => item.description), Array(2).fill("item-[REDACTED]"));
+  assert.equal(new Set(requirementIds).size, 2);
+  assert.equal(new Set(output.findings.map(item => item.fingerprint)).size, 2);
+  assert.deepEqual(output.requirements[1].dependencies, [requirementIds[0]]);
+  for (const [index, finding] of output.findings.entries()) {
+    assert.deepEqual(finding.requirementIds, [requirementIds[index]]);
+    assert.equal(finding.evidenceIds[0], evidenceIds[index]);
+    assert.equal(evidenceIds.includes(finding.evidenceIds[1]), false);
+    assert.equal(output.assessments[index].requirementId, requirementIds[index]);
+    assert.deepEqual(output.assessments[index].evidenceIds, [evidenceIds[index]]);
+  }
+  const reordered = redactHarnessOutput({ ...raw, evidence: [...raw.evidence].reverse() }, secrets);
+  assert.deepEqual(reordered.evidence.map(item => item.id).reverse(), evidenceIds);
+});
+
+test("does not trust a reference probe that finishes after cancellation", async () => {
+  const raw = structuredClone(fixture);
+  const controller = new AbortController();
+  const secrets = ["value"];
+  const verified = await verifyHarnessReferences(raw, secrets, {
+    anchor: async () => { controller.abort(); return true; },
+    path: async () => assert.fail("Cancellation should prevent the next probe"),
+  }, controller.signal);
+  const output = redactHarnessOutput(raw, secrets, verified);
+  assert.equal(output.evidence[0].code.path, "src/[REDACTED].ts");
+  assert.deepEqual(output.inspectedPaths, ["src/[REDACTED].ts"]);
 });

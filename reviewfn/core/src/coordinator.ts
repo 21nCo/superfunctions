@@ -3,7 +3,7 @@ import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommi
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
 import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
-import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, type KnownHarnessReferences } from "./redaction.js";
+import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
 import type {
@@ -28,7 +28,7 @@ import type {
   TestReceipt,
 } from "./types.js";
 import { validateHarnessPayload } from "./schema.js";
-import { deriveVerdict, preflightPublishers, sourceReferenceChecker, validateReport } from "./validator.js";
+import { anchorCommitChecker, deriveVerdict, inspectedPathChecker, preflightPublishers, sourceReferenceChecker, validateReport } from "./validator.js";
 
 export interface CoordinatorDependencies {
   sourceControl: SourceControlAdapter;
@@ -194,36 +194,66 @@ export function harnessSecrets(credentialEnvs: readonly (string | undefined)[], 
 const PAYLOAD_KEYS = ["requirements", "assessments", "evidence", "findings", "inspectedPaths", "uninspected"] as const;
 
 /** Collect independently captured references before accepting output from any harness. */
-export function knownReviewReferences({ change, changeDetail, context, tests }: PreparedReview, policy: ReviewPolicy): KnownHarnessReferences {
-  const referenceValid = sourceReferenceChecker(context, policy);
-  const { headCommit, baseCommit, mergeBaseCommit, changedPaths } = change;
+function knownReviewReferences({ change, changeDetail, context, contextArtifact, tests }: PreparedReview, policy: ReviewPolicy): KnownHarnessReferences {
   return {
-    paths: new Set([...changedPaths, ...(changeDetail.detail?.deltaPaths ?? [])]),
-    commits: new Set([headCommit, baseCommit, mergeBaseCommit, ...(changeDetail.detail?.since ? [changeDetail.detail.since] : [])]),
-    sourceIds: new Set(context.sources.map(source => source.id)),
-    sourceAnchor: (sourceId, anchor) => referenceValid({ sourceId, anchor }),
-    receiptIds: new Set(tests.filter(receipt => receipt.commit === headCommit).map(receipt => receipt.id)),
+    scopes: new Set([...change.changedPaths, ...(changeDetail.detail?.deltaPaths ?? [])]),
+    source: sourceReferenceChecker(context, policy),
+    receiptIds: new Set(tests.filter(receipt => receipt.commit === change.headCommit).map(receipt => receipt.id)),
+    artifactDigests: new Set([contextArtifact.digest]),
   };
+}
+
+interface HarnessNormalizationOptions {
+  secrets: readonly string[];
+  aborted: boolean;
+  knownReferences?: KnownHarnessReferences;
+  payloadErrors?: (payload: Record<string, unknown>) => string[];
+}
+
+function harnessPayloadErrors(value: HarnessOutput, validate: NonNullable<HarnessNormalizationOptions["payloadErrors"]> = validateHarnessPayload): string[] {
+  return validate(Object.fromEntries(PAYLOAD_KEYS.map(key => [key, value?.[key]])));
 }
 
 /**
  * Validate, redact and fingerprint raw harness output. Invalid structured output becomes `malformed` with no findings;
  * an aborted run is `canceled`. Fingerprints come from the unredacted findings so redaction cannot merge or split them.
  */
-export function normalizeHarnessOutput(raw: HarnessOutput, options: { secrets: readonly string[]; aborted: boolean; knownReferences?: KnownHarnessReferences; payloadErrors?: (payload: Record<string, unknown>) => string[] }): HarnessOutput {
-  const payloadErrors = options.payloadErrors ?? validateHarnessPayload;
-  const payload = (value: HarnessOutput) => Object.fromEntries(PAYLOAD_KEYS.map(key => [key, value?.[key]]));
+export function normalizeHarnessOutput(raw: HarnessOutput, options: HarnessNormalizationOptions): HarnessOutput {
+  return normalizeCheckedHarnessOutput(raw, options, harnessPayloadErrors(raw, options.payloadErrors));
+}
+
+function normalizeCheckedHarnessOutput(raw: HarnessOutput, options: HarnessNormalizationOptions, rawErrors: string[]): HarnessOutput {
   const malformed = (errors: string[], events: HarnessOutput["events"]): HarnessOutput => ({ terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "structured output", reason: [...new Set(errors)].join("; ") }], events });
-  const rawErrors = payloadErrors(payload(raw));
   const rawFingerprints = rawErrors.length ? [] : raw.findings.map(findingFingerprint);
   let output = redactHarnessOutput(rawErrors.length ? malformed(rawErrors, raw?.events ?? []) : raw, options.secrets, options.knownReferences);
   if (!rawErrors.length) {
-    const errors = payloadErrors(payload(output));
+    const errors = harnessPayloadErrors(output, options.payloadErrors);
     if (errors.length) output = malformed(errors.map(error => redactText(error, options.secrets)), output.events);
   }
   if (options.aborted) output.terminal = "canceled";
   output.findings = output.findings.map((finding, index) => ({ ...finding, fingerprint: rawFingerprints[index] }));
   return output;
+}
+
+/** Check raw references against the prepared review before redacting a structurally valid payload. */
+export async function normalizeReviewOutput(
+  raw: HarnessOutput, prepared: PreparedReview, request: Pick<ReviewRunRequest, "root" | "policy">, sourceControl: SourceControlAdapter,
+  options: Pick<HarnessNormalizationOptions, "secrets" | "payloadErrors"> & { signal?: AbortSignal },
+): Promise<HarnessOutput> {
+  const { change, changeDetail } = prepared;
+  const { root, policy } = request;
+  const { signal, secrets } = options;
+  const rawErrors = harnessPayloadErrors(raw, options.payloadErrors);
+  const knownReferences = knownReviewReferences(prepared, policy);
+  if (rawErrors.length === 0 && raw?.terminal === "completed" && root && !signal?.aborted) {
+    const report = { change, changeDetail: changeDetail.detail };
+    const allowedCommit = anchorCommitChecker(report, changeDetail.delta, sourceControl, root);
+    Object.assign(knownReferences, await verifyHarnessReferences(raw, secrets, {
+      anchor: async anchor => await allowedCommit(anchor) && await sourceControl.verifyAnchor(root, anchor),
+      path: inspectedPathChecker(report, changeDetail.delta, sourceControl, root),
+    }, signal));
+  }
+  return normalizeCheckedHarnessOutput(raw, { ...options, aborted: signal?.aborted ?? false, knownReferences }, rawErrors);
 }
 
 /** What produced a single-harness report: its harness, the configuration and policy it ran under, and its prompt. */
@@ -348,7 +378,6 @@ export class ReviewCoordinator {
     if (preflightErrors.length) throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Review preflight failed.", { diagnostics: preflightErrors });
     const prepared = await prepareReview(this.dependencies, request);
     const { change, context, tests } = prepared;
-    const knownReferences = { ...knownReviewReferences(prepared, request.policy), artifactDigests: new Set([prepared.contextArtifact.digest]) };
     const harness = this.dependencies.harness;
     const prompt = buildReviewPrompt({ change, context, config: request.config, policy: request.policy, tests });
     const runId = reviewRunId(prepared, request, harness.capabilities.version);
@@ -361,7 +390,7 @@ export class ReviewCoordinator {
       output = { terminal: request.signal?.aborted ? "canceled" : "failed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "review", reason: error instanceof Error ? error.message : String(error) }], events: [], error: error instanceof Error ? error.message : String(error) };
     }
     const secrets = harnessSecrets([request.config.inference.credentialEnv]);
-    output = normalizeHarnessOutput(output, { secrets, aborted: request.signal?.aborted ?? false, knownReferences });
+    output = await normalizeReviewOutput(output, prepared, request, this.dependencies.sourceControl, { secrets, signal: request.signal });
     const { report, validation } = await assembleReviewReport(this.dependencies, { request, prepared, output, harness: { id: harness.capabilities.id, version: harness.capabilities.version }, promptDigest: prompt.digest, runId, attemptId, secrets, diagnostics });
     const rendered = renderMarkdownReport(report);
     const publications: PublishResult[] = [];

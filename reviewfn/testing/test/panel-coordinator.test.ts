@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, sha256, slotConfiguration, validatePanelReport,
+  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, combineContextManifests, contextLimits, sha256, slotConfiguration, validatePanelReport,
   type ChangeHunks, type Evidence, type Finding, type HarnessOutput, type PanelCoordinatorDependencies, type PanelHarnessAdapter, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput, type SlotWorkspace, type WorkspaceCheck,
 } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../src/index.js";
@@ -995,45 +995,61 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
   it.each([null, "a"])("redacts slot text and events while retaining revalidatable findings (requirements slot %s)", async requirementsSlot => {
-    const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test"];
+    const frozen = combineContextManifests([manifest], contextLimits(policy));
+    const contextDigest = sha256(JSON.stringify(frozen, null, 2));
+    const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test", "value", contextDigest.slice(0, 4)];
     const changedPaths = ["src/diff.ts", "src/findings.ts"];
+    const unchangedPath = "test/value.test.ts";
+    const inspectedPaths = [...changedPaths, unchangedPath];
     const environment = Object.fromEntries(credentials.map((value, index) => [`FIXTURE_TOKEN_${index}`, value]));
     const original = credentials.map(value => `echo ${value}`).join(" / ");
     const redacted = credentials.map(() => "echo [REDACTED]").join(" / ");
     const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
-    const code = { ...evidence().code!, path: changedPaths[0] };
+    const anchor = { ...evidence().code!, path: unchangedPath, symbol: "diffLines" };
+    const source = { sourceId: manifest.sources[0].id, anchor: "L1", excerpt: manifest.sources[0].content };
     const receiptId = "test-receipt";
     const evidenceItems: Evidence[] = [
-      { ...evidence(), kind: "diff", description: original, code },
-      { id: "E2", kind: "source", description: original, source: { sourceId: manifest.sources[0].id, anchor: "L1" } },
+      { id: "item-diff", kind: "diff", description: original, code: { ...evidence().code!, path: changedPaths[0] } },
+      { id: "item-title", kind: "code", description: original, code: anchor },
+      { id: "E2", kind: "source", description: original, source },
       { id: "E3", kind: "test", description: original, receiptId },
     ];
     const evidenceIds = evidenceItems.map(item => item.id);
+    const storedIds = ["item-[REDACTED]", "item-[REDACTED]~1", "E2", "E3"];
+    const contextEvidence: Evidence = { id: "E4", kind: "artifact", description: "Frozen context", artifactDigest: contextDigest };
     const execution = new FakeExecutionAdapter([{
       id: receiptId, command: ["fixture-check"], cwd: ".", commit: head, startedAt: event.at, finishedAt: event.at,
       runtimeMs: 0, exitCode: 0, signal: null, timedOut: false, canceled: false, stdoutDigest: sha256(""), stderrDigest: sha256(""), limitations: [],
     }]);
-    const harness = new FakePanelHarness({ behaviors: { a: () => ({
-      ...requirementsHarnessOutput([{ ...finding(original), anchor: code, evidenceIds }]),
-      evidence: evidenceItems, inspectedPaths: changedPaths, events: [event],
-    }) } });
+    const harness = new FakePanelHarness({ behaviors: { a: () => {
+      const raw = requirementsHarnessOutput([{ ...finding(original), anchor, evidenceIds }]);
+      raw.requirements[0].sources = [source];
+      raw.assessments[0].evidenceIds = [evidenceIds[1], contextEvidence.id];
+      return { ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems, inspectedPaths, events: [event] };
+    } } });
     const panelPolicy = panel([slot("a", 1)], { requirementsSlot });
     const setup = coordinator(harness, { environment, execution }, changedPaths);
+    setup.source.verifyAnchor = async (_root, raw) => {
+      const ref = raw as typeof anchor;
+      return ref.commit === head && inspectedPaths.includes(ref.path)
+        && (!ref.symbol || (ref.path === unchangedPath && "function diffLines() {}".includes(ref.symbol)));
+    };
     const result = await setup.coordinator.run(request(panelPolicy));
     const run = result.report.slotRuns[0];
     expect(run.terminal).toBe("completed");
-    const redactedEvidence = evidenceItems.map(item => ({ ...item, description: redacted }));
-    expect(result.report.findings.map(finding => [finding.title, finding.evidenceIds])).toEqual([[redacted, evidenceIds.map(id => `a/${id}`)]]);
+    const redactedEvidence = evidenceItems.map((item, index) => ({ ...item, id: storedIds[index], description: redacted }));
+    expect(result.report.findings.map(finding => [finding.title, finding.evidenceIds])).toEqual([[redacted, storedIds.map(id => `a/${id}`)]]);
     expect(result.report.evidence).toMatchObject(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` })));
     const document = await slotDocument(setup, run.outputArtifact);
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
-      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds, anchor: code }],
-      evidence: redactedEvidence,
-      inspectedPaths: changedPaths, events,
+      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds: storedIds, anchor }],
+      evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
+      inspectedPaths, events,
     } });
     expect(run.outputDigest).toBe(sha256((await setup.artifacts.get(run.outputArtifact!))!));
     if (requirementsSlot) {
+      expect(result.report.requirementsReport!.coverage).toBe("complete");
       const eventArtifact = result.report.requirementsReport!.normalizedEventArtifact!;
       expect(JSON.parse(Buffer.from((await setup.artifacts.get(eventArtifact))!).toString("utf8"))).toEqual(events);
     }

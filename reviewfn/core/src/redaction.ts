@@ -1,4 +1,4 @@
-import type { HarnessOutput, NormalizedRunEvent } from "./types.js";
+import type { CodeAnchor, HarnessOutput, NormalizedRunEvent, SourceReference } from "./types.js";
 
 const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
 const credentialMarker = /\b(?:Bearer|token)/;
@@ -96,12 +96,12 @@ export function redactHarnessEvents(events: readonly NormalizedRunEvent[], secre
   return Array.isArray(events) ? events.map(event => redactEvent(event, secrets)) : [];
 }
 
-type FieldRedactor = (value: unknown, record: Record<string, unknown>) => unknown;
+type FieldRedactor = (value: unknown) => unknown;
 
 function redactRecord<T>(item: T, secrets: readonly string[], enums: Readonly<Record<string, ReadonlySet<string>>> = {}, fields: Readonly<Record<string, FieldRedactor>> = {}): T {
   if (!item || typeof item !== "object" || Array.isArray(item)) return redactJson(item, secrets);
   return Object.fromEntries(Object.entries(item).map(([key, value]) => {
-    if (Object.hasOwn(fields, key)) return [key, fields[key](value, item as Record<string, unknown>)];
+    if (Object.hasOwn(fields, key)) return [key, fields[key](value)];
     const allowed = Object.hasOwn(enums, key) ? enums[key] : undefined;
     if (!allowed) return [key, redactStructuredValues(value, secrets)];
     return [key, typeof value === "string" && allowed.has(value) ? value : redactJson(value, secrets)];
@@ -113,12 +113,68 @@ function redactRecords<T>(items: readonly T[], secrets: readonly string[], enums
   return items.map((item: T) => redactRecord(item, secrets, enums, fields));
 }
 
-/** References independently recorded by the run. Never populate these from the slot payload. */
+function items<T>(value: readonly T[] | undefined): readonly T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Preserve equality within an ID namespace, including references to undeclared IDs. */
+function redactIds(values: readonly unknown[], secrets: readonly string[]) {
+  const ids = [...new Set(values.filter((value): value is string => typeof value === "string"))].sort();
+  const map = new Map(ids.map(id => [id, redactText(id, secrets)]));
+  const reserved = new Set(map.values());
+  const claimed = new Set(ids.filter(id => map.get(id) === id));
+  const nextSuffix = new Map<string, number>();
+  for (const id of ids) {
+    const base = map.get(id)!;
+    if (base === id) continue;
+    let result = base;
+    if (claimed.has(base)) {
+      let suffix = nextSuffix.get(base) ?? 1;
+      do { result = `${base}~${suffix++}`; } while (reserved.has(result) || claimed.has(result));
+      nextSuffix.set(base, suffix);
+    }
+    map.set(id, result);
+    claimed.add(result);
+  }
+  const one = (value: unknown) => typeof value === "string" && map.has(value) ? map.get(value) : redactJson(value, secrets);
+  return { one, many: (value: unknown) => Array.isArray(value) ? value.map(one) : redactJson(value, secrets) };
+}
+
+/** Capture the anchors and inspected paths verified by the run's own source-control checks. */
+export async function verifyHarnessReferences(
+  output: HarnessOutput, secrets: readonly string[],
+  checks: { anchor: (anchor: CodeAnchor) => Promise<boolean>; path: (path: string) => Promise<boolean> },
+  signal?: AbortSignal,
+): Promise<Pick<KnownHarnessReferences, "codeAnchors" | "paths">> {
+  const codeAnchors = new Set<CodeAnchor>();
+  const paths = new Set<string>();
+  // Only ask source control about references whose text would otherwise change.
+  const changes = (value: string | undefined) => value !== undefined && redactText(value, secrets) !== value;
+  const checked = async <T>(check: (value: T) => Promise<boolean>, value: T) => {
+    if (signal?.aborted) return false;
+    try { return await check(value) && !signal?.aborted; } catch { return false; }
+  };
+  const anchors = [...output.evidence.map(item => item.code), ...output.findings.map(finding => finding.anchor)];
+  const verified = new Map<string, boolean>();
+  for (const anchor of anchors) {
+    if (!anchor || ![anchor.path, anchor.commit, anchor.symbol].some(changes)) continue;
+    const key = JSON.stringify([anchor.commit, anchor.path, anchor.startLine, anchor.endLine, anchor.symbol]);
+    const valid = verified.get(key) ?? await checked(checks.anchor, anchor);
+    verified.set(key, valid);
+    if (valid) codeAnchors.add(anchor);
+  }
+  for (const path of new Set([...output.inspectedPaths, ...output.uninspected.map(item => item.scope)])) {
+    if (changes(path) && await checked(checks.path, path)) paths.add(path);
+  }
+  return { codeAnchors, paths };
+}
+
+/** References independently recorded or verified by the run. */
 export interface KnownHarnessReferences {
   paths?: ReadonlySet<string>;
-  commits?: ReadonlySet<string>;
-  sourceIds?: ReadonlySet<string>;
-  sourceAnchor?: (sourceId: string, anchor: string) => boolean;
+  scopes?: ReadonlySet<string>;
+  codeAnchors?: ReadonlySet<CodeAnchor>;
+  source?: (reference: SourceReference) => boolean;
   receiptIds?: ReadonlySet<string>;
   artifactDigests?: ReadonlySet<string>;
 }
@@ -128,24 +184,49 @@ export function redactHarnessOutput(output: HarnessOutput, secrets: readonly str
   const reference = (values?: ReadonlySet<string>) => <T>(value: T): T =>
     typeof value === "string" && values?.has(value) ? value : redactJson(value, secrets);
   const path = reference(known.paths);
-  const code = (value: unknown) => redactRecord(value, secrets, undefined, { path, commit: reference(known.commits) });
-  const source = (value: unknown) => redactRecord(value, secrets, undefined, {
-    sourceId: reference(known.sourceIds),
-    anchor: (anchor, { sourceId }) => typeof sourceId === "string" && typeof anchor === "string" && known.sourceAnchor?.(sourceId, anchor)
-      ? anchor : redactJson(anchor, secrets),
-  });
+  const scope = (value: unknown) => typeof value === "string" && known.scopes?.has(value) ? value : path(value);
+  const keep = (value: unknown) => value;
+  const code = (value: unknown) => redactRecord(value, secrets, undefined, known.codeAnchors?.has(value as CodeAnchor)
+    ? { path: keep, commit: keep, symbol: keep } : undefined);
+  const source = (value: unknown) => {
+    const ref = value as Partial<SourceReference> | undefined;
+    if (typeof ref?.sourceId !== "string" || typeof ref.anchor !== "string" || (ref.excerpt !== undefined && typeof ref.excerpt !== "string")
+      || !known.source?.(ref as SourceReference)) return redactRecord(value, secrets);
+    // An excerpt can verify a reference even if its unused anchor is arbitrary text.
+    const anchor = known.source({ sourceId: ref.sourceId, anchor: ref.anchor }) ? keep : (text: unknown) => redactJson(text, secrets);
+    return redactRecord(value, secrets, undefined, { sourceId: keep, excerpt: keep, anchor });
+  };
+  const requirements = items(output.requirements);
+  const assessments = items(output.assessments);
+  const evidence = items(output.evidence);
+  const findings = items(output.findings);
+  const requirementIds = redactIds([
+    ...requirements.flatMap(item => [item?.id, ...items(item?.dependencies)]),
+    ...assessments.map(item => item?.requirementId),
+    ...findings.flatMap(item => items(item?.requirementIds)),
+  ], secrets);
+  const evidenceIds = redactIds([
+    ...evidence.map(item => item?.id),
+    ...assessments.flatMap(item => items(item?.evidenceIds)),
+    ...findings.flatMap(item => items(item?.evidenceIds)),
+  ], secrets);
+  const findingIds = redactIds(findings.map(item => item?.fingerprint), secrets);
   return {
     terminal: isHarnessTerminal(output.terminal) ? output.terminal : redactJson(output.terminal, secrets),
-    requirements: redactRecords(output.requirements, secrets, STRUCTURED_ENUMS.requirements, {
-      sources: value => Array.isArray(value) ? value.map(source) : redactJson(value, secrets),
+    requirements: redactRecords(requirements, secrets, STRUCTURED_ENUMS.requirements, {
+      id: requirementIds.one, dependencies: requirementIds.many, sources: value => Array.isArray(value) ? value.map(source) : redactJson(value, secrets),
     }),
-    assessments: redactRecords(output.assessments, secrets, STRUCTURED_ENUMS.assessments, { waiverReference: source }),
-    evidence: redactRecords(output.evidence, secrets, STRUCTURED_ENUMS.evidence, {
-      source, code, receiptId: reference(known.receiptIds), artifactDigest: reference(known.artifactDigests),
+    assessments: redactRecords(assessments, secrets, STRUCTURED_ENUMS.assessments, {
+      requirementId: requirementIds.one, evidenceIds: evidenceIds.many, waiverReference: source,
     }),
-    findings: redactRecords(output.findings, secrets, STRUCTURED_ENUMS.findings, { anchor: code }),
-    inspectedPaths: Array.isArray(output.inspectedPaths) ? output.inspectedPaths.map(path) : [],
-    uninspected: redactRecords(output.uninspected, secrets, undefined, { scope: path }),
+    evidence: redactRecords(evidence, secrets, STRUCTURED_ENUMS.evidence, {
+      id: evidenceIds.one, source, code, receiptId: reference(known.receiptIds), artifactDigest: reference(known.artifactDigests),
+    }),
+    findings: redactRecords(findings, secrets, STRUCTURED_ENUMS.findings, {
+      fingerprint: findingIds.one, anchor: code, evidenceIds: evidenceIds.many, requirementIds: requirementIds.many,
+    }),
+    inspectedPaths: items(output.inspectedPaths).map(path),
+    uninspected: redactRecords(output.uninspected, secrets, undefined, { scope }),
     events: redactHarnessEvents(output.events, secrets),
     ...(typeof output.transcript === "string" ? { transcript: redactText(output.transcript, secrets) } : {}),
     ...(typeof output.error === "string" ? { error: redactText(output.error, secrets) } : {}),
