@@ -1,4 +1,5 @@
 import { componentName, loadConfig, resolveOutputDirectory } from "../config.js";
+import { loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { resolveIcon } from "../resolve.js";
 import { emitters } from "../targets/index.js";
@@ -6,17 +7,28 @@ import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
 import { applyOutputs } from "./output.js";
 
-export function generate(configPath: string, { check = false } = {}): string[] {
+interface GenerateOptions {
+  check?: boolean;
+  report?: (message: string) => void;
+}
+
+export async function generate(configPath: string, { check = false, report = () => {} }: GenerateOptions = {}): Promise<string[]> {
   const { config, configDir } = loadConfig(configPath);
   const targets = config.targets.map(({ framework, outDir }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
     return { emit, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
   });
-  const resolved = config.icons.map((item) => ({
-    name: componentName(item),
-    icon: resolveIcon(typeof item === "string" ? item : item.icon, { cwd: configDir }),
-  }));
+  const outputDirectories = new Set(targets.map(({ directory }) => directory));
+  const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
+  const resolved = config.icons.map((item) => {
+    const ref = typeof item === "string" ? item : item.icon;
+    const [prefix, name] = ref.split(":");
+    const set = custom?.get(prefix);
+    const icon = set ? set.get(name) : resolveIcon(ref, { cwd: configDir });
+    if (!icon) throw new Error(`Unknown icon "${ref}" in custom set "${prefix}".`);
+    return { name: componentName(item), icon };
+  });
   const icons = resolved.map(({ icon }) => icon);
   const violations = checkLicenses(icons, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));

@@ -3,7 +3,7 @@ import { generate } from "./generate/core.js";
 
 const usage = "Usage: iconfn generate [--config path] [--check]\n       iconfn --version";
 
-export function runCli(args: string[], io: Pick<Console, "log" | "error"> = console): number {
+export async function runCli(args: string[], io: Pick<Console, "log" | "error"> = console): Promise<number> {
   if (args.length === 1 && args[0] === "--version") {
     io.log(version);
     return 0;
@@ -29,7 +29,7 @@ export function runCli(args: string[], io: Pick<Console, "log" | "error"> = cons
         throw new Error(`Invalid option "${flag}"\n${usage}`);
       }
     }
-    const changed = generate(path ?? "iconfn.config.json", { check });
+    const changed = await generate(path ?? "iconfn.config.json", { check, report: (message) => io.error(message) });
     if (check && changed.length) {
       io.error(`IconFn output is stale:\n${changed.join("\n")}`);
       return 1;

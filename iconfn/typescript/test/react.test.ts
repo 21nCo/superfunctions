@@ -34,8 +34,8 @@ function linkPackage(name: string, resolver: NodeJS.Require): void {
 }
 
 describe("React target", () => {
-  it("generates stable typed components and reports stale output", () => {
-    expect(generate()).toBe(0);
+  it("generates stable typed components and reports stale output", async () => {
+    expect(await generate()).toBe(0);
     const output = join(project, "generated");
     const files = readdirSync(output).sort();
     expect(files).toEqual([
@@ -44,21 +44,21 @@ describe("React target", () => {
     const sources = Object.fromEntries(files.filter((file) => /\.tsx?$/.test(file))
       .map((file) => [file, readFileSync(join(output, file), "utf8")]));
     expect(sources).toMatchSnapshot();
-    expect(generate("--check")).toBe(0);
+    expect(await generate("--check")).toBe(0);
     const edit = join(output, "PlainMark.tsx");
     writeFileSync(edit, sources["PlainMark.tsx"] + "// change\n");
-    expect(generate("--check")).toBe(1);
+    expect(await generate("--check")).toBe(1);
     expect(readFileSync(edit, "utf8")).toBe(sources["PlainMark.tsx"] + "// change\n");
-    expect(generate()).toBe(0);
-    expect(generate("--check")).toBe(0);
+    expect(await generate()).toBe(0);
+    expect(await generate("--check")).toBe(0);
   });
 
-  it.each(["Index", "Types"])("rejects %s before it can clash with a shared module", (name) => {
+  it.each(["Index", "Types"])("rejects %s before it can clash with a shared module", async (name) => {
     writeFileSync(configFile, JSON.stringify({
       icons: [{ icon: "plain:mark", name }],
       targets: [{ framework: "react", outDir: "generated" }],
     }));
-    expect(generate()).toBe(2);
+    expect(await generate()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`React target reserves the component name "${name}"`));
     expect(readdirSync(project)).not.toContain("generated");
   });
@@ -66,8 +66,8 @@ describe("React target", () => {
   it.each([
     ["18", require],
     ["19", react19],
-  ])("typechecks and renders components with React %s", (major, resolver) => {
-    expect(generate()).toBe(0);
+  ])("typechecks and renders components with React %s", async (major, resolver) => {
+    expect(await generate()).toBe(0);
     expect(resolver("@types/react/package.json").version.split(".")[0]).toBe(major);
     for (const name of ["react", "react-dom", "@types/react"]) linkPackage(name, resolver);
     linkPackage("jsdom", require);
