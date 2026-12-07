@@ -2246,6 +2246,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           const target = recordedStorageTarget(record) ?? getArtifactStorageTarget({ policy: '' });
           try {
             if (deletion) {
+              // Read again after the liveness check: a retried deletion renews
+              // the record before it removes the version row, so this sees
+              // the renewal whenever the version was seen gone.
+              const current = await findArtifactRow(record.artifactId);
+              if (!current) continue;
+              if (!settled(current)) {
+                offset += 1;
+                continue;
+              }
               publishing ??= findPublishingRefs();
               const owner = await fileDeletionObjectOwner(record, target, await publishing);
               if (owner === 'own-file') {
