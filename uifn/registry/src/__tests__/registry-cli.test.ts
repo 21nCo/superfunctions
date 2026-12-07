@@ -266,6 +266,25 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
+  it('keeps an optional dependency range that accepts the advanced pin and excludes the old pin', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      const { current } = previousPin(rootDir, '@uifn/recipes');
+      const packagePath = path.join(rootDir, 'package.json');
+      const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+      manifest.optionalDependencies = { '@uifn/recipes': `^${current}` };
+      writeFileSync(packagePath, JSON.stringify(manifest));
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, dryRun: true }).ok).toBe(true);
+      expect(snapshot(rootDir)).toBe(before);
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
+      expect(JSON.parse(readFileSync(packagePath, 'utf8'))).toMatchObject({
+        dependencies: { '@uifn/recipes': current },
+        optionalDependencies: manifest.optionalDependencies,
+      });
+    });
+  });
+
   it('refuses to recreate missing tracked source during a catalog upgrade', () => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
