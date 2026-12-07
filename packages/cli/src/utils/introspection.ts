@@ -4,6 +4,7 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
+import type { AdapterConfig } from '../index.js';
 import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
 
 export interface DatabaseColumn {
@@ -70,6 +71,77 @@ export interface DatabaseConstraint {
 function postgresQuery(db: any, sql: string, params: unknown[] = []): Promise<{ rows: any[] }> {
   if (typeof db.query === 'function') return db.query(sql, params);
   return db.$queryRawUnsafe(sql, ...params).then((rows: any[]) => ({ rows }));
+}
+
+export interface PostgresVersionTracker {
+  schema: string;
+  table: string;
+  namespace: string;
+  version: string;
+  timestamp?: string;
+}
+
+export function quotePostgresIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string): Promise<number> {
+  const [schema, table, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
+  const { rows: [row] } = await postgresQuery(db, `SELECT ${version} AS version FROM ${schema}.${table} WHERE ${key} = $1`, [namespace]);
+  return row?.version ?? 0;
+}
+
+export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker> {
+  let schema: string | undefined;
+  let table: string | undefined;
+  let namespace = 'namespace';
+  let version = 'version';
+  let timestamps = ['updated_at', 'appliedAt'];
+  let label = '_superfunctions_schema_versions';
+  if (config.type === 'kysely') {
+    label = config.kysely?.schemaVersionsTable ?? label;
+    const names = label.split('.');
+    if (!label.includes(' as ') && names.length === 1) [table] = names;
+    if (!label.includes(' as ') && names.length === 2) [schema, table] = names.map((name) => name.trim());
+  } else if (config.type === 'drizzle' && config.drizzle?.schemaVersionsTable) {
+    const { getTableConfig } = await import('drizzle-orm/pg-core');
+    const definition = config.drizzle.schemaVersionsTable;
+    ({ schema, name: table } = getTableConfig(definition));
+    namespace = definition.namespace.name;
+    version = definition.version.name;
+    if (definition.appliedAt) timestamps = [definition.appliedAt.name];
+    label = [schema, table].filter(Boolean).join('.');
+  } else if (config.type === 'prisma') {
+    // A mapped Prisma model name alone does not establish its datasource schema.
+    const client = config.prisma?.prisma;
+    const delegate = config.prisma?.schemaVersionsTable;
+    label = delegate ?? label;
+    const model = Object.entries<any>(client?._runtimeDataModel?.models ?? {}).find(([name]) =>
+      name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+    if (model?.[1].schema && delegate && client[delegate]) {
+      const [name, definition] = model;
+      ({ schema, dbName: table } = definition);
+      table ??= name;
+      const mapped = (field: string) => definition.fields.find(({ name }: { name: string }) => name === field)?.dbName ?? field;
+      namespace = mapped('namespace');
+      version = mapped('version');
+      timestamps = [mapped('appliedAt'), 'updated_at'];
+    }
+  }
+  const { rows: [resolved] } = table ? await postgresQuery(db, `
+    SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
+      ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
+      THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END)
+      AND c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')
+  `, [schema ?? null, table]) : { rows: [] };
+  if (!resolved || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
+    throw new Error(`Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`);
+  }
+  return { schema: resolved.schema, table: resolved.table, namespace, version,
+    timestamp: timestamps.find((name) => resolved.tracker_columns.includes(name)) };
 }
 
 const postgresRelationKind = `CASE c.relkind

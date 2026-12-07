@@ -17,6 +17,7 @@ export interface ParsedLibraryInit {
   functionName: string;
   config: any;
   unresolvedPlugins?: string[];
+  unresolvedNamespace?: string;
   placementIndexId?: PlacementIndexId;
   location: { line: number; column: number };
 }
@@ -257,9 +258,11 @@ function authFnConfigFacts(
     return unresolved;
   }
   const plugins = property(config, 'plugins');
+  const namespace = property(config, 'namespace');
   const placement = property(config, 'credentialPlacement');
   const indexId = placement && property(placement, 'indexId');
   return {
+    unresolvedNamespace: namespace && literalString(namespace) === undefined ? describe(dereference(namespace)) : undefined,
     unresolvedPlugins: plugins ? [...new Set(unresolvedPlugins(plugins))] : [],
     placementIndexId: placement ? literalString(indexId) ??
       { unresolved: indexId ? describe(dereference(indexId)) : 'missing indexId' } : undefined,

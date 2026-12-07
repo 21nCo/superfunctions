@@ -4,7 +4,7 @@ import { introspectPostgresMarker, introspectPostgresSchemaObjects } from '../sr
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers,
 } from '../src/utils/authfn-marker-schema.ts';
-import { incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
+import { incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenIndexObject, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
 const addIndex = { name: tokenIndex, columns: ['grant_id'], unique: false };
 const addMarker = { tableName: tokenTable, action: 'alter', missingColumns: [markerColumn], missingIndexes: [addIndex] };
@@ -101,7 +101,7 @@ test('a standalone type reserves a table name only in its own schema', async () 
 test('refuses replacement of a unique index supporting an incoming foreign key on another column', async () => {
   await assert.rejects(verify({ objects: [incomingForeignKey] }, replaceIndex),
     /cannot replace index Tenant\.OAuth\.test_token_lookup because foreign key test_token_parent_fk on test_child depends on it/);
-  const correctedIndex = { kind: 'index', name: tokenIndex, owner_table: tokenTable };
+  const correctedIndex = tokenIndexObject();
   await verify({ objects: [correctedIndex] }, replaceIndex);
 });
 
@@ -110,7 +110,7 @@ for (const [metadata, description] of [
   ['nulls_not_distinct', 'NULLS NOT DISTINCT'],
 ]) {
   test(`refuses replacement of a ${description} index`, async () => {
-    const index = { kind: 'index', name: tokenIndex, owner_table: tokenTable, [metadata]: true };
+    const index = tokenIndexObject({ [metadata]: true });
     await assert.rejects(verify({ objects: [index] }, replaceIndex),
       new RegExp(`cannot replace ${description} index Tenant\\.OAuth\\.test_token_lookup`));
   });
@@ -118,7 +118,7 @@ for (const [metadata, description] of [
 
 test('names both indexes when a partition prevents replacement', async () => {
   const parent_index = '"Tenant.OAuth".test_parent_index';
-  const index = { kind: 'index', name: tokenIndex, owner_table: tokenTable, parent_index };
+  const index = tokenIndexObject({ parent_index });
   await assert.rejects(verify({ objects: [index] }, replaceIndex),
     /cannot replace index Tenant\.OAuth\.test_token_lookup attached to partitioned index "Tenant\.OAuth"\.test_parent_index/);
 });

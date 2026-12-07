@@ -3,6 +3,7 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
+import { quotePostgresIdentifier } from './introspection.js';
 import {
   resolvePhysicalTableName,
   type MigrationPlan,
@@ -138,6 +139,7 @@ function escapeSqlString(value: string, dialect: Dialect): string {
 function escapeJavaScriptTemplateLiteral(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
+    .replace(/\r/g, '\\r')
     .replace(/`/g, '\\`')
     .replace(/\$\{/g, '\\${');
 }
@@ -301,10 +303,6 @@ function sqlIdentifier(name: string, dialect: Dialect, scoped = false): string {
   return quotePostgresIdentifier(name);
 }
 
-function quotePostgresIdentifier(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`;
-}
-
 function sqlTableName(table: string | TableDiff): string {
   if (typeof table === 'string') return table;
   return table.tableSchema
@@ -413,12 +411,13 @@ function generateCreateTableSQL(
 function findSchemaForTable(
   schemas: TableSchema[],
   namespace: string,
-  tableName: string
+  diff: TableDiff
 ): TableSchema | undefined {
+  if (diff.tableSchema) return diff.requiredTable;
   return schemas.find((schema) => {
     return (
-      schema.modelName === tableName
-      || resolvePhysicalTableName(namespace, schema.modelName) === tableName
+      schema.modelName === diff.tableName
+      || resolvePhysicalTableName(namespace, schema.modelName) === diff.tableName
     );
   });
 }
@@ -704,14 +703,14 @@ function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[]
   const statements: string[] = [];
   for (const diff of plan.changes) {
     if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
         statements.push(generateCreateTableSQL(schema, dialect, diff));
         statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)));
         statements.push('');
       }
     } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
         const alterStatements = generateAlterTableSQL(diff, schema, dialect);
         statements.push(...alterStatements);
@@ -723,6 +722,24 @@ function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[]
     }
   }
   return statements;
+}
+
+function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
+  const tracker = plan.postgresTracker;
+  const table = tracker
+    ? [tracker.schema, tracker.table].map(quotePostgresIdentifier).join('.')
+    : '_superfunctions_schema_versions';
+  const key = tracker ? quotePostgresIdentifier(tracker.namespace) : 'namespace';
+  const version = tracker ? quotePostgresIdentifier(tracker.version) : 'version';
+  const timestamp = tracker ? tracker.timestamp && quotePostgresIdentifier(tracker.timestamp) : 'updated_at';
+  const namespace = tracker ? `E${escapeSqlString(plan.namespace.replace(/\\/g, '\\\\'), 'postgres')}` : `'${plan.namespace}'`;
+  const where = `WHERE ${key} = ${namespace}`;
+  const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : ''} ${where};`;
+  return {
+    up: [update(plan.toVersion),
+      `INSERT INTO ${table} (${key}, ${version}${timestamp ? `, ${timestamp}` : ''}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
+    down: update(plan.fromVersion),
+  };
 }
 
 // ============================================================================
@@ -754,12 +771,7 @@ export function generateDrizzleMigration(
 
   // Add schema version update
   statements.push(`-- Update schema version`);
-  statements.push(
-    `UPDATE _superfunctions_schema_versions SET version = ${plan.toVersion} WHERE namespace = '${plan.namespace}';`
-  );
-  statements.push(
-    `INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at) SELECT '${plan.namespace}', ${plan.toVersion}, CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = '${plan.namespace}');`
-  );
+  statements.push(...versionStatements(plan, false).up);
 
   return {
     filename,
@@ -796,12 +808,7 @@ export function generatePrismaMigration(
 
   // Add schema version update
   statements.push(`-- Update schema version`);
-  statements.push(
-    `UPDATE _superfunctions_schema_versions SET version = ${plan.toVersion}, updated_at = CURRENT_TIMESTAMP WHERE namespace = '${plan.namespace}';`
-  );
-  statements.push(
-    `INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at) SELECT '${plan.namespace}', ${plan.toVersion}, CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = '${plan.namespace}');`
-  );
+  statements.push(...versionStatements(plan).up);
 
   return {
     filename: `${filename}/migration.sql`,
@@ -855,7 +862,7 @@ export function generateKyselyMigration(
 
   for (const diff of plan.changes) {
     if (dialect === 'postgres' && diff.tableSchema && diff.action !== 'drop') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
         const { up, down } = scopedPostgresKyselyStatements(diff, schema);
         const render = (sql: string) => sql.startsWith('--')
@@ -868,7 +875,7 @@ export function generateKyselyMigration(
       continue;
     }
     if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
         // Up: create table
         upStatements.push(
@@ -900,7 +907,7 @@ export function generateKyselyMigration(
         downStatements.push(`  await db.schema.dropTable('${diff.tableName}').execute();`);
       }
     } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       const dropAddedColumns: string[] = [];
       const revertChangedColumns: string[] = [];
       const restoreRebuiltIndexes: string[] = [];
@@ -1026,6 +1033,14 @@ export function generateKyselyMigration(
   }
 
   // Add schema version updates
+  if (plan.postgresTracker) {
+    const { up, down } = versionStatements(plan);
+    const render = (sql: string) => `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
+    upStatements.push('', '  // Update schema version', ...up.map(render));
+    downStatements.push('', '  // Revert schema version', render(down));
+    usesRawSql = true;
+    return migrationFile();
+  }
   upStatements.push(``);
   upStatements.push(`  // Update schema version`);
   upStatements.push(`  await db.insertInto('_superfunctions_schema_versions')`);
@@ -1055,8 +1070,10 @@ export function generateKyselyMigration(
   downStatements.push(`    .set({ version: ${plan.fromVersion}, updated_at: new Date() })`);
   downStatements.push(`    .where('namespace', '=', '${plan.namespace}')`);
   downStatements.push(`    .execute();`);
+  return migrationFile();
 
-  const content = `import { Kysely${usesRawSql ? ', sql' : ''} } from 'kysely';
+  function migrationFile(): KyselyMigrationFile {
+    const content = `import { Kysely${usesRawSql ? ', sql' : ''} } from 'kysely';
 
 export async function up(db: Kysely<any>): Promise<void> {
 ${upStatements.join('\n')}
@@ -1067,8 +1084,6 @@ ${downStatements.join('\n')}
 }
 `;
 
-  return {
-    filename,
-    content,
-  };
+    return { filename, content };
+  }
 }

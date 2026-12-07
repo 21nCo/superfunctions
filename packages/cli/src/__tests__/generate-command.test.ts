@@ -4,7 +4,9 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
+import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { createPendingMigration } from '../commands/generate.js';
+import type { AdapterConfig } from '../index.js';
 import type { DatabaseTable } from '../utils/introspection.js';
 import {
   incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenSchema, tokenTable,
@@ -47,6 +49,18 @@ const authFnApiKeyTable = {
 } as unknown as TableSchema;
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
+const trackerName = '_superfunctions_schema_versions';
+let postgresAdapter: AdapterConfig | undefined;
+vi.mock('../utils/config.js', async (importOriginal) => {
+  const config = await importOriginal<typeof import('../utils/config.js')>();
+  return {
+    ...config,
+    async loadConfig(file: string) {
+      const loaded = await config.loadConfig(file);
+      return loaded && postgresAdapter ? { ...loaded, adapter: postgresAdapter } : loaded;
+    },
+  };
+});
 
 vi.mock('../utils/adapter-helper.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../utils/adapter-helper.js')>(),
@@ -177,6 +191,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    postgresAdapter = undefined;
     authFnCliTables = authFnTables;
     authFnTargetVersion = 4;
     plugFnCliTables = [];
@@ -321,8 +336,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
   describe('PostgreSQL retirement marker', () => {
     function connectPostgres(rawQuery: (sql: string, params?: unknown[]) => Promise<unknown>, version = getSchemaVersion) {
       authFnCliTables = [tokenSchema];
+      useAdapter('drizzle');
+      const queryVersion = async (sql: string, params?: unknown[]) => sql.startsWith('SELECT "version" AS version FROM ')
+        ? { rows: [{ version: await version(String(params?.[0])) }] }
+        : rawQuery(sql, params);
       connect.mockResolvedValue({
-        dialect: 'postgres', adapter: { initialize, getSchemaVersion: version }, rawConnection: { query: rawQuery }, close,
+        dialect: 'postgres', adapter: { initialize, getSchemaVersion: version },
+        rawConnection: { query: version === getSchemaVersion ? queryVersion : rawQuery }, close,
       });
     }
 
@@ -368,7 +388,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       {
         scenario: 'placement inherited from a config prototype',
         extraAuthConfig: ['__proto__: { credentialPlacement: { indexId: "test-id" } }'],
-        diagnostic: /plugin declarations \(__proto__\).*AUTH-68/,
+        diagnostic: /Cannot verify AuthFn namespace \(__proto__\)/,
       },
       {
         scenario: 'an inherited placement index ID',
@@ -385,11 +405,18 @@ describe('generate-migration AuthFn v4 preflight', () => {
         setup: 'const migrationConfig = { namespace: "test-outer-namespace" };',
         authCall: `{ const migrationConfig = { namespace: "${authNamespace}", credentialPlacement: { indexId: "test-id" } };
           authfn(migrationConfig); }`,
-        diagnostic: /plugin declarations \(migrationConfig\).*AUTH-68/,
+        diagnostic: /Cannot verify AuthFn namespace \(migrationConfig\)/,
       },
     ];
 
-    it.each(configEscapes)('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
+    const namespaceEscapes = [
+      { scenario: 'a reassigned namespace', setup: 'let ns = "tenant_auth"; ns = "test_actual";', authCall: 'authfn({ namespace: ns });', name: 'ns' },
+      { scenario: 'a mutated config namespace', setup: 'const config = { namespace: "tenant_auth" }; config.namespace = "test_actual";', authCall: 'authfn(config);', name: 'config' },
+      { scenario: 'a config namespace changed through an alias', setup: 'const config = { namespace: "tenant_auth" }; const alias = config; alias.namespace = "test_actual";', authCall: 'authfn(config);', name: 'config' },
+      { scenario: 'an environment namespace', authCall: 'authfn({ namespace: process.env.TEST_NAMESPACE });', name: 'process\\.env\\.TEST_NAMESPACE' },
+    ].map(({ name, ...testCase }) => ({ ...testCase, diagnostic: new RegExp(`Cannot verify AuthFn namespace \\(${name}\\)`) }));
+
+    it.each([...configEscapes, ...namespaceEscapes])('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
       connectPostgres(postgresMarkerFixture());
       await expectPostgresRefusal(diagnostic, options);
     });
@@ -469,6 +496,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
     const plugTable = 'plugfn_test_plug_table';
     const siblingSchema: TableSchema = { modelName: plugTable, fields: { id: { type: 'string', required: true } } };
+    const siblingWithIndex = (name: string, modelName = plugTable): TableSchema => ({
+      ...siblingSchema, modelName, indexes: [{ name, fields: ['id'] }],
+    });
     const duplicateMarkerTable = { ...tokenSchema, modelName: 'auth_oauth_provider_tokens', indexes: [] };
     const duplicateMarkerClaim =
       /column .*tenant_auth_oauth_provider_tokens\.placement_retired_index_id in the tenant_auth migration plan.*also claimed by column .*placement_retired_index_id in the tenant migration plan/;
@@ -489,7 +519,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     ];
 
     it.each([false, true])('finds conflicting public index claims with AuthFn first = %s', async (authFirst) => {
-      plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: tokenIndex, fields: ['id'] }] }];
+      plugFnCliTables = [siblingWithIndex(tokenIndex)];
       connectPostgres(postgresMarkerFixture({
         relation: { schema: 'public', creation_schema: 'test_role' },
         siblings: [{ name: plugTable, schema: 'public' }],
@@ -501,7 +531,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it('refuses a catalog collision for a sibling index', async () => {
-      plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: siblingIndex, fields: ['id'] }] }];
+      plugFnCliTables = [siblingWithIndex(siblingIndex)];
       connectPostgres(postgresMarkerFixture({
         objects: [{ kind: 'sequence', name: siblingIndex }],
       }));
@@ -521,9 +551,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
       await expectPostgresRefusal(duplicateMarkerClaim, { plugNamespace: 'tenant' });
     });
 
-    function useAdapter(adapterType: 'drizzle' | 'prisma' | 'kysely') {
-      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      fs.writeFileSync(configPath, JSON.stringify({ ...config, adapter: { type: adapterType } }));
+    function useAdapter(adapterType: AdapterConfig['type'], schemaVersionsTable = trackerName) {
+      const fields = ['namespace', 'version', 'appliedAt'].map((name) => ({ name }));
+      postgresAdapter = {
+        type: adapterType,
+        drizzle: { dialect: 'postgres', schemaVersionsTable: pgTable(schemaVersionsTable, { namespace: text(), version: integer() }) },
+        kysely: { dialect: 'postgres', schemaVersionsTable },
+        prisma: { schemaVersionsTable: 'tracker', prisma: {
+          tracker: {},
+          _runtimeDataModel: { models: { Tracker: { schema: 'test_tracking', dbName: schemaVersionsTable, fields } } },
+        } },
+      };
     }
 
     const lineBreakName = (separator: string) => `test_note${separator}DROP TABLE test_child; --`;
@@ -564,7 +602,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
       expect(stdout).toContain(`CREATE UNIQUE INDEX "test_sibling_token_idx" ON "Tenant.OAuth"."${tokenTable}" ("id")`);
     });
 
-    it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table, column type and index DDL for %s', async (adapterType) => {
+    const ambiguousModels = [{ ...siblingSchema, modelName: '_tenant_oauth_provider_tokens' }, tokenSchema];
+    const ambiguousDiagnostic = /PostgreSQL table _tenant_oauth_provider_tokens: models _tenant_oauth_provider_tokens and oauth_provider_tokens/;
+    const ambiguousConfig = { authCall: 'authfn({ namespace: "__tenant" });' };
+
+    it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table, column type, index and tracker DDL for %s', async (adapterType) => {
       plugFnCliTables = reservedNameTables;
       const raw = postgresMarkerFixture({
         indexes: [unsafeExistingIndex],
@@ -572,9 +614,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
         siblings: [{ name: plugTable, schema: 'Tenant.OAuth' }],
       });
       connectPostgres(raw);
-      useAdapter(adapterType);
+      const customTracker = adapterType === 'kysely' ? 'test_tracking.custom_versions' : trackerName;
+      const qualifiedTracker = `"test_tracking"."${customTracker.split('.').at(-1)}"`;
+      useAdapter(adapterType, customTracker);
+      authFnCliTables = ambiguousModels;
+      await expectPostgresRefusal(ambiguousDiagnostic, ambiguousConfig);
+      authFnCliTables = [tokenSchema];
 
-      const { stdout, stderr } = await runCli({ mixed: true, args: ['--dry-run'] });
+      const { stdout, stderr } = await runCli({
+        mixed: true, args: ['--dry-run'], setup: 'const ns = "tenant_auth";',
+        authCall: 'authfn({ namespace: ns });',
+      });
       expect(stderr).toBe('');
       expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" pg_catalog.text`);
       expect(stdout).toContain(`DROP INDEX "Tenant.OAuth"."${tokenIndex}"`);
@@ -588,11 +638,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const createIndex = authMigration.indexOf(`CREATE INDEX "${tokenIndex}"`);
       expect(createIndex).toBeGreaterThanOrEqual(0);
       expect(createIndex).toBeLessThan(authMigration.indexOf('Update schema version'));
+      expect(authMigration).toContain(`UPDATE ${qualifiedTracker} SET "version" = 4`);
+      expect(authMigration).toContain(`INSERT INTO ${qualifiedTracker}`);
+      expect(authMigration).not.toContain(`UPDATE ${trackerName}`);
       if (adapterType === 'kysely') {
         const down = stdout.slice(stdout.indexOf('export async function down'));
         expect(down).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" DROP COLUMN "order"`);
         expect(down).toContain(`DROP TABLE "Tenant.OAuth"."${newPlugTable}"`);
         expect(down).toContain(`CREATE UNIQUE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" ("legacy_id")`);
+        expect(down).toContain(`UPDATE ${qualifiedTracker} SET "version" = 3`);
       }
       expect(fs.existsSync(migrationsDir)).toBe(false);
 
@@ -600,6 +654,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const fresh = await runCli({ mixed: false, args: ['--dry-run'] });
       expect(fresh.stderr).toBe('');
       expect(fresh.stdout).toContain(`"${markerColumn}" pg_catalog.text`);
+    });
+
+    it('names a Prisma tracker whose schema cannot be established', async () => {
+      connectPostgres(postgresMarkerFixture());
+      useAdapter('prisma');
+      delete postgresAdapter!.prisma!.prisma._runtimeDataModel.models.Tracker.schema;
+      await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker tracker for prisma/);
     });
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('applies a corrected v3 fixture and generates no migration on retry', async () => {
@@ -622,7 +683,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
           CREATE SCHEMA ${schema}; CREATE SCHEMA ${sibling};
           SET LOCAL search_path TO ${schema}, ${sibling};
           CREATE TABLE _superfunctions_schema_versions (namespace text PRIMARY KEY, version integer, updated_at timestamptz);
-          INSERT INTO _superfunctions_schema_versions VALUES ('${authNamespace}', 3, now());
+          INSERT INTO _superfunctions_schema_versions VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
+          CREATE TABLE ${sibling}._superfunctions_schema_versions (LIKE _superfunctions_schema_versions INCLUDING ALL);
+          INSERT INTO ${sibling}._superfunctions_schema_versions VALUES ('${authNamespace}', 1, now());
           CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text,
             CONSTRAINT test_unrelated_check CHECK (grant_id <> '${markerColumn}'));
           CREATE TABLE ${otherAuthTable} (id text PRIMARY KEY);
@@ -635,9 +698,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           CREATE TABLE test_child (parent_id text CONSTRAINT test_token_parent_fk REFERENCES ${tokenTable}(legacy_id));
         `);
         connectPostgres((sql, params) => client.query(sql, params), version);
-        authFnCliTables.push({
-          ...siblingSchema, modelName: otherAuthTable, indexes: [{ name: siblingIndex, fields: ['id'] }],
-        });
+        authFnCliTables.push(siblingWithIndex(siblingIndex, otherAuthTable));
 
         await refuseAtVersionThree(/test_token_lookup.*foreign key test_token_parent_fk/);
         await client.query('ALTER TABLE test_child DROP CONSTRAINT test_token_parent_fk');
@@ -652,10 +713,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
         const leafIndex = 'test_partition_leaf_idx';
         const parentIndex = 'test_partition_parent_idx';
-        plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: leafIndex, fields: ['id'] }] }];
-        for (const { diagnostic, ...options } of configEscapes) {
+        plugFnCliTables = [siblingWithIndex(leafIndex)];
+        for (const { diagnostic, ...options } of [...configEscapes, ...namespaceEscapes]) {
           await refuseAtVersionThree(diagnostic, options);
         }
+        const validModels = authFnCliTables;
+        authFnCliTables = ambiguousModels;
+        await refuseAtVersionThree(ambiguousDiagnostic, ambiguousConfig);
+        expect(await version('__tenant')).toBe(3);
+        authFnCliTables = validModels;
         const marker = `ALTER TABLE ${tokenTable} ADD COLUMN ${markerColumn} text`;
         const nameCollision = (create: string) => `DROP INDEX ${tokenIndex}; ${create}`;
         const { rows: [{ server_version_num: serverVersion }] } = await client.query('SHOW server_version_num');
@@ -714,6 +780,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         for (const file of files) {
           await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
         }
+        expect(await version(authNamespace)).toBe(1);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
         const { rows: reservedRows } = await client.query(`
           INSERT INTO ${newPlugTable} ("order", "user") VALUES (1, 'test-user') RETURNING "order", "user"

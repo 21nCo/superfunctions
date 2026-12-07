@@ -23,14 +23,18 @@ const textColumn = (column_name, overrides = {}) => ({
   ...overrides,
 });
 
-export const incomingForeignKey = {
+export const tokenIndexObject = (extra = {}) => ({
   name: tokenIndex,
   kind: 'index',
   owner_table: tokenTable,
+  ...extra,
+});
+
+export const incomingForeignKey = tokenIndexObject({
   constraint_name: 'test_token_parent_fk',
   constraint_type: 'f',
   constraint_table: 'test_child',
-};
+});
 
 export function postgresMarkerFixture({
   relation = {}, marker, dependencies = [], objects = [], indexes = [], siblings = [], columns = [],
@@ -41,6 +45,9 @@ export function postgresMarkerFixture({
   };
   const tables = [...siblings, ...(target.oid ? [{ schema: target.schema, name: tokenTable }] : [])];
   return async (sql, params) => {
+    if (sql.includes('AS tracker_columns')) {
+      return { rows: [{ schema: params[0] ?? 'test_tracking', table: params[1], tracker_columns: ['namespace', 'version', 'updated_at'] }] };
+    }
     if (sql.includes('AS target(name)')) {
       return { rows: tables.filter((table) => params[0].includes(table.name)).map((table) => ({ kind: 'table', ...table })) };
     }
