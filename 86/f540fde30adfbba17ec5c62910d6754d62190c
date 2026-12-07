@@ -1,0 +1,18 @@
+datafn/client/README.md
+  h_2d4740d904158b 807
+datafn/client/__tests__/password-wrapped-key-provider.test.ts
+  h_2d4740d904158b 4,6,27-70,83,87,94,117,125,129,132,134,139,159,163,176,183,191,210,236-239,241-242,247-251,254,259
+datafn/client/src/password-wrapped-key-provider.ts
+  h_2d4740d904158b 32,82-85,289-290,292,296,304
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86f540fde30adfbba17ec5c62910d6754d62190c",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
