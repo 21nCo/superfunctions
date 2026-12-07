@@ -6,6 +6,12 @@ export function attribution(entry: LicenseManifestEntry): string {
   return [entry.icon, entry.set, entry.spdx, entry.author].filter(Boolean).join(" | ").replace(/[\r\n\u2028\u2029]/g, " ");
 }
 
+export function svgAttribution(entry: LicenseManifestEntry): string {
+  return attribution(entry)
+    .replace(/[^\u0009\u000a\u000d\u0020-\uD7ff\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "\uFFFD")
+    .replace(/-(?=-)/g, "- ");
+}
+
 export function isGenerated(contents: string): boolean {
   const header = contents.slice(0, generatedBy.length + 30).replaceAll("\r\n", "\n");
   return header.startsWith(`// ${generatedBy}\n`) ||

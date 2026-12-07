@@ -36,6 +36,7 @@
         }
       }
     },
+    "spriteUrl": { "type": "string", "minLength": 1 },
     "allowLicenses": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
