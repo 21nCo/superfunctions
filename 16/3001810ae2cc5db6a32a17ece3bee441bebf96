@@ -4,10 +4,18 @@ clifn/core/README.md
   s_48c617a1453ec8::t_6b543f9cdded93 356
 clifn/core/src/openapi/generate.ts
   s_48c617a1453ec8::t_a56feb6be3b8f5 2-3,551-581,583-584,587-592,596-602,605-619,624-632
+  s_bb8d008256f4de::t_421cf0f7912667 555-556,559-560,564,576,584,591-592,596-600,617,619,624-627
+  s_0b69746b0c6e0a::t_c5363731e319ad 2-3,551-554,557-558,561-563,565-575,578-581,587,601-602,605-615
+  s_38379aeee86e7e::t_c8e3c56ed8dd3d 577,588-590,616,618,628-632
 clifn/core/tests/fixtures/openapi-paging.mjs
   s_48c617a1453ec8::t_f9ae8b27ef514e 3-4,10-11,30-68,74-78,81-83,107-108,116-123,125,127,130-137,141-152,154-184,186-208
+  s_0b69746b0c6e0a::t_3b4cadea503a82 3-4,10-11,30-68,74-78,81-83,107-108,127,141-152,154-184,186,189-190
+  s_38379aeee86e7e::t_8a24a77849ea11 187-188,191-208
 clifn/core/tests/openapi.test.ts
   s_48c617a1453ec8::t_f32a8c5940d71b 2297-2300,2303,2312-2320,2322-2324,2329,2331-2335,2341,2349-2350,2357-2358,2360-2366,2369-2386,2390-2410,2431-2437,2440-2470
+  s_0b69746b0c6e0a::t_2709dd3b97efd7 2298-2300,2303,2312-2320,2322-2324,2329,2331-2335,2341,2349-2350,2360-2366,2369-2386,2390,2394-2410,2431-2437,2440-2462,2465-2470
+  s_bb8d008256f4de::t_2d85d0ac2f02c7 2357-2358
+  s_38379aeee86e7e::t_7431a8af1911d6 2463-2464
 clifn/docs/content/docs/reference/core-readme.md
   s_48c617a1453ec8::t_feaa68e335ea93 359
 ---
@@ -17,6 +25,22 @@ clifn/docs/content/docs/reference/core-readme.md
   "base_commit_sha": "163001810ae2cc5db6a32a17ece3bee441bebf96",
   "prompts": {},
   "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_38379aeee86e7e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2b0511b-2a74-4962-84e0-f312e2c8c08a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
     "s_48c617a1453ec8": {
       "agent_id": {
         "tool": "codex",
@@ -29,6 +53,22 @@ clifn/docs/content/docs/reference/core-readme.md
       "agent_id": {
         "tool": "codex",
         "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bb8d008256f4de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251c4-00cb-7180-82d3-e1f5f74bf54d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c3ffc990ba41f0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ff3-da35-7e53-865a-e8fb627e14d7",
         "model": "gpt-6.2-sol"
       },
       "human_author": "thyaravind <samalaaravind02@gmail.com>"
