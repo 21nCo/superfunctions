@@ -1,0 +1,49 @@
+searchfn/adapter-contracts/src/index.ts
+  s_b279a0f1e2db62::t_d5f3329c52b03b 8-10,60-61,118-127
+searchfn/adapter-contracts/src/testing.ts
+  s_b279a0f1e2db62::t_6b70719d208387 247-272,359
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_8615cb9141aa9b::t_1590106415e489 12,20-25,80,88-90,146-147,151-157,160-161,261,271,288-292,301,306-308,331,368,400-405,410,416-418
+searchfn/adapter-elasticsearch/src/versioned-writes.ts
+  s_b279a0f1e2db62::t_dfc629f5d71bce 1-79
+searchfn/adapter-memory/src/index.ts
+  s_b279a0f1e2db62::t_7726e8b088d12a 23-24,200-204,408-409,412-413,451-452,454-458
+searchfn/adapter-opensearch/src/opensearch.ts
+  s_8615cb9141aa9b::t_a90313fd0dafa2 12-16
+searchfn/datafn-provider/src/index.ts
+  s_b279a0f1e2db62::t_cfaa980104173e 269-270
+searchfn/docs/content/docs/documentation/advanced/writing-an-adapter.mdx
+  s_8615cb9141aa9b::t_bc2dbc00c9e9d7 120,122-124,126
+searchfn/docs/public/llms-full.txt
+  s_8615cb9141aa9b::t_98fa30bdbb0034 1541,1543-1545,1547
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_b279a0f1e2db62::t_0c21c632148158 5-12,14-16,18,29-30,45-57,60,65,71,73,75-80,82-85,92-96,98,104,107,109,133-134,137-139,155
+searchfn/adapter-opensearch/__tests__/opensearch.test.ts
+  s_b279a0f1e2db62::t_1b82cf9359c556 2,106-132
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_b279a0f1e2db62::t_93eac25a8a44db 1,4,6,8,10,38-39,41,43-44,46-56,60-61,65-76,80-102,104-109,112-113,115,118-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07cff1aaf1ed57b79d5652a57c4cf818a7cd60ac",
+  "prompts": {},
+  "sessions": {
+    "s_8615cb9141aa9b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f24-92aa-7622-bb88-fbc0452be772",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b279a0f1e2db62": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4152545c-504e-4181-a06c-f5e96b804d39",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
