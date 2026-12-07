@@ -51,13 +51,11 @@ Choose a prefix that is unused by your installed `@iconify-json` sets and
 directory. Use a separate folder for generated output. Icon names come from
 filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names
 and reports filenames that need renaming. It reports and skips symlinks,
-subdirectories and other file types. If an SVG stylesheet and an inline style
-set the same property, generation stops and names the file and property. Use
-one declaration form for that property. SVG stylesheets support plain type,
-class and ID selectors, combinations such as `path.icon`, descendant selectors
-such as `g .icon`, and comma-separated lists of those selectors. Inline the
-styles when generation reports an unsupported selector. Generation also reports
-CSS escapes, `all` resets and `!important` declarations before writing output.
+subdirectories and other file types. Use inline styles on the SVG elements.
+If a file contains an embedded stylesheet, generation stops before writing
+output and names the file. Inline its styles first, for example with SVGO's
+`inlineStyles` plugin. Inline styles cannot use CSS escapes, `all` resets or
+`!important` declarations.
 
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set

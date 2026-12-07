@@ -132,13 +132,10 @@ describe("local SVG sets", () => {
     ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],
     ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
     ["image", '<image href="#shape"/>', "", "unsupported element"],
-    ["CSS at-rule", '<style><![CDATA[@media (prefers-color-scheme: dark) { .mark { fill: white } }]]></style><circle class="mark"/>', "", "unsupported CSS at-rule @media"],
-    ["conflicting CSS declarations", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', "", 'stylesheet and inline style both declare "fill"'],
-    ["an escaped CSS property", String.raw`<style>.mark { fill: blue }</style><path class="mark" style="f\69ll:red" d="M1 1L10 1L10 10z"/>`, "", "CSS escapes are unsupported"],
-    ["the CSS all reset", '<style>.mark { fill: blue }</style><path class="mark" style="all:initial" d="M1 1L10 1L10 10z"/>', "", 'CSS "all" reset is unsupported'],
+    ["an escaped CSS property", String.raw`<path style="f\69ll:red" d="M1 1L10 1L10 10z"/>`, "", "CSS escapes are unsupported"],
+    ["the CSS all reset", '<path style="all:initial" d="M1 1L10 1L10 10z"/>', "", 'CSS "all" reset is unsupported'],
     ["inline CSS priority", '<path style="fill:red !important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
     ["inline CSS priority separated by a comment", '<path style="fill:red ! /* priority */ important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
-    ["stylesheet CSS priority", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();
@@ -151,19 +148,9 @@ describe("local SVG sets", () => {
     expect(existsSync(join(project, "svg"))).toBe(false);
   });
 
-  it.each(["path", ".mark", ".İcon", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"])(
-    "imports the plain SVG selector %s", async (selector) => {
-      linkTools();
-      const secondaryPath = selector.includes(",") ? '<rect id="other" width="4" height="4"/>' : "";
-      source("Mark.svg", `<style>/* selector */ ${selector} { stroke: blue }</style>`
-        + `<g class="wrap"><path id="shape" class="mark İcon" d="M1 1L10 1L10 10z"/>${secondaryPath}</g>`);
-      config();
-      expect(await run()).toBe(0);
-      expect(read("svg/BrandMark.svg")).toContain('stroke="blue"');
-    },
-  );
-
   it.each([
+    ...["path", ".mark", ".İcon", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"]
+      .map((selector) => [`plain selector ${selector}`, selector]),
     ["attribute selector", ".mark[fill]"],
     ["attribute selector containing a brace", '.mark[data-placeholder="{"]'],
     ["attribute selector with a comment and quoted brace", '.mark/* note */[data-placeholder="{"]'],
@@ -181,28 +168,39 @@ describe("local SVG sets", () => {
     ["escaped brace in a selector", String.raw`.mark\{other`],
     ["comment within a selector", ".ma/**/rk"],
     ["empty selector list entry", ".mark,"],
-  ])("refuses an SVG stylesheet with %s syntax", async (_form, selector) => {
+  ])("refuses an embedded stylesheet with %s", async (_form, selector) => {
     linkTools();
-    source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>`);
+    source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path id="shape" class="mark" fill="red" d="M1 1L10 1L10 10z"/>`);
     config();
     expect(await run()).toBe(2);
-    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("Mark.svg"));
-    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`unsupported SVG selector ${JSON.stringify(selector)}. Inline the styles`));
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*embedded SVG stylesheets.*Inline the styles/));
     expect(existsSync(join(project, "svg"))).toBe(false);
   });
 
-  it("refuses a nested stylesheet rule with a plain inner selector", async () => {
+  it.each([
+    ["overlapping class selectors", '<style>.a { fill: red } .a.b { stroke: blue }</style>'
+      + '<path class="a b" d="M1 1L10 1L10 7z"/><path class="a" d="M1 9L10 9L10 15z"/>', ""],
+    ["nested rules", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>', ""],
+    ["an at-rule", '<style>@media (prefers-color-scheme: dark) { .mark { fill: white } }</style><circle class="mark"/>', ""],
+    ["an inline declaration for the same property", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', ""],
+    ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
+    ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
+  ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
     linkTools();
-    source("Mark.svg", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>');
-    config();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    source("Artwork.svg", body, props);
+    config({
+      targets: [{ framework: "svg", outDir: "svg" }, { framework: "react", outDir: "react" }],
+    });
     expect(await run()).toBe(2);
-    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*unsupported SVG selector ".mark".*Inline the styles/));
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Artwork\.svg.*embedded SVG stylesheets.*Inline the styles/));
     expect(existsSync(join(project, "svg"))).toBe(false);
+    expect(existsSync(join(project, "react"))).toBe(false);
   });
 
-  it("imports a stylesheet and inline style that set different properties", async () => {
+  it("imports colours declared as inline styles", async () => {
     linkTools();
-    source("Mark.svg", '<style>.mark { fill: blue }</style><path class="mark" style="stroke:red" d="M1 1L10 1L10 10z"/>');
+    source("Mark.svg", '<path style="fill:blue;stroke:red" d="M1 1L10 1L10 10z"/>');
     config();
     expect(await run()).toBe(0);
     expect(read("svg/BrandMark.svg")).toContain('fill="blue"');

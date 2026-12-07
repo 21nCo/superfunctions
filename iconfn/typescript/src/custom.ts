@@ -69,54 +69,19 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
-const cssNameStart = String.raw`[A-Za-z_\u0080-\u{10FFFF}]`;
-const cssName = String.raw`(?:-?${cssNameStart}|--)[A-Za-z0-9_\u0080-\u{10FFFF}-]*`;
-const cssQualifier = `[.#]${cssName}`;
-const cssCompound = `(?:${cssName}(?:${cssQualifier})*|(?:${cssQualifier})+)`;
-const cssSpace = String.raw`[\t\n\f\r ]`;
-const simpleSvgSelector = new RegExp(`^${cssSpace}*${cssCompound}(?:${cssSpace}+${cssCompound})*${cssSpace}*$`, "u");
-
-function stylesheetSelector(css: string, withoutComments: string, ruleBoundaries: string, index: number, fallback: string): string {
-  const end = ruleBoundaries.indexOf("{", index);
-  if (end === -1) return fallback;
-  const prelude = withoutComments.slice(index, end);
-  const start = prelude.search(/[^\t\n\f\r ]/);
-  if (start === -1) return fallback;
-  const last = prelude.replace(/[\t\n\f\r ]+$/, "").length;
-  return css.slice(index + start, index + last);
-}
-
-function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = false): Set<string> {
-  // Iconify finds punctuation in a lowercased copy. Preserve offsets when a
-  // character such as İ expands during lowercasing, then read selectors from css.
+function checkInlineStyle(css: string, getCssTokens: CssTokens): void {
+  // The tokenizer finds punctuation in a lowercased copy. Preserve offsets
+  // when a character such as İ expands during lowercasing.
   const tokenSource = Array.from(css, (character) => {
     return character.toLowerCase().length === character.length ? character : "·".repeat(character.length);
   }).join("");
-  const tokens = getCssTokens(inline ? `.iconfn-source { ${tokenSource} }` : tokenSource);
-  if (!Array.isArray(tokens)) throw new Error(inline ? "invalid SVG inline style" : "invalid SVG stylesheet");
-  if (inline && (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close" ||
-    tokens.slice(1, -1).some((token) => token.type !== "rule"))) {
+  const tokens = getCssTokens(`.iconfn-source { ${tokenSource} }`);
+  if (!Array.isArray(tokens)) throw new Error("invalid SVG inline style");
+  if (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close") {
     throw new Error("expected only declarations in the SVG inline style");
   }
-  // Keep source offsets while hiding braces inside comments, strings and escapes.
-  const spaces = (text: string) => " ".repeat(text.length);
-  const cssChunks = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/g;
-  const withoutComments = css.replace(cssChunks, (part) => part.startsWith("/*") ? spaces(part) : part);
-  const ruleBoundaries = css.replace(cssChunks, spaces);
-  const properties = new Set<string>();
-  let openSelector = false;
-  for (const token of tokens) {
-    if (token.type === "at-rule") throw new Error(`unsupported CSS at-rule @${token.rule}`);
-    if (token.type === "selector" && !inline) {
-      const selector = stylesheetSelector(css, withoutComments, ruleBoundaries, token.index, token.code);
-      if (openSelector || !selector.split(",").every((part) => simpleSvgSelector.test(part))) {
-        throw new Error(`unsupported SVG selector ${JSON.stringify(selector)}. Inline the styles on the affected SVG elements.`);
-      }
-      openSelector = true;
-    }
-    if (token.type === "close") openSelector = false;
-    if (token.type !== "rule") continue;
-    if (!inline && !openSelector) throw new Error("expected a selector before an SVG stylesheet declaration");
+  for (const token of tokens.slice(1, -1)) {
+    if (token.type !== "rule") throw new Error("expected only declarations in the SVG inline style");
     const property = token.prop.trim().toLowerCase();
     if (token.prop.includes("\\") || token.value.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
     if (property === "all") throw new Error('the CSS "all" reset is unsupported in imported SVG styles');
@@ -124,9 +89,7 @@ function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = fals
     if (token.important || /!\s*important\s*$/i.test(token.value)) {
       throw new Error("CSS !important is unsupported in imported SVG styles");
     }
-    properties.add(property);
   }
-  return properties;
 }
 
 // Check source constructs that a cleanup tool might remove before the shared
@@ -134,50 +97,28 @@ function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = fals
 function checkSource(file: string, getCssTokens: CssTokens): void {
   const parser = new SaxesParser({ xmlns: true });
   let atRoot = true;
-  let stylesheet: string | undefined;
-  const stylesheetProperties = new Set<string>();
-  const inlineProperties = new Set<string>();
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
   parser.on("processinginstruction", () => { throw new Error("processing instructions are unsupported"); });
   parser.on("opentag", (tag) => {
-    if (stylesheet !== undefined) throw new Error("expected text inside the SVG stylesheet");
     if (atRoot && (tag.local !== "svg" || (tag.uri && tag.uri !== svgNamespace))) {
       throw new Error("expected an SVG document");
     }
     atRoot = false;
+    if (tag.local.toLowerCase() === "style") {
+      throw new Error("embedded SVG stylesheets are unsupported. Inline the styles on the SVG elements, for example with SVGO's inlineStyles plugin.");
+    }
     if (tag.prefix && tag.uri === svgNamespace) throw new Error(`unsupported prefixed SVG element ${tag.name}`);
     if (blockedElements.has(tag.local.toLowerCase())) throw new Error(`unsupported element ${tag.name}`);
-    if (tag.local === "style" && (!tag.uri || tag.uri === svgNamespace)) stylesheet = "";
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
-      if (name === "style") {
-        for (const property of sourceCssProperties(value, getCssTokens, true)) inlineProperties.add(property);
-      }
+      if (name === "style") checkInlineStyle(value, getCssTokens);
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
       }
     }
   });
-  function addStylesheetText(text: string): void {
-    if (stylesheet !== undefined) stylesheet += text;
-  }
-  parser.on("text", addStylesheetText);
-  parser.on("cdata", addStylesheetText);
-  parser.on("closetag", (tag) => {
-    if (tag.local !== "style" || stylesheet === undefined) return;
-    for (const property of sourceCssProperties(stylesheet, getCssTokens)) stylesheetProperties.add(property);
-    stylesheet = undefined;
-  });
   parser.write(readFileSync(file, "utf8")).close();
-
-  // Iconify can lower inline styles to presentation attributes before it
-  // applies stylesheet rules. Refuse declarations that can lose precedence.
-  for (const property of inlineProperties) {
-    if (stylesheetProperties.has(property)) {
-      throw new Error(`SVG stylesheet and inline style both declare ${JSON.stringify(property)}. Use one declaration form for this property.`);
-    }
-  }
 }
 
 function invalidFile(file: string, error: unknown): Error {
