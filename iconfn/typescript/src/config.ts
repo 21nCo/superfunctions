@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
-import { isWithinDirectory } from "./paths.js";
+import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 
 export interface IconFnConfig {
   $schema?: string;
@@ -27,12 +27,16 @@ function errorLocation(error: ErrorObject): string {
   return `$${error.instancePath}${suffix}`;
 }
 
+export function componentName(item: IconFnConfig["icons"][number]): string {
+  return typeof item === "string"
+    ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
+    : item.name;
+}
+
 function validateComponentNames(icons: IconFnConfig["icons"], path: string): void {
   const used = new Map<string, number>();
   icons.forEach((item, index) => {
-    const name = typeof item === "string"
-      ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
-      : item.name;
+    const name = componentName(item);
     const location = `${path} $/icons/${index}`;
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
     // Component files share a namespace on case-insensitive filesystems.
@@ -63,6 +67,9 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
       }
       // Recursive creation must also keep every new parent inside the project.
       if (!isWithinDirectory(base, candidate)) throw new Error(escape);
+      if (segment !== ".." && !isPortableOutputName(segment)) {
+        throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
+      }
       current = candidate;
       continue;
     }
@@ -77,7 +84,7 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
   return current;
 }
 
-function validateOutDir(base: string, outDir: string, location: string): void {
+export function resolveOutputDirectory(base: string, outDir: string, location: string): string {
   const absolute = isAbsolute(outDir);
   const { root } = parse(outDir);
   const driveLessRoot = sep === "\\" && (root === "\\" || root === "/");
@@ -89,9 +96,12 @@ function validateOutDir(base: string, outDir: string, location: string): void {
   const escape = `${location}: output directory must stay inside the config directory`;
   // Resolve components as the filesystem would if missing directories were
   // created. Check path.resolve semantics too, since callers may normalize.
-  for (const candidate of new Set([rawPath, normalizedPath])) {
-    if (!isWithinDirectory(base, canonicalOutput(base, candidate, location, escape))) throw new Error(escape);
+  const directory = canonicalOutput(base, normalizedPath, location, escape);
+  if (!isWithinDirectory(base, directory) ||
+    (rawPath !== normalizedPath && !isWithinDirectory(base, canonicalOutput(base, rawPath, location, escape)))) {
+    throw new Error(escape);
   }
+  return directory;
 }
 
 /** Read and validate the JSON configuration without executing project code. */
@@ -112,6 +122,6 @@ export function loadConfig(path: string): LoadedIconFnConfig {
 
   const base = dirname(file);
   validateComponentNames(config.icons, path);
-  config.targets.forEach(({ outDir }, index) => validateOutDir(base, outDir, `${path} $/targets/${index}/outDir`));
+  config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(base, outDir, `${path} $/targets/${index}/outDir`));
   return { config, configDir: base };
 }
