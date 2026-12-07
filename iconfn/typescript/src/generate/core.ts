@@ -39,5 +39,5 @@ export async function generate(configPath: string, { check = false, report = () 
     { path: "iconfn-licenses.json", contents: `${JSON.stringify({ generatedBy, icons: manifest }, null, 2)}\n` },
     { path: "ICON-NOTICES.txt", contents: `# ${generatedBy}\n${renderNotices(manifest)}` },
   ];
-  return applyOutputs(targets.map(({ emit, directory }) => ({ directory, icons: emit(prepared), notices })), check);
+  return applyOutputs(targets.map(({ emit, directory }) => ({ directory, icons: emit(prepared, config), notices })), check);
 }

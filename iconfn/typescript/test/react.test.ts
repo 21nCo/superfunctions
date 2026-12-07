@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
-import { writeFrameworkFixture } from "./fixtures/icon-set.js";
+import { linkFixturePackage, writeFrameworkFixture } from "./fixtures/icon-set.js";
 
 const require = createRequire(import.meta.url);
 const react19 = createRequire(require.resolve("@iconfn/react-19-test/package.json"));
@@ -25,12 +25,6 @@ afterEach(() => {
 
 function generate(...flags: string[]) {
   return runCli(["generate", "--config", configFile, ...flags], io);
-}
-
-function linkPackage(name: string, resolver: NodeJS.Require): void {
-  const link = join(project, "node_modules", name);
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(dirname(resolver.resolve(`${name}/package.json`)), link, "junction");
 }
 
 describe("React target", () => {
@@ -67,14 +61,21 @@ describe("React target", () => {
     ["18", require],
     ["19", react19],
   ])("typechecks and renders components with React %s", async (major, resolver) => {
+    configFile = writeFrameworkFixture(project, "react", true);
     expect(await generate()).toBe(0);
     expect(resolver("@types/react/package.json").version.split(".")[0]).toBe(major);
-    for (const name of ["react", "react-dom", "@types/react"]) linkPackage(name, resolver);
-    linkPackage("jsdom", require);
+    for (const name of ["react", "react-dom", "@types/react"]) linkFixturePackage(project, name, resolver);
+    linkFixturePackage(project, "jsdom", require);
     writeFileSync(join(project, "example.tsx"), [
       'import { createRef } from "react";',
       'import { PlainMark, type IconName } from "./generated";',
       'import type { IconProps } from "./generated/types.js";',
+      'import { Icon as SpriteIcon } from "./sprite/Icon.js";',
+      'import type { IconName as SpriteName } from "./sprite/index.js";',
+      'const spriteName: SpriteName = "fixture-shape";',
+      'export const spriteElement = <SpriteIcon name={spriteName} title="Sprite" ref={createRef<SVGSVGElement>()} />;',
+      '// @ts-expect-error The sprite only accepts generated names.',
+      'export const unknownSprite = <SpriteIcon name="unknown" />;',
       'const name: IconName = "PlainMark";',
       'const props: IconProps = { size: 24, title: "Example" };',
       'export const element = <PlainMark {...props} data-icon={name} ref={createRef<SVGSVGElement>()} />;',

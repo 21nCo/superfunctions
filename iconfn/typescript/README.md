@@ -54,6 +54,36 @@ independently server-rendered roots in one document, pass a distinct `idNamespac
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
 
+## SVG sprites
+
+Generate one SVG with a symbol for every configured icon and companions for
+React and Svelte 5.
+
+```json
+{
+  "icons": ["lucide:arrow-right", "ph:heart-fill"],
+  "targets": [{ "framework": "sprite", "outDir": "./generated/sprite" }],
+  "spriteUrl": "/assets/icons.svg"
+}
+```
+
+Serve the generated `sprite.svg` at `spriteUrl` on the same origin as your app.
+The default `./sprite.svg` resolves relative to the page. Use a URL without a
+fragment so the component can append the symbol name.
+
+In React, import `{ Icon }` from `./generated/sprite/Icon`. In Svelte, import the
+default component from `./generated/sprite/Icon.svelte`. Both use the names in
+the `IconName` type exported by `./generated/sprite/index`.
+
+```tsx
+<Icon name="lucide-arrow-right" size={24} title="Next" />
+```
+
+Names use the kebab-case form of each configured component name. Each symbol
+keeps its own viewBox and scope for internal fragment references. Pass a title for a named
+icon or omit it for a decorative icon. `iconfn generate --check` checks the
+sprite, component files and license manifest.
+
 ## Local SVG sets
 
 Install `@iconify/tools` 5.0.14 or later in the 5.x series to generate icons from a
