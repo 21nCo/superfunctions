@@ -1007,7 +1007,8 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
     const anchor = { ...evidence().code!, path: unchangedPath, symbol: "diffLines" };
-    const source = { sourceId: manifest.sources[0].id, anchor: "L1", excerpt: manifest.sources[0].content };
+    const sourceLocation = { sourceId: manifest.sources[0].id, anchor: "L1" };
+    const source = { ...sourceLocation, excerpt: manifest.sources[0].content };
     const receiptId = "test-receipt";
     const evidenceItems: Evidence[] = [
       { id: "item-diff", kind: "diff", description: original, code: { ...evidence().code!, path: changedPaths[0] } },
@@ -1016,19 +1017,24 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       { id: "E3", kind: "test", description: original, receiptId },
     ];
     const evidenceIds = evidenceItems.map(item => item.id);
-    const storedIds = ["item-[REDACTED]", "item-[REDACTED]~1", "E2", "E3"];
     const contextEvidence: Evidence = { id: "E4", kind: "artifact", description: "Frozen context", artifactDigest: contextDigest };
     const execution = new FakeExecutionAdapter([{
       id: receiptId, command: ["fixture-check"], cwd: ".", commit: head, startedAt: event.at, finishedAt: event.at,
       runtimeMs: 0, exitCode: 0, signal: null, timedOut: false, canceled: false, stdoutDigest: sha256(""), stderrDigest: sha256(""), limitations: [],
     }]);
-    const harness = new FakePanelHarness({ behaviors: { a: () => {
-      const raw = requirementsHarnessOutput([{ ...finding(original), anchor, evidenceIds }]);
-      raw.requirements[0].sources = [source];
-      raw.assessments[0].evidenceIds = [evidenceIds[1], contextEvidence.id];
-      return { ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems, inspectedPaths, events: [event] };
-    } } });
-    const panelPolicy = panel([slot("a", 1)], { requirementsSlot });
+    const linkedTitle = "Incorrect return";
+    const linkedRequirementId = "R-title";
+    const harness = new FakePanelHarness({ behaviors: {
+      a: () => {
+        const raw = requirementsHarnessOutput([{ ...finding(original), anchor, evidenceIds }]);
+        const requirement = { ...raw.requirements[0], sources: [{ ...source, anchor: "issue excerpt" }] };
+        raw.requirements = [{ ...requirement, id: "R-diff" }, { ...requirement, id: linkedRequirementId, statement: "Keep the fixture stable" }];
+        raw.assessments = raw.requirements.map(({ id }) => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [evidenceIds[1], contextEvidence.id] }));
+        return { ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems, inspectedPaths, events: [event] };
+      },
+      b: () => slotOutput({ evidence: [evidenceItems[0]], findings: [{ ...finding(linkedTitle, "high", evidenceIds[0]), requirementIds: [linkedRequirementId] }], inspectedPaths }),
+    } });
+    const panelPolicy = panel(requirementsSlot ? [slot("a", 1), slot("b", 2)] : [slot("a", 1)], { requirementsSlot });
     const setup = coordinator(harness, { environment, execution }, changedPaths);
     setup.source.verifyAnchor = async (_root, raw) => {
       const ref = raw as typeof anchor;
@@ -1036,25 +1042,34 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
         && (!ref.symbol || (ref.path === unchangedPath && "function diffLines() {}".includes(ref.symbol)));
     };
     const result = await setup.coordinator.run(request(panelPolicy));
-    const run = result.report.slotRuns[0];
-    expect(run.terminal).toBe("completed");
-    const redactedEvidence = evidenceItems.map((item, index) => ({ ...item, id: storedIds[index], description: redacted }));
-    expect(result.report.findings.map(finding => [finding.title, finding.evidenceIds])).toEqual([[redacted, storedIds.map(id => `a/${id}`)]]);
-    expect(result.report.evidence).toMatchObject(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` })));
+    const [run] = result.report.slotRuns;
+    expect(result.report.slotRuns.every(slotRun => slotRun.terminal === "completed")).toBe(true);
+    const findingFromA = result.report.findings.find(finding => finding.title === redacted)!;
+    const storedIds = findingFromA.evidenceIds.map(id => id.replace(/^a\//, ""));
+    expect(new Set(storedIds).size).toBe(evidenceItems.length);
+    const redactedEvidence = evidenceItems.map((item, index) => ({ ...item, id: storedIds[index], description: redacted, ...(item.kind === "source" ? { source: sourceLocation } : {}) }));
+    expect(result.report.evidence).toEqual(expect.arrayContaining(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` }))));
     const document = await slotDocument(setup, run.outputArtifact);
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
-      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds: storedIds, anchor }],
+      findings: [{ title: redacted, fingerprint: findingFromA.fingerprint, evidenceIds: storedIds, anchor }],
       evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
       inspectedPaths, events,
     } });
-    expect(run.outputDigest).toBe(sha256((await setup.artifacts.get(run.outputArtifact!))!));
+    for (const slotRun of result.report.slotRuns) {
+      expect(slotRun.outputDigest).toBe(sha256((await setup.artifacts.get(slotRun.outputArtifact!))!));
+    }
+    const persisted = await slotDocument(setup, result.reportArtifact) as unknown as typeof result.report;
     if (requirementsSlot) {
-      expect(result.report.requirementsReport!.coverage).toBe("complete");
-      const eventArtifact = result.report.requirementsReport!.normalizedEventArtifact!;
+      const requirementsReport = persisted.requirementsReport!;
+      expect(requirementsReport.coverage).toBe("complete");
+      const linkedFinding = persisted.findings.find(finding => finding.title === linkedTitle)!;
+      const linkedRequirements = requirementsReport.requirements.filter(requirement => linkedFinding.requirementIds.includes(requirement.id));
+      expect(linkedRequirements).toMatchObject([{ statement: "Keep the fixture stable", sources: [sourceLocation] }]);
+      const eventArtifact = requirementsReport.normalizedEventArtifact!;
       expect(JSON.parse(Buffer.from((await setup.artifacts.get(eventArtifact))!).toString("utf8"))).toEqual(events);
     }
-    const persisted = await slotDocument(setup, result.reportArtifact);
-    await expectValid({ ...result, report: persisted as unknown as typeof result.report }, setup, panelPolicy);
+    for (const output of [document, persisted]) expect(JSON.stringify(output)).not.toContain(source.excerpt);
+    await expectValid({ ...result, report: persisted }, setup, panelPolicy);
   });
 
   it("stores an output artifact with the final terminal and reasons for every slot run, however it ended", async () => {

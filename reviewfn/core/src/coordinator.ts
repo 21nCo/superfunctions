@@ -195,9 +195,11 @@ const PAYLOAD_KEYS = ["requirements", "assessments", "evidence", "findings", "in
 
 /** Collect independently captured references before accepting output from any harness. */
 function knownReviewReferences({ change, changeDetail, context, contextArtifact, tests }: PreparedReview, policy: ReviewPolicy): KnownHarnessReferences {
+  const sourceContents = new Map(context.sources.map(source => [source.id, source.content]));
   return {
     scopes: new Set([...change.changedPaths, ...(changeDetail.detail?.deltaPaths ?? [])]),
     source: sourceReferenceChecker(context, policy),
+    sourceContent: id => sourceContents.get(id),
     receiptIds: new Set(tests.filter(receipt => receipt.commit === change.headCommit).map(receipt => receipt.id)),
     artifactDigests: new Set([contextArtifact.digest]),
   };

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { CodeAnchor, HarnessOutput, NormalizedRunEvent, SourceReference } from "./types.js";
 
 const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
@@ -117,27 +119,25 @@ function items<T>(value: readonly T[] | undefined): readonly T[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** Preserve equality within an ID namespace, including references to undeclared IDs. */
-function redactIds(values: readonly unknown[], secrets: readonly string[]) {
-  const ids = [...new Set(values.filter((value): value is string => typeof value === "string"))].sort();
-  const map = new Map(ids.map(id => [id, redactText(id, secrets)]));
-  const reserved = new Set(map.values());
-  const claimed = new Set(ids.filter(id => map.get(id) === id));
-  const nextSuffix = new Map<string, number>();
-  for (const id of ids) {
-    const base = map.get(id)!;
-    if (base === id) continue;
-    let result = base;
-    if (claimed.has(base)) {
-      let suffix = nextSuffix.get(base) ?? 1;
-      do { result = `${base}~${suffix++}`; } while (reserved.has(result) || claimed.has(result));
-      nextSuffix.set(base, suffix);
-    }
-    map.set(id, result);
-    claimed.add(result);
-  }
-  const one = (value: unknown) => typeof value === "string" && map.has(value) ? map.get(value) : redactJson(value, secrets);
+/** The same raw ID must resolve identically even in a slot that only references it. */
+function redactIds(secrets: readonly string[]) {
+  const prefix = "[REDACTED]~";
+  const one = (value: unknown) => {
+    if (typeof value !== "string") return redactJson(value, secrets);
+    // Reserve the encoded namespace so raw IDs cannot impersonate a redacted ID in another slot.
+    if (!value.startsWith(prefix) && redactText(value, secrets) === value) return value;
+    return prefix + createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  };
   return { one, many: (value: unknown) => Array.isArray(value) ? value.map(one) : redactJson(value, secrets) };
+}
+
+/** Locate the first literal occurrence using the same one-based lines as source validation. */
+function excerptLineAnchor(content: string | undefined, excerpt: string): string | undefined {
+  const index = content?.indexOf(excerpt) ?? -1;
+  if (index < 0 || content === undefined) return undefined;
+  const first = content.slice(0, index).split("\n").length;
+  const last = first + excerpt.slice(0, -1).split("\n").length - 1;
+  return first === last ? `L${first}` : `L${first}-L${last}`;
 }
 
 /** Capture the anchors and inspected paths verified by the run's own source-control checks. */
@@ -175,6 +175,7 @@ export interface KnownHarnessReferences {
   scopes?: ReadonlySet<string>;
   codeAnchors?: ReadonlySet<CodeAnchor>;
   source?: (reference: SourceReference) => boolean;
+  sourceContent?: (sourceId: string) => string | undefined;
   receiptIds?: ReadonlySet<string>;
   artifactDigests?: ReadonlySet<string>;
 }
@@ -190,40 +191,37 @@ export function redactHarnessOutput(output: HarnessOutput, secrets: readonly str
     ? { path: keep, commit: keep, symbol: keep } : undefined);
   const source = (value: unknown) => {
     const ref = value as Partial<SourceReference> | undefined;
+    const check = known.source;
     if (typeof ref?.sourceId !== "string" || typeof ref.anchor !== "string" || (ref.excerpt !== undefined && typeof ref.excerpt !== "string")
-      || !known.source?.(ref as SourceReference)) return redactRecord(value, secrets);
+      || !check?.(ref as SourceReference)) return redactRecord(value, secrets);
+    const { sourceId, anchor, excerpt, ...rest } = ref;
+    const anchorValid = check({ sourceId, anchor });
+    if (excerpt && redactText(excerpt, secrets) !== excerpt) {
+      const locator = anchorValid ? anchor : excerptLineAnchor(known.sourceContent?.(sourceId), excerpt);
+      if (!locator || !check({ sourceId, anchor: locator })) return redactRecord(value, secrets);
+      return { ...redactRecord(rest, secrets), sourceId, anchor: locator };
+    }
     // An excerpt can verify a reference even if its unused anchor is arbitrary text.
-    const anchor = known.source({ sourceId: ref.sourceId, anchor: ref.anchor }) ? keep : (text: unknown) => redactJson(text, secrets);
-    return redactRecord(value, secrets, undefined, { sourceId: keep, excerpt: keep, anchor });
+    return redactRecord(value, secrets, undefined, { sourceId: keep, ...(anchorValid ? { anchor: keep } : {}) });
   };
   const requirements = items(output.requirements);
   const assessments = items(output.assessments);
   const evidence = items(output.evidence);
   const findings = items(output.findings);
-  const requirementIds = redactIds([
-    ...requirements.flatMap(item => [item?.id, ...items(item?.dependencies)]),
-    ...assessments.map(item => item?.requirementId),
-    ...findings.flatMap(item => items(item?.requirementIds)),
-  ], secrets);
-  const evidenceIds = redactIds([
-    ...evidence.map(item => item?.id),
-    ...assessments.flatMap(item => items(item?.evidenceIds)),
-    ...findings.flatMap(item => items(item?.evidenceIds)),
-  ], secrets);
-  const findingIds = redactIds(findings.map(item => item?.fingerprint), secrets);
+  const ids = redactIds(secrets);
   return {
     terminal: isHarnessTerminal(output.terminal) ? output.terminal : redactJson(output.terminal, secrets),
     requirements: redactRecords(requirements, secrets, STRUCTURED_ENUMS.requirements, {
-      id: requirementIds.one, dependencies: requirementIds.many, sources: value => Array.isArray(value) ? value.map(source) : redactJson(value, secrets),
+      id: ids.one, dependencies: ids.many, sources: value => Array.isArray(value) ? value.map(source) : redactJson(value, secrets),
     }),
     assessments: redactRecords(assessments, secrets, STRUCTURED_ENUMS.assessments, {
-      requirementId: requirementIds.one, evidenceIds: evidenceIds.many, waiverReference: source,
+      requirementId: ids.one, evidenceIds: ids.many, waiverReference: source,
     }),
     evidence: redactRecords(evidence, secrets, STRUCTURED_ENUMS.evidence, {
-      id: evidenceIds.one, source, code, receiptId: reference(known.receiptIds), artifactDigest: reference(known.artifactDigests),
+      id: ids.one, source, code, receiptId: reference(known.receiptIds), artifactDigest: reference(known.artifactDigests),
     }),
     findings: redactRecords(findings, secrets, STRUCTURED_ENUMS.findings, {
-      fingerprint: findingIds.one, anchor: code, evidenceIds: evidenceIds.many, requirementIds: requirementIds.many,
+      fingerprint: ids.one, anchor: code, evidenceIds: ids.many, requirementIds: ids.many,
     }),
     inspectedPaths: items(output.inspectedPaths).map(path),
     uninspected: redactRecords(output.uninspected, secrets, undefined, { scope }),

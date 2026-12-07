@@ -85,8 +85,9 @@ test("keeps known references in their typed fields and redacts unknown reference
   const anchor = "L12";
   const receiptId = "test-receipt";
   const artifactDigest = "face".repeat(16);
-  const content = "Add a test";
-  const ref = { sourceId, anchor, excerpt: content };
+  const excerpt = "Add a test\r\nKeep the fixture";
+  const content = `Fixture heading\r\n${excerpt}\r\n${excerpt}`;
+  const ref = { sourceId, anchor, excerpt };
   const badExcerpt = { ...ref, excerpt: "Other test" };
   const unusedAnchor = { ...ref, anchor: "test label" };
   const badSymbol = { ...code.code, path: unchanged, symbol: "diffMissing" };
@@ -100,7 +101,8 @@ test("keeps known references in their typed fields and redacts unknown reference
     { ...code, id: "E7", code: badSymbol },
     { ...code, id: "E8", code: { ...code.code, path: missing } },
   );
-  raw.requirements[0].sources = [ref, badExcerpt, { sourceId: "source:unknown", anchor }];
+  const cleanExcerpt = { ...ref, anchor: "test label", excerpt: "Fixture heading" };
+  raw.requirements[0].sources = [ref, badExcerpt, { sourceId: "source:unknown", anchor }, cleanExcerpt];
   raw.assessments[0].waiverReference = unusedAnchor;
   raw.findings[0].anchor = { ...code.code };
   raw.inspectedPaths = [changed, unchanged, missing];
@@ -114,23 +116,29 @@ test("keeps known references in their typed fields and redacts unknown reference
   });
   const output = redactHarnessOutput(raw, secrets, {
     ...verified,
-    source: candidate => candidate.sourceId === sourceId && (candidate.excerpt ? content.includes(candidate.excerpt) : candidate.anchor === anchor),
+    source: candidate => candidate.sourceId === sourceId && (candidate.excerpt ? content.includes(candidate.excerpt) : [anchor, "L2-L3"].includes(candidate.anchor)),
+    sourceContent: id => id === sourceId ? content : undefined,
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
   assert.deepEqual(output.evidence[0].code, code.code);
   assert.equal(output.evidence[1].code.path, changed);
-  assert.deepEqual(output.evidence[2].source, ref);
+  assert.deepEqual(output.evidence[2].source, { sourceId, anchor });
   assert.equal(output.evidence[3].receiptId, receiptId);
   assert.equal(output.evidence[4].artifactDigest, artifactDigest);
   assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
   assert.equal(output.evidence[6].code.symbol, "[REDACTED]Missing");
   assert.equal(output.evidence[7].code.path, "[REDACTED]/missing.[REDACTED].ts");
   assert.deepEqual(output.requirements[0].sources, [
-    ref, { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
+    { sourceId, anchor }, { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
     { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" },
+    { ...cleanExcerpt, anchor: "[REDACTED] label" },
   ]);
-  assert.deepEqual(output.assessments[0].waiverReference, { ...ref, anchor: "[REDACTED] label" });
+  assert.deepEqual(output.assessments[0].waiverReference, { sourceId, anchor: "L2-L3" });
+  const withoutContent = redactHarnessOutput(raw, secrets, { source: candidate => candidate.excerpt === excerpt });
+  assert.deepEqual(withoutContent.assessments[0].waiverReference, {
+    sourceId: "[REDACTED]:fixture", anchor: "[REDACTED] label", excerpt: "Add a [REDACTED]\r\nKeep the fixture",
+  });
   assert.deepEqual(output.findings[0].anchor, code.code);
   assert.deepEqual(output.inspectedPaths, [changed, unchanged, "[REDACTED]/missing.[REDACTED].ts"]);
   assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
@@ -155,6 +163,7 @@ test("redacts colliding IDs without changing link targets or resolving a danglin
   assert.deepEqual(output.evidence.slice(0, 2).map(item => item.description), Array(2).fill("item-[REDACTED]"));
   assert.equal(new Set(requirementIds).size, 2);
   assert.equal(new Set(output.findings.map(item => item.fingerprint)).size, 2);
+  assert.doesNotMatch(JSON.stringify([evidenceIds, requirementIds]), /title|diff/);
   assert.deepEqual(output.requirements[1].dependencies, [requirementIds[0]]);
   for (const [index, finding] of output.findings.entries()) {
     assert.deepEqual(finding.requirementIds, [requirementIds[index]]);
@@ -165,6 +174,10 @@ test("redacts colliding IDs without changing link targets or resolving a danglin
   }
   const reordered = redactHarnessOutput({ ...raw, evidence: [...raw.evidence].reverse() }, secrets);
   assert.deepEqual(reordered.evidence.map(item => item.id).reverse(), evidenceIds);
+  const anotherSlot = redactHarnessOutput({ ...raw, requirements: [], assessments: [], findings: [raw.findings[0]] }, secrets);
+  assert.deepEqual(anotherSlot.findings[0].requirementIds, [requirementIds[0]]);
+  const forgedId = redactHarnessOutput({ ...raw, requirements: [{ ...raw.requirements[0], id: requirementIds[0] }] }, secrets);
+  assert.notEqual(forgedId.requirements[0].id, requirementIds[0]);
 });
 
 test("does not trust a reference probe that finishes after cancellation", async () => {
