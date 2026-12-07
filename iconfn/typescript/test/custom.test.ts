@@ -1,0 +1,168 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCli } from "../src/command.js";
+import type { IconFnConfig } from "../src/config.js";
+import { fixtureSet } from "./fixtures/icon-set.js";
+
+const require = createRequire(import.meta.url);
+const definition = { dir: "./icons", license: "LicenseRef-example", author: "Example Brand" };
+const io = { log: vi.fn(), error: vi.fn() };
+let project: string;
+let icons: string;
+let configPath: string;
+
+beforeEach(() => {
+  project = mkdtempSync(join(tmpdir(), "iconfn-custom-"));
+  icons = join(project, "icons");
+  configPath = join(project, "iconfn.config.json");
+  mkdirSync(icons);
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  rmSync(project, { recursive: true, force: true });
+});
+
+function linkTools(): void {
+  const link = join(project, "node_modules", "@iconify", "tools");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(dirname(require.resolve("@iconify/tools/package.json")), link, "junction");
+}
+
+function config(overrides: Partial<IconFnConfig> = {}): void {
+  writeFileSync(configPath, JSON.stringify({
+    icons: ["brand:mark"],
+    targets: [{ framework: "svg", outDir: "svg" }],
+    custom: { brand: definition },
+    ...overrides,
+  }));
+}
+
+function source(file: string, body: string, props = "", viewBox = "0 0 12 16"): void {
+  writeFileSync(join(icons, file), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" ${props}>${body}</svg>`);
+}
+
+function run(...args: string[]): Promise<number> {
+  return runCli(["generate", "--config", configPath, ...args], io);
+}
+
+function read(path: string): string {
+  return readFileSync(join(project, path), "utf8");
+}
+
+describe("local SVG sets", () => {
+  it("generates all shipped targets, tracks the declared license and reports skipped entries", async () => {
+    linkTools();
+    source("Mark.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/>');
+    source("multi.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    mkdirSync(join(icons, "nested"));
+    writeFileSync(join(icons, "README.txt"), "Fixture notes");
+    symlinkSync(join(icons, "Mark.svg"), join(icons, "linked.svg"), "file");
+    config({
+      icons: ["brand:mark", "brand:multi"],
+      targets: (["svg", "react", "svelte"] as const).map((framework) => ({ framework, outDir: framework })),
+      custom: { brand: { ...definition, monochrome: true } },
+    });
+    expect(await run()).toBe(0);
+    expect(io.error.mock.calls.flat()).toEqual([
+      expect.stringMatching(/Skipping non-SVG file.*README\.txt/),
+      expect.stringMatching(/Skipping symbolic link.*linked\.svg/),
+      expect.stringMatching(/Skipping subdirectory.*nested/),
+    ]);
+    expect(JSON.parse(read("svg/iconfn-licenses.json")).icons).toEqual([
+      expect.objectContaining({ icon: "brand:mark", spdx: "LicenseRef-example", author: "Example Brand", attributionRequired: true }),
+      expect.objectContaining({ icon: "brand:multi", spdx: "LicenseRef-example", author: "Example Brand", attributionRequired: true }),
+    ]);
+    expect(read("svg/ICON-NOTICES.txt")).toContain("License: LicenseRef-example");
+    const outputs = ["svg/BrandMark.svg", "svg/BrandMulti.svg", "react/BrandMark.tsx", "svelte/BrandMark.svelte"];
+    expect(Object.fromEntries(outputs.map((path) => [path, read(path)]))).toMatchSnapshot();
+    expect(read("svg/BrandMark.svg")).toContain('fill="currentColor"');
+    expect(read("svg/BrandMulti.svg")).toContain('fill="#5368ff"');
+    expect(read("svg/BrandMulti.svg")).toContain('fill="#8c86ff"');
+    expect(await run("--check")).toBe(0);
+  });
+
+  it("counts an implicit SVG fill as black when comparing colors", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    config({ custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="#5368ff"');
+    expect(read("svg/BrandMark.svg")).not.toContain("currentColor");
+  });
+
+  it.each([
+    ["script", '<script type="application/json">{}</script>', "", "unsupported element"],
+    ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],
+    ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
+    ["image", '<image href="#shape"/>', "", "unsupported element"],
+  ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    source("Unsafe.svg", body, props);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("Unsafe.svg"));
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("reports the original filename when Iconify rejects a source", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>', "", "wrong-box");
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Cannot import custom SVG.*Mark\.svg.*bad viewBox/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("reports a rename for a filename outside the icon name grammar", async () => {
+    linkTools();
+    source("Brand Logo.svg", '<path d="M0 0h10v10z"/>');
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining('"Brand Logo.svg". Rename it to "brand-logo.svg"'));
+  });
+
+  it("refuses a custom set shadowing an installed Iconify package", async () => {
+    fixtureSet(project, "lucide", "ISC", { icons: {} });
+    config({ custom: { lucide: definition } });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify-json/lucide"));
+  });
+
+  it("requires the optional tooling only for custom sets", async () => {
+    fixtureSet(project, "fixture", "MIT", { icons: { mark: { body: "<circle/>" } } });
+    config({ icons: ["fixture:mark"], custom: {} });
+    expect(await run()).toBe(0);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("need @iconify/tools"));
+  });
+
+  it("refuses a custom directory symlink to a location outside the config directory", async () => {
+    linkTools();
+    const outside = mkdtempSync(join(tmpdir(), "iconfn-custom-outside-"));
+    try {
+      symlinkSync(outside, join(project, "outside"), "junction");
+      config({ custom: { brand: { ...definition, dir: "outside" } } });
+      expect(await run()).toBe(2);
+      expect(io.error).toHaveBeenCalledWith(expect.stringContaining("must stay inside the config directory"));
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, "CC-BY-NC-4.0", "Example-Unknown"])("refuses an undeclared or disallowed license (%s)", async (license) => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    const invalid = { ...definition, license } as typeof definition;
+    config({ custom: { brand: invalid } });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/license|License/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+});

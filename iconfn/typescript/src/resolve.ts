@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
-import type { IconifyJSON } from "@iconify/types";
+import type { IconifyIcon, IconifyJSON } from "@iconify/types";
 import { internalGetIconData } from "@iconify/utils/lib/icon-set/get-icon";
 import { quicklyValidateIconSet } from "@iconify/utils/lib/icon-set/validate-basic";
 import { iconToSVG } from "@iconify/utils/lib/svg/build";
@@ -22,6 +22,7 @@ export interface ResolvedIcon {
     name: string;
     package: string;
     version: string;
+    source?: "local";
     license: { title: string; spdx?: string; url?: string } | undefined;
     author: { name: string; url?: string } | undefined;
   };
@@ -225,18 +226,21 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
   }
   // Iconify merges the icon with its chain. Supplying the resolved parents
   // avoids the recursive traversal in getIconData for long alias chains.
-  const icon = internalGetIconData(set.data, name, parents);
+  return toResolvedIcon(prefix, name, internalGetIconData(set.data, name, parents), set.metadata);
+}
+
+export function toResolvedIcon(prefix: string, name: string, icon: IconifyIcon, set: ResolvedIcon["set"]): ResolvedIcon {
   // Let Iconify compute the transform and viewBox without rewriting the SVG
   // fragment. Its defs helper can drop content between separate defs blocks.
   const marker = "iconfn-body";
   const svg = iconToSVG({ ...icon, body: marker });
   const [left, top, width, height] = svg.viewBox;
   if (!svg.viewBox.every(Number.isFinite) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid SVG dimensions for icon "${ref}"`);
+    throw new Error(`Invalid SVG dimensions for icon "${prefix}:${name}"`);
   }
   const content = svg.body.replace(marker, () => icon.body);
   const body = left || top ? `<g transform="translate(${-left} ${-top})">${content}</g>` : content;
-  const { license, author, ...metadata } = set.metadata;
+  const { license, author, ...metadata } = set;
   return {
     prefix, name, body, width, height,
     set: { ...metadata, license: license && { ...license }, author: author && { ...author } },

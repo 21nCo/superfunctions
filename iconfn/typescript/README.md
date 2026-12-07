@@ -26,3 +26,33 @@ Instances within one Svelte root get distinct IDs automatically. If you combine
 independently server-rendered roots in one document, pass a distinct `idNamespace`
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
+
+## Local SVG sets
+
+Install `@iconify/tools` 5.0.14 or later in the 5.x series to generate icons from a
+local folder. IconFn loads it when the configuration defines a custom set.
+
+```json
+{
+  "icons": ["brand:wordmark"],
+  "custom": {
+    "brand": {
+      "dir": "./icons/brand",
+      "license": "LicenseRef-ExampleBrand",
+      "author": "Example Brand"
+    }
+  },
+  "targets": [{ "framework": "svg", "outDir": "./generated/icons" }]
+}
+```
+
+Use a prefix that does not match an installed `@iconify-json` package. Keep
+regular SVG files directly in a folder inside the config directory. Icon names
+come from filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases
+names and reports filenames that need renaming. It reports and skips symlinks,
+subdirectories and other file types.
+
+Declare a license for each set. Use `LicenseRef-*` for your own license terms.
+The generated license manifest records the declared license and author. Set
+`"monochrome": true` to use `currentColor` for a single opaque fill colour. Multi-colour
+icons retain their colours.

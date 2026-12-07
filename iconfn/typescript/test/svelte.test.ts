@@ -35,8 +35,8 @@ function output(name: string): string {
 }
 
 describe("Svelte target", () => {
-  it("generates stable Svelte components and checks their output", () => {
-    expect(generate()).toBe(0);
+  it("generates stable Svelte components and checks their output", async () => {
+    expect(await generate()).toBe(0);
     const directory = join(project, "generated");
     const files = readdirSync(directory).sort();
     expect(files).toEqual([
@@ -45,17 +45,17 @@ describe("Svelte target", () => {
     const sources = Object.fromEntries(files.filter((file) => /\.(svelte|ts)$/.test(file))
       .map((file) => [file, output(file)]));
     expect(sources).toMatchSnapshot();
-    expect(generate("--check")).toBe(0);
+    expect(await generate("--check")).toBe(0);
     const edit = sources["PlainMark.svelte"] + "<!-- changed -->\n";
     writeFileSync(join(directory, "PlainMark.svelte"), edit);
-    expect(generate("--check")).toBe(1);
+    expect(await generate("--check")).toBe(1);
     expect(output("PlainMark.svelte")).toBe(edit);
-    expect(generate()).toBe(0);
-    expect(generate("--check")).toBe(0);
+    expect(await generate()).toBe(0);
+    expect(await generate("--check")).toBe(0);
   });
 
-  it("type-checks a Svelte consumer using named imports from the generated index", () => {
-    expect(generate()).toBe(0);
+  it("type-checks a Svelte consumer using named imports from the generated index", async () => {
+    expect(await generate()).toBe(0);
     linkPackage("svelte");
     writeFileSync(join(project, "App.svelte"), [
       '<script lang="ts">',
@@ -79,8 +79,8 @@ describe("Svelte target", () => {
     expect(diagnostics).toContain("found 0 errors and 0 warnings");
   }, 30_000);
 
-  it("renders and hydrates matching SVG IDs and references across instances and roots", () => {
-    expect(generate()).toBe(0);
+  it("renders and hydrates matching SVG IDs and references across instances and roots", async () => {
+    expect(await generate()).toBe(0);
     for (const name of ["svelte", "jsdom"]) linkPackage(name);
     for (const target of ["server", "client"] as const) {
       const directory = join(project, target);

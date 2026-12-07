@@ -54,8 +54,8 @@ function svgFile(name: string, details: string, dimensions: string, body: string
 }
 
 describe("iconfn generate", () => {
-  it("writes the expected SVGs, typed exports and licensing files without rewriting a clean tree", () => {
-    expect(run()).toBe(0);
+  it("writes the expected SVGs, typed exports and licensing files without rewriting a clean tree", async () => {
+    expect(await run()).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);
     const svg = [
       svgFile("fixture:shape", "fixture | CC-BY-4.0", "16 24",
@@ -89,8 +89,8 @@ describe("iconfn generate", () => {
     ].join("\n"));
     const before = outputs.map(read);
     for (const file of outputs) utimesSync(join(out, file), 1, 1);
-    expect(run()).toBe(0);
-    expect(run("--check")).toBe(0);
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
     expect(outputs.map(read)).toEqual(before);
     expect(outputs.map((file) => statSync(join(out, file)).mtimeMs)).toEqual(outputs.map(() => 1000));
   });
@@ -99,54 +99,54 @@ describe("iconfn generate", () => {
     ["edited file", () => writeFileSync(join(out, "FixtureShape.svg"), read("FixtureShape.svg") + "\n")],
     ["missing file", () => rmSync(join(out, "FixtureShape.svg"))],
     ["new icon", () => config([...refs, "fixture:arrow"])],
-  ])("returns 1 without writing for an %s", (_name, change) => {
-    expect(run()).toBe(0);
+  ])("returns 1 without writing for an %s", async (_name, change) => {
+    expect(await run()).toBe(0);
     change();
     const before = readdirSync(out).sort().map((name) => [name, read(name)]);
-    expect(run("--check")).toBe(1);
+    expect(await run("--check")).toBe(1);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("output is stale"));
     expect(readdirSync(out).sort().map((name) => [name, read(name)])).toEqual(before);
   });
 
-  it("removes a stale generated icon and keeps a hand-written file", () => {
-    expect(run()).toBe(0);
+  it("removes a stale generated icon and keeps a hand-written file", async () => {
+    expect(await run()).toBe(0);
     writeFileSync(join(out, "hand.svg"), "<svg/>");
     config(["plain:mark"]);
-    expect(run()).toBe(0);
+    expect(await run()).toBe(0);
     expect(readdirSync(out).sort()).toEqual(["ICON-NOTICES.txt", "PlainMark.svg", "hand.svg", "iconfn-licenses.json", "index.ts"]);
     expect(read("hand.svg")).toBe("<svg/>");
   });
 
-  it("refuses a hand-written name clash before writing any files", () => {
+  it("refuses a hand-written name clash before writing any files", async () => {
     mkdirSync(out);
     writeFileSync(join(out, "PlainMark.svg"), "<svg/>");
-    expect(run()).toBe(2);
+    expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would overwrite"));
     expect(readdirSync(out)).toEqual(["PlainMark.svg"]);
     expect(read("PlainMark.svg")).toBe("<svg/>");
   });
 
-  it("leaves a differently cased hand-written filename intact", () => {
+  it("leaves a differently cased hand-written filename intact", async () => {
     mkdirSync(out);
     writeFileSync(join(out, "plainmark.svg"), "<svg/>");
     const aliases = existsSync(join(out, "PlainMark.svg"));
-    expect(run()).toBe(aliases ? 2 : 0);
+    expect(await run()).toBe(aliases ? 2 : 0);
     expect(read("plainmark.svg")).toBe("<svg/>");
   });
 
-  it("converges after a component name changes only in case", () => {
+  it("converges after a component name changes only in case", async () => {
     config([{ icon: "plain:mark", name: "XIcon" }]);
-    expect(run()).toBe(0);
+    expect(await run()).toBe(0);
     config([{ icon: "plain:mark", name: "Xicon" }]);
-    expect(run()).toBe(0);
+    expect(await run()).toBe(0);
     expect(readdirSync(out)).toContain("Xicon.svg");
     expect(readdirSync(out)).not.toContain("XIcon.svg");
-    expect(run("--check")).toBe(0);
+    expect(await run("--check")).toBe(0);
   });
 
   it("leaves a complete SVG when its case-only replacement is interrupted", async () => {
     config([{ icon: "plain:mark", name: "XIcon" }]);
-    expect(run()).toBe(0);
+    expect(await run()).toBe(0);
     const before = read("XIcon.svg");
     config([{ icon: "plain:mark", name: "Xicon" }]);
     const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -154,19 +154,19 @@ describe("iconfn generate", () => {
       if (String(source).includes(".iconfn-")) throw new Error("test interruption");
       realRename(source, destination);
     });
-    expect(() => generate(configPath)).toThrow("test interruption");
+    await expect(generate(configPath)).rejects.toThrow("test interruption");
     const files = readdirSync(out).filter((name) => name.endsWith(".svg"));
     expect(files).toHaveLength(1);
     expect(read(files[0])).toBe(before);
     vi.mocked(renameSync).mockReset();
-    expect(run()).toBe(0);
-    expect(run("--check")).toBe(0);
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
   });
 
   it.each([
     ["output/PlainMark.svg", "overlaps an output directory"],
     ["./output", "share output directory"],
-  ])("rejects conflicting output target %s before writing", (outDir, diagnostic) => {
+  ])("rejects conflicting output target %s before writing", async (outDir, diagnostic) => {
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
       targets: [
@@ -174,7 +174,7 @@ describe("iconfn generate", () => {
         { framework: "svg", outDir },
       ],
     }));
-    expect(run()).toBe(2);
+    expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
     expect(existsSync(out)).toBe(false);
   });
@@ -183,14 +183,14 @@ describe("iconfn generate", () => {
     ["output", "output/plainmark.svg", false],
     ["output", "output/PlainMark.ſvg", false],
     ["empty", "empty/plainmark.svg", true],
-  ])("refuses ambiguous overlap between %s and %s on every filesystem", (outDir, nested, existing) => {
+  ])("refuses ambiguous overlap between %s and %s on every filesystem", async (outDir, nested, existing) => {
     const directory = join(project, outDir);
     if (existing) mkdirSync(directory);
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
       targets: [{ framework: "svg", outDir }, { framework: "svg", outDir: nested }],
     }));
-    expect(run()).toBe(2);
+    expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("overlaps an output directory"));
     if (existing) expect(readdirSync(directory)).toEqual([]);
     else expect(existsSync(directory)).toBe(false);
@@ -199,9 +199,9 @@ describe("iconfn generate", () => {
   it.each([
     ["too long", `A${"x".repeat(251)}`],
     ["reserved", "Con"],
-  ])("refuses a %s generated filename before writing any output", (_reason, name) => {
+  ])("refuses a %s generated filename before writing any output", async (_reason, name) => {
     config(["fixture:shape", { icon: "plain:mark", name }]);
-    expect(run()).toBe(2);
+    expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("is not portable across filesystems"));
     expect(existsSync(out)).toBe(false);
   });
@@ -210,7 +210,7 @@ describe("iconfn generate", () => {
     ["overlong", "d".repeat(256)],
     ["reserved", "Con"],
     ["trailing dot", "PlainMark.svg."],
-  ])("refuses a %s missing directory before writing the first target", (_reason, component) => {
+  ])("refuses a %s missing directory before writing the first target", async (_reason, component) => {
     const missing = join(project, "missing");
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
@@ -220,7 +220,7 @@ describe("iconfn generate", () => {
       ],
     }));
     for (const flags of [[], ["--check"]]) {
-      expect(run(...flags)).toBe(2);
+      expect(await run(...flags)).toBe(2);
       expect(io.error).toHaveBeenCalledWith(expect.stringContaining("$/targets/1/outDir"));
       expect(existsSync(out)).toBe(false);
       expect(existsSync(missing)).toBe(false);
@@ -236,12 +236,12 @@ describe("iconfn generate", () => {
       if (args[0] === unrelated) throw new Error("unreadable unrelated file");
       return realRead(...args);
     });
-    expect(run()).toBe(0);
-    expect(run("--check")).toBe(0);
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
   });
 
-  it("does not list a write-only parent for a single new output target", () => {
+  it("does not list a write-only parent for a single new output target", async () => {
     const parent = join(project, "blind");
     mkdirSync(parent);
     writeFileSync(configPath, JSON.stringify({
@@ -249,47 +249,47 @@ describe("iconfn generate", () => {
     }));
     chmodSync(parent, 0o300);
     try {
-      expect(run()).toBe(0);
+      expect(await run()).toBe(0);
       expect(existsSync(join(parent, "output", "PlainMark.svg"))).toBe(true);
     } finally {
       chmodSync(parent, 0o700);
     }
   });
 
-  it("recognizes and repairs generated files after CRLF checkout conversion", () => {
-    expect(run()).toBe(0);
+  it("recognizes and repairs generated files after CRLF checkout conversion", async () => {
+    expect(await run()).toBe(0);
     const before = outputs.map(read);
     for (const name of outputs) writeFileSync(join(out, name), read(name).replaceAll("\n", "\r\n"));
-    expect(run("--check")).toBe(1);
-    expect(run()).toBe(0);
+    expect(await run("--check")).toBe(1);
+    expect(await run()).toBe(0);
     expect(outputs.map(read)).toEqual(before);
   });
 
-  it("keeps attribution with unsupported XML characters parseable", () => {
+  it("keeps attribution with unsupported XML characters parseable", async () => {
     writeFileSync(join(setFiles(project, "plain"), "info.json"), JSON.stringify({
       name: "Example\fPlain", license: { spdx: "MIT", title: "MIT" },
     }));
-    expect(run()).toBe(0);
+    expect(await run()).toBe(0);
     expect(read("PlainMark.svg")).toContain("Example\uFFFDPlain");
   });
 
   it("converges after an interrupted rename without leaving a partial file", async () => {
     const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(renameSync).mockImplementationOnce(realRename).mockImplementationOnce(() => { throw new Error("test interruption"); });
-    expect(() => generate(configPath)).toThrow("test interruption");
+    await expect(generate(configPath)).rejects.toThrow("test interruption");
     expect(readdirSync(out)).toEqual(["FixtureShape.svg"]);
-    expect(run()).toBe(0);
-    expect(run("--check")).toBe(0);
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);
   });
 
   it.each([
     ["GPL-3.0", "<path/>", "allowLicenses"],
     ["MIT", "<script/>", "Unsafe SVG body"],
-  ])("returns 2 without writing for %s and body %s when validation fails", (spdx, body, diagnostic) => {
+  ])("returns 2 without writing for %s and body %s when validation fails", async (spdx, body, diagnostic) => {
     fixtureSet(project, "blocked", spdx, { icons: { entry: { body } } });
     config([...refs, "blocked:entry"]);
-    expect(run()).toBe(2);
+    expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("blocked:entry"));
     expect(existsSync(out)).toBe(false);

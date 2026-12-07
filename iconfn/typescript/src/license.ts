@@ -70,6 +70,10 @@ export function classifyLicense(spdx: string | undefined): LicenseClass {
   return "refused";
 }
 
+function isDeclaredLocalLicense(set: ResolvedIcon["set"], spdx: string): boolean {
+  return set.source === "local" && /^LicenseRef-[A-Za-z0-9.-]+$/.test(spdx);
+}
+
 export function checkLicenses(
   icons: readonly ResolvedIcon[],
   config: Pick<IconFnConfig, "allowLicenses">,
@@ -86,7 +90,7 @@ export function checkLicenses(
       message = `${subject} ${reason ?? "has no known SPDX license"}.`;
     } else {
       const category = classifyLicense(spdx);
-      if (category === "permissive" || category === "attribution" || allowed.has(spdx)) continue;
+      if (category === "permissive" || category === "attribution" || allowed.has(spdx) || isDeclaredLocalLicense(set, spdx)) continue;
       message = `${subject} is not allowed. Add ${JSON.stringify(spdx)} to allowLicenses to use it.`;
     }
     violations.push({ icon, set: set.name, spdx, message });
@@ -106,7 +110,7 @@ export function buildManifest(
     // Keep attribution for explicitly allowed licenses without inferring the
     // terms of a custom identifier or choosing a branch of an SPDX expression.
     const terms = licenseTerms(spdx);
-    const needsNotice = spdx !== null && allowed.has(spdx) && !refusalReason(terms)
+    const needsNotice = spdx !== null && (allowed.has(spdx) || isDeclaredLocalLicense(set, spdx)) && !refusalReason(terms)
       && terms.some((term) => !permissive.has(term));
     return {
       icon: `${prefix}:${name}`,
