@@ -1,0 +1,77 @@
+package-lock.json
+  s_281cfa7444c89a::t_c460c65610b796 114846-114847
+probefn/packages/browser-runner/src/page-model.ts
+  s_0f4e57ee1e3a23::t_dde45a8295a85d 2,222-230
+probefn/packages/contracts/src/manifests.ts
+  s_281cfa7444c89a::t_8412f9c1af6a57 32-33,50-51
+probefn/packages/core/package.json
+  s_281cfa7444c89a::t_0d64b06de1ff08 15-16
+probefn/packages/core/src/checkpoint-redaction.ts
+  s_dd65152103a88d::t_d7fe82d7821928 1-205
+probefn/packages/core/src/checkpoints.ts
+  s_dd65152103a88d::t_6e8bc75913fe94 8,10-12,15-16,30-31,90,98-109,113-119,121,172-176,196
+probefn/packages/core/test/checkpoints.test.ts
+  s_dd65152103a88d::t_a035c769749601 2,7,9-10,14,32,38-98,115-131
+probefn/packages/dev-server/src/cli.ts
+  s_281cfa7444c89a::t_9c7b424379e947 5,276
+probefn/packages/mcp-server/src/server.ts
+  s_281cfa7444c89a::t_edfa16d575b43a 31,1441
+probefn/packages/mcp-server/test/mcp-server.test.ts
+  s_1b99f871e4f9a9::t_a2ac02b7345595 254-260,262-273
+probefn/packages/storage/src/redaction.ts
+  s_dd65152103a88d::t_ee8942521c36dc 6,8-9,60,83-149
+probefn/README.md
+  s_b882c5295957c0::t_b9ccb6ebb7181a 118-124
+probefn/packages/core/test/auth-profiles.test.ts
+  s_b882c5295957c0::t_557db1c8a25f99 3,173-180,391-394
+probefn/packages/storage/test/redaction.test.ts
+  s_b882c5295957c0::t_1f529502501bfc 4,56-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "16edcc4b012862735f88cc4626174ecc43d2a2d2",
+  "prompts": {},
+  "sessions": {
+    "s_0f4e57ee1e3a23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5e97b3f-17c8-41be-9057-a5a53c6dd9bc",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_1b99f871e4f9a9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c500b18-bb2b-44cc-b91b-3dddc9531dfc",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_281cfa7444c89a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ef2-29d2-7aa2-8a69-1041e836c4c5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_b882c5295957c0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24eff-91ce-7101-9c91-705ebed0b270",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_dd65152103a88d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f12-5893-75f1-bfef-79c6ad9dd35e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
