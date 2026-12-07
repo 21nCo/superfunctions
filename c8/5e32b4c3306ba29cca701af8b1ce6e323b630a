@@ -1,0 +1,29 @@
+datafn/core/src/namespace-storage.ts
+  s_795cf90690dd27::t_cc6d38608537d7 196
+datafn/docs/content/docs/reference/core/namespace-storage.mdx
+  s_795cf90690dd27::t_36bbe9422ce865 25,29
+datafn/server/src/execution/mutation/execute.ts
+  s_795cf90690dd27::t_b544d8af88cc97 1572-1573,1720-1721
+datafn/server/src/execution/mutation/relations.ts
+  s_795cf90690dd27::t_8ee5b1c42ca8b9 558-572,1173-1174
+datafn/server/src/execution/sync/push.ts
+  s_795cf90690dd27::t_d0ce7f2ff48f63 1445-1446
+datafn/server/src/execution/transact.ts
+  s_795cf90690dd27::t_d9ca0ec026f2bb 19,29,83-89,97-99,288,316-317
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c85e32b4c3306ba29cca701af8b1ce6e323b630a",
+  "prompts": {},
+  "sessions": {
+    "s_795cf90690dd27": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a240d8-a7aa-7602-b6b3-1cc26db24d61",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

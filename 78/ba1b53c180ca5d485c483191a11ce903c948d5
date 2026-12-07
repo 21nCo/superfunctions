@@ -1,0 +1,23 @@
+reviewfn/core/src/panel/gate-proof.ts
+  s_92cf599c496a60::t_fc538bd137a4e5 1-120
+reviewfn/core/test/core.test.ts
+  s_92cf599c496a60::t_ccebce66003612 7,11-12,76-88
+reviewfn/core/test/fixtures/rev37-gate-proof.mjs
+  s_92cf599c496a60::t_6c27c33a798374 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "78ba1b53c180ca5d485c483191a11ce903c948d5",
+  "prompts": {},
+  "sessions": {
+    "s_92cf599c496a60": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2477f-4f2b-7191-9b2c-5cbec7184b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

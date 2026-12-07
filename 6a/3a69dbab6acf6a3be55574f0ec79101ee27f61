@@ -1,0 +1,19 @@
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_fdfccd5964e024::t_2b86e4a4de7fdf 1556-1560,1562,1566,1573-1584,1586-1587
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a3a69dbab6acf6a3be55574f0ec79101ee27f61",
+  "prompts": {},
+  "sessions": {
+    "s_fdfccd5964e024": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23e81-b7eb-77b2-bf8f-de7137ddcb08",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

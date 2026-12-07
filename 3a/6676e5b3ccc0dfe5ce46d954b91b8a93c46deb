@@ -1,0 +1,27 @@
+datafn/docs/content/docs/reference/core/search-provider.mdx
+  s_236752ba47f50b::t_eb95e53c11b248 75,87
+datafn/docs/public/llms-full.txt
+  s_236752ba47f50b::t_3427bc4cdc371e 26595,26607
+datafn/server/src/__tests__/testing.test.ts
+  s_236752ba47f50b::t_f1d944e8a8ad2c 4-7,11,15,22,27-65
+datafn/server/src/execution/mutation/execute.ts
+  s_236752ba47f50b::t_d983a70b3b433d 151,157,164
+datafn/server/src/testing.ts
+  s_236752ba47f50b::t_aaa3d5869968e6 5,18,22,30,34,38,53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a6676e5b3ccc0dfe5ce46d954b91b8a93c46deb",
+  "prompts": {},
+  "sessions": {
+    "s_236752ba47f50b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24dce-54c2-7bb0-9e05-a018b1dc6406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
