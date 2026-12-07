@@ -1,0 +1,27 @@
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_d64a464c67eb60::t_08efba8929dc7c 400-405,407-409,430,437-443
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_d64a464c67eb60::t_4abdb74857c4d2 81-83,114-115
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_d64a464c67eb60::t_17e8b05d3e090b 130,132-136,139-141
+searchfn/docs/content/docs/documentation/advanced/writing-an-adapter.mdx
+  s_d64a464c67eb60::t_797ed77bb6001d 126
+searchfn/docs/public/llms-full.txt
+  s_d64a464c67eb60::t_c91568d7689db3 1547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "043b32e2b2f5bd024bd1100a5cb58a94046e4256",
+  "prompts": {},
+  "sessions": {
+    "s_d64a464c67eb60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2335ea11-1127-4b1d-a140-919d62f04beb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
