@@ -28,7 +28,9 @@ export const seedStatements = [
     entry_id INTEGER PRIMARY KEY,
     restrict_parent INTEGER REFERENCES ${model}(entry_id) ON DELETE CASCADE
   )`,
-  `CREATE TABLE no_references (entry_id INTEGER PRIMARY KEY, "references" TEXT DEFAULT 'REFERENCES')`,
+  `CREATE TABLE no_references (
+    entry_id INTEGER PRIMARY KEY, "references" TEXT DEFAULT 'REFERENCES', 例references TEXT, suffix\uFEFFreferences TEXT
+  )`,
   `INSERT INTO ${table}(entry_id, target_a, target_b) VALUES (1, 20, 10)`,
   `INSERT INTO ${model}(entry_id) VALUES (50)`,
   'INSERT INTO no_references(entry_id) VALUES (100)',

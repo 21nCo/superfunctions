@@ -246,7 +246,7 @@ const adapter = kyselyAdapter({
 
 ### Raw SQL
 
-`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres); the text must contain no other `?`. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
 
 ```typescript
 const rows = await adapter.rawSql!.query(
@@ -279,18 +279,20 @@ async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> 
 Pass the model and column property names used by CRUD. Drizzle resolves the
 model from its registered schema, including any configured namespace and column
 casing. Kysely uses its model mapping and identifier plugins for unqualified
-field names. Pass an empty field list to inspect the table and its foreign keys
-without requesting column mappings.
+field names. Inspection requires simple column projections and a consistent
+column mapping when fields are selected together. Pass an empty field list to
+inspect the table and its foreign keys without requesting column mappings.
 Row-level namespace wrappers preserve the method when the underlying adapter
 supports it. Inspection reads schema metadata shared by all rows in the table.
 
 The result includes the SQLite schema and table name, a `columns` map, and the
 outgoing `foreignKeys`. Each key includes its physical source and target
 tables, source and target column arrays in constraint order, and the declared
-`onDelete` and `onUpdate` actions. A `null` target column denotes an implicit
-reference to the target primary key. Targets outside the inspected table use
-the names from the declaration. The method reports the declared actions
-without checking whether enforcement is enabled.
+`onDelete` and `onUpdate` actions. A `null` target column is unresolved. SQLite
+returns no name for an implicit primary-key reference and can also withhold
+the target column metadata. Treat a `null` entry as unverified. Targets outside
+the inspected table use the names from the declaration. The method reports
+the declared actions without checking whether enforcement is enabled.
 
 An empty `foreignKeys` array confirms that the table has no outgoing keys.
 Inspection verifies an empty result against the table definition so suppressed

@@ -5,7 +5,7 @@
  * Kysely is a type-safe SQL query builder for TypeScript.
  */
 
-import type { SelectQueryNode, TableNode } from 'kysely';
+import type { SelectionNode, SelectQueryNode, TableNode } from 'kysely';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -132,6 +132,13 @@ function applySelect(qb: any, select?: string[]): any {
   return qb.select(select);
 }
 
+function inspectProjectionColumn({ selection }: SelectionNode): string {
+  if (selection.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+    throw new Error('SQLite inspection requires simple unqualified Kysely columns');
+  }
+  return selection.column.column.name;
+}
+
 /**
  * Apply RETURNING to an insert/update builder (Postgres and SQLite).
  * No select or an empty select returns every column; otherwise only the
@@ -169,21 +176,22 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
         };
         const { table, schema, selections } = readProjection([...fields]);
-        if (fields.length > 0 && selections?.length !== fields.length) {
-          throw new Error('SQLite inspection requires one Kysely column per field');
-        }
-        // Plugins can reorder selections. Resolve each field on its own to
-        // associate the transformed column with the original field name.
-        const columns = Object.fromEntries(fields.map((field) => {
+        const projectedColumns = fields.length > 0 ? (selections ?? []).map(inspectProjectionColumn).sort() : [];
+        // Resolve fields individually to tolerate reordering, then check that
+        // the combined projection still uses the same columns and counts.
+        const columnEntries = fields.map((field) => {
           const projection = readProjection([field]);
-          const selection = projection.selections?.[0]?.selection;
-          if (projection.table !== table || projection.schema !== schema || projection.selections?.length !== 1 ||
-            selection?.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+          if (projection.table !== table || projection.schema !== schema || projection.selections?.length !== 1) {
             throw new Error(`No simple Kysely column for field "${field}"`);
           }
-          return [field, selection.column.column.name];
-        }));
-        return { table, schema, columns };
+          return [field, inspectProjectionColumn(projection.selections[0])] as const;
+        });
+        const mappedColumns = columnEntries.map(([, column]) => column).sort();
+        if (projectedColumns.length !== mappedColumns.length ||
+          projectedColumns.some((column, index) => column !== mappedColumns[index])) {
+          throw new Error('Kysely plugin changed the columns in the combined projection');
+        }
+        return { table, schema, columns: Object.fromEntries(columnEntries) };
       }) : undefined,
 
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {

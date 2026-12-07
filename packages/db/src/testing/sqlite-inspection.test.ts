@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
-import { CamelCasePlugin, Kysely, ParseJSONResultsPlugin, SqliteDialect } from 'kysely';
+import { CamelCasePlugin, ColumnNode, Kysely, ParseJSONResultsPlugin, ReferenceNode, SqliteDialect, type KyselyPlugin } from 'kysely';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
 import { AdapterErrorCode, wrapWithRowLevelNamespace, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
@@ -90,7 +90,7 @@ async function openDrizzleLocal() {
   return { adapter, query, statements, ...drizzleFields, db };
 }
 
-async function openKysely(): Promise<Driver> {
+async function openKysely(plugins: KyselyPlugin[] = []): Promise<Driver> {
   const { database, query } = openLocalSqlite();
   const statements: Statement[] = [];
   const db = new Kysely({
@@ -103,7 +103,7 @@ async function openKysely(): Promise<Driver> {
         return node;
       },
       async transformResult({ result }) { return result; },
-    }],
+    }, ...plugins],
     log(event) {
       if (event.level === 'query') statements.push({ sql: event.query.sql, params: event.query.parameters });
     },
@@ -167,6 +167,31 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   await expectInspectionRejects(adapter, { model: 'unknown', fields: [] }, AdapterErrorCode.SCHEMA_INVALID);
   await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
+
+it('rejects field mappings when a Kysely plugin rewrites the combined CRUD projection', async () => {
+  const { adapter, statements } = await openKysely([{
+    transformQuery({ node }) {
+      if (node.kind !== 'SelectQueryNode' || node.selections?.length !== 2) return node;
+      return {
+        ...node,
+        selections: node.selections.map((selection) => {
+          const ref = selection.selection;
+          if (ref.kind !== 'ReferenceNode' || ref.column.kind !== 'ColumnNode' ||
+            ref.column.column.name !== 'restrict_parent') return selection;
+          return { ...selection, selection: ReferenceNode.create(ColumnNode.create('passive_parent')) };
+        }),
+      };
+    },
+    async transformResult({ result }) { return result; },
+  }]);
+  const fields = ['entryId', 'restrictParent'];
+  expect(await adapter.findOne({ model, where: [{ field: 'entryId', operator: 'eq', value: 1 }], select: fields }))
+    .toEqual({ entryId: 1, passiveParent: null });
+
+  const statementCount = statements.length;
+  await expectInspectionRejects(adapter, { model, fields }, AdapterErrorCode.SCHEMA_INVALID);
+  expect(statements).toHaveLength(statementCount);
+});
 
 it('keeps wrapped Kysely inspection on the transaction connection and scopes CRUD', async () => {
   const { adapter } = await openKysely();

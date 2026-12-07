@@ -71,7 +71,7 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   assert.equal(main.inspection.foreignKeys[0].onDelete, 'NO ACTION');
 });
 
-test('rejects unavailable metadata when SQLite supplies no rows from a metadata source', async (t) => {
+test('rejects missing SQLite metadata and keeps hidden target columns unresolved', async (t) => {
   const bomTable = 'bom_reference';
   const { query } = openNodeSqlite(t, [...seedStatements, `
     CREATE TABLE ${bomTable} (id INTEGER PRIMARY KEY, parent INTEGER,
@@ -106,5 +106,12 @@ test('rejects unavailable metadata when SQLite supplies no rows from a metadata 
       statement.replace(pattern, replacement), sql), params);
     await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), source);
   }
+  const hideTargetColumns = (sql, params) => query(sql.replace('f."to"', 'NULL'), params);
+  const hidden = await readSqliteModel(hideTargetColumns, { table, columns: {} });
+  const composite = hidden.inspection.foreignKeys.find((key) => key.sourceColumns[0] === 'right_ref');
+  assert.deepEqual(composite, {
+    sourceTable: table, targetTable: table, sourceColumns: ['right_ref', 'left_ref'],
+    targetColumns: [null, null], onDelete: 'SET NULL', onUpdate: 'CASCADE',
+  });
   await assert.rejects(readSqliteModel(async () => [], { table, columns: {} }), /Invalid SQLite metadata result/);
 });

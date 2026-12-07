@@ -71,7 +71,7 @@ export interface SqliteForeignKey {
   sourceTable: string;
   sourceColumns: readonly string[];
   targetTable: string;
-  /** In source-column order. Null means SQLite reported an implicit target column. */
+  /** In source-column order. A null entry is an unverified target column. */
   targetColumns: readonly (string | null)[];
   onDelete: SqliteForeignKeyAction;
   onUpdate: SqliteForeignKeyAction;

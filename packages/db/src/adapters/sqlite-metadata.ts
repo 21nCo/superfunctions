@@ -160,9 +160,9 @@ async function readMetadata(
 function hasReferencesKeyword(ddl: string): boolean {
   // SQLite can suppress PRAGMA rows through its authorizer. To verify an
   // empty list, check for REFERENCES outside comments and quoted SQL tokens.
-  // Split at non-ASCII characters conservatively. In particular, SQLite can
-  // treat U+FEFF immediately before REFERENCES as whitespace.
-  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$]+/g;
+  // SQLite accepts non-ASCII characters in identifiers. A BOM at the start
+  // of a token is whitespace, while a BOM inside an identifier is part of it.
+  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$\u0080-\uFEFE\uFF00-\uFFFF][\w$\u0080-\uFFFF]*/g;
   for (const [token] of ddl.matchAll(tokens)) {
     if (foldIdentifier(token) === 'references') return true;
   }
