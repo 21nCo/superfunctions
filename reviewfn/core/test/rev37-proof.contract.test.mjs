@@ -1,23 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sha256 } from "../src/canonical.ts";
 import { isVerifiedGateProof, verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
 import { redactText } from "../src/redaction.ts";
-import { gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
-
-async function fixture() {
-  const retained = new Map();
-  const reads = [];
-  const { expected, receipt } = await gateProofFixture(async (kind, content) => {
-    const digest = sha256(content);
-    const id = `${kind}-${digest}`;
-    retained.set(id, Buffer.from(content));
-    return { id, digest };
-  });
-  const store = { get: async id => { reads.push(id); return retained.get(id); } };
-  return { expected, receipt, store, reads, retained };
-}
+import { memoryGateProofFixture as fixture } from "./fixtures/rev37-gate-proof.mjs";
 
 test("only a completed exact execution with retained logs produces a live proof", async () => {
   const { expected, receipt, store } = await fixture();
