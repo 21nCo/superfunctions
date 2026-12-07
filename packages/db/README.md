@@ -281,6 +281,8 @@ model from its registered schema, including any configured namespace and column
 casing. Kysely uses its model mapping and identifier plugins for unqualified
 field names. Pass an empty field list to inspect the table and its foreign keys
 without requesting column mappings.
+Row-level namespace wrappers preserve the method when the underlying adapter
+supports it. Inspection reads schema metadata shared by all rows in the table.
 
 The result includes the SQLite schema and table name, a `columns` map, and the
 outgoing `foreignKeys`. Each key includes its physical source and target

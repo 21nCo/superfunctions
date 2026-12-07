@@ -5,7 +5,7 @@ import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
 import { CamelCasePlugin, Kysely, ParseJSONResultsPlugin, SqliteDialect } from 'kysely';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
-import { AdapterErrorCode, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
+import { AdapterErrorCode, wrapWithRowLevelNamespace, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
@@ -156,18 +156,27 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   });
 }, 30_000);
 
-it('keeps Kysely inspection on the transaction connection', async () => {
+it('keeps wrapped Kysely inspection on the transaction connection and scopes CRUD', async () => {
   const { adapter } = await openKysely();
+  const wrapped = wrapWithRowLevelNamespace(adapter, { enabled: true, columnName: 'tenantId' });
+  const params = { model, fields: ['entryId'] };
+  await expect(wrapped.inspectSqliteModel!(params)).resolves.toEqual(await adapter.inspectSqliteModel!(params));
+
   const rollback = new Error('rollback inspection fixture');
-  await expect(adapter.transaction(async (trx) => {
-    await trx.rawSql!.execute('ALTER TABLE stored_entries ADD COLUMN transaction_only INTEGER');
-    const result = await trx.inspectSqliteModel!({ model, fields: ['transactionOnly'] });
-    expect(result.columns).toEqual({ transactionOnly: 'transaction_only' });
+  await expect(wrapped.transaction(async (trx) => {
+    await trx.rawSql!.execute('ALTER TABLE stored_entries ADD COLUMN tenant_id TEXT');
+    const result = await trx.inspectSqliteModel!({ model, fields: ['tenantId'] });
+    expect(result.columns).toEqual({ tenantId: 'tenant_id' });
+
+    await trx.create({ model, namespace: 'test-tenant-a', data: { entryId: 2 } });
+    expect(await trx.count({ model, namespace: 'test-tenant-a' })).toBe(1);
+    expect(await trx.count({ model, namespace: 'test-tenant-b' })).toBe(0);
     throw rollback;
   })).rejects.toBe(rollback);
-  await expect(adapter.inspectSqliteModel!({ model, fields: ['transactionOnly'] })).rejects.toMatchObject({
+  await expect(wrapped.inspectSqliteModel!({ model, fields: ['tenantId'] })).rejects.toMatchObject({
     code: AdapterErrorCode.SCHEMA_INVALID,
   });
+  expect(await adapter.count({ model })).toBe(1);
 });
 
 it('rejects mapped names SQLite would truncate at NUL before querying', async () => {
@@ -195,7 +204,12 @@ it('reports unavailable metadata when the SQLite driver cannot read it', async (
 
 it('keeps CRUD on adapters without SQLite inspection', async () => {
   const adapter = memoryAdapter({});
-  expect(adapter.inspectSqliteModel).toBeUndefined();
-  await adapter.create({ model, data: { id: 'test-entry' } });
-  expect(await adapter.count({ model })).toBe(1);
+  const wrapped = wrapWithRowLevelNamespace(adapter, { enabled: true });
+  expect(wrapped).not.toHaveProperty('inspectSqliteModel');
+  const namespace = 'test-tenant';
+  await wrapped.transaction(async (trx) => {
+    expect(trx).not.toHaveProperty('inspectSqliteModel');
+    await trx.create({ model, namespace, data: { id: 'test-entry' } });
+  });
+  expect(await wrapped.count({ model, namespace })).toBe(1);
 });
