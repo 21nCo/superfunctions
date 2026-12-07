@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, harnessAuthDiagnostics, type HarnessOutput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, type HarnessOutput } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
@@ -63,6 +63,30 @@ it.each([null, undefined, { ...output, findings: undefined }])("writes an incomp
   expect(result.report.execution).toBe("failed"); expect(result.report.verdict).toBeUndefined(); expect(result.report.coverage).toBe("incomplete");
   expect([...store.values.keys()].some(key => key.startsWith("review-report-"))).toBe(true);
 });
+
+it("normalizes a lens payload without requirements or assessments", () => {
+  const { requirements: _requirements, assessments: _assessments, ...lensOutput } = output;
+  const normalized = normalizeHarnessOutput(lensOutput as HarnessOutput, {
+    secrets: ["code"], aborted: false,
+    payloadErrors: ({ findings, evidence, inspectedPaths, uninspected }) => validateLensPayload({ findings, evidence, inspectedPaths, uninspected }),
+  });
+  expect(normalized).toEqual({ ...output, requirements: [], assessments: [] });
+});
+
+it("redacts raw event data when assembling a report directly", async () => {
+  const artifacts = new MemoryArtifactStore();
+  const dependencies = { sourceControl: new FakeSourceControlAdapter(), contexts: [new FakeContextAdapter("fixture", manifest)], execution: new FakeExecutionAdapter(), artifacts };
+  const request = { root: ".", base: "base", head: "head", config, policy: DEFAULT_POLICY };
+  const prepared = await prepareReview(dependencies, request);
+  const event = { sequence: 1, type: "completed" as const, at: manifest.sources[0].retrievedAt, data: { completed: "completed" } };
+  const { report } = await assembleReviewReport(dependencies, {
+    request, prepared, output: { ...output, events: [event] }, secrets: ["completed"], diagnostics: [],
+    harness: { id: "fake", version: "1" }, promptDigest: "fixture-prompt", runId: "fixture-run", attemptId: "fixture-attempt",
+  });
+  const stored = await artifacts.get(report.normalizedEventArtifact!);
+  expect(JSON.parse(Buffer.from(stored!).toString("utf8"))).toEqual([{ ...event, data: { "[REDACTED]": "[REDACTED]" } }]);
+});
+
 it("uses content identity across attempts with different collection timestamps", async () => {
   const source = new FakeSourceControlAdapter(); const capture = source.capture.bind(source); let counter = 0;
   source.capture = async () => ({ ...await capture(), capturedAt: String(counter++) });

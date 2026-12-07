@@ -3,7 +3,7 @@ import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommi
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
 import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
-import { collectSecrets, redactHarnessOutput, redactText } from "./redaction.js";
+import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
 import type {
@@ -256,7 +256,7 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
   ].filter((sourceId) => !sourceIds.has(sourceId));
   if (unknownSources.length) output.uninspected.push({ scope: "context references", reason: `Unknown sources: ${[...new Set(unknownSources)].join(", ")}` });
 
-  const eventArtifact = await store("normalized-events", JSON.stringify(output.events, null, 2), retention.reportDays);
+  const eventArtifact = await store("normalized-events", JSON.stringify(redactHarnessEvents(output.events, secrets), null, 2), retention.reportDays);
   const transcriptArtifact = request.config.retainTranscript && output.transcript ? await store("redacted-transcript", redactText(output.transcript, secrets), retention.transcriptDays) : undefined;
   const coverageReasons = [
     ...changeDetail.coverageReasons,

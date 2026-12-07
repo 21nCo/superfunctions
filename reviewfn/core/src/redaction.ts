@@ -63,6 +63,19 @@ function redactValue<T>(input: T, secrets: readonly string[], structured: boolea
 /** The terminal outcomes a harness may report. Panel-only outcomes are decided by the coordinator. */
 const HARNESS_TERMINALS: ReadonlySet<string> = new Set<HarnessOutput["terminal"]>(["completed", "failed", "canceled", "quota_exhausted", "timed_out", "malformed"]);
 const EVENT_TYPES: ReadonlySet<string> = new Set<NormalizedRunEvent["type"]>(["started", "message", "tool_started", "tool_finished", "usage", "warning", "error", "completed", "canceled"]);
+const STRUCTURED_ENUMS = {
+  requirements: {
+    category: new Set<HarnessOutput["requirements"][number]["category"]>(["behavior", "architecture", "compatibility", "test", "migration", "documentation", "non_goal", "other"]),
+    classification: new Set<HarnessOutput["requirements"][number]["classification"]>(["mandatory", "advisory"]),
+  },
+  assessments: { status: new Set<HarnessOutput["assessments"][number]["status"]>(["implemented", "partial", "missing", "unverified", "not_applicable"]) },
+  evidence: { kind: new Set<HarnessOutput["evidence"][number]["kind"]>(["source", "code", "diff", "test", "artifact"]) },
+  findings: {
+    severity: new Set<HarnessOutput["findings"][number]["severity"]>(["critical", "high", "medium", "low", "info"]),
+    basis: new Set<HarnessOutput["findings"][number]["basis"]>(["reproduced", "inferred"]),
+    lifecycle: new Set<HarnessOutput["findings"][number]["lifecycle"]>(["new", "still_valid", "resolved", "superseded", "needs_revalidation"]),
+  },
+};
 
 export function isHarnessTerminal(value: unknown): value is HarnessOutput["terminal"] {
   return typeof value === "string" && HARNESS_TERMINALS.has(value);
@@ -79,17 +92,34 @@ function redactEvent(event: NormalizedRunEvent, secrets: readonly string[]): Nor
   return Object.fromEntries(fields) as unknown as NormalizedRunEvent;
 }
 
+export function redactHarnessEvents(events: readonly NormalizedRunEvent[], secrets: readonly string[]): NormalizedRunEvent[] {
+  return Array.isArray(events) ? events.map(event => redactEvent(event, secrets)) : [];
+}
+
+function redactRecords<T>(items: readonly T[], secrets: readonly string[], enums: Readonly<Record<string, ReadonlySet<string>>> = {}): T[] {
+  if (!Array.isArray(items)) return [];
+  return items.map((item: T) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return redactJson(item, secrets);
+    const fields = Object.entries(item).map(([key, value]) => {
+      const allowed = Object.hasOwn(enums, key) ? enums[key] : undefined;
+      if (!allowed) return [key, redactStructuredValues(value, secrets)];
+      return [key, typeof value === "string" && allowed.has(value) ? value : redactJson(value, secrets)];
+    });
+    return Object.fromEntries(fields) as T;
+  });
+}
+
 /** Redact a validated harness payload and its telemetry before using either in a report. */
 export function redactHarnessOutput(output: HarnessOutput, secrets: readonly string[]): HarnessOutput {
   return {
     terminal: isHarnessTerminal(output.terminal) ? output.terminal : redactJson(output.terminal, secrets),
-    requirements: output.requirements.map(({ category, classification, ...fields }) => ({ ...redactStructuredValues(fields, secrets), category, classification })),
-    assessments: output.assessments.map(({ status, ...fields }) => ({ ...redactStructuredValues(fields, secrets), status })),
-    evidence: output.evidence.map(({ kind, ...fields }) => ({ ...redactStructuredValues(fields, secrets), kind })),
-    findings: output.findings.map(({ severity, basis, lifecycle, ...fields }) => ({ ...redactStructuredValues(fields, secrets), severity, basis, lifecycle })),
-    inspectedPaths: redactStructuredValues(output.inspectedPaths, secrets),
-    uninspected: redactStructuredValues(output.uninspected, secrets),
-    events: Array.isArray(output.events) ? output.events.map(event => redactEvent(event, secrets)) : [],
+    requirements: redactRecords(output.requirements, secrets, STRUCTURED_ENUMS.requirements),
+    assessments: redactRecords(output.assessments, secrets, STRUCTURED_ENUMS.assessments),
+    evidence: redactRecords(output.evidence, secrets, STRUCTURED_ENUMS.evidence),
+    findings: redactRecords(output.findings, secrets, STRUCTURED_ENUMS.findings),
+    inspectedPaths: Array.isArray(output.inspectedPaths) ? redactJson(output.inspectedPaths, secrets) : [],
+    uninspected: redactRecords(output.uninspected, secrets),
+    events: redactHarnessEvents(output.events, secrets),
     ...(typeof output.transcript === "string" ? { transcript: redactText(output.transcript, secrets) } : {}),
     ...(typeof output.error === "string" ? { error: redactText(output.error, secrets) } : {}),
   };

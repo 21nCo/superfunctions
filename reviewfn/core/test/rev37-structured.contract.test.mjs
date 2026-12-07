@@ -42,3 +42,35 @@ test("redacts unexpected telemetry without granting it the event schema's exempt
   assert.equal(output.assessments[0].confidence, 1);
   assert.equal(output.evidence[0].code.startLine, 1);
 });
+
+test("redacts unexpected values in every structured discriminator", () => {
+  const credential = "fixture-credential";
+  const output = redactHarnessOutput({
+    ...fixture,
+    requirements: [{ ...fixture.requirements[0], category: credential, classification: credential }],
+    assessments: [{ ...fixture.assessments[0], status: credential }],
+    evidence: [{ ...fixture.evidence[0], kind: credential }],
+    findings: [{ ...fixture.findings[0], severity: credential, basis: credential, lifecycle: credential }],
+  }, [credential]);
+  assert.deepEqual([
+    output.requirements[0].category, output.requirements[0].classification, output.assessments[0].status,
+    output.evidence[0].kind, output.findings[0].severity, output.findings[0].basis, output.findings[0].lifecycle,
+  ], Array(7).fill("[REDACTED]"));
+});
+
+test("handles absent collections and redacts malformed collection entries as free-form data", () => {
+  const { requirements, assessments, ...lensOutput } = fixture;
+  const credential = "fixture-credential";
+  const output = redactHarnessOutput({
+    ...lensOutput,
+    uninspected: { reason: credential },
+    evidence: [credential, null, [{ [credential]: credential }]],
+  }, [credential, "null"]);
+  assert.deepEqual(output, {
+    ...lensOutput,
+    requirements: [],
+    assessments: [],
+    uninspected: [],
+    evidence: ["[REDACTED]", "[REDACTED]", [{ "[REDACTED]": "[REDACTED]" }]],
+  });
+});
