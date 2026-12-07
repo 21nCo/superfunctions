@@ -128,18 +128,34 @@ function elementKey(part: string, value: unknown): string {
 }
 
 /**
- * A tree that holds one of a primitive's mounted parts: the document, a shadow
- * root, or the top node of a detached tree (a portal container the app has not
- * attached yet).
+ * Where a primitive's reference targets can be rendered: the document or a
+ * shadow root holding a connected part, or the ids of a detached tree that
+ * holds one of its portals (a container the app has not attached yet),
+ * indexed once each time the roots are rebuilt.
  */
-type IdReferenceRoot = Document | ShadowRoot | DocumentFragment | Element;
+type IdReferenceRoot = Document | ShadowRoot | ReadonlySet<string>;
 
 function isRendered(id: string, roots: ReadonlyArray<IdReferenceRoot>): boolean {
-  return roots.some((root) => {
-    if ('getElementById' in root && typeof root.getElementById === 'function') return root.getElementById(id) !== null;
-    const element = root as Element;
-    return element.id === id || Array.from(element.querySelectorAll('[id]')).some((candidate) => candidate.id === id);
-  });
+  return roots.some((root) => (root instanceof Set
+    ? root.has(id)
+    : (root as Document | ShadowRoot).getElementById(id)?.isConnected === true));
+}
+
+/** The element or shadow root a portal target names now, when it names one without a document lookup. */
+function resolvePortalContainer(target: UIFnPortalTarget | undefined): Element | ShadowRoot | null {
+  if (!target || typeof target === 'string') return null;
+  return typeof target === 'function' ? target() : target;
+}
+
+/** Every id in a detached tree, including its top node's. */
+function indexDetachedIds(top: Node): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (top instanceof Element && top.id) ids.add(top.id);
+  const scope = top as ParentNode;
+  if (typeof scope.querySelectorAll === 'function') {
+    for (const element of Array.from(scope.querySelectorAll('[id]'))) ids.add(element.id);
+  }
+  return ids;
 }
 
 const EMPTY_DOM_RESOURCES: UIFnDomResourceSnapshot = Object.freeze({
@@ -554,17 +570,30 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   /**
    * The trees that hold this primitive's mounted parts; null before mount. A
-   * part in a detached tree (portalled into a container the app attaches
-   * later) counts that tree, so references between parts inside it, and to
-   * it, are kept while it is detached and need no refresh when it attaches.
+   * portal that sits, still inside its target container, in a tree the app has
+   * not attached yet counts that tree, so references between parts inside it,
+   * and to it, are kept while it is detached and need no refresh when it is
+   * attached. Any other detached part (a node removed by hand while still
+   * registered) counts nothing, so references to it are pruned.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
-      for (const { element } of this.elements.values()) {
-        if (element.isConnected) roots.add(element.ownerDocument);
-        roots.add(element.getRootNode() as IdReferenceRoot);
+      const detachedTops = new Set<Node>();
+      for (const [key, { element, portalTarget }] of this.elements) {
+        if (element.isConnected) {
+          roots.add(element.ownerDocument);
+          const root = element.getRootNode();
+          if (root !== element.ownerDocument && typeof (root as ShadowRoot).getElementById === 'function') {
+            roots.add(root as ShadowRoot);
+          }
+          continue;
+        }
+        if (!key.startsWith('portal:')) continue;
+        const container = resolvePortalContainer(portalTarget);
+        if (container && container.contains(element)) detachedTops.add(element.getRootNode());
       }
+      for (const top of detachedTops) roots.add(indexDetachedIds(top));
       this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
     }
     return this.idReferenceRoots;

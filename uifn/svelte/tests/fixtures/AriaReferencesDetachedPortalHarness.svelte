@@ -4,13 +4,14 @@
   interface Props {
     container: HTMLElement;
     open?: boolean;
+    triggerTitle?: string;
   }
 
-  let { container, open = false }: Props = $props();
+  let { container, open = false, triggerTitle }: Props = $props();
 </script>
 
 <Dialog.Root {open} modal={false} environment={{ scopeId: 'detached', hydrationSeed: 'detached' }}>
-  <Dialog.Trigger data-testid="detached-trigger">Open</Dialog.Trigger>
+  <Dialog.Trigger data-testid="detached-trigger" title={triggerTitle}>Open</Dialog.Trigger>
   <Dialog.Portal {container}>
     <Dialog.Positioner>
       <Dialog.Content data-testid="detached-content">
