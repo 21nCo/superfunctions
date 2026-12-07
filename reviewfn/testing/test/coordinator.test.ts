@@ -103,6 +103,28 @@ it("never publishes after cancellation during inference", async () => {
   const result = await coordinator.run({ root: ".", base: "base", head: "head", config, policy: DEFAULT_POLICY, signal: controller.signal });
   expect(result.report.execution).toBe("canceled"); expect(result.report.verdict).toBeUndefined(); expect(publisher.requests).toHaveLength(0);
 });
+it("stops a canceled run while source control is still verifying a raw anchor", async () => {
+  const controller = new AbortController();
+  const artifacts = new MemoryArtifactStore();
+  const publisher = new FakePublisher();
+  const sourceControl = new FakeSourceControlAdapter();
+  const verifyAnchor = vi.spyOn(sourceControl, "verifyAnchor").mockImplementation(() => {
+    queueMicrotask(() => controller.abort());
+    return new Promise<boolean>(() => {});
+  });
+  const coordinator = new ReviewCoordinator({ sourceControl, contexts: [new FakeContextAdapter("fixture", manifest)], harness: new FakeHarnessAdapter(output), execution: new FakeExecutionAdapter(), artifacts, publishers: [publisher] });
+  vi.stubEnv("REVIEWFN_FIXTURE_CREDENTIAL", "value");
+  try {
+    const inference = { ...config.inference, credentialEnv: "REVIEWFN_FIXTURE_CREDENTIAL" };
+    await expect(coordinator.run({ root: ".", base: "base", head: "head", config: { ...config, inference }, policy: DEFAULT_POLICY, signal: controller.signal }))
+      .rejects.toMatchObject({ code: "REVIEWFN_CANCELED" });
+    expect(verifyAnchor).toHaveBeenCalledExactlyOnceWith(".", output.evidence[0].code);
+    expect(publisher.requests).toHaveLength(0);
+    expect([...artifacts.values.keys()].some(key => key.startsWith("review-report-"))).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 it.each([null, undefined, { ...output, findings: undefined }])("writes an incomplete artifact for invalid harness output %s", async value => {
   const invalid = value as unknown as HarnessOutput;
   const store = new MemoryArtifactStore();

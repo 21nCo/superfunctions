@@ -1,4 +1,5 @@
 import { createHmac, generateKeySync, type KeyObject } from "node:crypto";
+import { addAbortListener } from "node:events";
 
 import type { CodeAnchor, HarnessOutput, NormalizedRunEvent, SourceReference } from "./types.js";
 
@@ -200,7 +201,18 @@ export async function verifyHarnessReferences(
   const paths = new Set<string>();
   const checked = async <T>(check: (value: T) => Promise<boolean>, value: T) => {
     if (signal?.aborted) return false;
-    try { return await check(value) && !signal?.aborted; } catch { return false; }
+    let listener: ReturnType<typeof addAbortListener> | undefined;
+    try {
+      if (!signal) return await check(value);
+      const canceled = new Promise<false>(resolve => {
+        listener = addAbortListener(signal, () => resolve(false));
+      });
+      return await Promise.race([canceled, check(value)]) && !signal.aborted;
+    } catch {
+      return false;
+    } finally {
+      listener?.[Symbol.dispose]();
+    }
   };
   const verified = new Map<string, boolean>();
   const checkAnchor = async (anchor: CodeAnchor) => {

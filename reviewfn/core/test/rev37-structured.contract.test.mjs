@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { sourceReferenceChecker } from "../src/context/source-references.ts";
 import { DEFAULT_POLICY } from "../src/defaults.ts";
@@ -86,11 +88,13 @@ test("only verified identity leaves can retain the fixture credential", async ()
   const [inspectedPath] = raw.inspectedPaths;
   const [{ scope }] = raw.uninspected;
   const secrets = ["fixture"];
+  const { signal } = new AbortController();
   const verified = await verifyHarnessReferences(raw, secrets, {
     anchor: async anchor => anchor.commit === code.commit && anchor.path === code.path && anchor.startLine === 1
       && (anchor.symbol === undefined || anchor.symbol === code.symbol),
     path: async path => path === inspectedPath,
-  });
+  }, signal);
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
   const output = redactHarnessOutput(raw, secrets, {
     ...verified,
     source: sourceReferenceChecker(context, DEFAULT_POLICY),
@@ -275,3 +279,31 @@ test("does not trust a reference probe that finishes after cancellation", async 
   assert.equal(output.evidence[0].code.path, "src/[REDACTED].ts");
   assert.deepEqual(output.inspectedPaths, ["src/[REDACTED].ts"]);
 });
+
+for (const pending of ["anchor", "path"]) {
+  test(`stops waiting for a pending ${pending} probe on abort`, async () => {
+    const controller = new AbortController();
+    const secrets = ["value"];
+    const probes = [];
+    const stalled = Promise.withResolvers();
+    const probe = async kind => {
+      probes.push(kind);
+      if (kind !== pending) return false;
+      queueMicrotask(() => controller.abort());
+      return stalled.promise;
+    };
+    const verifying = verifyHarnessReferences(fixture, secrets, {
+      anchor: () => probe("anchor"),
+      path: () => probe("path"),
+    }, controller.signal);
+    const verified = await Promise.race([verifying, setImmediate()]);
+    assert.ok(verified, "reference verification was still pending after abort");
+    // An adapter may still reject after normalization has stopped waiting for it.
+    stalled.reject(new Error("Fixture adapter failed after abort"));
+    assert.deepEqual(getEventListeners(controller.signal, "abort"), []);
+    assert.deepEqual(probes, pending === "anchor" ? ["anchor"] : ["anchor", "path"]);
+    const output = redactHarnessOutput(fixture, secrets, verified);
+    assert.equal(output.evidence[0].code.path, "src/[REDACTED].ts");
+    assert.deepEqual(output.inspectedPaths, ["src/[REDACTED].ts"]);
+  });
+}

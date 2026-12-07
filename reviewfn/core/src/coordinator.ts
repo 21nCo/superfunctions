@@ -397,7 +397,12 @@ export class ReviewCoordinator {
       output = { terminal: request.signal?.aborted ? "canceled" : "failed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "review", reason: error instanceof Error ? error.message : String(error) }], events: [], error: error instanceof Error ? error.message : String(error) };
     }
     const secrets = harnessSecrets([request.config.inference.credentialEnv]);
+    const canceledDuringInference = request.signal?.aborted;
     output = await normalizeReviewOutput(output, prepared, request, this.dependencies.sourceControl, { secrets, signal: request.signal });
+    // Final report validation can call the same adapter again. Stop here when normalization was interrupted.
+    if (!canceledDuringInference && request.signal?.aborted) {
+      throw new ReviewFnError("REVIEWFN_CANCELED", "Review canceled while normalizing harness output.");
+    }
     const { report, validation } = await assembleReviewReport(this.dependencies, { request, prepared, output, harness: { id: harness.capabilities.id, version: harness.capabilities.version }, promptDigest: prompt.digest, runId, attemptId, secrets, diagnostics });
     const rendered = renderMarkdownReport(report);
     const publications: PublishResult[] = [];
