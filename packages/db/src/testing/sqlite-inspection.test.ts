@@ -1,0 +1,201 @@
+import Database from 'better-sqlite3';
+import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
+import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
+import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
+import { CamelCasePlugin, Kysely, SqliteDialect } from 'kysely';
+import { Miniflare } from 'miniflare';
+import { expect, it, onTestFinished } from 'vitest';
+import { AdapterErrorCode, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
+import { drizzleAdapter } from '../adapters/drizzle/index.js';
+import { kyselyAdapter } from '../adapters/kysely/index.js';
+import { memoryAdapter } from '../adapters/memory/index.js';
+import { expectedKeys, fieldColumns, model, readStoredRows, seedStatements, table } from './sqlite-inspection-fixture.mjs';
+
+const drizzleSchema = {
+  default_entry: sqliteTable(table, {
+    id: integer('entry_id').primaryKey(),
+    restrictParent: integer(),
+    passiveParent: integer(),
+    left: integer('left_ref'),
+    right: integer('right_ref'),
+    implicitParent: integer(),
+  }),
+  default_empty: sqliteTable('no_references', { id: integer('entry_id').primaryKey() }),
+  default_missing: sqliteTable('missing_table', { id: integer('entry_id').primaryKey() }),
+};
+const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as const;
+
+type Statement = { sql: string; params: readonly unknown[] };
+type Query = (sql: string) => Promise<unknown[]>;
+
+interface Driver {
+  adapter: Adapter;
+  query: Query;
+  statements: Statement[];
+  fields: Record<string, string>;
+  idField: string;
+  parentField: string;
+}
+
+function openLocalSqlite() {
+  const database = new Database(':memory:');
+  onTestFinished(() => { database.close(); });
+  for (const sql of seedStatements) database.exec(sql);
+  const query: Query = async (sql) => database.prepare(sql).all();
+  return { database, query };
+}
+
+const drizzleFields = { fields: fieldColumns, idField: 'id', parentField: 'restrictParent' };
+
+function drizzleOptions(statements: Statement[]) {
+  return {
+    schema: drizzleSchema,
+    casing: 'snake_case' as const,
+    logger: { logQuery(sql: string, params: unknown[]) { statements.push({ sql, params }); } },
+  };
+}
+
+async function openDrizzleD1(): Promise<Driver> {
+  const mf = new Miniflare({
+    cf: false,
+    compatibilityDate: '2025-11-13',
+    modules: true,
+    script: 'export default {}',
+    d1Databases: { DB: 'sqlite-inspection' },
+  });
+  onTestFinished(() => mf.dispose());
+  const binding = await mf.getD1Database('DB');
+  await binding.batch(seedStatements.map((sql: string) => binding.prepare(sql)));
+  const statements: Statement[] = [];
+  const db = drizzleD1(binding as Parameters<typeof drizzleD1>[0], drizzleOptions(statements));
+  const adapter = drizzleAdapter({ db, ...namespacedSqlite });
+  const query: Query = async (sql) => (await binding.prepare(sql).all()).results;
+  return { adapter, query, statements, ...drizzleFields };
+}
+
+async function openDrizzleLocal(): Promise<Driver> {
+  const { database, query } = openLocalSqlite();
+  const statements: Statement[] = [];
+  const db = drizzleLocal(database, drizzleOptions(statements));
+  const adapter = drizzleAdapter({ db, ...namespacedSqlite });
+  return { adapter, query, statements, ...drizzleFields };
+}
+
+async function openKysely(): Promise<Driver> {
+  const { database, query } = openLocalSqlite();
+  const statements: Statement[] = [];
+  const db = new Kysely({
+    dialect: new SqliteDialect({ database }),
+    plugins: [new CamelCasePlugin()],
+    log(event) {
+      if (event.level === 'query') statements.push({ sql: event.query.sql, params: event.query.parameters });
+    },
+  });
+  const adapter = kyselyAdapter({
+    db,
+    dialect: 'sqlite',
+    schema: {
+      entry: 'storedEntries',
+      empty: 'main.noReferences',
+      missing: 'missingTable',
+      invalid: 'storedEntries\0other',
+    },
+  });
+  return {
+    adapter, query, statements,
+    fields: { entryId: 'entry_id', restrictParent: 'restrict_parent', passiveParent: 'passive_parent' },
+    idField: 'entryId',
+    parentField: 'restrictParent',
+  };
+}
+
+const drivers = [
+  ['Drizzle local SQLite', openDrizzleLocal],
+  ['Drizzle D1 (Miniflare/workerd)', openDrizzleD1],
+  ['Kysely SQLite', openKysely],
+] as const;
+
+it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
+  const { adapter, query, statements, fields, idField, parentField } = await open();
+  const data = { [idField]: 2, [parentField]: 1 };
+  await adapter.create({ model, data });
+  const where = [{ field: idField, operator: 'eq' as const, value: 2 }];
+  expect(await adapter.findOne({ model, where })).toMatchObject(data);
+  const before = await readStoredRows(query);
+  expect(before[0][0]).toMatchObject({ entry_id: 1, restrict_parent: null });
+  expect(before[0][1]).toMatchObject({ entry_id: 2, restrict_parent: 1 });
+  expect(before[1]).toEqual([{ entry_id: 50, restrict_parent: null }]);
+
+  const firstStatement = statements.length;
+  const params: InspectSqliteModelParams = { model, fields: Object.keys(fields) };
+  const result: SqliteModelInspection = await adapter.inspectSqliteModel!(params);
+  expect(result).toEqual({
+    table, schema: 'main', columns: fields, foreignKeys: expect.arrayContaining(expectedKeys),
+  });
+  expect(result.foreignKeys).toHaveLength(expectedKeys.length);
+  expect(statements.slice(firstStatement)).toEqual([
+    {
+      sql: expect.stringContaining('pragma_table_list(?)'),
+      params: [table, null, null],
+    },
+  ]);
+  expect(statements[firstStatement].sql).not.toContain(table);
+  expect(await readStoredRows(query)).toEqual(before);
+
+  await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: [] })).resolves.toMatchObject({
+    table: 'no_references', columns: {}, foreignKeys: [],
+  });
+  await expect(adapter.inspectSqliteModel!({ model, fields: ['itemDoesNotExist'] })).rejects.toMatchObject({
+    code: AdapterErrorCode.SCHEMA_INVALID,
+  });
+  await expect(adapter.inspectSqliteModel!({ model: 'unknown', fields: [] })).rejects.toMatchObject({
+    code: AdapterErrorCode.SCHEMA_INVALID,
+  });
+  await expect(adapter.inspectSqliteModel!({ model: 'missing', fields: [] })).rejects.toMatchObject({
+    code: AdapterErrorCode.NOT_FOUND,
+  });
+}, 30_000);
+
+it('keeps Kysely inspection on the transaction connection', async () => {
+  const { adapter } = await openKysely();
+  const rollback = new Error('rollback inspection fixture');
+  await expect(adapter.transaction(async (trx) => {
+    await trx.rawSql!.execute('ALTER TABLE stored_entries ADD COLUMN transaction_only INTEGER');
+    const result = await trx.inspectSqliteModel!({ model, fields: ['transactionOnly'] });
+    expect(result.columns).toEqual({ transactionOnly: 'transaction_only' });
+    throw rollback;
+  })).rejects.toBe(rollback);
+  await expect(adapter.inspectSqliteModel!({ model, fields: ['transactionOnly'] })).rejects.toMatchObject({
+    code: AdapterErrorCode.SCHEMA_INVALID,
+  });
+});
+
+it('rejects mapped names SQLite would truncate at NUL before querying', async () => {
+  const { adapter, statements } = await openKysely();
+  await expect(adapter.inspectSqliteModel!({ model: 'invalid', fields: [] })).rejects.toMatchObject({
+    code: AdapterErrorCode.SCHEMA_INVALID,
+  });
+  expect(statements).toEqual([]);
+});
+
+it('reports unavailable metadata when the SQLite driver cannot read it', async () => {
+  const { database } = openLocalSqlite();
+  const db = drizzleLocal(database, drizzleOptions([]));
+  const adapter = drizzleAdapter({ db, ...namespacedSqlite });
+  const cause = new Error('test SQLite connection unavailable');
+  db.all = () => { throw cause; };
+  await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: [] })).rejects.toMatchObject({
+    code: AdapterErrorCode.QUERY_FAILED,
+    cause,
+  });
+  await expect(adapter.inspectSqliteModel!({ model, fields: [''] })).rejects.toMatchObject({
+    code: AdapterErrorCode.INVALID_QUERY,
+  });
+});
+
+it('keeps CRUD on adapters without SQLite inspection', async () => {
+  const adapter = memoryAdapter({});
+  expect(adapter.inspectSqliteModel).toBeUndefined();
+  await adapter.create({ model, data: { id: 'test-entry' } });
+  expect(await adapter.count({ model })).toBe(1);
+});

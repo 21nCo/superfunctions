@@ -55,6 +55,34 @@ export interface Adapter {
    * API cannot express. Present on SQL adapters (Drizzle, Kysely) only.
    */
   readonly rawSql?: RawSqlExecutor;
+
+  /** Resolve CRUD identifiers and read foreign-key metadata on the same SQLite connection. */
+  inspectSqliteModel?(params: InspectSqliteModelParams): Promise<SqliteModelInspection>;
+}
+
+export interface InspectSqliteModelParams {
+  model: string;
+  fields: readonly string[];
+}
+
+export type SqliteForeignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT';
+
+export interface SqliteForeignKey {
+  sourceTable: string;
+  sourceColumns: readonly string[];
+  targetTable: string;
+  /** In source-column order. Null means SQLite reported an implicit target column. */
+  targetColumns: readonly (string | null)[];
+  onDelete: SqliteForeignKeyAction;
+  onUpdate: SqliteForeignKeyAction;
+}
+
+export interface SqliteModelInspection {
+  table: string;
+  schema: string;
+  /** Physical column names keyed by the requested logical fields. */
+  columns: Readonly<Record<string, string>>;
+  foreignKeys: readonly SqliteForeignKey[];
 }
 
 export interface TransactionAdapter extends Omit<Adapter, 'transaction' | 'close'> {
@@ -399,6 +427,7 @@ export interface Logger {
 // ============================================================================
 
 export interface AdapterImplementation {
+  inspectSqliteModel?: Adapter['inspectSqliteModel'];
   create<T = any>(params: CreateParams): Promise<T>;
   findOne<T = any>(params: FindOneParams): Promise<T | null>;
   findMany<T = any>(params: FindManyParams): Promise<T[]>;

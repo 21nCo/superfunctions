@@ -259,6 +259,44 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 `@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
 
 
+### SQLite model inspection
+
+`inspectSqliteModel` is optional on `Adapter`. Drizzle exposes it for SQLite
+and D1, and Kysely exposes it for SQLite. Local SQLite needs version 3.37 or
+later with JSON functions enabled.
+
+```typescript
+import type { Adapter, SqliteModelInspection } from '@superfunctions/db';
+
+async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> {
+  if (!adapter.inspectSqliteModel) {
+    throw new Error('SQLite model inspection is unavailable');
+  }
+  return adapter.inspectSqliteModel({ model: 'entry', fields: ['id', 'parentId'] });
+}
+```
+
+Pass the model and column property names used by CRUD. Drizzle resolves the
+model from its registered schema, including any configured namespace and column
+casing. Kysely uses its model mapping and identifier plugins for unqualified
+field names. Pass an empty field list to inspect the table and its foreign keys
+without requesting column mappings.
+
+The result includes the SQLite schema and table name, a `columns` map, and the
+outgoing `foreignKeys`. Each key includes its physical source and target
+tables, source and target column arrays in constraint order, and the declared
+`onDelete` and `onUpdate` actions. A `null` target column denotes an implicit
+reference to the target primary key. Targets outside the inspected table use
+the names from the declaration. The method reports the declared actions
+without checking whether enforcement is enabled.
+
+An empty `foreignKeys` array confirms that the table has no outgoing keys.
+Check for the method before calling it. An invalid request, unresolved mapping,
+missing table, or unavailable metadata rejects with an `AdapterError` code
+(`INVALID_QUERY`, `SCHEMA_INVALID`, `NOT_FOUND`, or `QUERY_FAILED`,
+respectively). Treat each failure as unverified metadata. Inspection does not
+write rows or acquire a lock that protects against later schema changes.
+
 ### Atomic SQL key-value store
 
 Use `createSqlAtomicKVStore` for shared counters and conditional writes across

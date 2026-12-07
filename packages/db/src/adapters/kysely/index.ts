@@ -5,6 +5,7 @@
  * Kysely is a type-safe SQL query builder for TypeScript.
  */
 
+import type { SelectQueryNode, TableNode } from 'kysely';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -27,6 +28,7 @@ import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.
 import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { createSqliteModelInspector } from '../sqlite-inspection.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -143,6 +145,7 @@ function applyReturning(qb: any, select?: string[]): any {
 export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
   if (!config?.db) throw new Error('kyselyAdapter: config.db is required');
   if (!config?.schema) throw new Error('kyselyAdapter: config.schema is required');
+  const rawSql = createKyselyRawSql(config.db, config.dialect);
 
   const createImpl = (_ctx: any): AdapterImplementation => {
     const { db, schema, dialect, schemaVersionsTable } = config;
@@ -154,6 +157,28 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     };
 
     return {
+      inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+        // Inspect the same selection Kysely builds for CRUD, after identifier plugins.
+        const query = applySelect(db.selectFrom(resolveTable(model)), [...fields]);
+        const node: SelectQueryNode = query.toOperationNode();
+        const from = node.from?.froms;
+        const table = from?.[0] as TableNode | undefined;
+        if (from?.length !== 1 || table?.kind !== 'TableNode') {
+          throw new Error('SQLite inspection requires a single Kysely table');
+        }
+        if (fields.length > 0 && node.selections?.length !== fields.length) {
+          throw new Error('SQLite inspection requires one Kysely column per field');
+        }
+        const columns = Object.fromEntries(fields.map((field, index) => {
+          const selection = node.selections?.[index]?.selection;
+          if (selection?.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+            throw new Error(`No simple Kysely column for field "${field}"`);
+          }
+          return [field, selection.column.column.name];
+        }));
+        return { table: table.table.identifier.name, schema: table.table.schema?.name, columns };
+      }) : undefined,
+
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const table = resolveTable(model);
         let qb = db.insertInto(table).values(data);
@@ -466,6 +491,5 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createKyselyInternalCrud(config.db, config.dialect);
-  const rawSql = createKyselyRawSql(config.db, config.dialect);
   return Object.assign(adapter, { internal: internalCrud, rawSql });
 }

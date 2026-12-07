@@ -7,8 +7,11 @@
  */
 
 import * as drizzleOrm from 'drizzle-orm';
+import { DrizzleD1Database } from 'drizzle-orm/d1';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
+  AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
   AdapterFactoryOptions,
@@ -31,6 +34,7 @@ import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { createSqliteModelInspector } from '../sqlite-inspection.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -150,8 +154,9 @@ function buildOrder(
 export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
   if (!config?.db) throw new Error('drizzleAdapter: config.db is required');
   const drizzleOps = loadDrizzleOps();
+  const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
 
-  const createImpl = (ctx: any): AdapterImplementation => {
+  const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, dialect, schemaVersionsTable } = config;
 
     const resolveTable = (model: string) => {
@@ -181,6 +186,20 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     };
 
     return {
+      inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+        const table = resolveTable(model);
+        if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+          throw new Error('SQLite inspection requires a Drizzle SQLite table');
+        }
+        const tableColumns = drizzleOps.getTableColumns(table);
+        const columns = Object.fromEntries(fields.map((field) => {
+          if (!Object.hasOwn(tableColumns, field)) throw new Error(`No Drizzle column for field "${field}"`);
+          const column = tableColumns[field];
+          return [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name];
+        }));
+        return { table: drizzleOps.getTableName(table), columns };
+      }, drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite') : undefined,
+
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const tbl = resolveTable(model);
         const q = db.insert(tbl).values(data as any);
@@ -478,6 +497,5 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
   return Object.assign(adapter, { internal: internalCrud, rawSql });
 }

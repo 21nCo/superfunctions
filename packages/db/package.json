@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/db",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "description": "Shared database adapter system for building useful backend libraries",
   "type": "module",
   "main": "./dist/index.js",
@@ -99,6 +99,7 @@
     "better-sqlite3": "^12.5.0",
     "drizzle-orm": "^0.35.0",
     "kysely": "^0.28.0",
+    "miniflare": "4.20251113.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   },

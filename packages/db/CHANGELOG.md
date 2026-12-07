@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+Add optional `inspectSqliteModel` support for Drizzle SQLite and D1 and Kysely
+SQLite. It verifies CRUD table and column mappings and reads SQLite's declared
+foreign-key actions, preserving composite column order and implicit target columns.
+
 ## 0.4.0
 
 Add `createSqlAtomicKVStore` and table DDL
