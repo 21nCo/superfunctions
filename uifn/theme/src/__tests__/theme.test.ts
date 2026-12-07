@@ -33,10 +33,10 @@ describe('runtime theme mounting', () => {
     });
   });
 
-  it('defaults brand focus and info to the accent and accepts explicit colors', () => {
+  it('keeps the component focus accent and defaults brand info to the accent', () => {
     const options = { name: 'example', mode: 'dark', accent: '#2563eb' } as const;
     const defaults = mountTheme(createBrandTheme(options)).vars;
-    expect(defaults['--uifn-color-focus-ring']).toBe(defaults['--uifn-color-accent-solid']);
+    expect(defaults['--uifn-color-focus-ring']).toBe('initial');
     expect(defaults['--uifn-color-info-solid']).toBe(defaults['--uifn-color-accent-solid']);
     expect(defaults['--uifn-color-overlay-scrim']).toBe('color-mix(in srgb, #0f172a 56%, transparent)');
 
