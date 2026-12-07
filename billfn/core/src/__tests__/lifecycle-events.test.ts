@@ -204,6 +204,7 @@ function faultyLifecycleDb(base: Adapter = memoryAdapter({ debug: false }), opti
     settle: false,
     snapshot: false,
     grants: false,
+    pauseGrantRead: null as Promise<void> | null,
     /** Deleting outbox rows fails (with a failed state write: the process stopped before it released them). */
     release: false,
     /** The next subscription update fails before it applies, or applies and then fails. */
@@ -225,7 +226,10 @@ function faultyLifecycleDb(base: Adapter = memoryAdapter({ debug: false }), opti
   const faulty = <A extends Pick<Adapter, 'create' | 'updateMany' | 'deleteMany' | 'findMany'>>(adapter: A): A => ({
     ...adapter,
     async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
-      if (faults.grants && params.model === 'entitlementGrants') throw new Error('grant read unavailable');
+      if (params.model === 'entitlementGrants') {
+        if (faults.grants) throw new Error('grant read unavailable');
+        if (faults.pauseGrantRead) await faults.pauseGrantRead;
+      }
       return adapter.findMany<T>(params);
     },
     async deleteMany(params: Parameters<Adapter['deleteMany']>[0]) {
@@ -599,6 +603,10 @@ describe('paid snapshots and grant reads', () => {
     };
   }
 
+  function paidCancellationNotice(subscriptionId: string) {
+    return expect.objectContaining({ cause: 'subscription', previousStatus: 'active', status: 'inactive', subscriptionId });
+  }
+
   it.each([
     { transactions: true, lifecycle: true },
     { transactions: true, lifecycle: false },
@@ -621,14 +629,8 @@ describe('paid snapshots and grant reads', () => {
     await expect(subscriptionProvider.isActive(env.subject)).rejects.toThrow('grant read unavailable');
     await expect(subscriptionProvider.hasFeature(env.subject, 'memotron')).rejects.toThrow('grant read unavailable');
     await expect(quotaProvider.checkQuota(quota)).rejects.toThrow('grant read unavailable');
-    expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual(mode.lifecycle ? [
-      expect.objectContaining({
-        cause: 'subscription',
-        previousStatus: 'active',
-        status: 'inactive',
-        subscriptionId: monthly.subscriptionId
-      })
-    ] : []);
+    expect(env.ofType('entitlement.changed').map(({ data }) => data))
+      .toEqual(mode.lifecycle ? [paidCancellationNotice(monthly.subscriptionId)] : []);
 
     faults.grants = false;
     const recovered = await env.billfn.getEntitlements(env.subject);
@@ -640,6 +642,38 @@ describe('paid snapshots and grant reads', () => {
     expect(await subscriptionProvider.isActive(env.subject)).toBe(false);
     expect(await subscriptionProvider.hasFeature(env.subject, 'memotron')).toBe(false);
     expect(await quotaProvider.checkQuota(quota)).toMatchObject({ allowed: false, reason: 'subscription_inactive' });
+  });
+
+  it.each([
+    { transactions: true, lateFailure: false },
+    { transactions: false, lateFailure: true }
+  ])('commits a cancellation before a stalled grant read settles (transactions: $transactions)', async ({ transactions, lateFailure }) => {
+    const { env, faults, track, startPaid, cancel } = setupPaidWithGrant({ transactions });
+    const { monthly } = await startPaid({ withTrial: true });
+    let finishGrantRead!: () => void;
+    faults.pauseGrantRead = new Promise<void>((resolve, reject) => {
+      finishGrantRead = lateFailure ? () => reject(new Error('late grant read failure')) : resolve;
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const processed = vi.fn();
+    const cancellation = cancel(monthly).then(processed, processed);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(processed).toHaveBeenCalledWith(expect.objectContaining({ ok: true, data: expect.objectContaining({ processed: 1 }) }));
+      expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+      expect(track).toHaveBeenCalledWith('billfn.entitlement.event_grants_unavailable', undefined);
+      const notices = structuredClone(env.ofType('entitlement.changed'));
+      expect(notices.map(({ data }) => data)).toEqual([paidCancellationNotice(monthly.subscriptionId)]);
+
+      finishGrantRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.ofType('entitlement.changed')).toEqual(notices);
+    } finally {
+      finishGrantRead();
+      vi.useRealTimers();
+      await cancellation;
+    }
   });
 
   it('reports the available grant on paid cancellation', async () => {

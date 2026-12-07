@@ -136,6 +136,7 @@ const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStarted
 const PENDING_REPLACED_REFERENCES_METADATA_KEY = 'billfnPendingReplacedReferences';
 const WEBHOOK_RECEIPT_CLAIM_LEASE_MS = 15 * 60 * 1000;
 const RECONCILIATION_JOB_CLAIM_LEASE_MS = 15 * 60 * 1000;
+const ENTITLEMENT_EVENT_GRANT_READ_TIMEOUT_MS = 500;
 /** Unlinked webhook events are kept this long for a later link to replay them. */
 const UNLINKED_WEBHOOK_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const UNLINKED_WEBHOOK_EVENT_REPLAY_LEASE_MS = 15 * 60 * 1000;
@@ -4463,10 +4464,7 @@ async function entitlementChangeEvents(
     return [];
   }
   const grants = !previousPaid || previousPaid.status === 'inactive' || paid.status === 'inactive'
-    ? await listGrants(deps, paid.billingAccountId).catch(() => {
-        deps.metrics.track('entitlement.event_grants_unavailable');
-        return [];
-      })
+    ? await listGrantsForEntitlementEvent(deps, paid.billingAccountId)
     : [];
   const previous = await applyGrants(deps, paid.billingAccountId, previousPaid, grants);
   const next = (await applyGrants(deps, paid.billingAccountId, paid, grants)) ?? paid;
@@ -4500,6 +4498,27 @@ async function entitlementChangeEvents(
       data
     }
   ];
+}
+
+/** Bound the grant lookup before a paid snapshot write. The race observes late read failures too. */
+async function listGrantsForEntitlementEvent(deps: ServiceDeps, billingAccountId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      listGrants(deps, billingAccountId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Entitlement event grant read timed out')),
+          ENTITLEMENT_EVENT_GRANT_READ_TIMEOUT_MS
+        );
+      })
+    ]);
+  } catch {
+    deps.metrics.track('entitlement.event_grants_unavailable');
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
