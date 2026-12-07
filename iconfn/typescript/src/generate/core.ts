@@ -1,5 +1,4 @@
-import { resolve } from "node:path";
-import { componentName, loadConfig } from "../config.js";
+import { componentName, loadConfig, resolveOutputDirectory } from "../config.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { resolveIcon } from "../resolve.js";
 import { emitters } from "../targets/index.js";
@@ -9,10 +8,10 @@ import { applyOutputs } from "./output.js";
 
 export function generate(configPath: string, { check = false } = {}): string[] {
   const { config, configDir } = loadConfig(configPath);
-  const targets = config.targets.map(({ framework, outDir }) => {
+  const targets = config.targets.map(({ framework, outDir }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
-    return { emit, directory: resolve(configDir, outDir) };
+    return { emit, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
   });
   const resolved = config.icons.map((item) => ({
     name: componentName(item),

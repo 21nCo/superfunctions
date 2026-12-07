@@ -17,6 +17,7 @@ describe("prepareIconBody", () => {
     "<script/>", "<foreignObject/>", "<image/>", "<iframe/>", '<path onload="example"/>',
     '<use href="https://example.com/icon"/>', '<use xlink:href="https://example.com/icon"/>',
     '<path fill="url(https://example.com/icon)"/>', '<path style="fill:url(https://example.com/icon)"/>',
+    '<path fill="url(\u00a0#shape)"/>',
     '<animate attributeName="href" to="#shape"/>', '<set attributeName="style" to="fill:red"/>',
     '<g xmlns="https://example.com/namespace"/>', "<path><g></path>", "<?example unsupported?>", "<!DOCTYPE svg>",
   ])("rejects %s and names the icon", (body) => {
@@ -29,5 +30,10 @@ describe("prepareIconBody", () => {
       + '<use href="#iconfn-FixtureIcon-1" style="fill:url(#iconfn-FixtureIcon-1)"/>';
     expect(prepare(body)).toBe(expected);
     expect(prepare(body)).toBe(expected);
+  });
+
+  it("rewrites SMIL timing references without treating repeat as a CSS function", () => {
+    const body = '<animate id="first" attributeName="opacity"/><animate attributeName="opacity" begin="first.repeat(2)"/>';
+    expect(prepare(body)).toContain('begin="iconfn-FixtureIcon-1.repeat(2)"');
   });
 });

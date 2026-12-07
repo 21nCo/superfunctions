@@ -29,7 +29,7 @@ const functions = new Set([
   "matrix", "translate", "translatex", "translatey", "scale", "scalex", "scaley", "rotate", "skewx", "skewy",
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
-const localUrl = /\burl\(\s*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1\s*\)/gi;
+const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
 
 type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean };
 
@@ -42,6 +42,12 @@ function attributeXml(value: string): string {
 }
 
 function checkValue(name: string, value: string): void {
+  if (name === "begin" || name === "end") {
+    if (!/^[A-Za-z0-9_.:+;()\s-]*$/.test(value) || /\burl\s*\(/i.test(value)) {
+      throw new Error(`invalid animation timing for ${name}`);
+    }
+    return;
+  }
   if (value.includes("\\") || value.includes("/*") || value.includes("@")) {
     throw new Error(`invalid value for ${name}`);
   }
