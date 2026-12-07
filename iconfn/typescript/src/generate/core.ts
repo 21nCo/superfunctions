@@ -25,7 +25,8 @@ export function generate(configPath: string, { check = false } = {}): string[] {
   const byRef = new Map(manifest.map((entry) => [entry.icon, entry]));
   const prepared = resolved.map(({ name, icon }) => {
     const ref = `${icon.prefix}:${icon.name}`;
-    return { name, icon: { ...icon, body: prepareIconBody(icon.body, ref, name) }, license: byRef.get(ref)! };
+    const { body, instanceParts } = prepareIconBody(icon.body, ref, name);
+    return { name, icon: { ...icon, body }, instanceParts, license: byRef.get(ref)! };
   }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
   const notices = [
     { path: "iconfn-licenses.json", contents: `${JSON.stringify({ generatedBy, icons: manifest }, null, 2)}\n` },
