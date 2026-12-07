@@ -1,0 +1,33 @@
+searchfn/adapter-contracts/src/testing.ts
+  s_5afe25476232ba::t_39b1b44b45a6e6 221-228
+searchfn/adapter-elasticsearch/__tests__/elasticsearch.test.ts
+  s_5afe25476232ba::t_191412c4aac24a 438-441
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_5afe25476232ba::t_4b7ea2eb3b0a5c 489-493,502-508
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_5afe25476232ba::t_5803d411ea6264 122-123,125-130,134,138-141
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_5afe25476232ba::t_d4dc930893d4ed 5,13,18,123,129-164
+searchfn/adapter-opensearch/src/opensearch.ts
+  s_5afe25476232ba::t_fc87ea278a9307 9-16,23-24,28,30,32-40
+searchfn/docs/content/docs/documentation/advanced/writing-an-adapter.mdx
+  s_5afe25476232ba::t_4a77c9b6107efd 126
+searchfn/docs/public/llms-full.txt
+  s_5afe25476232ba::t_81cb0330152397 1547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b04517163a78698d4363dff331d0ff31a3185619",
+  "prompts": {},
+  "sessions": {
+    "s_5afe25476232ba": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f68-da24-7e31-88e3-616d6669df84",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
