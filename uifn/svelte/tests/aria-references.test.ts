@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import AriaReferencesHarness from './fixtures/AriaReferencesHarness.svelte';
+import AriaReferencesDetachedPortalHarness from './fixtures/AriaReferencesDetachedPortalHarness.svelte';
 import AriaReferencesCustomRendererHarness from './fixtures/AriaReferencesCustomRendererHarness.svelte';
 import AriaReferencesKeyedRenderHarness from './fixtures/AriaReferencesKeyedRenderHarness.svelte';
 import AriaReferencesOwnershipHarness from './fixtures/AriaReferencesOwnershipHarness.svelte';
@@ -40,6 +41,34 @@ function byTestId(id: string): HTMLElement {
   return element;
 }
 
+interface CustomRendererBridge {
+  getPartProps: (...args: unknown[]) => { aria?: Record<string, unknown> };
+  registerElement: (part: string, value: unknown, element: HTMLElement | null) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+/**
+ * Mount the custom-renderer Dialog, register a hand-made trigger without a
+ * source token and start counting emits once the trigger has no content to control.
+ */
+async function mountCustomRendererWithTrigger() {
+  let bridge: CustomRendererBridge | undefined;
+  const view = render(AriaReferencesCustomRendererHarness, {
+    props: { onBridge: (value: unknown) => { bridge ??= value as CustomRendererBridge; } },
+  });
+  await settle();
+  if (!bridge) throw new Error('bridge not exposed');
+  const button = document.createElement('button');
+  document.body.append(button);
+  bridge.registerElement('trigger', undefined, button);
+  const emits = { count: 0 };
+  const unsubscribe = bridge.subscribe(() => { emits.count += 1; });
+  await settle();
+  expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBeUndefined();
+  emits.count = 0;
+  return { bridge, view, button, emits, unsubscribe };
+}
+
 describe('Svelte ARIA id references point only at rendered parts', () => {
   it('drops references to parts that are not rendered', async () => {
     render(AriaReferencesHarness);
@@ -52,6 +81,28 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
     expect(byTestId('toast-root').getAttribute('aria-labelledby')).toBeTruthy();
     expect(byTestId('field-control').hasAttribute('aria-describedby')).toBe(false);
     expect(danglingReferences()).toEqual([]);
+  });
+
+  it('keeps references into a portal container the app attaches later', async () => {
+    const container = document.createElement('div');
+    const view = render(AriaReferencesDetachedPortalHarness, { props: { container } });
+    await settle();
+    // The dialog opens after mount, so its content first registers inside the detached container.
+    await view.rerender({ container, open: true });
+    for (let index = 0; index < 3; index += 1) await settle();
+    const content = container.querySelector<HTMLElement>('[data-testid="detached-content"]');
+    const title = container.querySelector<HTMLElement>('[data-testid="detached-title"]');
+    if (!content || !title) throw new Error('portal did not render into the detached container');
+    // The open dialog keeps its name from the title while the container is detached.
+    expect(content.getAttribute('aria-labelledby')).toBe(title.id);
+    expect(byTestId('detached-trigger').getAttribute('aria-controls')).toBe(content.id);
+
+    document.body.append(container);
+    await settle();
+    expect(content.getAttribute('aria-labelledby')).toBe(title.id);
+    expect(byTestId('detached-trigger').getAttribute('aria-controls')).toBe(content.id);
+    expect(danglingReferences()).toEqual([]);
+    container.remove();
   });
 
   it('keeps references to parts that are rendered', async () => {
@@ -228,28 +279,11 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
   });
 
   it('notifies a custom renderer that reads part props without a source token', async () => {
-    let bridge: {
-      getPartProps: (...args: unknown[]) => { aria?: Record<string, unknown> };
-      registerElement: (part: string, value: unknown, element: HTMLElement | null) => void;
-      subscribe: (listener: () => void) => () => void;
-    } | undefined;
-    const view = render(AriaReferencesCustomRendererHarness, {
-      props: { onBridge: (value: unknown) => { bridge ??= value as typeof bridge; } },
-    });
-    await settle();
-    if (!bridge) throw new Error('bridge not exposed');
-    const button = document.createElement('button');
-    document.body.append(button);
-    bridge.registerElement('trigger', undefined, button);
-    let emits = 0;
-    const unsubscribe = bridge.subscribe(() => { emits += 1; });
-    await settle();
-    expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBeUndefined();
-    emits = 0;
+    const { bridge, view, button, emits, unsubscribe } = await mountCustomRendererWithTrigger();
 
     await view.rerender({ withContent: true });
     for (let index = 0; index < 5; index += 1) await settle();
-    expect(emits).toBeGreaterThan(0);
+    expect(emits.count).toBeGreaterThan(0);
     expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBe(byTestId('custom-content').id);
     unsubscribe();
     bridge.registerElement('trigger', undefined, null);
@@ -277,24 +311,7 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
   });
 
   it('still notifies subscribers when a read sees a target change before the refresh', async () => {
-    let bridge: {
-      getPartProps: (...args: unknown[]) => { aria?: Record<string, unknown> };
-      registerElement: (part: string, value: unknown, element: HTMLElement | null) => void;
-      subscribe: (listener: () => void) => () => void;
-    } | undefined;
-    const view = render(AriaReferencesCustomRendererHarness, {
-      props: { onBridge: (value: unknown) => { bridge ??= value as typeof bridge; } },
-    });
-    await settle();
-    if (!bridge) throw new Error('bridge not exposed');
-    const button = document.createElement('button');
-    document.body.append(button);
-    bridge.registerElement('trigger', undefined, button);
-    let emits = 0;
-    const unsubscribe = bridge.subscribe(() => { emits += 1; });
-    await settle();
-    expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBeUndefined();
-    emits = 0;
+    const { bridge, view, button, emits, unsubscribe } = await mountCustomRendererWithTrigger();
 
     // The content registers, and an extra read lands before the queued refresh.
     const content = document.createElement('div');
@@ -305,7 +322,7 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
     bridge.registerElement('content', undefined, content);
     expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBe(content.id);
     for (let index = 0; index < 5; index += 1) await settle();
-    expect(emits).toBeGreaterThan(0);
+    expect(emits.count).toBeGreaterThan(0);
     unsubscribe();
     bridge.registerElement('trigger', undefined, null);
     bridge.registerElement('content', undefined, null);

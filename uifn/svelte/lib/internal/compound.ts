@@ -127,8 +127,19 @@ function elementKey(part: string, value: unknown): string {
   return `${part}:${value === undefined ? '' : String(value)}`;
 }
 
-function isRendered(id: string, roots: ReadonlyArray<Document | ShadowRoot>): boolean {
-  return roots.some((root) => root.getElementById(id)?.isConnected === true);
+/**
+ * A tree that holds one of a primitive's mounted parts: the document, a shadow
+ * root, or the top node of a detached tree (a portal container the app has not
+ * attached yet).
+ */
+type IdReferenceRoot = Document | ShadowRoot | DocumentFragment | Element;
+
+function isRendered(id: string, roots: ReadonlyArray<IdReferenceRoot>): boolean {
+  return roots.some((root) => {
+    if ('getElementById' in root && typeof root.getElementById === 'function') return root.getElementById(id) !== null;
+    const element = root as Element;
+    return element.id === id || Array.from(element.querySelectorAll('[id]')).some((candidate) => candidate.id === id);
+  });
 }
 
 const EMPTY_DOM_RESOURCES: UIFnDomResourceSnapshot = Object.freeze({
@@ -258,7 +269,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private commitFocus: SvelteCommitFocusHandle | null = null;
   private idReferencesConsulted = false;
   private idReferenceRefreshQueued = false;
-  private idReferenceRoots: ReadonlyArray<Document | ShadowRoot> | null | undefined = undefined;
+  private idReferenceRoots: ReadonlyArray<IdReferenceRoot> | null | undefined = undefined;
   /**
    * Per part (keyed like registered elements), whether each target id its last
    * projection looked up was rendered; the refresh emits only on a change.
@@ -541,17 +552,18 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     return next ? { ...props, aria: next as UIFnPartProps['aria'] } : props;
   }
 
-  /** The document and shadow roots that hold this primitive's mounted parts; null before mount. */
-  private mountedRoots(): ReadonlyArray<Document | ShadowRoot> | null {
+  /**
+   * The trees that hold this primitive's mounted parts; null before mount. A
+   * part in a detached tree (portalled into a container the app attaches
+   * later) counts that tree, so references between parts inside it, and to
+   * it, are kept while it is detached and need no refresh when it attaches.
+   */
+  private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
-      const roots = new Set<Document | ShadowRoot>();
+      const roots = new Set<IdReferenceRoot>();
       for (const { element } of this.elements.values()) {
-        if (!element.isConnected) continue;
-        roots.add(element.ownerDocument);
-        const root = element.getRootNode();
-        if (root !== element.ownerDocument && typeof (root as ShadowRoot).getElementById === 'function') {
-          roots.add(root as ShadowRoot);
-        }
+        if (element.isConnected) roots.add(element.ownerDocument);
+        roots.add(element.getRootNode() as IdReferenceRoot);
       }
       this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
     }

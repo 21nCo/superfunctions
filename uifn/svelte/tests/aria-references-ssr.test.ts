@@ -3,12 +3,46 @@ import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { hydrate, tick, unmount } from 'svelte';
 import { createServer, type ViteDevServer } from 'vite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import AriaReferencesHarness from './fixtures/AriaReferencesHarness.svelte';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let server: ViteDevServer;
-let renderSsr: (props: Record<string, unknown>) => string;
+let renderServerModule: (props: Record<string, unknown>) => string;
+
+/**
+ * Render with the server build and no global `document`, as in Node SSR, so
+ * the bridges take their inactive server path.
+ */
+function renderSsr(props: Record<string, unknown>): string {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  if (!descriptor?.configurable) throw new Error('cannot hide the jsdom document for SSR');
+  Reflect.deleteProperty(globalThis, 'document');
+  try {
+    if (typeof globalThis.document !== 'undefined') throw new Error('document still visible during SSR');
+    return renderServerModule(props);
+  } finally {
+    Object.defineProperty(globalThis, 'document', descriptor);
+  }
+}
+
+/** Hydrate strictly: a mismatch throws instead of remounting, and any warning fails the test. */
+function hydrateStrict(container: HTMLElement, props: Record<string, unknown>) {
+  const warn = vi.spyOn(console, 'warn');
+  const error = vi.spyOn(console, 'error');
+  const app = hydrate(AriaReferencesHarness, { target: container, props, recover: false });
+  return {
+    app,
+    assertQuiet() {
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 beforeAll(async () => {
   server = await createServer({
@@ -21,7 +55,7 @@ beforeAll(async () => {
     server: { middlewareMode: true, hmr: false },
   });
   const entry = await server.ssrLoadModule('/tests/aria-references-ssr-entry.ts');
-  renderSsr = entry.renderAriaReferencesSsr;
+  renderServerModule = entry.renderAriaReferencesSsr;
 }, 60_000);
 
 afterAll(async () => {
@@ -56,8 +90,14 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
     expect(byTestId(container, 'segment-root').getAttribute('aria-label')).toBe('Kind');
     expect(byTestId(container, 'segment-root').hasAttribute('aria-labelledby')).toBe(false);
 
-    const app = hydrate(AriaReferencesHarness, { target: container, props });
+    const serverControl = byTestId(container, 'field-control');
+    const serverToast = byTestId(container, 'toast-root');
+    const { app, assertQuiet } = hydrateStrict(container, props);
     await settle();
+    assertQuiet();
+    // Hydration adopted the server nodes rather than mounting fresh ones.
+    expect(byTestId(container, 'field-control')).toBe(serverControl);
+    expect(byTestId(container, 'toast-root')).toBe(serverToast);
     expect(byTestId(container, 'field-control').hasAttribute('aria-describedby')).toBe(false);
     expect(byTestId(container, 'toast-root').hasAttribute('aria-describedby')).toBe(false);
     expect(byTestId(container, 'segment-root').hasAttribute('aria-labelledby')).toBe(false);
@@ -72,8 +112,13 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
     container.innerHTML = renderSsr(props);
     document.body.append(container);
 
-    const app = hydrate(AriaReferencesHarness, { target: container, props });
+    const serverControl = byTestId(container, 'field-control');
+    const serverId = serverControl.id;
+    const { app, assertQuiet } = hydrateStrict(container, props);
     await settle();
+    assertQuiet();
+    expect(byTestId(container, 'field-control')).toBe(serverControl);
+    expect(serverControl.id).toBe(serverId);
     expect(byTestId(container, 'field-control').getAttribute('aria-describedby'))
       .toContain(byTestId(container, 'field-description').id);
     expect(byTestId(container, 'segment-root').getAttribute('aria-labelledby'))
