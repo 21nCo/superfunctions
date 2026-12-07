@@ -41,6 +41,7 @@ jobs:
             echo "### Architecture report (report-only)"
             grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
               echo "ARCHITECTURE_REPORT import-boundaries warn (comparison did not finish)"
+            echo "Coverage warnings: runtime export conditions and erased inline type imports are unsupported, not checked."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   public-api:
@@ -78,4 +79,5 @@ jobs:
             echo "### Architecture report (report-only)"
             grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
               echo "ARCHITECTURE_REPORT public-api warn (shard $((SHARD + 1))/8 did not finish)"
+            echo "Coverage warnings: Node 22 synchronous loading, runtime export conditions, global TypeScript declarations, and dynamic CommonJS exports are unsupported, not checked."
           } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -4,8 +4,8 @@ export function exportEntries(exports) {
   return { ".": exports };
 }
 
-export function exportTarget(entries, subpath) {
-  if (Object.hasOwn(entries, subpath)) return entries[subpath];
+export function matchExport(entries, subpath) {
+  if (Object.hasOwn(entries, subpath)) return { target: entries[subpath] };
 
   const patterns = Object.keys(entries).filter(key => key.includes("*"))
     .sort((left, right) => right.indexOf("*") - left.indexOf("*") || right.length - left.length);
@@ -14,7 +14,7 @@ export function exportTarget(entries, subpath) {
     const prefix = pattern.slice(0, star);
     const suffix = pattern.slice(star + 1);
     if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length > prefix.length + suffix.length) {
-      return entries[pattern];
+      return { target: entries[pattern], capture: subpath.slice(prefix.length, subpath.length - suffix.length) };
     }
   }
 }

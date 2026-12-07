@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { exportEntries, exportTarget, literalTargets } from "./package-exports.mjs";
+import { exportEntries, matchExport, literalTargets } from "./package-exports.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
@@ -26,15 +26,20 @@ const coverage = [
 for (const topic of coverage) console.log(`WARN unsupported, not checked: ${topic}`);
 
 const registry = "https://registry.npmjs.org";
-const run = (command, args, timeout = 45_000) => execFileSync(command, args, {
-  cwd: root, timeout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024,
+const run = (command, args, { cwd = root, env, timeout = 45_000 } = {}) => execFileSync(command, args, {
+  cwd, env, timeout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024,
 });
 
 function packedArtifact(source, destination) {
+  // A repository or user npmrc can redirect scoped packages despite --registry.
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !key.toLowerCase().startsWith("npm_config_")));
   const [pack] = JSON.parse(run("npm", [
     "pack", "--json", "--ignore-scripts", "--registry", registry, "--fetch-retries=1",
+    "--userconfig", path.join(destination, "user.npmrc"),
+    "--globalconfig", path.join(destination, "global.npmrc"),
     "--pack-destination", destination, source,
-  ]));
+  ], { cwd: destination, env }));
   const manifest = JSON.parse(run("tar", ["-xOzf", path.join(destination, pack.filename), "package/package.json"]));
   const legacyRoot = manifest.main ? `./${manifest.main.replace(/^\.\//, "")}` : "./index.js";
   return {
@@ -45,21 +50,27 @@ function packedArtifact(source, destination) {
   };
 }
 
+function simplePath(target) {
+  return /^\.\/[\w@./-]+$/.test(target) &&
+    target.slice(2).split("/").every(segment => !["", ".", "..", "node_modules"].includes(segment));
+}
+
 function entryState(artifact, subpath) {
-  const target = exportTarget(artifact.entries, subpath);
-  const targets = literalTargets(target);
+  if (artifact.legacy && subpath !== ".") {
+    return simplePath(subpath) && artifact.files.has(subpath.slice(2)) ? "present" : "unsupported";
+  }
+  const match = matchExport(artifact.entries, subpath);
   let unsupported = false;
-  for (const literal of targets) {
-    if (!/^\.\/[\w@./-]+$/.test(literal) ||
-        literal.slice(2).split("/").some(segment => ["", ".", "..", "node_modules"].includes(segment))) {
+  for (const literal of literalTargets(match?.target)) {
+    const target = match.capture === undefined ? literal : literal.replaceAll("*", () => match.capture);
+    if (!simplePath(target)) {
       unsupported = true;
-    } else if (artifact.files.has(literal.slice(2))) {
+    } else if (artifact.files.has(target.slice(2))) {
       return "present";
     }
   }
   // Legacy Node resolution can add extensions or resolve directories.
-  if (unsupported || (artifact.legacy && target !== undefined)) return "unsupported";
-  return "absent";
+  return unsupported || artifact.legacy ? "unsupported" : "absent";
 }
 
 function compare(before, after) {
@@ -120,7 +131,7 @@ function inspect(entry) {
     }
     if (manifest.scripts?.build) {
       run(process.execPath, [path.join(root, "node_modules", "turbo", "bin", "turbo"),
-        "run", "build", `--filter=${entry.name}...`, "--concurrency=1"], 90_000);
+        "run", "build", `--filter=${entry.name}...`, "--concurrency=1"], { timeout: 90_000 });
     }
     const { flags, warnings, checked } = compare(release, packedArtifact(packagePath, scratch));
     const bumped = major > oldMajor || (oldMajor === 0 && minor > oldMinor);

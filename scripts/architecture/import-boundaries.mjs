@@ -4,7 +4,7 @@ import {
   importSpecifiers, isSourceFile, loadParsers, packageNameOf,
   trackedEntries, workspaceDirectories, workspacePatterns,
 } from "../verify-public-boundary.mjs";
-import { exportEntries, exportTarget, literalTargets } from "./package-exports.mjs";
+import { exportEntries, matchExport, literalTargets } from "./package-exports.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const readJson = file => JSON.parse(readFileSync(path.join(root, file), "utf8"));
@@ -15,7 +15,10 @@ const packages = new Map(workspaces.map(dir => [dir, readJson(`${dir}/package.js
 const byName = new Map([...packages].map(([dir, manifest]) => [manifest.name, dir]));
 const runtimeEdges = new Map(workspaces.map(dir => [dir, new Set()]));
 const issues = new Set();
-const warnings = new Set(["runtime condition selection, including default conditions, unsupported, not checked"]);
+const warnings = new Set([
+  "runtime condition selection, including default conditions, unsupported, not checked",
+  "inline type import emit unsupported, not checked",
+]);
 const parsers = await loadParsers();
 function owner(file) {
   for (let dir = path.posix.dirname(file); dir !== "." && dir !== "/"; dir = path.posix.dirname(dir)) {
@@ -25,7 +28,7 @@ function owner(file) {
 
 function isPublic(manifest, subpath) {
   if (manifest.exports === undefined) return subpath === ".";
-  return literalTargets(exportTarget(exportEntries(manifest.exports), subpath)).length > 0;
+  return literalTargets(matchExport(exportEntries(manifest.exports), subpath)?.target).length > 0;
 }
 
 const coreSdkDenylist = [
@@ -57,21 +60,22 @@ for (const [dir, manifest] of packages) {
   }
 }
 
+const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|fixtures)\/|\.(?:test|spec)\.[^.]+$/;
 const sourceEdges = new Map(workspaces.map(dir => [dir, new Set()]));
 for (const file of files) {
   if (!isSourceFile(file) || !["100644", "100755"].includes(tracked.get(file))) continue;
   const from = owner(file);
-  if (!from) continue;
+  if (!from || testSource.test(path.posix.relative(from, file))) continue;
   let imports;
   try {
     imports = importSpecifiers(file, readFileSync(path.join(root, file), "utf8"), parsers, {
-      includeInlineTypeOnly: true,
+      includeTypeSyntax: true,
     });
   } catch (error) {
     warnings.add(`${file}: parser could not inspect imports (${error.message})`);
     continue;
   }
-  for (const { specifier, line, inlineTypeOnly } of imports) {
+  for (const { specifier, line, typeSyntax } of imports) {
     const relative = specifier.startsWith("./") || specifier.startsWith("../");
     const name = relative ? null : packageNameOf(specifier);
     const destination = relative && path.posix.join(path.posix.dirname(file), specifier);
@@ -79,18 +83,19 @@ for (const file of files) {
       ? (packages.has(destination) ? destination : owner(destination))
       : byName.get(name);
     const source = `${file}:${line}`;
-    if (inlineTypeOnly) {
-      if (target && target !== from) warnings.add(`${source}: erased inline type import unsupported, not checked (${specifier})`);
+    if (typeSyntax === "inline") {
+      const crossesBoundary = relative ? target && target !== from : name && target !== from;
+      if (crossesBoundary) warnings.add(`${source}: inline type import emit unsupported, not checked (${specifier})`);
       continue;
     }
-    if (name) checkDirection(from, target, name, source);
+    if (typeSyntax !== "type" && name) checkDirection(from, target, name, source);
     if (!target || target === from) continue;
-    sourceEdges.get(from).add(target);
+    if (typeSyntax !== "type") sourceEdges.get(from).add(target);
     const subpath = name === specifier ? "." : `.${specifier.slice(name?.length ?? 0)}`;
     if (relative || !isPublic(packages.get(target), subpath)) {
       issues.add(`${source}: ${specifier} bypasses ${packages.get(target).name} public entry points`);
     }
-    if (relative) checkDirection(from, target, packages.get(target).name, source);
+    if (typeSyntax !== "type" && relative) checkDirection(from, target, packages.get(target).name, source);
   }
 }
 
