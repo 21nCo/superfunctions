@@ -1,0 +1,111 @@
+import { readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { extname, join } from "node:path";
+import { globSync } from "tinyglobby";
+import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
+import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { isGenerated } from "./generate/headers.js";
+import { isWithinDirectory } from "./paths.js";
+import { symbolName } from "./targets/sprite.js";
+
+const defaultIncludes = ["src/**/*.{ts,tsx,js,jsx,svelte}"];
+const supported = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".svelte"]);
+
+interface Location {
+  file: string;
+  line: number;
+  kind: SourceUse["kind"];
+}
+export interface CheckResult {
+  missing: Array<Location & { name: string }>;
+  unused: string[];
+  unknown: Location[];
+}
+
+function projectFiles(configDir: string, config: IconFnConfig, configPath: string): string[] {
+  const include = config.check?.include ?? defaultIncludes;
+  for (const entry of include) {
+    const pattern = entry.replace(/^!/, "");
+    if (!pattern || /^(?:[A-Za-z]:|\/)|[\\\u0000]|(?:^|[\/{,])\.\.(?:$|[\/,}])/.test(pattern)) {
+      throw new Error(`${configPath} $/check/include: use project-relative globs with forward slashes.`);
+    }
+  }
+  return globSync(include, {
+    cwd: configDir, followSymbolicLinks: false, ignore: ["**/node_modules/**", "**/.git/**"],
+  }).sort();
+}
+
+function lineNumbers(source: string): Uint32Array {
+  const lines = new Uint32Array(source.length + 1);
+  let line = 1;
+  for (let index = 0; index < source.length; index++) {
+    lines[index] = line;
+    if (source[index] === "\n" || (source[index] === "\r" && source[index + 1] !== "\n") ||
+      source[index] === "\u2028" || source[index] === "\u2029") line++;
+  }
+  lines[source.length] = line;
+  return lines;
+}
+
+export function checkIcons(configPath: string): CheckResult {
+  const { config, configDir } = loadConfig(configPath);
+  const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
+  const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
+  const refs = new Set(components.values());
+  const imports = new Set(config.targets.flatMap(({ importPath }) => importPath === undefined ? [] : [importPath]));
+  const componentImports = new Set(config.targets.flatMap(({ framework, importPath }) =>
+    framework !== "sprite" && importPath !== undefined ? [importPath] : []));
+  const settings = { imports, sprite: config.targets.some(({ framework }) => framework === "sprite"),
+    stringProps: new Set(config.check?.stringProps) };
+  const outputDirs = config.targets.map(({ outDir }, index) =>
+    resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`));
+  const result: CheckResult = { missing: [], unused: [], unknown: [] };
+  const used = new Set<string>();
+  const require = createRequire(join(configDir, "iconfn.config.json"));
+  let svelte: typeof import("svelte/compiler") | undefined;
+  for (const file of projectFiles(configDir, config, configPath)) {
+    const extension = extname(file).toLowerCase();
+    if (!supported.has(extension)) continue;
+    const path = realpathSync.native(join(configDir, file));
+    if (!isWithinDirectory(configDir, path)) throw new Error(`Source file "${file}" must stay inside the config directory.`);
+    const source = readFileSync(path, "utf8");
+    if (isGenerated(source) && outputDirs.some((output) => isWithinDirectory(output, path))) continue;
+    let tree: unknown;
+    try {
+      if (extension === ".svelte") {
+        svelte ??= require("svelte/compiler") as typeof import("svelte/compiler");
+        tree = svelte.parse(source, { modern: true });
+      } else {
+        tree = parseJavaScript(source, extension);
+      }
+    } catch (error) {
+      throw new Error(`Cannot scan "${file}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    const lines = lineNumbers(source);
+    const uses: Array<SourceUse[] | undefined> = [];
+    scanIconSource(tree, settings, (use) => (uses[use.offset] ??= []).push(use));
+    // Svelte stores markup and script syntax separately. Emit diagnostics in
+    // source order without sorting all the usages.
+    for (const atOffset of uses) {
+      if (!atOffset) continue;
+      for (const { kind, offset, name, module } of atOffset) {
+        const location = { file, line: lines[offset] ?? 1, kind };
+        if (name === undefined) {
+          result.unknown.push(location);
+          continue;
+        }
+        if (kind === "import" && (name === "IconProps" || name === "IconName") && !components.has(name)) continue;
+        const spriteImport = module !== undefined && !componentImports.has(module);
+        if (spriteImport && (name === "iconSizes" || name === "spriteUrl")) continue;
+        const ref = kind === "import" ? (spriteImport ? undefined : components.get(name))
+          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : undefined;
+        if (ref) used.add(ref);
+        else result.missing.push({ ...location, name });
+      }
+    }
+  }
+  // A dynamic name might reference any configured icon, so avoid reporting
+  // an unused icon when a supported usage could not be resolved statically.
+  if (!result.unknown.length) result.unused = [...refs].filter((ref) => !used.has(ref)).sort();
+  return result;
+}

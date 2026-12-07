@@ -1,0 +1,185 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import Ajv from "ajv";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import cliSchema from "../schema/cli-output.schema.json";
+import { runCli } from "../src/command.js";
+import type { CheckResult } from "../src/check.js";
+import type { IconFnConfig } from "../src/config.js";
+import { linkFixturePackage } from "./fixtures/icon-set.js";
+
+let project: string;
+let configPath: string;
+const io = { log: vi.fn(), error: vi.fn() };
+const definitions = {
+  icons: ["test:house", "test:arrow", { icon: "test:star", name: "StarMark" }, "test:unused"],
+  targets: [
+    { framework: "react", outDir: "src/icons", importPath: "$lib/icons" },
+    { framework: "sprite", outDir: "src/sprite", importPath: "$lib/sprite" },
+  ],
+  check: { stringProps: ["icon"] },
+} satisfies IconFnConfig;
+
+function configure(config: Partial<IconFnConfig> = {}): void {
+  writeFileSync(configPath, JSON.stringify({ ...definitions, ...config }));
+}
+
+function file(path: string, contents: string): void {
+  const full = join(project, path);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, contents);
+}
+
+const run = (...args: string[]) => runCli(["check", "--config", configPath, ...args], io);
+const output = (): CheckResult => JSON.parse(io.log.mock.lastCall![0]);
+
+beforeEach(() => {
+  project = mkdtempSync(join(tmpdir(), "iconfn-check-"));
+  configPath = join(project, "iconfn.config.json");
+  configure();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  rmSync(project, { recursive: true, force: true });
+});
+
+describe("iconfn check", () => {
+  it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {
+    const path = `src/app.${extension}`;
+    const imports = [
+      "import { TestHouse as Home, MissingIcon } from '$lib/icons';",
+      "import { UnrelatedIcon } from '$lib/icons/other';",
+      "import { iconSizes } from '$lib/sprite';",
+      "// import { ExampleComment } from '$lib/icons';",
+      'const text = "import { ExampleString } from \'$lib/icons\'";',
+    ].join("\n");
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, `<script>\n${imports}\n</script>`);
+    } else {
+      file(path, imports);
+    }
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: extension === "svelte" ? 2 : 1, kind: "import", name: "MissingIcon" }],
+      unused: ["test:arrow", "test:star", "test:unused"],
+      unknown: [],
+    });
+    expect(new Ajv().validate(cliSchema, output())).toBe(true);
+  });
+
+  it.each(["tsx", "js", "jsx", "svelte"])("checks sprite names and configured string props in %s", async (extension) => {
+    const path = `src/card.${extension}`;
+    const elements = [
+      '<Icon name="test-arrow"/>',
+      "<Icon name={'star-mark'}/>",
+      '<Icon name="missing-symbol"/>',
+      '<Tile icon="test:house"/>',
+      '<Tile icon="test:missing"/>',
+      '<Tile unrelated="test:irrelevant"/>',
+    ].join("\n");
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, `${elements}\n<!-- <Icon name="commented"/> -->\n<div>&lt;Icon name="as-text"/&gt;</div>`);
+    } else {
+      file(path, `export const card = <>\n${elements}\n{/* <Icon name="commented"/> */}\n{"<Icon name='as-string'/>"}\n</>;`);
+    }
+    expect(await run("--json")).toBe(1);
+    const firstLine = extension === "svelte" ? 1 : 2;
+    expect(output()).toEqual({
+      missing: [
+        { file: path, line: firstLine + 2, kind: "sprite", name: "missing-symbol" },
+        { file: path, line: firstLine + 4, kind: "prop", name: "test:missing" },
+      ],
+      unused: ["test:unused"],
+      unknown: [],
+    });
+  });
+
+  it.each(["tsx", "svelte"])("reports dynamic names conservatively in %s", async (extension) => {
+    const path = `src/dynamic.${extension}`;
+    const uses = '<Icon name={chosen}/><Tile icon={ref}/><Icon name="unknown-after-spread" {...rest}/>';
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, `<script>import * as available from '$lib/icons';</script>\n${uses}`);
+    } else {
+      file(path, `import * as available from '$lib/icons';\nconst app = <>${uses}</>;`);
+    }
+    expect(await run("--json", "--unused-fail")).toBe(0);
+    expect(output()).toEqual({
+      missing: [],
+      unused: [],
+      unknown: [
+        { file: path, line: 1, kind: "import" },
+        { file: path, line: 2, kind: "sprite" },
+        { file: path, line: 2, kind: "prop" },
+        { file: path, line: 2, kind: "sprite" },
+      ],
+    });
+  });
+
+  it("warns on unused icons by default and fails with --unused-fail", async () => {
+    file("src/app.ts", "import { TestHouse } from '$lib/icons';");
+    expect(await run()).toBe(0);
+    expect(io.error).toHaveBeenLastCalledWith("Unused icons: test:arrow, test:star, test:unused.");
+    expect(await run("--unused-fail")).toBe(1);
+    expect(await run("--json", "--unused-fail")).toBe(1);
+    expect(output().unused).toEqual(["test:arrow", "test:star", "test:unused"]);
+  });
+
+  it("uses configured globs, ignores generated source, and preserves handwritten files in an output folder", async () => {
+    configure({ check: { include: ["{client,src}/**/*.ts", "!client/ignored.ts"] } });
+    file("unscanned/server.ts", "import { MissingServerIcon } from '$lib/icons';");
+    file("client/ignored.ts", "import { IgnoredIcon } from '$lib/icons';");
+    file("src/icons/index.ts", "// generated by iconfn; do not edit\nimport { GeneratedIcon } from '$lib/icons';");
+    file("src/icons/helpers.ts", "import { MissingHelperIcon } from '$lib/icons';");
+    file("client/page.ts", "import { TestHouse } from '$lib/icons';");
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([
+      { file: "src/icons/helpers.ts", line: 1, kind: "import", name: "MissingHelperIcon" },
+    ]);
+    expect(output().unused).toEqual(["test:arrow", "test:star", "test:unused"]);
+  });
+
+  it("ignores type-only imports and matches real code after regexes, quoted text and comments", async () => {
+    file("src/app.tsx", [
+      "import type { ExampleType } from '$lib/icons';",
+      "import { type AnotherType, TestHouse } from '$lib/icons';",
+      'const mock = /<Icon name="fake">/;',
+      "const source = `import { TemplateIcon } from '$lib/icons';`;",
+      "/* import { BlockComment } from '$lib/icons'; */",
+      "const view = <Icon /* normal JSX comment */ name=\"test-arrow\" />;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:star", "test:unused"], unknown: [] });
+  });
+
+  it.each(["../outside/**/*.ts", "/var/example/*.ts", "C:/example/*.ts", "src/{ok,../outside}/**/*.ts"])(
+    "rejects an include glob that can leave the project: %s",
+    async (include) => {
+      configure({ check: { include: [include] } });
+      expect(await run("--json")).toBe(2);
+      expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("$/check/include"));
+      expect(io.log).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names a source file it cannot parse", async () => {
+    file("src/broken.ts", "import {");
+    expect(await run("--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining('Cannot scan "src/broken.ts"'));
+  });
+
+  it("scans a one-megabyte tree with bounded work and finds usages at the end", async () => {
+    const padding = 'void "lookalike \'<Icon name=not-an-icon/>\'"; // no icon use\n';
+    const repeated = padding.repeat(Math.ceil(256 * 1024 / padding.length));
+    for (let index = 0; index < 4; index++) file(`src/page-${index}.tsx`, repeated);
+    file("src/page-3.tsx", `${repeated}import { TestHouse } from '$lib/icons';\nconst view = <Icon name="test-arrow"/>;`);
+    const start = performance.now();
+    expect(await run("--json")).toBe(0);
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect(output()).toEqual({ missing: [], unused: ["test:star", "test:unused"], unknown: [] });
+  }, 15_000);
+});

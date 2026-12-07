@@ -1,0 +1,137 @@
+import { parse, type ParserPlugin } from "@babel/parser";
+import { referencePattern } from "./resolve.js";
+
+export interface SourceUse {
+  kind: "import" | "sprite" | "prop";
+  offset: number;
+  name?: string;
+  module?: string;
+}
+
+type SyntaxNode = Record<string, unknown> & { type: string };
+
+interface ScanSettings {
+  imports: ReadonlySet<string>;
+  stringProps: ReadonlySet<string>;
+  sprite: boolean;
+}
+
+function syntax(value: unknown): SyntaxNode | undefined {
+  if (value && typeof value === "object" && "type" in value && typeof value.type === "string") {
+    return value as SyntaxNode;
+  }
+}
+
+const items = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+function stringLiteral(value: unknown): string | undefined {
+  const node = syntax(value);
+  if ((node?.type === "Literal" || node?.type === "StringLiteral") && typeof node.value === "string") return node.value;
+}
+
+function identifier(value: unknown): string | undefined {
+  const node = syntax(value);
+  if ((node?.type === "Identifier" || node?.type === "JSXIdentifier") && typeof node.name === "string") return node.name;
+}
+
+function offset(node: SyntaxNode): number {
+  return typeof node.start === "number" ? node.start : 0;
+}
+
+function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (use: SourceUse) => void): void {
+  const source = stringLiteral(node.source);
+  if (source === undefined || !imports.has(source) || node.importKind === "type") return;
+  if (node.type === "ImportExpression") {
+    emit({ kind: "import", offset: offset(node) });
+    return;
+  }
+  for (const entry of items(node.specifiers)) {
+    const specifier = syntax(entry);
+    if (!specifier || specifier.importKind === "type") continue;
+    const name = identifier(specifier.imported) ?? stringLiteral(specifier.imported);
+    emit({ kind: "import", offset: offset(specifier), name, module: source });
+  }
+}
+
+function attributeText(value: unknown): string | undefined {
+  // Svelte uses either one expression node or a list of text/expression pieces.
+  if (Array.isArray(value) && value.length !== 1) return;
+  const node = syntax(Array.isArray(value) ? value[0] : value);
+  if (node?.type === "Text" && typeof node.data === "string") return node.data;
+  if (node?.type === "ExpressionTag" || node?.type === "JSXExpressionContainer") return stringLiteral(node.expression);
+  return stringLiteral(node);
+}
+
+function attributeName(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  const node = syntax(value);
+  if (node?.type === "JSXNamespacedName") return `${identifier(node.namespace)}:${identifier(node.name)}`;
+  return identifier(value);
+}
+
+function scanAttributes(node: SyntaxNode, settings: ScanSettings, emit: (use: SourceUse) => void): void {
+  const sprite = settings.sprite && (node.name === "Icon" || identifier(node.name) === "Icon");
+  let spriteUse: SourceUse | undefined;
+  const propUses = new Map<string, SourceUse>();
+  let lastSpread = -1;
+  for (const entry of items(node.attributes)) {
+    const attribute = syntax(entry);
+    if (!attribute) continue;
+    if (attribute.type === "JSXSpreadAttribute" || attribute.type === "SpreadAttribute") {
+      if (sprite) spriteUse = { kind: "sprite", offset: offset(attribute) };
+      lastSpread = offset(attribute);
+      continue;
+    }
+    if (attribute.type !== "JSXAttribute" && attribute.type !== "Attribute") continue;
+    const key = attributeName(attribute.name);
+    if (key === undefined) continue;
+    if (sprite && key === "name") {
+      spriteUse = { kind: "sprite", offset: offset(attribute), name: attributeText(attribute.value) };
+    } else if (settings.stringProps.has(key)) {
+      const name = attributeText(attribute.value);
+      if (name === undefined || referencePattern.test(name)) {
+        propUses.set(key, { kind: "prop", offset: offset(attribute), name });
+      } else {
+        propUses.delete(key);
+      }
+    }
+  }
+  if (spriteUse) emit(spriteUse);
+  for (const use of propUses.values()) {
+    if (use.offset < lastSpread) use.name = undefined;
+    emit(use);
+  }
+}
+
+export function scanIconSource(
+  tree: unknown, settings: ScanSettings, emit: (use: SourceUse) => void,
+): void {
+  // Visit only tagged syntax nodes. Parser locations, raw strings and parsed
+  // comment contents cannot be mistaken for source syntax.
+  const pending = [tree];
+  while (pending.length) {
+    const node = syntax(pending.pop());
+    if (!node) continue;
+    if (node.type === "ImportDeclaration" || node.type === "ImportExpression") scanImport(node, settings.imports, emit);
+    if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
+      node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf") {
+      scanAttributes(node, settings, emit);
+    }
+    const children = Object.values(node);
+    for (let index = children.length - 1; index >= 0; index--) {
+      const child = children[index];
+      if (Array.isArray(child)) {
+        for (let entry = child.length - 1; entry >= 0; entry--) pending.push(child[entry]);
+      } else if (child && typeof child === "object") {
+        pending.push(child);
+      }
+    }
+  }
+}
+
+export function parseJavaScript(source: string, extension: string): unknown {
+  const plugins: ParserPlugin[] = [];
+  if ([".ts", ".tsx", ".mts", ".cts"].includes(extension)) plugins.push("typescript");
+  if ([".js", ".jsx", ".tsx"].includes(extension)) plugins.push("jsx");
+  return parse(source, { sourceType: "unambiguous", createImportExpressions: true, attachComment: false, plugins });
+}
