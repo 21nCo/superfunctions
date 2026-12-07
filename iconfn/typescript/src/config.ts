@@ -114,7 +114,7 @@ export function validateConfig(config: unknown, path: string, configDir: string)
     const { spriteUrl } = config;
     try {
       const absolute = /^[a-z][a-z0-9+.-]*:/i.test(spriteUrl);
-      if (spriteUrl.startsWith("//") || /[\s\u0000-\u001f\u007f#\\]/u.test(spriteUrl) ||
+      if (spriteUrl.startsWith("//") || spriteUrl.startsWith("?") || /[\s\u0000-\u001f\u007f#\\]/u.test(spriteUrl) ||
         (absolute && !/^https?:\/\/[^/]/i.test(spriteUrl))) {
         throw new Error("Expected a relative path or explicit HTTP(S) URL");
       }

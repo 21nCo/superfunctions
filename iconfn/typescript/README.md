@@ -67,9 +67,9 @@ React and Svelte 5.
 }
 ```
 
-Serve the generated `sprite.svg` at `spriteUrl` on the same origin as your app.
-The default `./sprite.svg` resolves relative to the page. Use a URL without a
-fragment so the component can append the symbol name.
+Serve the generated `sprite.svg` at `spriteUrl`. Use a relative path or an
+absolute HTTP(S) URL on the same origin as your app. The default `./sprite.svg`
+resolves relative to the page. The component appends the symbol fragment.
 
 In React, import `{ Icon }` from `./generated/sprite/Icon`. In Svelte, import the
 default component from `./generated/sprite/Icon.svelte`. Both use the names in

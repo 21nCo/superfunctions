@@ -127,7 +127,7 @@ describe("sprite target", () => {
     expect(await generate("--check")).toBe(0);
   });
 
-  it.each(["https:", "https:asset", "javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
+  it.each(["?v=2", "https:", "https:asset", "javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
     "https://example:fixture@example.invalid/sprite.svg", "//assets.example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
     writeFileSync(config, JSON.stringify({ icons: [], targets, spriteUrl }));
     expect(await generate()).toBe(2);
