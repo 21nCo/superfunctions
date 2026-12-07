@@ -1,0 +1,23 @@
+packages/http-sveltekit/src/adapter.ts
+  s_0853cdfa80f16c::t_5d35d312c04f4e 8
+packages/http-sveltekit/test/consumer.mts
+  s_0853cdfa80f16c::t_363e0a6b80f4b7 5-11,14-28
+packages/http-sveltekit/test/packed-package.sh
+  s_0853cdfa80f16c::t_792a6d9242a814 28-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c75e042665319c1fa24455288967f23c3e44ce6",
+  "prompts": {},
+  "sessions": {
+    "s_0853cdfa80f16c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25003-ef3f-7853-bcd0-5f0c36563396",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

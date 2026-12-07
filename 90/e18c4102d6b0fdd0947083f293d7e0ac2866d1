@@ -1,0 +1,21 @@
+iconfn/typescript/src/custom.ts
+  s_79ecff1a9a0c10::t_9750c2fd29e3a3 118-125,128-131
+iconfn/typescript/test/custom.test.ts
+  s_79ecff1a9a0c10::t_fe62ec406beed4 101-102,108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "90e18c4102d6b0fdd0947083f293d7e0ac2866d1",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

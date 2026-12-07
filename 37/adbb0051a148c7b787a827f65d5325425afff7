@@ -1,0 +1,21 @@
+uifn/theme/CHANGELOG.md
+  s_08314f7d0f536c::t_25712f0752358a 3-6
+uifn/theme/package.json
+  s_08314f7d0f536c::t_3b9f1457434ea6 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37adbb0051a148c7b787a827f65d5325425afff7",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

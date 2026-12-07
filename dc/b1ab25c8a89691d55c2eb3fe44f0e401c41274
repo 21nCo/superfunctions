@@ -1,0 +1,25 @@
+scripts/architecture/import-boundaries.mjs
+  s_7bccdc008abed6::t_64c4ad0042dcf3 9,29-30,95,97,99-102,104
+.github/workflows/architecture-report.yml
+  s_7bccdc008abed6::t_64c4ad0042dcf3 44
+scripts/verify-public-boundary.test.mjs
+  s_7bccdc008abed6::t_64c4ad0042dcf3 75-91
+scripts/architecture/README.md
+  s_7bccdc008abed6::t_a9339157323394 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcb1ab25c8a89691d55c2eb3fe44f0e401c41274",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

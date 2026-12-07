@@ -1,0 +1,19 @@
+filefn/server/tests/client-artifacts.test.ts
+  s_522ac9ee91ab35::t_12a619e4b9be0a 66-67,125-131,1658-1659,1662-1666,1681,1701,1708,1711,1715-1726,1728,1764,1766-1767
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3044fcefe716688cdb83aef5d53ae6ae961427f7",
+  "prompts": {},
+  "sessions": {
+    "s_522ac9ee91ab35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9730e8d5-167c-4934-905e-9abc3ac55351",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

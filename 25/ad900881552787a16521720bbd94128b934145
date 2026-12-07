@@ -1,0 +1,21 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_e1a5a255cf8267::t_92a813bb1e6e20 209-212
+authfn/docs/static/llms-full.txt
+  s_e1a5a255cf8267::t_a58713ece46668 337-340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25ad900881552787a16521720bbd94128b934145",
+  "prompts": {},
+  "sessions": {
+    "s_e1a5a255cf8267": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1c1af76a-94e4-4bb1-bc6a-fa075a6695db",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

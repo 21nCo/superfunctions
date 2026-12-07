@@ -1,0 +1,26 @@
+.github/workflows/architecture-report.yml
+  s_7bccdc008abed6::t_b6d775be14cc03 1-77
+scripts/architecture/import-boundaries.mjs
+  s_7bccdc008abed6::t_438444e7234d55 1-64,66-83,85,87-126
+  s_7bccdc008abed6::t_b6d775be14cc03 65,84,86
+scripts/architecture/public-api.mjs
+  s_7bccdc008abed6::t_d579038ee5d4a1 1-212
+scripts/architecture/README.md
+  s_7bccdc008abed6::t_4e19f2d1ce9681 1-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9daf0d9e572edd40575c0917e1d49d003fceff4d",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

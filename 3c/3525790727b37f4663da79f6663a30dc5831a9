@@ -1,0 +1,25 @@
+iconfn/README.md
+  s_39a868e1585a27::t_de01ec96ff964a 1-5
+iconfn/package.json
+  s_39a868e1585a27::t_d486f4dace10c3 1-34
+release-packages.json
+  s_39a868e1585a27::t_bff118a2f47595 215-216
+superfunctions.owners.json
+  s_39a868e1585a27::t_30a206e27958ee 22,130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3c3525790727b37f4663da79f6663a30dc5831a9",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
