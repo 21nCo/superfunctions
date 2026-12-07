@@ -3,7 +3,7 @@ const credentialMarker = /\b(?:Bearer|token)/;
 const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
 const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
 const displayCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
-const skCredentialPattern = /\b(sk-[A-Za-z0-9_-]{8,})\b/g;
+const skCredentialPattern = /\bsk-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
 
 export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
   const values = Object.entries(environment).filter(([key, value]) => keyPattern.test(key) && Boolean(value)).map(([, value]) => value as string);

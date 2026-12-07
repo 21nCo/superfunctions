@@ -4,6 +4,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 import { digestJson, sha256 } from "../src/canonical.ts";
+import { redactText } from "../src/redaction.ts";
 import { memoryGateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
@@ -86,6 +87,28 @@ test("published identifiers redact overlapping credentials without losing live i
   const current = await deriveVerified({ ...context, ...retry }, { ...live, ...retry }, store);
   assert.equal(current.receipt.attemptId, result.receipt.attemptId);
   assert.notEqual(current.receipt.recordDigest, result.receipt.recordDigest);
+});
+
+test("hyphen-ended sk credentials are fully redacted in commands and identifiers", async () => {
+  for (const body of ["example-", "fixture-credential--"]) {
+    const credential = ["sk", body].join("-");
+    const { expected, receipt, store } = await fixture(["fixture-lint", credential]);
+    const runId = `(${credential})`;
+    const attemptId = `${credential}.`;
+    const context = { ...expected, gate: { ...expected.gate, id: credential }, runId, attemptId };
+    const live = { ...receipt, gateId: credential, runId, attemptId };
+    const result = await deriveVerified(context, live, store);
+    assert.equal(JSON.stringify(result).includes(body), false);
+    assert.deepEqual(result.receipt.command, ["fixture-lint", "[REDACTED]"]);
+    assert.equal(result.receipt.gateId, "[REDACTED]");
+    assert.equal(result.receipt.runId, "([REDACTED])");
+    assert.equal(result.receipt.attemptId, "[REDACTED].");
+    assert.equal(redactText(`(${credential})`, []), "([REDACTED])");
+
+    const malformed = { ...live, terminal: { ...live.terminal, exitCode: credential } };
+    const failure = await verifyAndDeriveGateReceipt(context, malformed, store);
+    assert.equal(JSON.stringify(failure), '{"status":"failed","reason":"invalid-receipt"}');
+  }
 });
 
 test("a JSON round trip keeps exact bindings and the completed exit code", async () => {
