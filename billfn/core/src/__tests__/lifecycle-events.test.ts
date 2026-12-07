@@ -644,6 +644,50 @@ describe('account entitlement projection', () => {
     expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
   });
 
+  it('keeps lifetime precedence after its price is removed from the catalog', async () => {
+    const sold = setup({ catalog: projectionCatalog });
+    const monthly = await sold.subscribe();
+    const lifetime = await sold.subscribe(secondary.planKey, 'lifetime');
+    const env = setup({
+      db: sold.db,
+      clock: sold.clock,
+      catalog: { plans: [primary, { ...secondary, prices: secondary.prices.filter(({ kind }) => kind === 'subscription') }] }
+    });
+
+    env.advance(MINUTE);
+    const renewal = await env.providerEvent('monthly-renewed', monthly.providerSubscriptionId, 'active');
+    expect(renewal.ok && renewal.data.processed).toBe(1);
+    const winner = { planKey: secondary.planKey, sourceEventId: expect.stringMatching(lifetime.subscriptionId) };
+    expect(await env.snapshot()).toMatchObject(winner);
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(winner);
+    expect(await env.effective()).toMatchObject(winner);
+    expect(env.ofType('entitlement.changed')).toEqual([]);
+  });
+
+  it('removes paid access on cancellation during a grant read failure with lifecycle disabled', async () => {
+    const env = setup({ onEvent: null });
+    const monthly = await env.subscribe();
+    const findMany = env.db.findMany.bind(env.db);
+    const read = vi.spyOn(env.db, 'findMany').mockImplementation((params) => {
+      if (params.model === 'entitlementGrants') throw new Error('grant read unavailable');
+      return findMany(params);
+    });
+    env.advance(MINUTE);
+    try {
+      const cancellation = await env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+      expect(cancellation.ok && cancellation.data.processed).toBe(1);
+      expect(await env.snapshot()).toMatchObject({ status: 'inactive', features: {}, limits: {} });
+    } finally {
+      read.mockRestore();
+    }
+    expect(await env.billfn.subscriptionProvider.isActive(env.subject)).toBe(false);
+    expect(await env.billfn.subscriptionProvider.hasFeature(env.subject, 'memotron')).toBe(false);
+    expect(await env.billfn.quotaProvider.checkQuota({ ...env.subject, requestedBytes: 1 })).toMatchObject({
+      allowed: false,
+      reason: 'subscription_inactive'
+    });
+  });
+
   it.each(['recompute', 'inactive checkout', 'recompute over an inactive subscription'] as const)(
     '%s leaves a grant effective without storing it or emitting another change event',
     async (write) => {

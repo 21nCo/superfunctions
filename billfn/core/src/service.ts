@@ -129,6 +129,8 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
+/** Catalog price kind recorded when BillFn applies verified subscription state. */
+const PRICE_KIND_METADATA_KEY = 'billfnPriceKind';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
@@ -4031,6 +4033,7 @@ async function applyVerificationState(
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     const metadata = {
       ...mergedMetadata,
+      [PRICE_KIND_METADATA_KEY]: input.price.kind,
       ...(providerStateAt
         ? {
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
@@ -4391,14 +4394,17 @@ function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: BillFnSu
     .map((subscription) => {
       const index = catalog.plans.findIndex((plan) => plan.planKey === subscription.planKey);
       const plan = catalog.plans[index];
-      const price = plan?.prices.find(
-        (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
-      );
+      const storedKind = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
+      const kind = storedKind === 'one_time' || storedKind === 'subscription'
+        ? storedKind
+        : plan?.prices.find(
+            (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
+          )?.kind;
       return {
         subscription,
         plan,
         planRank: index === -1 ? Infinity : index,
-        oneTime: price?.kind === 'one_time',
+        oneTime: kind === 'one_time',
         status: plan ? mapSubscriptionToEntitlementStatus(subscription.status) : 'inactive' as const
       };
     })
@@ -4512,7 +4518,8 @@ async function upsertEntitlements(
       return null;
     }
 
-    const grants = await listGrantRecords(deps, billingAccountId);
+    // The paid write needs grants only to compare effective entitlements for a lifecycle event.
+    const grants = deps.lifecycle.enabled ? await listGrantRecords(deps, billingAccountId) : undefined;
     const now = deps.now();
     const timestamp = nextSubscriptionUpdatedAt(now, existing?.updatedAt);
     const snapshot: BillFnEntitlementSnapshot = source
@@ -4538,19 +4545,22 @@ async function upsertEntitlements(
       snapshot.effectiveAt = existing.effectiveAt;
     }
 
-    // Use one grant view for both sides of the paid write. Later grant changes are reflected on the next read.
-    const previous = servedEntitlements(deps.catalog, billingAccountId, existing, grants, now);
-    const next = servedEntitlements(deps.catalog, billingAccountId, snapshot, grants, now);
-    // The overlay returns the original paid object when it wins. IDs are opaque within each source type.
-    const previousIsPaid = previous === existing;
-    const nextIsPaid = next === snapshot;
-    const previousSourceId = previousIsPaid ? previousPaidId : previous?.sourceEventId;
-    const nextSourceId = nextIsPaid ? nextPaidId : next.sourceEventId;
-    const servedUnchanged = previous && previousIsPaid === nextIsPaid &&
-      previousSourceId === nextSourceId && sameEntitlementValues(previous, next);
-    const events = servedUnchanged
-      ? []
-      : [entitlementChangeEvent(previous, next, timestamp, existing?.effectiveAt, nextIsPaid ? nextPaidId : undefined)];
+    const events: LifecycleEventInput[] = [];
+    if (grants) {
+      // Use one grant view for both sides of the paid write. Later grant changes are reflected on the next read.
+      const previous = servedEntitlements(deps.catalog, billingAccountId, existing, grants, now);
+      const next = servedEntitlements(deps.catalog, billingAccountId, snapshot, grants, now);
+      // The overlay returns the original paid object when it wins. IDs are opaque within each source type.
+      const previousIsPaid = previous === existing;
+      const nextIsPaid = next === snapshot;
+      const previousSourceId = previousIsPaid ? previousPaidId : previous?.sourceEventId;
+      const nextSourceId = nextIsPaid ? nextPaidId : next.sourceEventId;
+      const servedUnchanged = previous && previousIsPaid === nextIsPaid &&
+        previousSourceId === nextSourceId && sameEntitlementValues(previous, next);
+      if (!servedUnchanged) {
+        events.push(entitlementChangeEvent(previous, next, timestamp, existing?.effectiveAt, nextIsPaid ? nextPaidId : undefined));
+      }
+    }
     const { grant: _grant, ...values } = snapshot;
     // Some adapters omit undefined fields in an update; explicitly clear the previous source's optional values.
     const data = { ...values, expiresAt: values.expiresAt ?? null, sourceEventId: values.sourceEventId ?? null };
