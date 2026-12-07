@@ -134,6 +134,11 @@ describe("local SVG sets", () => {
     ["image", '<image href="#shape"/>', "", "unsupported element"],
     ["CSS at-rule", '<style><![CDATA[@media (prefers-color-scheme: dark) { .mark { fill: white } }]]></style><circle class="mark"/>', "", "unsupported CSS at-rule @media"],
     ["conflicting CSS declarations", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', "", 'stylesheet and inline style both declare "fill"'],
+    ["an escaped CSS property", String.raw`<style>.mark { fill: blue }</style><path class="mark" style="f\69ll:red" d="M1 1L10 1L10 10z"/>`, "", "CSS escapes are unsupported"],
+    ["the CSS all reset", '<style>.mark { fill: blue }</style><path class="mark" style="all:initial" d="M1 1L10 1L10 10z"/>', "", 'CSS "all" reset is unsupported'],
+    ["inline CSS priority", '<path style="fill:red !important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
+    ["inline CSS priority separated by a comment", '<path style="fill:red ! /* priority */ important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
+    ["stylesheet CSS priority", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();

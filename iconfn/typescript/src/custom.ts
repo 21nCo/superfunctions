@@ -69,6 +69,29 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
+function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = false): Set<string> {
+  if (css.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
+  const tokens = getCssTokens(inline ? `.iconfn-source { ${css} }` : css);
+  if (!Array.isArray(tokens)) throw new Error(inline ? "invalid SVG inline style" : "invalid SVG stylesheet");
+  if (inline && (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close" ||
+    tokens.slice(1, -1).some((token) => token.type !== "rule"))) {
+    throw new Error("expected only declarations in the SVG inline style");
+  }
+  const properties = new Set<string>();
+  for (const token of tokens) {
+    if (token.type === "at-rule") throw new Error(`unsupported CSS at-rule @${token.rule}`);
+    if (token.type !== "rule") continue;
+    const property = token.prop.trim().toLowerCase();
+    if (property === "all") throw new Error('the CSS "all" reset is unsupported in imported SVG styles');
+    // The tokenizer does not always flag a priority marker separated by comments.
+    if (token.important || /!\s*important\s*$/i.test(token.value)) {
+      throw new Error("CSS !important is unsupported in imported SVG styles");
+    }
+    properties.add(property);
+  }
+  return properties;
+}
+
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
 function checkSource(file: string, getCssTokens: CssTokens): void {
@@ -76,7 +99,7 @@ function checkSource(file: string, getCssTokens: CssTokens): void {
   let atRoot = true;
   let stylesheet: string | undefined;
   const stylesheetProperties = new Set<string>();
-  const inlineStyles: string[] = [];
+  const inlineProperties = new Set<string>();
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
   parser.on("processinginstruction", () => { throw new Error("processing instructions are unsupported"); });
   parser.on("opentag", (tag) => {
@@ -91,7 +114,9 @@ function checkSource(file: string, getCssTokens: CssTokens): void {
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
-      if (name === "style") inlineStyles.push(value);
+      if (name === "style") {
+        for (const property of sourceCssProperties(value, getCssTokens, true)) inlineProperties.add(property);
+      }
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
       }
@@ -104,26 +129,16 @@ function checkSource(file: string, getCssTokens: CssTokens): void {
   parser.on("cdata", addStylesheetText);
   parser.on("closetag", (tag) => {
     if (tag.local !== "style" || stylesheet === undefined) return;
-    const tokens = getCssTokens(stylesheet);
-    if (!Array.isArray(tokens)) throw new Error("invalid SVG stylesheet");
-    const rule = tokens.find((token) => token.type === "at-rule");
-    if (rule) throw new Error(`unsupported CSS at-rule @${rule.rule}`);
-    for (const token of tokens) {
-      if (token.type === "rule") stylesheetProperties.add(token.prop.trim().toLowerCase());
-    }
+    for (const property of sourceCssProperties(stylesheet, getCssTokens)) stylesheetProperties.add(property);
     stylesheet = undefined;
   });
   parser.write(readFileSync(file, "utf8")).close();
 
   // Iconify can lower inline styles to presentation attributes before it
   // applies stylesheet rules. Refuse declarations that can lose precedence.
-  if (!stylesheetProperties.size) return;
-  for (const style of inlineStyles) {
-    const tokens = getCssTokens(`.iconfn-source { ${style} }`);
-    if (!Array.isArray(tokens)) throw new Error("invalid inline style in an SVG with a stylesheet");
-    const overlap = tokens.find((token) => token.type === "rule" && stylesheetProperties.has(token.prop.trim().toLowerCase()));
-    if (overlap?.type === "rule") {
-      throw new Error(`SVG stylesheet and inline style both declare ${JSON.stringify(overlap.prop)}. Use one declaration form for this property.`);
+  for (const property of inlineProperties) {
+    if (stylesheetProperties.has(property)) {
+      throw new Error(`SVG stylesheet and inline style both declare ${JSON.stringify(property)}. Use one declaration form for this property.`);
     }
   }
 }
