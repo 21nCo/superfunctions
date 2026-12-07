@@ -299,6 +299,8 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
     // The content registers, and an extra read lands before the queued refresh.
     const content = document.createElement('div');
     content.id = String((bridge.getPartProps('content', undefined, {}) as { id?: string }).id);
+    // An open dialog's content needs an accessible name once it registers.
+    content.setAttribute('aria-label', 'Content');
     document.body.append(content);
     bridge.registerElement('content', undefined, content);
     expect(bridge.getPartProps('trigger', undefined, {}).aria?.controls).toBe(content.id);
