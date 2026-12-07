@@ -1,0 +1,21 @@
+uifn/theme-tailwind/src/__tests__/manifest.test.ts
+  s_c0f946004603a0::t_6b2201ffff28f2 89-97,107-115
+uifn/theme-tailwind/src/manifest.ts
+  s_c0f946004603a0::t_ef2693fa48c975 82,95-101,110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75e577ba35d0c85b76530a4dbcef1e9fe8cc5336",
+  "prompts": {},
+  "sessions": {
+    "s_c0f946004603a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-763a-7b62-a211-f7d2ee64bfff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

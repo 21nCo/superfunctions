@@ -1,0 +1,19 @@
+devfn/proxy/test/oauth-relay-service.test.ts
+  s_2ef132a272d150::t_b01536df0e3760 7,599-628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "51857fe58523cc0883911cbc361e9d73cce41b9a",
+  "prompts": {},
+  "sessions": {
+    "s_2ef132a272d150": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d39-edf4-7881-8ead-8814db7a7b63",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

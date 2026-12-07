@@ -1,0 +1,29 @@
+datafn/client/src/sync/engine.ts
+  s_c746f33a43acf6::t_cc06a73e9db43e 681-682
+datafn/server/README.md
+  s_c746f33a43acf6::t_a03bb0eea950eb 886-890
+datafn/server/src/namespace-erase.ts
+  s_c746f33a43acf6::t_9eae2dce0364bf 599,700-701,809,1024,1090,1100-1109,1111-1113,1115-1125,1127-1135,1137,1151,1155,1785-1788,1802-1804,1813-1822,1825-1829,1832-1836
+datafn/client/__tests__/sync.test.ts
+  s_c746f33a43acf6::t_58c193f2897b92 1034-1062
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_c746f33a43acf6::t_e3185eea63993b 1391
+datafn/server/__tests__/namespace-erase.test.ts
+  s_c746f33a43acf6::t_cd295b0df996e9 1455-1456
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f74790e0a6e3585e08ed7085e2ef3189a884818",
+  "prompts": {},
+  "sessions": {
+    "s_c746f33a43acf6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "deb02039-1311-48c5-b1a5-ede2212543ab",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

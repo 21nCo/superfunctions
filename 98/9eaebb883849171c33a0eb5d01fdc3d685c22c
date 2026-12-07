@@ -1,0 +1,21 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_b73fa3c6566061::t_05530fb064904a 1882-1891
+packages/oauth-core/src/redaction.ts
+  s_b73fa3c6566061::t_28d96c66bea5c8 1951-1954,1959-1961
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "989eaebb883849171c33a0eb5d01fdc3d685c22c",
+  "prompts": {},
+  "sessions": {
+    "s_b73fa3c6566061": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f97-bc56-75f0-bb6d-84995c7a9acc",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

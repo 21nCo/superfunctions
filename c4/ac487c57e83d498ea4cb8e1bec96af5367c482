@@ -1,0 +1,24 @@
+uifn/theme/src/preference-media.ts
+  s_d45135e2d9b97b::t_0663e7bf60da2e 21-22,27-28,31-36,39-42
+uifn/theme/src/appearance.ts
+  s_d45135e2d9b97b::t_aaac5023f97a68 173,177-180
+  s_d45135e2d9b97b::t_c14e376536d605 78,118-129,162,174-176,181-188,195,197,200,206-216,219-222,226
+uifn/theme/src/__tests__/appearance.test.ts
+  s_d45135e2d9b97b::t_1246995914825a 2,58-71,86-99,121-144,198,204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4ac487c57e83d498ea4cb8e1bec96af5367c482",
+  "prompts": {},
+  "sessions": {
+    "s_d45135e2d9b97b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d55-6643-7281-9a9c-c2c3fb41339a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

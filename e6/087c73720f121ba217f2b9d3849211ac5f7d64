@@ -1,0 +1,21 @@
+packages/middleware/package.json
+  s_686a6edb703884::t_a9473a57078847 3,37
+package-lock.json
+  s_686a6edb703884::t_d45eeb15567d89 12677-12699,59252,59264,60062-60084,63721-63743
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e6087c73720f121ba217f2b9d3849211ac5f7d64",
+  "prompts": {},
+  "sessions": {
+    "s_686a6edb703884": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b06-dee2-71e0-80d9-191a52d2a163",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+authfn/core/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 8,24,40,56
+authfn/admin/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 1-26
+authfn/client/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 1-26
+plugfn/core/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 8,19,29
+authfn/email-otp/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 1-26
+authfn/password/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 1-26
+authfn/oauth-provider/turbo.json
+  s_76424c004c4da7::t_847b9628fac849 8,15,22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1056530274014ef0cd18892e71045e87b53f6f47",
+  "prompts": {},
+  "sessions": {
+    "s_76424c004c4da7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23acc-6900-7260-9640-596a20bec697",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

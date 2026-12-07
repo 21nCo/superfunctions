@@ -1,0 +1,31 @@
+packages/db/src/testing/transaction-conformance.test.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 1,18-28,40-41
+packages/db/src/testing/transaction-conformance.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 27,42-44,85,87-89,94-117,127,155-157
+packages/db/src/adapters/drizzle/index.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 389-391
+packages/db/src/adapter/errors.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 60
+packages/db/src/adapters/postgres-transaction.test.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 1-18
+.github/workflows/datafn-postgres.yml
+  s_629e99c638f250::t_6b6ffe8003bccb 116-120
+packages/db/src/adapters/postgres-transaction.ts
+  s_629e99c638f250::t_6b6ffe8003bccb 1,8-12,16-28,31-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6bf0c66e228f9bf64c1ced51c713f08de4745ad1",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
