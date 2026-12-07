@@ -337,6 +337,46 @@ describe('generate-migration AuthFn v4 preflight', () => {
       process.exitCode = undefined;
     }
 
+    const placementDeclaration = 'const placement = { indexId: "test-id" };';
+    const unresolvedPlacement = /credentialPlacement\.indexId is not statically known \(placement\)/;
+    const configEscapes = [
+      {
+        scenario: 'a plugin list passed to a helper',
+        setup: 'const plugins = []; function append(list) { list.push(passwordPlugin()); } append(plugins);',
+        extraAuthConfig: ['plugins'],
+        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
+      },
+      {
+        scenario: 'a placement object passed to a helper',
+        setup: `${placementDeclaration} function change(value) { value.indexId = process.env.TEST_INDEX_ID; } change(placement);`,
+        extraAuthConfig: ['credentialPlacement: placement'],
+        diagnostic: unresolvedPlacement,
+      },
+      {
+        scenario: 'a placement object passed to a computed call',
+        setup: `${placementDeclaration} Object["assign"](placement, { indexId: process.env.TEST_INDEX_ID });`,
+        extraAuthConfig: ['credentialPlacement: placement'],
+        diagnostic: unresolvedPlacement,
+      },
+      {
+        scenario: 'an exported plugin list',
+        setup: 'export const plugins = [];',
+        extraAuthConfig: ['plugins'],
+        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
+      },
+      {
+        scenario: 'a placement object exported under another name',
+        setup: `${placementDeclaration} export { placement as sharedPlacement };`,
+        extraAuthConfig: ['credentialPlacement: placement'],
+        diagnostic: unresolvedPlacement,
+      },
+    ];
+
+    it.each(configEscapes)('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
+      connectPostgres(postgresMarkerFixture());
+      await expectPostgresRefusal(diagnostic, options);
+    });
+
     it.each([
       { scenario: 'a restrictive marker', options: { marker: { is_nullable: 'NO' } }, diagnostic: /placement_retired_index_id.*nullable, writable string/ },
       {
@@ -372,11 +412,24 @@ describe('generate-migration AuthFn v4 preflight', () => {
       { current: 4, target: 4, plugins: '[oauth.provider()]' },
       { current: 3, target: 4, plugins: '[{ name: "test-inline", routes: () => [] }]' },
       { current: 3, target: 4, plugins: 'safePlugins', setup: 'const safePlugins = [{ name: "test-inline" }];' },
-    ])('allows plugins $plugins at v$current with target v$target', async ({ current, target, plugins, setup }) => {
+      {
+        current: 3,
+        target: 4,
+        plugins: 'safePlugins',
+        setup: `const plugin = { name: "test-inline" };
+          const defaults = [plugin];
+          const safePlugins = [...defaults];
+          const indexId = "test-id";
+          const placement = { indexId };`,
+        extraAuthConfig: ['credentialPlacement: { ...placement }'],
+      },
+    ])('allows plugins $plugins at v$current with target v$target', async ({
+      current, target, plugins, setup, extraAuthConfig = [],
+    }) => {
       connectPostgres(postgresMarkerFixture());
       authVersion = current;
       authFnTargetVersion = target;
-      const result = await runCli({ mixed: true, args: ['--dry-run'], extraAuthConfig: [`plugins: ${plugins}`], setup });
+      const result = await runCli({ mixed: true, args: ['--dry-run'], extraAuthConfig: [`plugins: ${plugins}`, ...extraAuthConfig], setup });
       expect(result.stderr).toBe('');
       expect(result.stdout).toContain('-- Migration for plugfn');
       if (target > current) expect(result.stdout).toContain(`From version ${current} to ${target}`);
@@ -393,15 +446,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
       },
       {
         scenario: 'an ID assigned through a property alias',
-        setup: 'const placement = { indexId: "test-id" }; const alias = placement; alias["indexId"] = process.env.TEST_INDEX_ID;',
+        setup: `${placementDeclaration} const alias = placement; alias["indexId"] = process.env.TEST_INDEX_ID;`,
         extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: /credentialPlacement\.indexId is not statically known \(placement\)/,
+        diagnostic: unresolvedPlacement,
       },
       {
         scenario: 'an ID changed with Object.assign',
-        setup: 'const placement = { indexId: "test-id" }; Object.assign(placement, { indexId: process.env.TEST_INDEX_ID });',
+        setup: `${placementDeclaration} Object.assign(placement, { indexId: process.env.TEST_INDEX_ID });`,
         extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: /credentialPlacement\.indexId is not statically known \(placement\)/,
+        diagnostic: unresolvedPlacement,
       },
     ])('refuses $scenario before emitting a migration', async ({ diagnostic, scenario: _scenario, ...options }) => {
       connectPostgres(postgresMarkerFixture({ marker: { data_type: 'character varying', character_maximum_length: 255 } }));
@@ -464,8 +517,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const { rows } = await client.query('SELECT version FROM _superfunctions_schema_versions WHERE namespace = $1', [namespace]);
         return rows[0]?.version ?? 0;
       });
-      const refuseAtVersionThree = async (diagnostic: RegExp, dryRun = false) => {
-        await expectPostgresRefusal(diagnostic, { dryRun });
+      const refuseAtVersionThree = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
+        await expectPostgresRefusal(diagnostic, options);
         expect(await version(authNamespace)).toBe(3);
       };
       const otherAuthTable = 'tenant_auth_marker_fixture_sibling';
@@ -493,6 +546,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query('ALTER TABLE test_child DROP CONSTRAINT test_token_parent_fk');
 
         plugFnCliTables = [siblingSchema];
+        for (const { diagnostic, ...options } of configEscapes) {
+          await refuseAtVersionThree(diagnostic, options);
+        }
         const marker = `ALTER TABLE ${tokenTable} ADD COLUMN ${markerColumn} text`;
         const nameCollision = (create: string) => `DROP INDEX ${tokenIndex}; ${create}`;
         const { rows: [{ server_version_num: serverVersion }] } = await client.query('SHOW server_version_num');
@@ -523,7 +579,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         ] as const) {
           await client.query('SAVEPOINT refusal');
           await client.query(sql);
-          await refuseAtVersionThree(diagnostic, true);
+          await refuseAtVersionThree(diagnostic, { dryRun: true });
           await client.query('ROLLBACK TO refusal');
           await client.query('RELEASE refusal');
         }

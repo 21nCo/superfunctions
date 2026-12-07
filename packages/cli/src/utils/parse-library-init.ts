@@ -38,7 +38,7 @@ export function parseLibraryInitializations(
   
   const results: ParsedLibraryInit[] = [];
   let checker: ts.TypeChecker | undefined;
-  let mutatedBindings: ReadonlySet<ts.Symbol> | undefined;
+  let bindingReferences: ReadonlyMap<ts.Symbol, ts.Identifier[]> | undefined;
   function getChecker(): ts.TypeChecker {
     if (!checker) {
       const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
@@ -76,7 +76,7 @@ export function parseLibraryInitializations(
               functionName,
               config,
               ...(libraryName === 'authfn' && authFnConfigFacts(
-                configArg, getChecker(), mutatedBindings ??= findMutatedBindings(sourceFile, getChecker()),
+                configArg, getChecker(), bindingReferences ??= collectBindingReferences(sourceFile, getChecker()),
               )),
               location: { line: line + 1, column: character + 1 },
             });
@@ -94,96 +94,95 @@ export function parseLibraryInitializations(
   return results;
 }
 
+function isExpressionWrapper(node: ts.Node) {
+  return ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ||
+    ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node);
+}
+
 function unwrapExpression(node: ts.Node): ts.Node {
-  while (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ||
-         ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+  while (isExpressionWrapper(node)) {
     node = node.expression;
   }
   return node;
 }
 
 function bindingSymbol(node: ts.Identifier, checker: ts.TypeChecker): ts.Symbol | undefined {
-  return ts.isShorthandPropertyAssignment(node.parent)
-    ? checker.getShorthandAssignmentValueSymbol(node.parent)
-    : checker.getSymbolAtLocation(node);
+  const { parent } = node;
+  if (ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
+    return checker.getShorthandAssignmentValueSymbol(parent);
+  }
+  if (ts.isExportSpecifier(parent) && (parent.propertyName ?? parent.name) === node) {
+    return checker.getExportSpecifierLocalTargetSymbol(parent);
+  }
+  return checker.getSymbolAtLocation(node);
 }
 
-/** A const binding still permits writes through its properties and aliases. */
-function findMutatedBindings(sourceFile: ts.SourceFile, checker: ts.TypeChecker): ReadonlySet<ts.Symbol> {
-  const mutations = new Set<ts.Symbol>();
-
-  function mark(node: ts.Node, throughReference = false, seen = new Set<ts.Symbol>()): void {
-    node = unwrapExpression(node);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      mark(node.expression, true, seen);
-    } else if (ts.isIdentifier(node)) {
-      const symbol = bindingSymbol(node, checker);
-      if (!symbol || seen.has(symbol)) return;
-      seen.add(symbol);
-      mutations.add(symbol);
-      const declaration = symbol.valueDeclaration;
-      if (throughReference && declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
-        mark(declaration.initializer, true, seen);
-      }
-    } else if (ts.isArrayLiteralExpression(node)) {
-      for (const element of node.elements) mark(element);
-    } else if (ts.isObjectLiteralExpression(node) && !throughReference) {
-      for (const entry of node.properties) {
-        if (ts.isShorthandPropertyAssignment(entry)) mark(entry.name);
-        if (ts.isPropertyAssignment(entry)) mark(entry.initializer);
-        if (ts.isSpreadAssignment(entry)) mark(entry.expression);
-      }
-    } else if (ts.isSpreadElement(node)) {
-      mark(node.expression);
-    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      mark(node.left);
-    }
-  }
-
+function collectBindingReferences(sourceFile: ts.SourceFile, checker: ts.TypeChecker) {
+  const references = new Map<ts.Symbol, ts.Identifier[]>();
   function visit(node: ts.Node): void {
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      mark(node.left);
-    } else if (ts.isDeleteExpression(node)) {
-      mark(node.expression);
-    } else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-        (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
-      mark(node.operand);
-    } else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
-      mark(node.initializer);
-    } else if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-      const callee = unwrapExpression(ts.isCallExpression(node) ? node.expression : node.tag);
-      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
-        mark(callee.expression, true);
-      }
-      // These calls write through their first argument instead of the receiver.
-      if (ts.isCallExpression(node) && node.arguments[0] && ts.isPropertyAccessExpression(callee) &&
-          ts.isIdentifier(callee.expression)) {
-        const receiver = callee.expression.text;
-        const method = callee.name.text;
-        if ((receiver === 'Object' && ['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'].includes(method)) ||
-            (receiver === 'Reflect' && ['set', 'defineProperty', 'deleteProperty', 'setPrototypeOf'].includes(method))) {
-          mark(node.arguments[0], true);
-        }
+    if (ts.isIdentifier(node)) {
+      const symbol = bindingSymbol(node, checker);
+      const declaration = symbol?.valueDeclaration;
+      if (symbol && declaration && ts.isVariableDeclaration(declaration) && node !== declaration.name) {
+        const uses = references.get(symbol);
+        if (uses) uses.push(node);
+        else references.set(symbol, [node]);
       }
     }
     ts.forEachChild(node, visit);
   }
   visit(sourceFile);
-  return mutations;
+  return references;
 }
 
-function authFnConfigFacts(config: ts.Node, checker: ts.TypeChecker, mutations: ReadonlySet<ts.Symbol>) {
+function authFnConfigFacts(
+  config: ts.Node,
+  checker: ts.TypeChecker,
+  references: ReadonlyMap<ts.Symbol, ts.Identifier[]>,
+) {
+  const initializers = new Map<ts.Symbol, ts.Expression | undefined>();
+
+  // Trust a reference only when it flows through literal values into this config.
+  function isConfigValue(node: ts.Node): boolean {
+    while (node !== config) {
+      const { parent } = node;
+      if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name)) {
+        return constInitializer(bindingSymbol(parent.name, checker)) !== undefined;
+      }
+      const isPlainValue =
+        ((isExpressionWrapper(parent) || ts.isSpreadAssignment(parent) || ts.isSpreadElement(parent)) &&
+          parent.expression === node) ||
+        (ts.isPropertyAssignment(parent) && parent.initializer === node) ||
+        (ts.isShorthandPropertyAssignment(parent) && parent.name === node) ||
+        ts.isObjectLiteralExpression(parent) || ts.isArrayLiteralExpression(parent);
+      if (!isPlainValue) return false;
+      node = parent;
+    }
+    return true;
+  }
+
+  function constInitializer(symbol: ts.Symbol | undefined): ts.Expression | undefined {
+    if (!symbol) return undefined;
+    if (initializers.has(symbol)) return initializers.get(symbol);
+    const declaration = symbol.valueDeclaration;
+    if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer ||
+        !(declaration.parent.flags & ts.NodeFlags.Const) ||
+        (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export)) return undefined;
+
+    // Treat cycles through aliases as unresolved.
+    initializers.set(symbol, undefined);
+    if (references.get(symbol)?.every(isConfigValue)) {
+      initializers.set(symbol, declaration.initializer);
+    }
+    return initializers.get(symbol);
+  }
+
   function dereference(node: ts.Node): ts.Node {
-    const seen = new Set<ts.Node>();
     node = unwrapExpression(node);
-    while (ts.isIdentifier(node) && !seen.has(node)) {
-      seen.add(node);
-      const symbol = bindingSymbol(node, checker);
-      const declaration = symbol?.valueDeclaration;
-      if (!symbol || !declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer ||
-          mutations.has(symbol) || !(declaration.parent.flags & ts.NodeFlags.Const)) break;
-      node = unwrapExpression(declaration.initializer);
+    while (ts.isIdentifier(node)) {
+      const initializer = constInitializer(bindingSymbol(node, checker));
+      if (!initializer) break;
+      node = unwrapExpression(initializer);
     }
     return node;
   }

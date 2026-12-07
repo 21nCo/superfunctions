@@ -206,8 +206,10 @@ before writing or previewing a v4 upgrade. The `placement_retired_index_id`
 column must accept nullable text of at least 255 characters, default to NULL,
 and use a UTF-8 database. When the migration configuration declares
 `credentialPlacement`, provide `credentialPlacement.indexId` as a statically
-resolvable nonempty string without NUL characters that fits the marker. Use
-stable declarations for this value and for plugins in the migration config.
+resolvable nonempty string without NUL characters that fits the marker. Define
+this value and the plugin list inline or use local constants referenced only
+while building the AuthFn config. The CLI refuses bindings passed to helpers,
+exported, or accessed outside the config.
 The command preserves unrelated validated checks.
 
 The CLI refuses restrictive markers, marker-dependent or unresolved catalog
