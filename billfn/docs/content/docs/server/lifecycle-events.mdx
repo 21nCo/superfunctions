@@ -31,7 +31,7 @@ Without `onEvent`, BillFn records no events. Configure the handler in every proc
 
 ## Events
 
-When the grant store is unavailable during a subscription write, the paid snapshot can still commit and the notice reports the previous and next paid values. A grant created, revoked, or expired during the write can change access before that notice arrives. Use `getEntitlements` to read the current state after the grant store recovers.
+When a subscription write needs grants to prepare a notice, it waits up to 500 ms for the grant read. The grant query can continue after the deadline. If the read fails or times out, the notice uses the previous and next paid values. The paid snapshot commit still needs a free adapter connection. A grant created, revoked, or expired during the write can change access before that notice arrives. Use `getEntitlements` to read the current state after the grant store recovers.
 
 | Type | When | `data` |
 | --- | --- | --- |
