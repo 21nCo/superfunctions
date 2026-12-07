@@ -42,12 +42,12 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
     seen.add(token.name);
   }
   if (values.config === "") throw new Error("Provide a path for --config.");
+  const report = (message: string) => io.error(message);
   switch (command) {
     case "add": {
       if (!positionals.length) throw new Error("Provide at least one prefix:name to add.");
       if (values.name !== undefined && positionals.length !== 1) throw new Error("--name requires exactly one icon.");
       const path = values.config ?? defaultConfig;
-      const report = (message: string) => io.error(message);
       const added = await addIcons(path, positionals, { name: values.name, report });
       if (added.length) io.log(`Added: ${added.join(", ")}`);
       if (values.generate) await generate(path, { report });
@@ -60,7 +60,7 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
       if (!/^\d+$/.test(rawLimit) || !Number.isSafeInteger(limit) || limit < 1) {
         throw new Error("--limit must be a positive integer.");
       }
-      const results = searchIcons(positionals[0], { prefix: values.set, limit, config: values.config });
+      const results = searchIcons(positionals[0], { prefix: values.set, limit, config: values.config, report });
       if (values.json) io.log(JSON.stringify({ results }));
       else if (!results.length) io.log("No matching icons.");
       else for (const result of results) io.log(`${result.icon}\t${result.set}\t${result.licenseCategory}`);
@@ -68,7 +68,7 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
     }
     case "list": {
       if (positionals.length) throw new Error("List does not take positional arguments.");
-      const output = listIcons(values.config);
+      const output = listIcons(values.config, report);
       if (values.json) {
         io.log(JSON.stringify(output));
       } else {

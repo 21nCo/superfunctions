@@ -129,6 +129,18 @@ describe("search and list", () => {
     expect(output().results).toEqual([{ icon: "bundle:moon", set: "Fixture icons", licenseCategory: "attribution" }]);
   });
 
+  it("keeps dedicated sets discoverable when the aggregate index is broken", async () => {
+    aggregateFixtureSet(project, "bundle", { icons: { moon: shape } });
+    writeFileSync(join(project, "node_modules", "@iconify", "json", "collections.json"), "{");
+    expect(await run("list", "--json")).toBe(0);
+    expect(output().sets.map((set: { prefix: string }) => set.prefix)).toEqual(["locked", "sample"]);
+    expect(await run("search", "arrow", "--limit", "1", "--json")).toBe(0);
+    expect(output().results[0].icon).toBe("sample:arrow");
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipping @iconify\/json: Cannot read Iconify JSON.*collections\.json/));
+    expect(await run("search", "moon", "--set", "bundle", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/Cannot read Iconify JSON.*collections\.json/));
+  });
+
   it.each(["bad-alias", "effect-alias"])("omits %s when its resolved geometry is unsupported", async (ref) => {
     expect(await run("search", ref, "--set", "sample", "--json")).toBe(0);
     expect(output().results).toEqual([]);

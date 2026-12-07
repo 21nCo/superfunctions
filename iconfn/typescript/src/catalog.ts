@@ -33,11 +33,18 @@ function matchKeywords(metadata: unknown, query: string, names: Set<string>): vo
   }
 }
 
-export function searchIcons(query: string, { prefix: selectedPrefix, limit, config }: { prefix?: string; limit: number; config?: string }): SearchResult[] {
+interface SearchOptions {
+  prefix?: string;
+  limit: number;
+  config?: string;
+  report: (message: string) => void;
+}
+
+export function searchIcons(query: string, { prefix: selectedPrefix, limit, config, report }: SearchOptions): SearchResult[] {
   const normalized = query.trim().toLowerCase();
   const cwd = optionalConfig(config)?.configDir ?? process.cwd();
   const matches: Array<{ rank: number; result: SearchResult }> = [];
-  for (const { prefix, data, metadata, searchLabels, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true })) {
+  for (const { prefix, data, metadata, searchLabels, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true, report })) {
     const categoryMatches = new Set<string>();
     matchKeywords(data.categories, normalized, categoryMatches);
     matchKeywords(keywords?.categories, normalized, categoryMatches);
@@ -79,9 +86,9 @@ function iconName(ref: string): string {
   return ref.slice(ref.indexOf(":") + 1);
 }
 
-export function listIcons(path: string | undefined) {
+export function listIcons(path: string | undefined, report: (message: string) => void) {
   const loaded = optionalConfig(path);
-  const sets = Array.from(installedIconSets(loaded?.configDir ?? process.cwd()), ({ prefix, data, metadata }) => ({
+  const sets = Array.from(installedIconSets(loaded?.configDir ?? process.cwd(), { report }), ({ prefix, data, metadata }) => ({
     prefix,
     name: metadata.name,
     package: metadata.package,

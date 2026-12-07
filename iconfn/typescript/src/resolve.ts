@@ -92,8 +92,9 @@ function directoryEntries(directory: string): string[] {
   }
 }
 
-function installedPrefixes(require: NodeRequire): string[] {
+function discoverSets(require: NodeRequire, report: (message: string) => void) {
   const prefixes = new Set<string>();
+  let skipAggregate = false;
   for (const directory of require.resolve.paths("@iconify-json") ?? []) {
     for (const name of directoryEntries(join(directory, "@iconify-json"))) {
       if (iconNamePattern.test(name)) prefixes.add(name);
@@ -104,9 +105,14 @@ function installedPrefixes(require: NodeRequire): string[] {
     const root = dirname(aggregate);
     const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
     if (collections && isWithinDirectory(root, collections)) {
-      const data = readJson<unknown>(collections);
-      if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
-      for (const prefix of Object.keys(data)) if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+      try {
+        const data = readJson<unknown>(collections);
+        if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
+        for (const prefix of Object.keys(data)) if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+      } catch (error) {
+        skipAggregate = true;
+        report(`Skipping @iconify/json: ${error instanceof Error ? error.message : String(error)}.`);
+      }
     }
     for (const filename of directoryEntries(join(root, "json"))) {
       if (!filename.endsWith(".json")) continue;
@@ -114,18 +120,27 @@ function installedPrefixes(require: NodeRequire): string[] {
       if (iconNamePattern.test(prefix)) prefixes.add(prefix);
     }
   }
-  return [...prefixes].sort();
+  return { prefixes: [...prefixes].sort(), skipAggregate };
 }
 
-export function* installedIconSets(cwd: string, { prefix, keywords = false }: { prefix?: string; keywords?: boolean } = {}) {
+interface CatalogOptions {
+  prefix?: string;
+  keywords?: boolean;
+  report: (message: string) => void;
+}
+
+export function* installedIconSets(cwd: string, { prefix, keywords = false, report }: CatalogOptions) {
   const require = createRequire(join(realpathSync.native(cwd), "iconfn.config.json"));
   if (prefix !== undefined && !iconNamePattern.test(prefix)) throw new Error(`Invalid icon set "${prefix}".`);
-  for (const name of prefix === undefined ? installedPrefixes(require) : [prefix]) {
+  const { prefixes, skipAggregate } = prefix === undefined
+    ? discoverSets(require, report) : { prefixes: [prefix], skipAggregate: false };
+  for (const name of prefixes) {
     const files = findInstalledSet(require, name);
     if (!files) {
       if (prefix !== undefined) throw new Error(`Icon set "${prefix}" was not found among the installed sets.`);
       continue;
     }
+    if (skipAggregate && files.package === "@iconify/json") continue;
     const set = loadSet(files, name, false);
     const root = dirname(files.manifest);
     const metadataPath = keywords && files.package !== "@iconify/json"
