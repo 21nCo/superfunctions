@@ -1,0 +1,95 @@
+package-lock.json
+  s_651abd2b6a0486::t_235bf825ff0245 1284-1310,1337-1363,1392-1418,1541-1567,1735-1762,2055-2081,2425,2481-2507,2850,2906-2932,3275,3331-3357,3699,3780-3806,4148,4212-4238,4276-4309,4408-4434,4466-4492,4617-4644,4711-4738,4769-4774,4907-4934,5796-5823,5849-5876,9715-9742,10821-10847,12510,13236,17523-17556,59386,59871-59898,60210-60237,60627,60708-60711,60713-60715,60718-60721,60724-60730,60735-60747,62461-62488,63947,64437,65322,73535,73543,74284,74297
+.github/workflows/uifn-browser.yml
+  s_a2aadba8007b9a::t_3a0a8f7612ab8e 3,36-68
+authfn/admin/turbo.json
+  s_a2aadba8007b9a::t_502e93aa94bfae 1-26
+authfn/client/turbo.json
+  s_a2aadba8007b9a::t_5726680560e6e0 1-26
+authfn/core/turbo.json
+  s_a2aadba8007b9a::t_de4cd0f79ba745 8,24,40,56
+authfn/email-otp/turbo.json
+  s_a2aadba8007b9a::t_eaec7acf83e96b 1-26
+authfn/examples/account-settings/server/package.json
+  s_a2aadba8007b9a::t_2ffbc956f0399e 21
+authfn/examples/multi-region-routing/server/package.json
+  s_a2aadba8007b9a::t_8b1b0dec53fc3d 20
+authfn/examples/otp-recovery/server/package.json
+  s_a2aadba8007b9a::t_48124e0f555e1e 20
+authfn/examples/password-sessions/server/package.json
+  s_a2aadba8007b9a::t_97abddf44e7b54 19
+authfn/examples/social-oauth/server/package.json
+  s_a2aadba8007b9a::t_8aaaa825d61cc0 19
+authfn/oauth-provider/turbo.json
+  s_a2aadba8007b9a::t_7d8f9d7c9f6820 8,15,22
+authfn/password/turbo.json
+  s_a2aadba8007b9a::t_037df22873b945 1-26
+billfn/core/turbo.json
+  s_a2aadba8007b9a::t_20c2cd9caab3c4 6
+filefn/docs/package.json
+  s_a2aadba8007b9a::t_4082605193e5c1 48
+filefn/server/package.json
+  s_a2aadba8007b9a::t_59c360f57f64c9 44
+packages/db/CHANGELOG.md
+  s_a2aadba8007b9a::t_7b449a3214deca 3,5,14-16
+packages/db/package.json
+  s_a2aadba8007b9a::t_10dd44cdfc4de7 3
+packages/middleware/turbo.json
+  s_a2aadba8007b9a::t_45ff02ae76fbc4 1-9
+plugfn/core/package.json
+  s_a2aadba8007b9a::t_0e6e2ee8b267db 54
+plugfn/core/turbo.json
+  s_a2aadba8007b9a::t_3e9d68d0ae215c 8,20,31
+plugfn/examples/example-01/backend/README.md
+  s_a2aadba8007b9a::t_c0e1041be7b975 21
+plugfn/examples/example-01/backend/package.json
+  s_a2aadba8007b9a::t_3e1b58fe26efdb 17
+scripts/generate-uifn-phase-16.mjs
+  s_a2aadba8007b9a::t_6ff6187ad14e26 17-24,53-71,89-90,116,136,143,156,161-183
+scripts/sign-uifn-registry-kms.test.mjs
+  s_a2aadba8007b9a::t_407af2bfeaddad 4,484-555
+secfn/core/package.json
+  s_a2aadba8007b9a::t_0d472d4ca691ac 48
+secfn/server/package.json
+  s_a2aadba8007b9a::t_d82d1fb61b2b1c 48
+superconsole/package.json
+  s_a2aadba8007b9a::t_e9a0699063dbd1 33
+uifn/theme-tailwind/CHANGELOG.md
+  s_a2aadba8007b9a::t_d9f21e855f50ef 1-6
+uifn/theme-tailwind/README.md
+  s_a2aadba8007b9a::t_1ce0212fbe3fe8 13-37
+uifn/theme-tailwind/package.json
+  s_a2aadba8007b9a::t_9e32fd75e49397 3,32
+uifn/theme-tailwind/src/__tests__/theme-tailwind.test.ts
+  s_a2aadba8007b9a::t_d533f04afe3a39 1-3,12-13,42-92
+uifn/theme-tailwind/src/index.ts
+  s_a2aadba8007b9a::t_41a33a53e04361 132-149
+watchfn/typescript/README.md
+  s_a2aadba8007b9a::t_c4f1c612d6e4cc 149
+watchfn/typescript/package.json
+  s_a2aadba8007b9a::t_ca610de86aaf2d 64,72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9b6d010802ee56fa06fb8c55e496c32a2fb843ed",
+  "prompts": {},
+  "sessions": {
+    "s_651abd2b6a0486": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23cd4-8a6d-7c53-8b0d-b4626f91c148",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a2aadba8007b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ce2-1561-7812-bdb5-ebd9750f4241",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

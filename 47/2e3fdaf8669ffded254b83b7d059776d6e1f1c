@@ -1,0 +1,59 @@
+clifn/core/src/openapi/body.ts
+  s_d5a293352a5ea5::t_ad06f52a024303 1-154
+clifn/docs/static/llms-full.txt
+  s_d5a293352a5ea5::t_04bf419f6a6646 657-683,843
+clifn/core/CHANGELOG.md
+  s_d5a293352a5ea5::t_3539fcf482c2d0 3-7
+clifn/core/README.md
+  s_d5a293352a5ea5::t_a3d0c47be2e0be 323-349
+clifn/core/package.json
+  s_d5a293352a5ea5::t_ff8e5e952ce698 3,80-83,115-116
+clifn/core/src/openapi/__fixtures__/help.golden.txt
+  s_d5a293352a5ea5::t_7c314bcdb76fbd 1-129
+clifn/core/src/openapi/__fixtures__/spec.json
+  s_d5a293352a5ea5::t_e7e9128b65d72b 1-148
+clifn/core/src/openapi/generate.ts
+  s_d5a293352a5ea5::t_2c4df598068045 1-428
+clifn/core/src/openapi/index.ts
+  s_d5a293352a5ea5::t_c016974cbdf0c8 1-21
+clifn/core/src/openapi/params.ts
+  s_d5a293352a5ea5::t_e6be4af5db11b6 1-280
+clifn/core/src/openapi/problems.ts
+  s_d5a293352a5ea5::t_e780106ade3f87 1-131
+clifn/core/tests/openapi.test-d.ts
+  s_d5a293352a5ea5::t_9b79aba8f724a1 1-20
+clifn/core/tests/openapi.test.ts
+  s_d5a293352a5ea5::t_093b836ecad2e0 1-437
+clifn/docs/content/docs/reference/core-readme.md
+  s_d5a293352a5ea5::t_a6d7f8d70dacdc 326-352
+clifn/docs/content/docs/reference/exports.md
+  s_d5a293352a5ea5::t_9616c5219332eb 23
+devfn/cli/package.json
+  s_d5a293352a5ea5::t_3f21146a4cfc7f 17
+devfn/config/package.json
+  s_d5a293352a5ea5::t_148957c0ed9c93 22
+extfn/cli/__tests__/dev.test.ts
+  s_d5a293352a5ea5::t_059502aaa334ad 97
+extfn/cli/package.json
+  s_d5a293352a5ea5::t_d80f05b508eec0 38
+mailfn/cli/package.json
+  s_d5a293352a5ea5::t_033444f5eb6f95 17
+package-lock.json
+  s_d5a293352a5ea5::t_a23cacab7d5a94 8404,8467-8479,8500-8508,10547,10623,11223,15609
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "472e3fdaf8669ffded254b83b7d059776d6e1f1c",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

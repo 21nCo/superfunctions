@@ -1,0 +1,22 @@
+reviewfn/cli/test/panel.test.ts
+  h_2d4740d904158b 7,11
+reviewfn/core/test/fixtures/rev37-gates.mjs
+  h_2d4740d904158b 1-7
+reviewfn/core/test/panel-orchestrator.test.ts
+  h_2d4740d904158b 11,13,170
+reviewfn/core/test/panel.test.ts
+  h_2d4740d904158b 8,10
+reviewfn/core/test/rev37-policy.contract.test.mjs
+  h_2d4740d904158b 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98b5826b8379009603369a9944c3131060d05feb",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

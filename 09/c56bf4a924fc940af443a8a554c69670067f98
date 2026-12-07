@@ -1,0 +1,25 @@
+iconfn/package.json
+  s_79ecff1a9a0c10::t_c10094c27deed4 1-34
+release-packages.json
+  s_79ecff1a9a0c10::t_c10094c27deed4 215-216
+superfunctions.owners.json
+  s_79ecff1a9a0c10::t_c10094c27deed4 22,130
+iconfn/README.md
+  s_79ecff1a9a0c10::t_c10094c27deed4 1-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09c56bf4a924fc940af443a8a554c69670067f98",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

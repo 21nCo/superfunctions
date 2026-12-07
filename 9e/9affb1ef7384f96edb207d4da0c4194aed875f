@@ -1,0 +1,31 @@
+apifn/core/src/redact-syntax.ts
+  s_4ef88badb46037::t_5caccc5e56816d 298-299
+apifn/core/src/redact-text.ts
+  s_1875894ef0f36a::t_17d1c61cfb6d98 297
+apifn/core/__tests__/redact-families.test.ts
+  s_4ef88badb46037::t_5adff561206db9 4226-4228,4269-4299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e9affb1ef7384f96edb207d4da0c4194aed875f",
+  "prompts": {},
+  "sessions": {
+    "s_1875894ef0f36a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d72-d31e-71f3-9bac-7d44d1533823",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_4ef88badb46037": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b5a-fe45-75d3-883c-dd4796eb48e5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

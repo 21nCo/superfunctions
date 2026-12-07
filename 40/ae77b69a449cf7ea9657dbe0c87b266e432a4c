@@ -1,0 +1,23 @@
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_ddf0cffa6e3738::t_85329996ee01f7 14,648-691,693-702
+billfn/core/src/service.ts
+  s_ddf0cffa6e3738::t_c0d91408f6b8f2 132,134,2534,3498,3529,4033-4034,4335-4339,4389-4391,4396-4435,4448,4556-4559,8299
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_ddf0cffa6e3738::t_8a2ec11901f45b 36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "40ae77b69a449cf7ea9657dbe0c87b266e432a4c",
+  "prompts": {},
+  "sessions": {
+    "s_ddf0cffa6e3738": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24e9a-de84-73a3-851a-f06bcc710a9e",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

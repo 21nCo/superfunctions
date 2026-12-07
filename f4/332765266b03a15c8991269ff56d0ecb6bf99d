@@ -1,0 +1,14 @@
+datafn/server/__tests__/revisions-postgres-writes.test.ts
+  h_bdc5b81c173ee9 248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4332765266b03a15c8991269ff56d0ecb6bf99d",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

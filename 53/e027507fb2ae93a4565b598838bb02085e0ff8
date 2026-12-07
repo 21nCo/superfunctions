@@ -1,0 +1,29 @@
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_24b200a953f1ee::t_4bb2bafdd05c86 10,32,41,50-52,54-60,75,78,80-81,84
+probefn/packages/session-reporter/src/report-json.ts
+  s_0758bc67f1fbce::t_5f4f2e7d12f5a0 236-239,255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53e027507fb2ae93a4565b598838bb02085e0ff8",
+  "prompts": {},
+  "sessions": {
+    "s_0758bc67f1fbce": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b74-80e9-7b50-9042-40b3923746ca",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

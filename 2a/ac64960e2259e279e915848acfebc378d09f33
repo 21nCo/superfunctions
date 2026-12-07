@@ -1,0 +1,27 @@
+flowfn/python/README.md
+  s_960bd04ba07d2a::t_5a9d8144d2ff10 190,203-218
+flowfn/python/flowfn/cron.py
+  s_960bd04ba07d2a::t_8c56ce893e4ff3 1-215
+flowfn/python/flowfn/scheduler/__init__.py
+  s_960bd04ba07d2a::t_75ca669a3b9797 18,60-61,64,156,159-160,297
+flowfn/python/pyproject.toml
+  s_960bd04ba07d2a::t_b953e7299a04aa 7,33
+flowfn/python/tests/test_cron.py
+  s_960bd04ba07d2a::t_59d79c5791e58e 1-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2aac64960e2259e279e915848acfebc378d09f33",
+  "prompts": {},
+  "sessions": {
+    "s_960bd04ba07d2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a247d4-1cc2-7662-aac7-97ce554a1d4a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+clifn/core/src/openapi/generate.ts
+  h_a39f9495f9ec1d 549-562,564-571,573,577-584,756
+clifn/core/tests/fixtures/openapi-paging.mjs
+  h_a39f9495f9ec1d 1-18
+clifn/core/tests/openapi.test.ts
+  h_a39f9495f9ec1d 1,2291-2311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b9aae995147567b26071ff2c0464ef2fb48868f",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,42 @@
+authfn/docs/static/llms-full.txt
+  s_d473070cda5c3b::t_bc3ce35369a188 322-323
+  s_d473070cda5c3b::t_98cb33f6dded4e 319-321
+packages/cli/test/authfn-v4-mysql-refusal.test.mjs
+  s_b4893dc97cf0cf::t_eb386e9248b975 1-45
+packages/cli/src/__tests__/generate-command.test.ts
+  s_b4893dc97cf0cf::t_d8c9e72ef3404a 1-5,46-64,145-256
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_b4893dc97cf0cf::t_10c9f9dc3206a8 182-195
+packages/superfunctions/README.md
+  s_b4893dc97cf0cf::t_17067390b7f1dc 137-143
+packages/cli/README.md
+  s_b4893dc97cf0cf::t_9e94fbdb906a44 128-134
+packages/cli/src/utils/authfn-v4-mysql-refusal.ts
+  s_b4893dc97cf0cf::t_97fc4c8b1b188b 1-19
+packages/cli/src/commands/generate.ts
+  s_b4893dc97cf0cf::t_f1a57690ddb783 34,372-382,396-397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bcefe67191ea9af5f1bea148b057a4a988fed619",
+  "prompts": {},
+  "sessions": {
+    "s_b4893dc97cf0cf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2460d-71eb-7262-8b01-f63dbaeb8b70",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_d473070cda5c3b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a0b44c-c149-7270-9519-9e2888cdae23",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

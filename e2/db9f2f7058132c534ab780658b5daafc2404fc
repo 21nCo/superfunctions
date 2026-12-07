@@ -1,0 +1,1053 @@
+.github/workflows/ci.yml
+  s_39a868e1585a27::t_f781271e8f5cc5 187-191,220-238
+.github/workflows/codeql.yml
+  s_39a868e1585a27::t_67ee42d3e3fd59 1-145
+.github/workflows/datafn-postgres.yml
+  s_39a868e1585a27::t_4c08905379274c 15,24,95-120
+.github/workflows/publish-tag.yml
+  s_39a868e1585a27::t_ac290e70b29df3 117-123
+.github/workflows/uifn-browser.yml
+  s_39a868e1585a27::t_f403c34b2e90e6 3,36-68
+.jscpd.json
+  s_39a868e1585a27::t_4c63e6cd844c51 1-27
+.sonarcloud.properties
+  s_39a868e1585a27::t_7b7f6c1fe259ca 8-16,23-34
+AGENTS.md
+  s_39a868e1585a27::t_379048b6b526e9 80-85
+authfn/admin/turbo.json
+  s_39a868e1585a27::t_e7c9a587fc7eaf 1-26
+authfn/client/package.json
+  s_39a868e1585a27::t_bc41da2bcea3e3 42
+authfn/client/src/__tests__/browser-handoff-server.test.ts
+  s_39a868e1585a27::t_b0032571da61b5 176-177
+authfn/client/turbo.json
+  s_39a868e1585a27::t_f391b4f6a6df53 1-26
+authfn/core/src/__tests__/rate-limit.test.ts
+  s_39a868e1585a27::t_a661cd6998f85a 7-8,384-438
+authfn/core/src/__tests__/security-hardening.test.ts
+  s_39a868e1585a27::t_dca7a27d9d3dcb 4,454,503,507,610,632-633
+authfn/core/src/__tests__/social-apple.test.ts
+  s_39a868e1585a27::t_b10850f45b3412 4,123,132,208,267,292,570-571,579,583,654,749
+authfn/core/src/__tests__/social-github.test.ts
+  s_39a868e1585a27::t_4c3bdaa3d405ca 3,10,42-43,53,57-58,67-68,120,165,209
+authfn/core/src/__tests__/social-google.test.ts
+  s_39a868e1585a27::t_3a2a87ecc72979 4,20,38-45,146,182,218,230,233,246,273,296,322,361,367,382,387-390,423,470,478,488-489,493,501-502
+authfn/core/src/__tests__/social-test-fixtures.ts
+  s_39a868e1585a27::t_c81b0075128a2c 1-104
+authfn/core/src/__tests__/social-web-return.test.ts
+  s_39a868e1585a27::t_299838b6953291 1-267
+authfn/core/src/core/rate-limit.ts
+  s_39a868e1585a27::t_022f0d91e1a2d8 39-97,102
+authfn/core/turbo.json
+  s_39a868e1585a27::t_508236c632515c 8,24,40,56
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_39a868e1585a27::t_5989094c33b920 8-32,41,100-103
+authfn/docs/content/docs/plugins/social-oauth/index.md
+  s_39a868e1585a27::t_c32f3bdfee2016 15,51,79-81,83,103,113-116,118,120,122-124,128,132-138,186
+authfn/docs/content/docs/reference/configuration.md
+  s_39a868e1585a27::t_b22ed447f88b64 31,132
+authfn/docs/content/docs/sdk/client.md
+  s_39a868e1585a27::t_07ae6a5c655c48 183
+authfn/docs/package.json
+  s_39a868e1585a27::t_0d6ee114c88cab 31
+authfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_042a1b632bf30c 3127-3151,3160,3219-3222,7028,7064,7092-7094,7096,7116,7126-7131,7133,7135,7137,7141,7145-7151,7199,10112,10213,11077
+authfn/email-otp/turbo.json
+  s_39a868e1585a27::t_028875aa84bcc1 1-26
+authfn/examples/account-settings/server/package.json
+  s_39a868e1585a27::t_a0cef4ffaaefed 21
+authfn/examples/multi-region-routing/server/package.json
+  s_39a868e1585a27::t_950ee04c15fc8e 20
+authfn/examples/otp-recovery/server/package.json
+  s_39a868e1585a27::t_c0109795403f59 20
+authfn/examples/password-sessions/server/package.json
+  s_39a868e1585a27::t_73dd363e388af8 19
+authfn/examples/social-oauth/server/package.json
+  s_39a868e1585a27::t_872e6a0d6ffe35 19
+authfn/oauth-provider/README.md
+  s_39a868e1585a27::t_c7a2db18995be9 67-69,76-77
+authfn/oauth-provider/package.json
+  s_39a868e1585a27::t_f2b07a1bc92edc 3
+authfn/oauth-provider/src/__tests__/harness.ts
+  s_39a868e1585a27::t_7585000ad967c8 241,247,402-407
+authfn/oauth-provider/src/__tests__/redirect-policy.test.ts
+  s_39a868e1585a27::t_1e787432dbf58b 1-345
+authfn/oauth-provider/src/registration/index.ts
+  s_39a868e1585a27::t_2185a8c367f72a 15-21,77,85-109,155-159,271-277,331-334
+authfn/oauth-provider/src/registration/metadata.ts
+  s_39a868e1585a27::t_28182c1e337cef 2-3,22-23,25-26,29-169,189-199,205-206,209,220-221,224
+authfn/oauth-provider/src/runtime.ts
+  s_39a868e1585a27::t_cd9c3d51a27286 154,167-178
+authfn/oauth-provider/src/token/code.ts
+  s_39a868e1585a27::t_e42bd6d59c4643 3-4,55-63
+authfn/oauth-provider/src/types.ts
+  s_39a868e1585a27::t_2a6a7f60df822f 112-138,142-143,154-155
+authfn/oauth-provider/turbo.json
+  s_39a868e1585a27::t_af8f0a23a228b2 8,15,22
+authfn/password/turbo.json
+  s_39a868e1585a27::t_92d62f1db85990 1-26
+authfn/social-oauth/package.json
+  s_39a868e1585a27::t_eb73c0ba8dd6c7 3
+authfn/social-oauth/src/index.ts
+  s_39a868e1585a27::t_a9485aee975f86 181,186-190,194,631-632,634,642,693-694,700,702-706,708-710,2090,2669-2670,2679,2685-2689,2702,2923
+authfn/social-oauth/src/types.ts
+  s_39a868e1585a27::t_17aa909c89b529 50-52,56-57,59,67
+billfn/admin/package.json
+  s_39a868e1585a27::t_b0ac2bef0e4348 3,43
+billfn/bare/README.md
+  s_39a868e1585a27::t_6913109b1873a8 18,21-24
+billfn/bare/front-door.template.md
+  s_39a868e1585a27::t_a6d230d59b29ea 12,15-18
+billfn/bare/package.json
+  s_39a868e1585a27::t_73caa3f48afaf3 3,23
+billfn/client/package.json
+  s_39a868e1585a27::t_74588fb86e4c34 3,36
+billfn/client/src/types.ts
+  s_39a868e1585a27::t_5a92aa21cfb01a 75-85
+billfn/core/README.md
+  s_39a868e1585a27::t_9bac502cdc2cff 13,15-18
+billfn/core/package.json
+  s_39a868e1585a27::t_304950e670a81b 3,60
+billfn/core/src/__tests__/billfn.test.ts
+  s_39a868e1585a27::t_1a5b2f37816422 207
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_39a868e1585a27::t_049f9b20b06a4e 1-4847
+billfn/core/src/__tests__/router-subject-refund.test.ts
+  s_39a868e1585a27::t_337a231e73f614 260-434
+billfn/core/src/__tests__/unlinked-webhooks.test.ts
+  s_39a868e1585a27::t_76c35cb7cedec7 2284-2295,2299,2301-2305
+billfn/core/src/router.ts
+  s_39a868e1585a27::t_6dc5268eec60c3 418,428-429
+billfn/core/src/schema.ts
+  s_39a868e1585a27::t_9319d1f98ac07d 266-268,275,287-302,340,347-350,381,392
+billfn/core/src/service.ts
+  s_39a868e1585a27::t_fb9512fc6f3a55 1,71-72,120,129-130,181-196,298,340-348,653-705,824,838,851-855,860,877-1048,1059-1063,1081-1083,1115-1133,1163-1165,1176-1177,1181-1186,1471,1474-1488,1491-1509,1511-1549,1551-1555,1557,1559-1578,1583-1584,1589-1591,1593-1645,1682-1683,2123-2132,2162-2164,2260-2261,2309-2333,2347-2376,2417-2419,2425,2436,2448-2452,2456-2460,2465-2468,2560,2627-2631,2635,2650,2653,2665-2675,2701-2704,3486-3516,4664-4702,4704,4709-6173,7838,7853,7877,7882-7904
+billfn/core/src/types.ts
+  s_39a868e1585a27::t_7273d7de9e2ff1 39-43,351-359,364-367,369-370,405-415,447-452,494-542,560-565,636-662,705-709,711-716,1100-1105,1132-1136,1271
+billfn/core/test/db-0.2/peer-closure.test.ts
+  s_39a868e1585a27::t_785559ebea90e9 2,5,56-57,60,62,65,67-71
+billfn/core/turbo.json
+  s_39a868e1585a27::t_fb8a170e5d0275 6
+billfn/docs/content/docs/clients/typescript.mdx
+  s_39a868e1585a27::t_b88a9a4482bae4 97-107
+billfn/docs/content/docs/getting-started.mdx
+  s_39a868e1585a27::t_6fd1270c987a56 15,18-21
+billfn/docs/content/docs/reference/schema.mdx
+  s_39a868e1585a27::t_ed5a303ef30878 6,21,50-51,63,67-70
+billfn/docs/content/docs/server/reconciliation.mdx
+  s_39a868e1585a27::t_af5d4e1c954345 120-121
+billfn/docs/content/docs/server/routes.mdx
+  s_39a868e1585a27::t_4016038cbd3bfe 33
+billfn/docs/content/docs/server/setup.mdx
+  s_39a868e1585a27::t_a0c0c8c2c92a4f 126-129,158-163,178-469
+billfn/docs/package.json
+  s_39a868e1585a27::t_464ded1bf31aa4 31-33
+billfn/provider-apple/package.json
+  s_39a868e1585a27::t_bb749a04a722ad 3,36,39
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_39a868e1585a27::t_328b778619b64b 1-417
+billfn/provider-apple/src/__tests__/sandbox-and-billing-retry.test.ts
+  s_39a868e1585a27::t_1fa6f028e71107 238-257
+billfn/provider-apple/src/index.ts
+  s_39a868e1585a27::t_bc313e48c67975 15,605-608,611-623,637-639,641-651,656-668,1130,1135,1140-1144,1149-1250
+billfn/provider-dodo/package.json
+  s_39a868e1585a27::t_f03c1c2617ef60 3,36
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_39a868e1585a27::t_5a6b27ec054929 880-949,1430-1459,1555-1576
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  s_39a868e1585a27::t_dc0f94d6026ce0 1-500
+billfn/provider-dodo/src/index.ts
+  s_39a868e1585a27::t_7f006735a36a63 5,8-9,13,57,71-116,139,207-208,556-557,562-566,568-572,575-585,587,591-594,600-601,605-611,622-640,743-745,775,1163-1239
+billfn/python/billfn/__init__.py
+  s_39a868e1585a27::t_c72c51bc42973e 3
+billfn/python/billfn/schema.py
+  s_39a868e1585a27::t_d3ee1c12853005 7,180-182,189,205-218,259,269-272,442
+billfn/python/pyproject.toml
+  s_39a868e1585a27::t_8f5e376b78ef11 7
+billfn/python/tests/test_schema.py
+  s_39a868e1585a27::t_7df196ab196c7e 7,19
+billfn/svelte/package.json
+  s_39a868e1585a27::t_39fc771c97a782 3,35-36,40-41
+cubic.yaml
+  s_39a868e1585a27::t_13c5867864bb72 2-11,15-17,19-38,76-112
+datafn/admin/package.json
+  s_39a868e1585a27::t_e46d519f0bfaca 41
+datafn/docs/content/docs/dfql/mutations.mdx
+  s_39a868e1585a27::t_7e4676939b7575 135
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_39a868e1585a27::t_571a1315ea7852 210-257,259,263-275,286-294
+datafn/docs/content/docs/reference/changelog.mdx
+  s_39a868e1585a27::t_1a7ac24f88d0ec 22-23
+datafn/docs/public/llms-full.txt
+  s_39a868e1585a27::t_18dbb3558cfee9 3771,22550-22597,22599,22603-22615,22626-22634,24130-24131
+datafn/server/__tests__/relation-refusals.test.ts
+  s_39a868e1585a27::t_3c761325f64bb4 1-565
+datafn/server/__tests__/request-log-fallback.test.ts
+  s_39a868e1585a27::t_191e75cb62af90 1-131
+datafn/server/__tests__/timing.test.ts
+  s_39a868e1585a27::t_fc6959cff33c6a 122-157
+datafn/server/package.json
+  s_39a868e1585a27::t_c64bd4cb85f34a 3
+datafn/server/src/execution/mutation/execute.ts
+  s_39a868e1585a27::t_9b81ec40ee3b79 21-22,513-520,1332-1333
+datafn/server/src/execution/mutation/relations.ts
+  s_39a868e1585a27::t_7166f7c1f146a2 23,625-708,752-755,874-877,937-941,1062-1066
+datafn/server/src/execution/sync/push.ts
+  s_39a868e1585a27::t_20485ff5539d14 29-30,807-814,1322-1324
+datafn/server/src/logger.ts
+  s_39a868e1585a27::t_f9ac5b23b192c4 44-82
+datafn/server/src/logging.ts
+  s_39a868e1585a27::t_0bc27353eb9c02 6-7,57-60,64-67,70-81
+datafn/server/src/middleware/timing.ts
+  s_39a868e1585a27::t_3f9cbe7ea5735c 6-8,72-73,83-88,90-94,97-100,102
+datafn/server/src/routes/rest.ts
+  s_39a868e1585a27::t_8b9db6e3a99021 11,350-353
+datafn/server/src/routes/sync.ts
+  s_39a868e1585a27::t_4856fdaef10310 17,412,417-419,488,493-495
+datafn/server/src/validation/mutation.ts
+  s_39a868e1585a27::t_1e0e31c761ec3d 53-57
+devfn/cli/SECURITY.md
+  s_39a868e1585a27::t_960c35c7f8e9dd 19
+devfn/cli/package.json
+  s_39a868e1585a27::t_fc6cfd2ef94c76 18
+devfn/cli/test/killed-lock-holders.test.ts
+  s_39a868e1585a27::t_16db7796e27471 1-148
+devfn/cli/turbo.json
+  s_39a868e1585a27::t_c03a80fe2da982 6
+devfn/config/src/trust.ts
+  s_39a868e1585a27::t_0730ab8318161c 28,38-48,50-52,54-57,65,71,74,93,97,103
+devfn/config/test/config.test.ts
+  s_39a868e1585a27::t_578f5172de4ccd 463,472,513-542
+devfn/core/src/orchestrator.ts
+  s_39a868e1585a27::t_a0b9e8ad4d03c9 9,512-517,546-550,572,961-967,972,976,982-983,985
+devfn/core/src/tasks.ts
+  s_39a868e1585a27::t_3fdc269ee3997e 406
+devfn/core/test/lock-windows.test.ts
+  s_39a868e1585a27::t_e5e03f3f400b44 1-146
+devfn/core/test/named-runtimes.test.ts
+  s_39a868e1585a27::t_f9fe5e94cd21e3 1402,1410,1412,1414,1417,1421
+devfn/core/test/oauth-relay-recovery.test.ts
+  s_39a868e1585a27::t_6903183495c969 33,58-61,94,96
+devfn/core/test/tunnel-lifecycle.test.ts
+  s_39a868e1585a27::t_0223812372ae40 157
+devfn/docs/content/docs/reference/ports.md
+  s_39a868e1585a27::t_97a63847fa6902 15
+devfn/docs/content/docs/reference/security.md
+  s_39a868e1585a27::t_65242c6c7eba18 22
+devfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_37ec2ca7b68f49 428,506
+devfn/ports/README.md
+  s_39a868e1585a27::t_b054db3bdf966f 12
+devfn/ports/src/lock.ts
+  s_39a868e1585a27::t_6faa94259e6cac 1,8,24,33-45,57,71-72,74-83,86-93,98-104,106-114,155-178,220,230,235-237
+devfn/ports/test/lock-recovery.test.ts
+  s_39a868e1585a27::t_bba28a05a81c9c 1-93
+devfn/ports/test/lock-takeover.test.ts
+  s_39a868e1585a27::t_5cc488b57d6a8c 13-17,23-24,28-33,45,63-69,74-97,100,105-130,133,137,155,165,169,175,180,183,186,214,225-226
+devfn/ports/test/lock.test.ts
+  s_39a868e1585a27::t_b0c722cdf693a6 477-518
+devfn/proxy/src/oauth-relay/service.ts
+  s_39a868e1585a27::t_538b6bf37097f7 406-407,410,413
+filefn/bare/package.json
+  s_39a868e1585a27::t_6d435eb74be2b7 3,23
+filefn/client/package.json
+  s_39a868e1585a27::t_1d443e68854fcf 3
+filefn/client/src/__tests__/file-ids.test.ts
+  s_39a868e1585a27::t_3d861d3d3a31dc 19-20,30-31,398-511
+filefn/client/src/offline/opfs-store.ts
+  s_39a868e1585a27::t_5232e1cbda89ad 22-38,130-131,137,145,165,170,174-175,388-393,396,402-451
+filefn/docs/content/docs/reference/changelog.md
+  s_39a868e1585a27::t_48763d7abf789f 12
+filefn/docs/content/docs/sdk/index.md
+  s_39a868e1585a27::t_8240556ce37ac4 14
+filefn/docs/content/docs/sdk/python.md
+  s_39a868e1585a27::t_f637a69ae5b1e4 52,111-112
+filefn/docs/package.json
+  s_39a868e1585a27::t_e1108642fb3a80 3,46-48
+filefn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_d8995967921877 8290,9109,9409,9468-9469
+filefn/processing/container/package.json
+  s_39a868e1585a27::t_5e816c7fb4cfb7 3,17-18
+filefn/processing/package.json
+  s_39a868e1585a27::t_8de766034a125e 3
+filefn/python/README.md
+  s_39a868e1585a27::t_4d3d3c70a6044e 26-27,128-195,206,237-255
+filefn/python/filefn/processing/__init__.py
+  s_39a868e1585a27::t_9a31ed3822055a 3-10,145-150
+filefn/python/filefn/processing/limits.py
+  s_39a868e1585a27::t_9f377aab002f64 1-1625
+filefn/python/filefn/processing/processors/image_transform.py
+  s_39a868e1585a27::t_53f74166364901 5,36-37,148-149
+filefn/python/filefn/processing/processors/pdf_preview.py
+  s_39a868e1585a27::t_736ef3b441f561 6-12,40,50-59,62-66,91-92,101-112,118-119
+filefn/python/filefn/processing/processors/thumbnail.py
+  s_39a868e1585a27::t_14aa6f6ccd8827 6,80-81,90-91,111-113
+filefn/python/filefn/processing/types.py
+  s_39a868e1585a27::t_dca601cd77bc02 3-5,50-52
+filefn/python/filefn/server/__init__.py
+  s_39a868e1585a27::t_d93185e744b951 1,13-22,72-81
+filefn/python/filefn/server/core.py
+  s_39a868e1585a27::t_7c48331b70791d 5-6,65-70,208-229,300-301
+filefn/python/filefn/server/downloads.py
+  s_39a868e1585a27::t_c1ecaaabc61b3c 1-321
+filefn/python/filefn/server/files/service.py
+  s_39a868e1585a27::t_e8d73b460497a6 12,409-437,441
+filefn/python/filefn/server/processing/service.py
+  s_39a868e1585a27::t_197d32d9aa00f6 2,5-17,91-101,165-538,555-556,631-636,639-664,668,676-720,724,726-727,729-732,734-742,747,749-771,773-782,784,786-812,814-917,919-931,933-934,937-939,943-1000
+filefn/python/filefn/server/shares/service.py
+  s_39a868e1585a27::t_379e9426a4de20 5,12,315-318,394-422,451-453,462
+filefn/python/pyproject.toml
+  s_39a868e1585a27::t_7abcbd2e037897 7,10,28-29,33-37,39,43,68,75,93
+filefn/python/tests/fixtures/download_headers_parity.json
+  s_39a868e1585a27::t_99f41ecd2c32c1 1-1242
+filefn/python/tests/test_download_responses.py
+  s_39a868e1585a27::t_0b96ac5765d05c 1-514
+filefn/python/tests/test_processing_limits.py
+  s_39a868e1585a27::t_5919c2fbffb63a 1-4837
+filefn/python/tests/test_processing_refusal_contract.py
+  s_39a868e1585a27::t_9f87a6359a7662 1-140
+filefn/server/package.json
+  s_39a868e1585a27::t_c31efd2796dee9 3,44,46,51
+filefn/server/src/__tests__/download-headers-python-parity.test.ts
+  s_39a868e1585a27::t_a917283a18c3e9 1-85
+filefn/server/turbo.json
+  s_39a868e1585a27::t_e430936fec424c 3-5,12-13,21-22,30-31
+mcpfn/auth/package.json
+  s_39a868e1585a27::t_c431e33e2f7a07 37
+mdfn/components-react/package.json
+  s_39a868e1585a27::t_d8edca9e312549 5
+mdfn/components-solid/package.json
+  s_39a868e1585a27::t_e2a0ebda0ea961 5
+mdfn/components-svelte/package.json
+  s_39a868e1585a27::t_407534a0cabee7 5
+mdfn/examples/react/package.json
+  s_39a868e1585a27::t_fd9770338ac156 15
+mdfn/examples/solid/package.json
+  s_39a868e1585a27::t_dc1236a688ba5e 15
+mdfn/examples/svelte/package.json
+  s_39a868e1585a27::t_afb25f6c968c21 16
+package-lock.json
+  s_39a868e1585a27::t_59c26aa8358912 1284-1310,1337-1363,1392-1418,1483,1541-1567,1638,1735-1762,2055-2081,2425,2481-2507,2850,2906-2932,3275,3331-3357,3699,3780-3806,4148,4212-4238,4260,4276-4309,4408-4434,4447,4466-4492,4602,4605,4617-4644,4647,4650,4655,4658,4679,4702,4711-4738,4769-4774,4813-4815,4907-4934,5784,5787,5790,5796-5823,5836,5839,5849-5876,5889,5892-5893,5900-5901,9396,9715-9742,10772,10821-10847,11122,12462,12465,12470,12490,12508-12510,13156,13171,13174-13175,13233,13236,13239,13245,17448,17523-17556,20930,21310,21664,22777,22851,22893,35991-35994,37294,37303,37526,38579,38596,38606,38623,38633,38643,38650,38658,38683,38694,38707,38712,38723,38736,38743,38756,38791,38806,43327,45764,52815-52816,53536,53787,54716,54730,54786,56181-56184,57615,57717,57725,57740,57748,57756,57761,57766,57774,57785,57793,57989,59386,59587-59638,59851,59863,59871-59898,60263-60290,60680,60761-60792,60802-60824,62583-62610,62625-62632,64063,64069,64080,64494-64538,64551,64554,64556,64559,64568,64580-64596,65458-65461,65470,65472-65475,66172,66175,66178,66384-66397,67447,67450-67452,67465,67468-67470,67746,67749-67751,67754,67806,67809-67811,67815-67816,68923,69140-69143,69157,69161,69522,69525,69736,69739-69741,70048,70051-70052,70262,70285,70496,70499-70501,70504,70557,70560-70561,72542,72545-72547,73658,73661,73674,73677-73680,73683,74204,74423,74436
+packages/db/CHANGELOG.md
+  s_39a868e1585a27::t_7dcdd7cc1ceea8 1-16
+packages/db/README.md
+  s_39a868e1585a27::t_4b34511ebaf637 91-100,262-319,373-380
+packages/db/package.json
+  s_39a868e1585a27::t_58c6b0d6b0b001 3,37-40
+packages/db/src/adapter/__tests__/errors.test.ts
+  s_39a868e1585a27::t_7a9e4daa9d6308 1-21
+packages/db/src/adapter/errors.ts
+  s_39a868e1585a27::t_ea10860846be9c 54,62-67,122,124,174,184-192
+packages/db/src/adapters/drizzle/index.ts
+  s_39a868e1585a27::t_65b0519d9cbc89 33,67-79,389,401-404,468
+packages/db/src/adapters/index.ts
+  s_39a868e1585a27::t_8e6a5941798b55 44-50
+packages/db/src/adapters/kysely/index.ts
+  s_39a868e1585a27::t_3dd6551ec9e415 29,375-383,451-456
+packages/db/src/adapters/memory/index.ts
+  s_39a868e1585a27::t_8189c490933cac 7,349-352
+packages/db/src/adapters/postgres-transaction.test.ts
+  s_39a868e1585a27::t_5f25d2026c41db 1-43
+packages/db/src/adapters/postgres-transaction.ts
+  s_39a868e1585a27::t_0a803c131f5bbf 1-34
+packages/db/src/adapters/sql-kv/index.test.ts
+  s_39a868e1585a27::t_9c023b3f23c969 1-361
+packages/db/src/adapters/sql-kv/index.ts
+  s_39a868e1585a27::t_a3167b3a0482c5 1-151
+packages/db/src/adapters/sql-kv/sqlite-worker.mjs
+  s_39a868e1585a27::t_edf84c686ccb78 1-23
+packages/db/src/index.ts
+  s_39a868e1585a27::t_cf9df4096aa2e1 16-26,105
+packages/db/src/testing/index.ts
+  s_39a868e1585a27::t_1b23feb7c98532 16-19
+packages/db/src/testing/transaction-conformance.test.ts
+  s_39a868e1585a27::t_44cdc5af39ca39 1-56
+packages/db/src/testing/transaction-conformance.ts
+  s_39a868e1585a27::t_83d12cb8a7527a 1-185
+packages/feature-map/README.md
+  s_39a868e1585a27::t_d1f939dbe202c6 1-41
+packages/feature-map/package.json
+  s_39a868e1585a27::t_5b0319fa217060 1-57
+packages/feature-map/schema/feature-map.v1.json
+  s_39a868e1585a27::t_ae51523dbc3778 1-175
+packages/feature-map/scripts/verify-packed.mjs
+  s_39a868e1585a27::t_9ab907b867c029 1-106
+packages/feature-map/src/index.ts
+  s_39a868e1585a27::t_81238098b36751 1-34
+packages/feature-map/src/node.ts
+  s_39a868e1585a27::t_345310e1a35723 1-123
+packages/feature-map/src/paths.ts
+  s_39a868e1585a27::t_8ee32b437cd01f 1-85
+packages/feature-map/src/types.ts
+  s_39a868e1585a27::t_1d655f23d2936a 1-48
+packages/feature-map/src/validate.ts
+  s_39a868e1585a27::t_8fecf176daab19 1-165
+packages/feature-map/test/feature-map.test.ts
+  s_39a868e1585a27::t_55d8b50cb0f488 1-155
+packages/feature-map/test/node.test.ts
+  s_39a868e1585a27::t_326e37c7ae1714 1-75
+packages/feature-map/tsconfig.json
+  s_39a868e1585a27::t_3d60d668a379f3 1-25
+packages/middleware/README.md
+  s_39a868e1585a27::t_49cb0c36bdc64a 1-53
+packages/middleware/package.json
+  s_39a868e1585a27::t_769fe476f7c06d 3,37
+packages/middleware/src/rate-limit.test.ts
+  s_39a868e1585a27::t_7a14dedb37e951 407-559
+packages/middleware/src/rate-limit.ts
+  s_39a868e1585a27::t_8ef76d01700639 16-17,56,154-170,173,177,185-192,195,210-258,322-323,490,494,498,503,505,515,521,595,597-599,601
+packages/middleware/turbo.json
+  s_39a868e1585a27::t_cd4d66c69ad83b 1-9
+plugfn/core/package.json
+  s_39a868e1585a27::t_b7be5880227ce7 54
+plugfn/core/src/storage/adapters/database.ts
+  s_39a868e1585a27::t_ddc7a28f752934 23,603,832
+plugfn/core/src/storage/adapters/errors.ts
+  s_39a868e1585a27::t_ac3c765a73eaa8 1-6
+plugfn/core/src/storage/runtime-storage.ts
+  s_39a868e1585a27::t_ac7786a798dc6a 19,515
+plugfn/core/tests/database-workflow-storage.test.ts
+  s_39a868e1585a27::t_c85d1a7d05d10a 3,5,115-143
+plugfn/core/turbo.json
+  s_39a868e1585a27::t_900bf07c1d2fdf 8,11,20,23,31,34
+plugfn/examples/example-01/backend/README.md
+  s_39a868e1585a27::t_c58a1ceeeedf75 21
+plugfn/examples/example-01/backend/package.json
+  s_39a868e1585a27::t_17f61cb322193d 17
+release-packages.json
+  s_39a868e1585a27::t_a6028dffcf4ea8 52,63,70
+scripts/generate-uifn-phase-16.mjs
+  s_39a868e1585a27::t_efee3f005d9161 17-24,53-71,89-90,116,136,143,156,161-183
+scripts/sign-uifn-registry-kms.test.mjs
+  s_39a868e1585a27::t_3fb48782b72d19 4,484-555
+scripts/verify-uifn-package-graph.mjs
+  s_39a868e1585a27::t_c6181de647971e 4,63-133,393
+scripts/verify-uifn-package-graph.test.mjs
+  s_39a868e1585a27::t_63ac0e732f4d70 2-4,6,50-142
+scripts/verify-uifn-phase-17.mjs
+  s_39a868e1585a27::t_179395c2406089 25-26
+scripts/verify-uifn-phase-18.mjs
+  s_39a868e1585a27::t_d93661dd0c417b 110-111
+scripts/verify-uifn-stories.mjs
+  s_39a868e1585a27::t_acf405095a310f 93-94
+searchfn/bare/README.md
+  s_39a868e1585a27::t_a45c0041cc1c00 1-204
+searchfn/bare/front-door.template.md
+  s_39a868e1585a27::t_e6e76b80dea540 1-82
+searchfn/bare/index.d.ts
+  s_39a868e1585a27::t_13e66111717691 1
+searchfn/bare/index.js
+  s_39a868e1585a27::t_a4e1af89107169 1
+searchfn/bare/package.json
+  s_39a868e1585a27::t_9c338faa726258 1-38
+searchfn/bare/test/front-door.test.mjs
+  s_39a868e1585a27::t_aa2441e7672be5 1-35
+searchfn/client/README.md
+  s_39a868e1585a27::t_4e4882de18b671 11,134-135
+secfn/core/package.json
+  s_39a868e1585a27::t_d542d7cc1d300f 3,48,59
+secfn/docs/content/docs/reference/server.md
+  s_39a868e1585a27::t_d237a60ef2f165 8-11
+secfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_c9267018b9a15e 226-229
+secfn/server/README.md
+  s_39a868e1585a27::t_d7a91877ad4509 5-8
+secfn/server/package.json
+  s_39a868e1585a27::t_002a600667fefd 3,40,42,45,48
+superconsole/package.json
+  s_39a868e1585a27::t_8750d71555e961 30-33,46,48-51
+superfunctions.owners.json
+  s_39a868e1585a27::t_b43aed67bb66a3 42,187,227,255
+turbo.json
+  s_39a868e1585a27::t_cef834298cdcff 280-282,289-291,299-301,308-310
+uifn/README.md
+  s_39a868e1585a27::t_323890eb9a24db 3,5
+uifn/adapter-kit/CHANGELOG.md
+  s_39a868e1585a27::t_364e88f4b1acad 3-14
+uifn/adapter-kit/package.json
+  s_39a868e1585a27::t_095a64c3b43161 3,24,27
+uifn/bare/CHANGELOG.md
+  s_39a868e1585a27::t_88d78673671c5c 1-9
+uifn/bare/README.md
+  s_39a868e1585a27::t_715a3724717297 1-113
+uifn/bare/bin/cli.mjs
+  s_39a868e1585a27::t_295e45699588f7 1-135
+uifn/bare/front-door.template.md
+  s_39a868e1585a27::t_a0160160e148ad 1-69
+uifn/bare/index.d.ts
+  s_39a868e1585a27::t_db8aacb6c35ec8 1
+uifn/bare/index.js
+  s_39a868e1585a27::t_4e854c1d82aae5 1
+uifn/bare/package.json
+  s_39a868e1585a27::t_d0816ee44553ca 1-48
+uifn/bare/test/front-door.test.mjs
+  s_39a868e1585a27::t_faf173c65d2ce1 1-35
+uifn/components-react/CHANGELOG.md
+  s_39a868e1585a27::t_f0f82453324c87 3-14
+uifn/components-react/package.json
+  s_39a868e1585a27::t_0623492d425f71 3,19
+uifn/components-solid/CHANGELOG.md
+  s_39a868e1585a27::t_5732f583a0d374 3-14
+uifn/components-solid/package.json
+  s_39a868e1585a27::t_08f177ea92aac2 3,19,21
+uifn/components-svelte/CHANGELOG.md
+  s_39a868e1585a27::t_2a0c588ec37f58 3-14
+uifn/components-svelte/package.json
+  s_39a868e1585a27::t_c02554e9b95404 3,21,23
+uifn/components/CHANGELOG.md
+  s_39a868e1585a27::t_af45ffe5d66ff5 1-9
+uifn/components/package.json
+  s_39a868e1585a27::t_10a91c409076bf 3,28-30
+uifn/core/CHANGELOG.md
+  s_39a868e1585a27::t_49bb8a40c1818c 3-14
+uifn/core/README.md
+  s_39a868e1585a27::t_273cf37e9fbba8 11,33
+uifn/core/package.json
+  s_39a868e1585a27::t_861d2797f6641a 3
+uifn/create/package.json
+  s_39a868e1585a27::t_16a639fed50ad2 26-28,31
+uifn/docs/generated/docs-coverage.json
+  s_39a868e1585a27::t_257a3576399dd6 10
+uifn/dom/CHANGELOG.md
+  s_39a868e1585a27::t_013173e92892fb 3-14
+uifn/dom/package.json
+  s_39a868e1585a27::t_bce4ec73bd4735 3,28
+uifn/patterns/CHANGELOG.md
+  s_39a868e1585a27::t_4ee4d0dfb60456 3,5-6,12-13
+uifn/patterns/package.json
+  s_39a868e1585a27::t_c6e342defa2e98 3,24
+uifn/react/CHANGELOG.md
+  s_39a868e1585a27::t_dfa3bfd98eabce 3-14
+uifn/react/package.json
+  s_39a868e1585a27::t_2e1d9695410919 3,44-46
+uifn/recipes/CHANGELOG.md
+  s_39a868e1585a27::t_72dc1cba1e6162 1-9
+uifn/recipes/package.json
+  s_39a868e1585a27::t_3c5a85e4fb7b00 3,29-30
+uifn/registry/CHANGELOG.md
+  s_39a868e1585a27::t_e9d4273c57e0ba 3-19
+uifn/registry/README.md
+  s_39a868e1585a27::t_c42b20d8e0decc 92,94,111,116
+uifn/registry/generated/catalog-signature.json
+  s_39a868e1585a27::t_162116000b3d68 6-7
+uifn/registry/generated/catalog.json
+  s_39a868e1585a27::t_f027db4e11f668 13,36,57,62,67,156,161,166,196,201,206,223,243,264,269,274,408,413,418,448,453,458,475,495,516,521,526,606,611,616,646,651,656,673,693,714,719,724,840,845,850,880,885,890,907,927,948,953,958,1020,1025,1030,1060,1065,1070,1087,1107,1128,1133,1138,1209,1214,1219,1249,1254,1259,1276,1296,1317,1322,1327,1434,1439,1444,1474,1479,1484,1501,1521,1542,1547,1552,1632,1637,1642,1672,1677,1682,1699,1719,1740,1745,1750,1848,1853,1858,1888,1893,1898,1915,1935,1956,1961,1966,2028,2033,2038,2068,2073,2078,2095,2115,2136,2141,2146,2208,2213,2218,2248,2253,2258,2275,2295,2316,2321,2326,2469,2474,2479,2509,2514,2519,2536,2556,2577,2582,2587,2730,2735,2740,2770,2775,2780,2797,2817,2838,2843,2848,2982,2987,2992,3022,3027,3032,3049,3069,3090,3095,3100,3180,3185,3190,3220,3225,3230,3247,3267,3288,3293,3298,3468,3473,3478,3508,3513,3518,3535,3555,3576,3581,3586,3702,3707,3712,3742,3747,3752,3769,3789,3810,3815,3820,3945,3950,3955,3985,3990,3995,4012,4032,4053,4058,4063,4179,4184,4189,4219,4224,4229,4246,4266,4287,4292,4297,4386,4391,4396,4426,4431,4436,4453,4473,4494,4499,4504,4584,4589,4594,4624,4629,4634,4651,4671,4692,4697,4702,4845,4850,4855,4885,4890,4895,4912,4932,4953,4958,4963,5088,5093,5098,5128,5133,5138,5155,5175,5196,5201,5206,5268,5273,5278,5308,5313,5318,5335,5355,5376,5381,5386,5466,5471,5476,5506,5511,5516,5533,5553,5574,5579,5584,5682,5687,5692,5722,5727,5732,5749,5769,5790,5795,5800,5844,5849,5854,5884,5889,5894,5911,5931,5952,5957,5962,6069,6074,6079,6109,6114,6119,6136,6156,6177,6182,6187,6258,6263,6268,6298,6303,6308,6325,6345,6366,6371,6376,6510,6515,6520,6550,6555,6560,6577,6597,6618,6623,6628,6726,6731,6736,6766,6771,6776,6793,6813,6834,6839,6844,6924,6929,6934,6964,6969,6974,6991,7011,7032,7037,7042,7149,7154,7159,7189,7194,7199,7216,7236,7257,7262,7267,7383,7388,7393,7423,7428,7433,7450,7470,7491,7496,7501,7599,7604,7609,7639,7644,7649,7666,7686,7707,7712,7717,7806,7811,7816,7846,7851,7856,7873,7893,7914,7919,7924,8013,8018,8023,8053,8058,8063,8080,8100,8121,8126,8131,8247,8252,8257,8287,8292,8297,8314,8334,8355,8360,8365,8454,8459,8464,8494,8499,8504,8521,8541,8562,8567,8572,8634,8639,8644,8674,8679,8684,8701,8721,8742,8747,8752,8850,8855,8860,8890,8895,8900,8917,8937,8958,8963,8968,9066,9071,9076,9106,9111,9116,9133,9153,9174,9179,9184,9273,9278,9283,9313,9318,9323,9340,9360,9381,9386,9391,9480,9485,9490,9520,9525,9530,9547,9567,9588,9593,9598,9759,9764,9769,9799,9804,9809,9826,9846,9867,9872,9877,9921,9926,9931,9961,9966,9971,9988,10008,10029,10034,10039,10137,10142,10147,10177,10182,10187,10204,10224,10245,10250,10255,10362,10367,10372,10402,10407,10412,10429,10449,10470,10475,10480,10551,10556,10561,10591,10596,10601,10618,10638,10659,10664,10669,10776,10781,10786,10816,10821,10826,10843,10863,10884,10889,10894,10974,10979,10984,11014,11019,11024,11041,11061,11082,11087,11092,11172,11177,11182,11212,11217,11222,11239,11259,11280,11285,11290,11415,11420,11425,11455,11460,11465,11482,11502,11523,11528,11533,11622,11627,11632,11662,11667,11672,11689,11709,11730,11735,11740,11829,11834,11839,11869,11874,11879,11896,11916,11937,11942,11947,11991,11996,12001,12031,12036,12041,12058,12078,12099,12104,12109,12162,12167,12172,12202,12207,12212,12229,12249,12270,12275,12280,12360,12365,12370,12400,12405,12410,12427,12447,12468,12473,12478,12558,12563,12568,12598,12603,12608,12625,12645,12666,12671,12676,12828,12833,12838,12868,12873,12878,12895,12915,12936,12941,12946,13053,13058,13063,13093,13098,13103,13120,13140,13161,13166,13171,13215,13220,13225,13255,13260,13265,13282,13302,13323,13328,13333,13431,13436,13441,13471,13476,13481,13498,13518,13539,13544,13549,13647,13652,13657,13687,13692,13697,13714,13734,13755,13760,13765,13917,13922,13927,13957,13962,13967,13984,14004,14025,14030,14035,14133,14138,14143,14173,14178,14183,14200,14220,14241,14246,14251,14295,14300,14305,14335,14340,14345,14362,14382,14403,14408,14413,14529,14534,14539,14569,14574,14579,14596,14616,14637,14642,14647,14691,14696,14701,14731,14736,14741,14758,14762
+uifn/registry/generated/delivery-manifest.json
+  s_39a868e1585a27::t_b72d2c4f2528a3 5-6
+uifn/registry/package.json
+  s_39a868e1585a27::t_1580fab5932bda 3,11-13,29-30
+uifn/registry/src/__tests__/expected-cli.test.ts
+  s_39a868e1585a27::t_e3248dc9a4a42f 1-30
+uifn/registry/src/__tests__/plan-dependencies.test.ts
+  s_39a868e1585a27::t_a35d5413de37c3 9-10,12,14-20
+uifn/registry/src/__tests__/stable-lane.test.ts
+  s_39a868e1585a27::t_46bfefbed023ce 22-25,46
+uifn/registry/src/bin.ts
+  s_39a868e1585a27::t_b077be38c46e89 2,4,6-16
+uifn/registry/src/expected-cli.ts
+  s_39a868e1585a27::t_ec29131b3bd3e8 1-17
+uifn/registry/src/generated/catalog.ts
+  s_39a868e1585a27::t_aeea18d287c38f 15,38,59,64,69,158,163,168,198,203,208,225,245,266,271,276,410,415,420,450,455,460,477,497,518,523,528,608,613,618,648,653,658,675,695,716,721,726,842,847,852,882,887,892,909,929,950,955,960,1022,1027,1032,1062,1067,1072,1089,1109,1130,1135,1140,1211,1216,1221,1251,1256,1261,1278,1298,1319,1324,1329,1436,1441,1446,1476,1481,1486,1503,1523,1544,1549,1554,1634,1639,1644,1674,1679,1684,1701,1721,1742,1747,1752,1850,1855,1860,1890,1895,1900,1917,1937,1958,1963,1968,2030,2035,2040,2070,2075,2080,2097,2117,2138,2143,2148,2210,2215,2220,2250,2255,2260,2277,2297,2318,2323,2328,2471,2476,2481,2511,2516,2521,2538,2558,2579,2584,2589,2732,2737,2742,2772,2777,2782,2799,2819,2840,2845,2850,2984,2989,2994,3024,3029,3034,3051,3071,3092,3097,3102,3182,3187,3192,3222,3227,3232,3249,3269,3290,3295,3300,3470,3475,3480,3510,3515,3520,3537,3557,3578,3583,3588,3704,3709,3714,3744,3749,3754,3771,3791,3812,3817,3822,3947,3952,3957,3987,3992,3997,4014,4034,4055,4060,4065,4181,4186,4191,4221,4226,4231,4248,4268,4289,4294,4299,4388,4393,4398,4428,4433,4438,4455,4475,4496,4501,4506,4586,4591,4596,4626,4631,4636,4653,4673,4694,4699,4704,4847,4852,4857,4887,4892,4897,4914,4934,4955,4960,4965,5090,5095,5100,5130,5135,5140,5157,5177,5198,5203,5208,5270,5275,5280,5310,5315,5320,5337,5357,5378,5383,5388,5468,5473,5478,5508,5513,5518,5535,5555,5576,5581,5586,5684,5689,5694,5724,5729,5734,5751,5771,5792,5797,5802,5846,5851,5856,5886,5891,5896,5913,5933,5954,5959,5964,6071,6076,6081,6111,6116,6121,6138,6158,6179,6184,6189,6260,6265,6270,6300,6305,6310,6327,6347,6368,6373,6378,6512,6517,6522,6552,6557,6562,6579,6599,6620,6625,6630,6728,6733,6738,6768,6773,6778,6795,6815,6836,6841,6846,6926,6931,6936,6966,6971,6976,6993,7013,7034,7039,7044,7151,7156,7161,7191,7196,7201,7218,7238,7259,7264,7269,7385,7390,7395,7425,7430,7435,7452,7472,7493,7498,7503,7601,7606,7611,7641,7646,7651,7668,7688,7709,7714,7719,7808,7813,7818,7848,7853,7858,7875,7895,7916,7921,7926,8015,8020,8025,8055,8060,8065,8082,8102,8123,8128,8133,8249,8254,8259,8289,8294,8299,8316,8336,8357,8362,8367,8456,8461,8466,8496,8501,8506,8523,8543,8564,8569,8574,8636,8641,8646,8676,8681,8686,8703,8723,8744,8749,8754,8852,8857,8862,8892,8897,8902,8919,8939,8960,8965,8970,9068,9073,9078,9108,9113,9118,9135,9155,9176,9181,9186,9275,9280,9285,9315,9320,9325,9342,9362,9383,9388,9393,9482,9487,9492,9522,9527,9532,9549,9569,9590,9595,9600,9761,9766,9771,9801,9806,9811,9828,9848,9869,9874,9879,9923,9928,9933,9963,9968,9973,9990,10010,10031,10036,10041,10139,10144,10149,10179,10184,10189,10206,10226,10247,10252,10257,10364,10369,10374,10404,10409,10414,10431,10451,10472,10477,10482,10553,10558,10563,10593,10598,10603,10620,10640,10661,10666,10671,10778,10783,10788,10818,10823,10828,10845,10865,10886,10891,10896,10976,10981,10986,11016,11021,11026,11043,11063,11084,11089,11094,11174,11179,11184,11214,11219,11224,11241,11261,11282,11287,11292,11417,11422,11427,11457,11462,11467,11484,11504,11525,11530,11535,11624,11629,11634,11664,11669,11674,11691,11711,11732,11737,11742,11831,11836,11841,11871,11876,11881,11898,11918,11939,11944,11949,11993,11998,12003,12033,12038,12043,12060,12080,12101,12106,12111,12164,12169,12174,12204,12209,12214,12231,12251,12272,12277,12282,12362,12367,12372,12402,12407,12412,12429,12449,12470,12475,12480,12560,12565,12570,12600,12605,12610,12627,12647,12668,12673,12678,12830,12835,12840,12870,12875,12880,12897,12917,12938,12943,12948,13055,13060,13065,13095,13100,13105,13122,13142,13163,13168,13173,13217,13222,13227,13257,13262,13267,13284,13304,13325,13330,13335,13433,13438,13443,13473,13478,13483,13500,13520,13541,13546,13551,13649,13654,13659,13689,13694,13699,13716,13736,13757,13762,13767,13919,13924,13929,13959,13964,13969,13986,14006,14027,14032,14037,14135,14140,14145,14175,14180,14185,14202,14222,14243,14248,14253,14297,14302,14307,14337,14342,14347,14364,14384,14405,14410,14415,14531,14536,14541,14571,14576,14581,14598,14618,14639,14644,14649,14693,14698,14703,14733,14738,14743,14760,14764,14766
+uifn/registry/src/generated/signature.ts
+  s_39a868e1585a27::t_a64978f749f94f 7-8
+uifn/registry/src/plan.ts
+  s_39a868e1585a27::t_5aec6255a24f45 126
+uifn/registry/src/preset/compiler.ts
+  s_39a868e1585a27::t_7ecb9dc586f82a 284-287,293-296,301-305
+uifn/release-lanes.json
+  s_39a868e1585a27::t_a6b7697cdee56c 11
+uifn/sf/CHANGELOG.md
+  s_39a868e1585a27::t_8a285a7db8efa8 5
+uifn/sf/package.json
+  s_39a868e1585a27::t_9b3a2856f3c17c 24
+uifn/solid/CHANGELOG.md
+  s_39a868e1585a27::t_10aa3c26de2de3 3-14
+uifn/solid/package.json
+  s_39a868e1585a27::t_1e2bb5f781e1a7 3,49-51,57
+uifn/solid/src/__tests__/phase-14-public-parity.test.tsx
+  s_39a868e1585a27::t_4b1ab99a452011 1
+uifn/storybook/CHANGELOG.md
+  s_39a868e1585a27::t_8840b72ed2bb79 3-18
+uifn/storybook/README.md
+  s_39a868e1585a27::t_7086af87e81649 29,37
+uifn/storybook/generated/story-inventory.json
+  s_39a868e1585a27::t_71dd16a5a00c93 14,16
+uifn/storybook/package.json
+  s_39a868e1585a27::t_486e4db0f92d3f 3,45-46
+uifn/storybook/src/panel/compatibility.ts
+  s_39a868e1585a27::t_644ebfb3561418 1
+uifn/storybook/workbenches/react/stories/accordion.stories.tsx
+  s_39a868e1585a27::t_b7c2d8d51771c6 12
+uifn/storybook/workbenches/react/stories/alert-dialog.stories.tsx
+  s_39a868e1585a27::t_6c310f94ef848a 12
+uifn/storybook/workbenches/react/stories/angle-slider.stories.tsx
+  s_39a868e1585a27::t_1c7390bc03d092 12
+uifn/storybook/workbenches/react/stories/autocomplete.stories.tsx
+  s_39a868e1585a27::t_177245078687b2 12
+uifn/storybook/workbenches/react/stories/avatar.stories.tsx
+  s_39a868e1585a27::t_3036bf36094b65 12
+uifn/storybook/workbenches/react/stories/badge.stories.tsx
+  s_39a868e1585a27::t_c66db81c6da5de 12
+uifn/storybook/workbenches/react/stories/breadcrumb.stories.tsx
+  s_39a868e1585a27::t_3b5860d28a1635 12
+uifn/storybook/workbenches/react/stories/button.stories.tsx
+  s_39a868e1585a27::t_eb3f481816613b 12
+uifn/storybook/workbenches/react/stories/card.stories.tsx
+  s_39a868e1585a27::t_b66706a1edf243 12
+uifn/storybook/workbenches/react/stories/carousel.stories.tsx
+  s_39a868e1585a27::t_6b744090193cde 12
+uifn/storybook/workbenches/react/stories/checkbox-group.stories.tsx
+  s_39a868e1585a27::t_8592c923625fb1 12
+uifn/storybook/workbenches/react/stories/checkbox.stories.tsx
+  s_39a868e1585a27::t_bc1f0cf07a6bd7 12
+uifn/storybook/workbenches/react/stories/clipboard.stories.tsx
+  s_39a868e1585a27::t_433579b7a9523f 12
+uifn/storybook/workbenches/react/stories/collapsible.stories.tsx
+  s_39a868e1585a27::t_20f5dee4c5cb58 12
+uifn/storybook/workbenches/react/stories/color-picker.stories.tsx
+  s_39a868e1585a27::t_7e1058f51c8e7a 12
+uifn/storybook/workbenches/react/stories/combobox.stories.tsx
+  s_39a868e1585a27::t_82d38b04c89e78 12
+uifn/storybook/workbenches/react/stories/command.stories.tsx
+  s_39a868e1585a27::t_8dd97dd0ec91ae 12
+uifn/storybook/workbenches/react/stories/context-menu.stories.tsx
+  s_39a868e1585a27::t_194395c86bfe16 12
+uifn/storybook/workbenches/react/stories/date-input.stories.tsx
+  s_39a868e1585a27::t_6c649fbf53c060 12
+uifn/storybook/workbenches/react/stories/date-picker.stories.tsx
+  s_39a868e1585a27::t_d11b845751ea4c 12
+uifn/storybook/workbenches/react/stories/dialog.stories.tsx
+  s_39a868e1585a27::t_968de3c7504354 12
+uifn/storybook/workbenches/react/stories/drawer.stories.tsx
+  s_39a868e1585a27::t_1f3307c77124f5 12
+uifn/storybook/workbenches/react/stories/editable.stories.tsx
+  s_39a868e1585a27::t_4d78c3c893dd33 12
+uifn/storybook/workbenches/react/stories/field.stories.tsx
+  s_39a868e1585a27::t_bc41597abd19d6 12
+uifn/storybook/workbenches/react/stories/fieldset.stories.tsx
+  s_39a868e1585a27::t_d33fe7c76096ee 12
+uifn/storybook/workbenches/react/stories/file-upload.stories.tsx
+  s_39a868e1585a27::t_5f4d8bfdc1d212 12
+uifn/storybook/workbenches/react/stories/floating-panel.stories.tsx
+  s_39a868e1585a27::t_2510e2036f7021 12
+uifn/storybook/workbenches/react/stories/form.stories.tsx
+  s_39a868e1585a27::t_0d61b48673848d 12
+uifn/storybook/workbenches/react/stories/hover-card.stories.tsx
+  s_39a868e1585a27::t_f5f1d8b785ddca 12
+uifn/storybook/workbenches/react/stories/image-cropper.stories.tsx
+  s_39a868e1585a27::t_6ea7e5761a27ef 12
+uifn/storybook/workbenches/react/stories/input-group.stories.tsx
+  s_39a868e1585a27::t_4623de6210334f 12
+uifn/storybook/workbenches/react/stories/input.stories.tsx
+  s_39a868e1585a27::t_b2620df4a97593 12
+uifn/storybook/workbenches/react/stories/listbox.stories.tsx
+  s_39a868e1585a27::t_60e8c108437008 12
+uifn/storybook/workbenches/react/stories/marquee.stories.tsx
+  s_39a868e1585a27::t_93309df97f1d5c 12
+uifn/storybook/workbenches/react/stories/menu.stories.tsx
+  s_39a868e1585a27::t_21b415fbae4965 12
+uifn/storybook/workbenches/react/stories/menubar.stories.tsx
+  s_39a868e1585a27::t_9f7d6a25ffcd58 12
+uifn/storybook/workbenches/react/stories/meter.stories.tsx
+  s_39a868e1585a27::t_a6106475a3d5ec 12
+uifn/storybook/workbenches/react/stories/navigation-menu.stories.tsx
+  s_39a868e1585a27::t_2505856a524ba3 12
+uifn/storybook/workbenches/react/stories/number-input.stories.tsx
+  s_39a868e1585a27::t_196f3bed3a65d0 12
+uifn/storybook/workbenches/react/stories/pagination.stories.tsx
+  s_39a868e1585a27::t_6c48a0b11ed734 12
+uifn/storybook/workbenches/react/stories/password-input.stories.tsx
+  s_39a868e1585a27::t_1a69a993dc940b 12
+uifn/storybook/workbenches/react/stories/pin-input.stories.tsx
+  s_39a868e1585a27::t_05c09c23bd5749 12
+uifn/storybook/workbenches/react/stories/popover.stories.tsx
+  s_39a868e1585a27::t_32b15a5368aff1 12
+uifn/storybook/workbenches/react/stories/progress.stories.tsx
+  s_39a868e1585a27::t_aedfd02ab9caa1 12
+uifn/storybook/workbenches/react/stories/qr-code.stories.tsx
+  s_39a868e1585a27::t_d5262313019788 12
+uifn/storybook/workbenches/react/stories/radio-group.stories.tsx
+  s_39a868e1585a27::t_d7f5e533a19c24 12
+uifn/storybook/workbenches/react/stories/rating-group.stories.tsx
+  s_39a868e1585a27::t_47d6c4b8f1380a 12
+uifn/storybook/workbenches/react/stories/scroll-area.stories.tsx
+  s_39a868e1585a27::t_027450420d10a7 12
+uifn/storybook/workbenches/react/stories/segment-group.stories.tsx
+  s_39a868e1585a27::t_618799af66ba2e 12
+uifn/storybook/workbenches/react/stories/select.stories.tsx
+  s_39a868e1585a27::t_fdb661b9565ada 12
+uifn/storybook/workbenches/react/stories/separator.stories.tsx
+  s_39a868e1585a27::t_fff64e72da50b3 12
+uifn/storybook/workbenches/react/stories/signature-pad.stories.tsx
+  s_39a868e1585a27::t_b073ec81e574f8 12
+uifn/storybook/workbenches/react/stories/skeleton.stories.tsx
+  s_39a868e1585a27::t_ce4af708dab93c 12
+uifn/storybook/workbenches/react/stories/slider.stories.tsx
+  s_39a868e1585a27::t_8a4df566a69454 12
+uifn/storybook/workbenches/react/stories/splitter.stories.tsx
+  s_39a868e1585a27::t_303d4e9e49dba7 12
+uifn/storybook/workbenches/react/stories/steps.stories.tsx
+  s_39a868e1585a27::t_ef9b638a21d320 12
+uifn/storybook/workbenches/react/stories/switch.stories.tsx
+  s_39a868e1585a27::t_6221e893e0f1ab 12
+uifn/storybook/workbenches/react/stories/table.stories.tsx
+  s_39a868e1585a27::t_6f9a97161654e0 12
+uifn/storybook/workbenches/react/stories/tabs.stories.tsx
+  s_39a868e1585a27::t_b6ee462fca6e8a 12
+uifn/storybook/workbenches/react/stories/tags-input.stories.tsx
+  s_39a868e1585a27::t_583e29ccd7cb19 12
+uifn/storybook/workbenches/react/stories/textarea.stories.tsx
+  s_39a868e1585a27::t_568e85b2f91a54 12
+uifn/storybook/workbenches/react/stories/timer.stories.tsx
+  s_39a868e1585a27::t_ea2e0d01234f7d 12
+uifn/storybook/workbenches/react/stories/toast.stories.tsx
+  s_39a868e1585a27::t_7cbf88132a8fdf 12
+uifn/storybook/workbenches/react/stories/toggle-group.stories.tsx
+  s_39a868e1585a27::t_6c157436eeaef8 12
+uifn/storybook/workbenches/react/stories/toggle.stories.tsx
+  s_39a868e1585a27::t_586fd01558703c 12
+uifn/storybook/workbenches/react/stories/toolbar.stories.tsx
+  s_39a868e1585a27::t_841bdfbf6ccfa0 12
+uifn/storybook/workbenches/react/stories/tooltip.stories.tsx
+  s_39a868e1585a27::t_e3012b22314846 12
+uifn/storybook/workbenches/react/stories/tour.stories.tsx
+  s_39a868e1585a27::t_63170e0f1b29c6 12
+uifn/storybook/workbenches/react/stories/tree-view.stories.tsx
+  s_39a868e1585a27::t_d029c4af558995 12
+uifn/storybook/workbenches/solid/stories/accordion.stories.tsx
+  s_39a868e1585a27::t_79b3b4b115490b 11
+uifn/storybook/workbenches/solid/stories/alert-dialog.stories.tsx
+  s_39a868e1585a27::t_3e2573f8528927 11
+uifn/storybook/workbenches/solid/stories/angle-slider.stories.tsx
+  s_39a868e1585a27::t_12903300adf395 11
+uifn/storybook/workbenches/solid/stories/autocomplete.stories.tsx
+  s_39a868e1585a27::t_8c662f88a68583 11
+uifn/storybook/workbenches/solid/stories/avatar.stories.tsx
+  s_39a868e1585a27::t_27bef61555614c 11
+uifn/storybook/workbenches/solid/stories/badge.stories.tsx
+  s_39a868e1585a27::t_932922733344bc 11
+uifn/storybook/workbenches/solid/stories/breadcrumb.stories.tsx
+  s_39a868e1585a27::t_75516fd926362e 11
+uifn/storybook/workbenches/solid/stories/button.stories.tsx
+  s_39a868e1585a27::t_6e23c8152111c9 11
+uifn/storybook/workbenches/solid/stories/card.stories.tsx
+  s_39a868e1585a27::t_f99a41f10b01aa 11
+uifn/storybook/workbenches/solid/stories/carousel.stories.tsx
+  s_39a868e1585a27::t_3e14f31e8b5ee8 11
+uifn/storybook/workbenches/solid/stories/checkbox-group.stories.tsx
+  s_39a868e1585a27::t_e374608d73ec33 11
+uifn/storybook/workbenches/solid/stories/checkbox.stories.tsx
+  s_39a868e1585a27::t_0604bc56d6625a 11
+uifn/storybook/workbenches/solid/stories/clipboard.stories.tsx
+  s_39a868e1585a27::t_0d7c18bccc9e66 11
+uifn/storybook/workbenches/solid/stories/collapsible.stories.tsx
+  s_39a868e1585a27::t_cb92e65fbbee3c 11
+uifn/storybook/workbenches/solid/stories/color-picker.stories.tsx
+  s_39a868e1585a27::t_4ed0da7e75ab92 11
+uifn/storybook/workbenches/solid/stories/combobox.stories.tsx
+  s_39a868e1585a27::t_0cca75e502a0bf 11
+uifn/storybook/workbenches/solid/stories/command.stories.tsx
+  s_39a868e1585a27::t_576bb276a35627 11
+uifn/storybook/workbenches/solid/stories/context-menu.stories.tsx
+  s_39a868e1585a27::t_ea902cc0e098c0 11
+uifn/storybook/workbenches/solid/stories/date-input.stories.tsx
+  s_39a868e1585a27::t_f612254ef43054 11
+uifn/storybook/workbenches/solid/stories/date-picker.stories.tsx
+  s_39a868e1585a27::t_10dcc5a5bb0f36 11
+uifn/storybook/workbenches/solid/stories/dialog.stories.tsx
+  s_39a868e1585a27::t_ecc3623c020651 11
+uifn/storybook/workbenches/solid/stories/drawer.stories.tsx
+  s_39a868e1585a27::t_ed11d5497acb50 11
+uifn/storybook/workbenches/solid/stories/editable.stories.tsx
+  s_39a868e1585a27::t_5586d3c560abcc 11
+uifn/storybook/workbenches/solid/stories/field.stories.tsx
+  s_39a868e1585a27::t_85ed4bf862fb4c 11
+uifn/storybook/workbenches/solid/stories/fieldset.stories.tsx
+  s_39a868e1585a27::t_da3310b494e9e5 11
+uifn/storybook/workbenches/solid/stories/file-upload.stories.tsx
+  s_39a868e1585a27::t_ae948643b8a63a 11
+uifn/storybook/workbenches/solid/stories/floating-panel.stories.tsx
+  s_39a868e1585a27::t_23a4cf8f19c0da 11
+uifn/storybook/workbenches/solid/stories/form.stories.tsx
+  s_39a868e1585a27::t_55c807b8996cef 11
+uifn/storybook/workbenches/solid/stories/hover-card.stories.tsx
+  s_39a868e1585a27::t_7e4c5d85ef34a2 11
+uifn/storybook/workbenches/solid/stories/image-cropper.stories.tsx
+  s_39a868e1585a27::t_55b63700f15f44 11
+uifn/storybook/workbenches/solid/stories/input-group.stories.tsx
+  s_39a868e1585a27::t_17ad12fbc05820 11
+uifn/storybook/workbenches/solid/stories/input.stories.tsx
+  s_39a868e1585a27::t_3f8ec1ca114c34 11
+uifn/storybook/workbenches/solid/stories/listbox.stories.tsx
+  s_39a868e1585a27::t_f8602ca521f510 11
+uifn/storybook/workbenches/solid/stories/marquee.stories.tsx
+  s_39a868e1585a27::t_fd8e5e79338c4e 11
+uifn/storybook/workbenches/solid/stories/menu.stories.tsx
+  s_39a868e1585a27::t_e4d830e2ac9416 11
+uifn/storybook/workbenches/solid/stories/menubar.stories.tsx
+  s_39a868e1585a27::t_9cbcd3fd026503 11
+uifn/storybook/workbenches/solid/stories/meter.stories.tsx
+  s_39a868e1585a27::t_e60c2155e1fe70 11
+uifn/storybook/workbenches/solid/stories/navigation-menu.stories.tsx
+  s_39a868e1585a27::t_092e2d72ef21bb 11
+uifn/storybook/workbenches/solid/stories/number-input.stories.tsx
+  s_39a868e1585a27::t_479580934304d5 11
+uifn/storybook/workbenches/solid/stories/pagination.stories.tsx
+  s_39a868e1585a27::t_a5124409c2e99f 11
+uifn/storybook/workbenches/solid/stories/password-input.stories.tsx
+  s_39a868e1585a27::t_e4612b03877c59 11
+uifn/storybook/workbenches/solid/stories/pin-input.stories.tsx
+  s_39a868e1585a27::t_5284678d701a4d 11
+uifn/storybook/workbenches/solid/stories/popover.stories.tsx
+  s_39a868e1585a27::t_5c9613a1d20c2c 11
+uifn/storybook/workbenches/solid/stories/progress.stories.tsx
+  s_39a868e1585a27::t_9d5c327fc4b85c 11
+uifn/storybook/workbenches/solid/stories/qr-code.stories.tsx
+  s_39a868e1585a27::t_5c33a4d26fba26 11
+uifn/storybook/workbenches/solid/stories/radio-group.stories.tsx
+  s_39a868e1585a27::t_518a1040fd2c72 11
+uifn/storybook/workbenches/solid/stories/rating-group.stories.tsx
+  s_39a868e1585a27::t_5d2231ba1983ec 11
+uifn/storybook/workbenches/solid/stories/scroll-area.stories.tsx
+  s_39a868e1585a27::t_55bcc2c6422268 11
+uifn/storybook/workbenches/solid/stories/segment-group.stories.tsx
+  s_39a868e1585a27::t_1583153efb9ac1 11
+uifn/storybook/workbenches/solid/stories/select.stories.tsx
+  s_39a868e1585a27::t_ae9d5bc38c3f3f 11
+uifn/storybook/workbenches/solid/stories/separator.stories.tsx
+  s_39a868e1585a27::t_da96b49cdbd53e 11
+uifn/storybook/workbenches/solid/stories/signature-pad.stories.tsx
+  s_39a868e1585a27::t_325ff3f1bb6043 11
+uifn/storybook/workbenches/solid/stories/skeleton.stories.tsx
+  s_39a868e1585a27::t_066312eae92e90 11
+uifn/storybook/workbenches/solid/stories/slider.stories.tsx
+  s_39a868e1585a27::t_ca36a2ff9b7bdb 11
+uifn/storybook/workbenches/solid/stories/splitter.stories.tsx
+  s_39a868e1585a27::t_513c90c2871d0e 11
+uifn/storybook/workbenches/solid/stories/steps.stories.tsx
+  s_39a868e1585a27::t_62b1343ccde438 11
+uifn/storybook/workbenches/solid/stories/switch.stories.tsx
+  s_39a868e1585a27::t_5a58ea52291086 11
+uifn/storybook/workbenches/solid/stories/table.stories.tsx
+  s_39a868e1585a27::t_80bd2c8386d850 11
+uifn/storybook/workbenches/solid/stories/tabs.stories.tsx
+  s_39a868e1585a27::t_087bb0f8f88a9a 11
+uifn/storybook/workbenches/solid/stories/tags-input.stories.tsx
+  s_39a868e1585a27::t_701a56aa3e3b09 11
+uifn/storybook/workbenches/solid/stories/textarea.stories.tsx
+  s_39a868e1585a27::t_8ba6cf75b4fd3e 11
+uifn/storybook/workbenches/solid/stories/timer.stories.tsx
+  s_39a868e1585a27::t_bf9ab76886a1b8 11
+uifn/storybook/workbenches/solid/stories/toast.stories.tsx
+  s_39a868e1585a27::t_8a734b0c5a35b8 11
+uifn/storybook/workbenches/solid/stories/toggle-group.stories.tsx
+  s_39a868e1585a27::t_426bbb423a5fc1 11
+uifn/storybook/workbenches/solid/stories/toggle.stories.tsx
+  s_39a868e1585a27::t_c4ac7a02b56766 11
+uifn/storybook/workbenches/solid/stories/toolbar.stories.tsx
+  s_39a868e1585a27::t_8072802714881c 11
+uifn/storybook/workbenches/solid/stories/tooltip.stories.tsx
+  s_39a868e1585a27::t_1c1a12e0d355a5 11
+uifn/storybook/workbenches/solid/stories/tour.stories.tsx
+  s_39a868e1585a27::t_8eac8e4cf226c9 11
+uifn/storybook/workbenches/solid/stories/tree-view.stories.tsx
+  s_39a868e1585a27::t_a00a93baa77ec0 11
+uifn/storybook/workbenches/svelte/stories/accordion.stories.ts
+  s_39a868e1585a27::t_7c32c05dee22c0 12
+uifn/storybook/workbenches/svelte/stories/alert-dialog.stories.ts
+  s_39a868e1585a27::t_42ee0997bc456e 12
+uifn/storybook/workbenches/svelte/stories/angle-slider.stories.ts
+  s_39a868e1585a27::t_e5b82b3667d1fb 12
+uifn/storybook/workbenches/svelte/stories/autocomplete.stories.ts
+  s_39a868e1585a27::t_4c74c6fa5ac968 12
+uifn/storybook/workbenches/svelte/stories/avatar.stories.ts
+  s_39a868e1585a27::t_8eb50861a0cd1d 12
+uifn/storybook/workbenches/svelte/stories/badge.stories.ts
+  s_39a868e1585a27::t_b1449a10b5ccd5 12
+uifn/storybook/workbenches/svelte/stories/breadcrumb.stories.ts
+  s_39a868e1585a27::t_75d3a9a0ad3370 12
+uifn/storybook/workbenches/svelte/stories/button.stories.ts
+  s_39a868e1585a27::t_bf7b4984c6a287 12
+uifn/storybook/workbenches/svelte/stories/card.stories.ts
+  s_39a868e1585a27::t_eb911711eebdc4 12
+uifn/storybook/workbenches/svelte/stories/carousel.stories.ts
+  s_39a868e1585a27::t_56a8104efcc98c 12
+uifn/storybook/workbenches/svelte/stories/checkbox-group.stories.ts
+  s_39a868e1585a27::t_3d8e16d36e014a 12
+uifn/storybook/workbenches/svelte/stories/checkbox.stories.ts
+  s_39a868e1585a27::t_a56d752634481e 12
+uifn/storybook/workbenches/svelte/stories/clipboard.stories.ts
+  s_39a868e1585a27::t_1661c610ad7cfc 12
+uifn/storybook/workbenches/svelte/stories/collapsible.stories.ts
+  s_39a868e1585a27::t_7341aef1b3807b 12
+uifn/storybook/workbenches/svelte/stories/color-picker.stories.ts
+  s_39a868e1585a27::t_ac2372808a43f1 12
+uifn/storybook/workbenches/svelte/stories/combobox.stories.ts
+  s_39a868e1585a27::t_2554892d61ace7 12
+uifn/storybook/workbenches/svelte/stories/command.stories.ts
+  s_39a868e1585a27::t_04f04147524d6a 12
+uifn/storybook/workbenches/svelte/stories/context-menu.stories.ts
+  s_39a868e1585a27::t_3b0979a071bf99 12
+uifn/storybook/workbenches/svelte/stories/date-input.stories.ts
+  s_39a868e1585a27::t_759b7c03e5d463 12
+uifn/storybook/workbenches/svelte/stories/date-picker.stories.ts
+  s_39a868e1585a27::t_278aba003c9e79 12
+uifn/storybook/workbenches/svelte/stories/dialog.stories.ts
+  s_39a868e1585a27::t_860b31c6e1e94a 12
+uifn/storybook/workbenches/svelte/stories/drawer.stories.ts
+  s_39a868e1585a27::t_55c9b0f0fb009c 12
+uifn/storybook/workbenches/svelte/stories/editable.stories.ts
+  s_39a868e1585a27::t_68835fffa2b68e 12
+uifn/storybook/workbenches/svelte/stories/field.stories.ts
+  s_39a868e1585a27::t_95aab12ed516f3 12
+uifn/storybook/workbenches/svelte/stories/fieldset.stories.ts
+  s_39a868e1585a27::t_a936862a3f5a86 12
+uifn/storybook/workbenches/svelte/stories/file-upload.stories.ts
+  s_39a868e1585a27::t_7b60f95b3f7f6d 12
+uifn/storybook/workbenches/svelte/stories/floating-panel.stories.ts
+  s_39a868e1585a27::t_47b6dccf5ecb5b 12
+uifn/storybook/workbenches/svelte/stories/form.stories.ts
+  s_39a868e1585a27::t_91cf981b2162a4 12
+uifn/storybook/workbenches/svelte/stories/hover-card.stories.ts
+  s_39a868e1585a27::t_0c2f0dda00e810 12
+uifn/storybook/workbenches/svelte/stories/image-cropper.stories.ts
+  s_39a868e1585a27::t_fb9bf4b0c43b09 12
+uifn/storybook/workbenches/svelte/stories/input-group.stories.ts
+  s_39a868e1585a27::t_adab0fa9491df7 12
+uifn/storybook/workbenches/svelte/stories/input.stories.ts
+  s_39a868e1585a27::t_d9a7f7e9bc45c4 12
+uifn/storybook/workbenches/svelte/stories/listbox.stories.ts
+  s_39a868e1585a27::t_bae14c05cea996 12
+uifn/storybook/workbenches/svelte/stories/marquee.stories.ts
+  s_39a868e1585a27::t_16868a4c88b950 12
+uifn/storybook/workbenches/svelte/stories/menu.stories.ts
+  s_39a868e1585a27::t_d51ca5df520100 12
+uifn/storybook/workbenches/svelte/stories/menubar.stories.ts
+  s_39a868e1585a27::t_fb474b8b78c622 12
+uifn/storybook/workbenches/svelte/stories/meter.stories.ts
+  s_39a868e1585a27::t_2a4f53e7d38406 12
+uifn/storybook/workbenches/svelte/stories/navigation-menu.stories.ts
+  s_39a868e1585a27::t_d754b643ab018f 12
+uifn/storybook/workbenches/svelte/stories/number-input.stories.ts
+  s_39a868e1585a27::t_32434df6ceb870 12
+uifn/storybook/workbenches/svelte/stories/pagination.stories.ts
+  s_39a868e1585a27::t_3238a43f88337b 12
+uifn/storybook/workbenches/svelte/stories/password-input.stories.ts
+  s_39a868e1585a27::t_8db3d6ae02afb3 12
+uifn/storybook/workbenches/svelte/stories/pin-input.stories.ts
+  s_39a868e1585a27::t_9b81be9b4ae6ad 12
+uifn/storybook/workbenches/svelte/stories/popover.stories.ts
+  s_39a868e1585a27::t_653c298a57440c 12
+uifn/storybook/workbenches/svelte/stories/progress.stories.ts
+  s_39a868e1585a27::t_ce72462f3429ee 12
+uifn/storybook/workbenches/svelte/stories/qr-code.stories.ts
+  s_39a868e1585a27::t_447539d3be745e 12
+uifn/storybook/workbenches/svelte/stories/radio-group.stories.ts
+  s_39a868e1585a27::t_23ea7d0d771973 12
+uifn/storybook/workbenches/svelte/stories/rating-group.stories.ts
+  s_39a868e1585a27::t_5882a35e76e4eb 12
+uifn/storybook/workbenches/svelte/stories/scroll-area.stories.ts
+  s_39a868e1585a27::t_df8c474ed1f46c 12
+uifn/storybook/workbenches/svelte/stories/segment-group.stories.ts
+  s_39a868e1585a27::t_6cef629dbcc55a 12
+uifn/storybook/workbenches/svelte/stories/select.stories.ts
+  s_39a868e1585a27::t_8626f1925f620a 12
+uifn/storybook/workbenches/svelte/stories/separator.stories.ts
+  s_39a868e1585a27::t_c7c1d42a674f49 12
+uifn/storybook/workbenches/svelte/stories/signature-pad.stories.ts
+  s_39a868e1585a27::t_fc79ca358ed2d0 12
+uifn/storybook/workbenches/svelte/stories/skeleton.stories.ts
+  s_39a868e1585a27::t_7fa9919338d93d 12
+uifn/storybook/workbenches/svelte/stories/slider.stories.ts
+  s_39a868e1585a27::t_cb3c415ff26c51 12
+uifn/storybook/workbenches/svelte/stories/splitter.stories.ts
+  s_39a868e1585a27::t_1ad3144644f72c 12
+uifn/storybook/workbenches/svelte/stories/steps.stories.ts
+  s_39a868e1585a27::t_06590223da5b8c 12
+uifn/storybook/workbenches/svelte/stories/switch.stories.ts
+  s_39a868e1585a27::t_8d0827ef7195e9 12
+uifn/storybook/workbenches/svelte/stories/table.stories.ts
+  s_39a868e1585a27::t_875d01dfc06694 12
+uifn/storybook/workbenches/svelte/stories/tabs.stories.ts
+  s_39a868e1585a27::t_81f6ce202a4a9b 12
+uifn/storybook/workbenches/svelte/stories/tags-input.stories.ts
+  s_39a868e1585a27::t_1e145f795c5c12 12
+uifn/storybook/workbenches/svelte/stories/textarea.stories.ts
+  s_39a868e1585a27::t_33bc6647a28415 12
+uifn/storybook/workbenches/svelte/stories/timer.stories.ts
+  s_39a868e1585a27::t_6eff2263e007d4 12
+uifn/storybook/workbenches/svelte/stories/toast.stories.ts
+  s_39a868e1585a27::t_3b43cf97828ec5 12
+uifn/storybook/workbenches/svelte/stories/toggle-group.stories.ts
+  s_39a868e1585a27::t_8c649344925a47 12
+uifn/storybook/workbenches/svelte/stories/toggle.stories.ts
+  s_39a868e1585a27::t_26471dab23020b 12
+uifn/storybook/workbenches/svelte/stories/toolbar.stories.ts
+  s_39a868e1585a27::t_0d7d016259a17a 12
+uifn/storybook/workbenches/svelte/stories/tooltip.stories.ts
+  s_39a868e1585a27::t_1ed3b6d222195f 12
+uifn/storybook/workbenches/svelte/stories/tour.stories.ts
+  s_39a868e1585a27::t_717908c12bbc0b 12
+uifn/storybook/workbenches/svelte/stories/tree-view.stories.ts
+  s_39a868e1585a27::t_3c85d72450b2bf 12
+uifn/svelte/CHANGELOG.md
+  s_39a868e1585a27::t_7f40dc8c801e5e 3-14
+uifn/svelte/package.json
+  s_39a868e1585a27::t_adfb9026f1ee7c 3,57-59
+uifn/theme-tailwind/CHANGELOG.md
+  s_39a868e1585a27::t_d78886a3d46cdc 1-19
+uifn/theme-tailwind/README.md
+  s_39a868e1585a27::t_0c69660b4a217f 13-42
+uifn/theme-tailwind/package.json
+  s_39a868e1585a27::t_2f03a5b5bfa21d 3,24-27,33
+uifn/theme-tailwind/src/__tests__/theme-tailwind.test.ts
+  s_39a868e1585a27::t_83d0cca215d35a 1-5,12,15-43,72-186,188-232
+uifn/theme-tailwind/src/index.ts
+  s_39a868e1585a27::t_30b5e5bc79a8cd 3,22,26,37-43,61-70,81-91,94-95,100,102-129,157,161,169,175,193-210,216
+uifn/theme/CHANGELOG.md
+  s_39a868e1585a27::t_65fdea0f1a257c 1-9
+uifn/theme/package.json
+  s_39a868e1585a27::t_b81bc0e12d8077 3,24
+uifn/theme/src/__tests__/appearance.test.ts
+  s_39a868e1585a27::t_c41a63c266f47c 1-388
+uifn/theme/src/appearance.ts
+  s_39a868e1585a27::t_739075367c36f8 1-287
+uifn/theme/src/index.ts
+  s_39a868e1585a27::t_041299b00db9c0 5
+uifn/theme/src/preference-media.ts
+  s_39a868e1585a27::t_b7fc0b02b6b9a4 1-65
+uifn/theme/src/preferences.ts
+  s_39a868e1585a27::t_2d26c16139d6c2 1-2,45,52-55,59,75
+uifn/tokens/CHANGELOG.md
+  s_39a868e1585a27::t_9fba30c99ae24d 1-5
+uifn/tokens/package.json
+  s_39a868e1585a27::t_5770fe62cece0a 3
+uifn/tokens/src/__tests__/tokens.test.ts
+  s_39a868e1585a27::t_a0b12687178b1c 3-4,87-138,249-251,253,257-261
+uifn/tokens/src/oklch.ts
+  s_39a868e1585a27::t_a48b3412704823 1,248
+uifn/tokens/src/schema.ts
+  s_39a868e1585a27::t_019b544e43bff1 37-41,149-160,162,166,169-188,190,192-193
+uifn/tokens/src/validate.ts
+  s_39a868e1585a27::t_beb93116f41263 8,12,149-151,179-192,196,219,222-229
+watchfn/typescript/README.md
+  s_39a868e1585a27::t_2aec365c5d251a 149
+watchfn/typescript/package.json
+  s_39a868e1585a27::t_a2325010537c10 64,72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e2db9f2f7058132c534ab780658b5daafc2404fc",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
