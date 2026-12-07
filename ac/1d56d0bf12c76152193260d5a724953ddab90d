@@ -1,0 +1,31 @@
+.github/workflows/architecture-report.yml
+  s_7bccdc008abed6::t_245b72303f0f7a 36
+turbo.json
+  s_7bccdc008abed6::t_245b72303f0f7a 24
+scripts/architecture/import-boundaries.test.mjs
+  s_7bccdc008abed6::t_245b72303f0f7a 1-33
+scripts/ci-plan.test.mjs
+  s_7bccdc008abed6::t_245b72303f0f7a 215,226
+scripts/ci-plan.mjs
+  s_7bccdc008abed6::t_245b72303f0f7a 59
+scripts/turbo-cache-config.test.mjs
+  s_7bccdc008abed6::t_245b72303f0f7a 66
+scripts/architecture/public-api.mjs
+  s_7bccdc008abed6::t_245b72303f0f7a 161-162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ac1d56d0bf12c76152193260d5a724953ddab90d",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

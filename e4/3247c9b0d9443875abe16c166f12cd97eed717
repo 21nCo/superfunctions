@@ -1,0 +1,27 @@
+filefn/docs/content/docs/core-concepts/visibility.md
+  s_1dd8f629d82f5e::t_3c8a3c974e53a1 28-29,68
+filefn/docs/content/docs/features/grants.md
+  s_1dd8f629d82f5e::t_9491fff562ac82 12
+filefn/docs/content/docs/reference/configuration.md
+  s_1dd8f629d82f5e::t_760737c9ad0ad3 36,40
+filefn/docs/content/docs/sdk/server.md
+  s_1dd8f629d82f5e::t_c478d84e00c831 45
+filefn/docs/static/llms-full.txt
+  s_1dd8f629d82f5e::t_377d957019f640 3130-3131,3170,3667,8412,8416,9576
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e43247c9b0d9443875abe16c166f12cd97eed717",
+  "prompts": {},
+  "sessions": {
+    "s_1dd8f629d82f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e0010e5e-10ae-435f-8777-2a2635533ea6",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

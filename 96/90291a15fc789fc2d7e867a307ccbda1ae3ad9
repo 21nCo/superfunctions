@@ -1,0 +1,28 @@
+.github/workflows/ci.yml
+  h_2d4740d904158b 208,212-213
+reviewfn/core/src/panel/gate-receipt.ts
+  h_2d4740d904158b 1-73
+reviewfn/core/src/redaction.ts
+  h_2d4740d904158b 16-22
+reviewfn/core/test/core.test.ts
+  h_2d4740d904158b 11,76,80-87,89
+reviewfn/core/test/fixtures/rev37-gate-proof.mjs
+  h_2d4740d904158b 1,6-11,27-39
+reviewfn/core/test/fixtures/rev37-source-loader.mjs
+  h_2d4740d904158b 1-9
+reviewfn/core/test/rev37-display.contract.test.mjs
+  h_2d4740d904158b 1-116
+reviewfn/core/test/rev37-proof.contract.test.mjs
+  h_2d4740d904158b 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9690291a15fc789fc2d7e867a307ccbda1ae3ad9",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

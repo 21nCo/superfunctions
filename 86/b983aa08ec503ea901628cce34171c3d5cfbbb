@@ -1,0 +1,20 @@
+billfn/core/src/__tests__/grants.test.ts
+  h_2d4740d904158b 12,153,308-318
+billfn/core/src/__tests__/helpers.ts
+  h_2d4740d904158b 1-10
+billfn/core/src/__tests__/ingress.test.ts
+  h_2d4740d904158b 213
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  h_2d4740d904158b 9,16,130-137,169-173,175-179,629,670,702,711,724,742,745,754,763,775,782,790,807,871
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86b983aa08ec503ea901628cce34171c3d5cfbbb",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

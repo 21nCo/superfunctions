@@ -1,0 +1,23 @@
+reviewfn/core/src/panel/gate-proof.ts
+  s_c650f067cb360f::t_f2ea7ef645c636 14,18,27,33-41,48-49,81,83,91,93-94,128-129
+reviewfn/core/test/fixtures/rev37-gate-proof.mjs
+  s_c650f067cb360f::t_8f582686475773 8,14
+reviewfn/core/test/rev37-proof.contract.test.mjs
+  s_c650f067cb360f::t_92948a0398ab0f 5,33-43,50-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "095032f61a8da1c7631c949af8bfbbbd8622b844",
+  "prompts": {},
+  "sessions": {
+    "s_c650f067cb360f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a247e6-acae-7083-b1fd-7d2b860f8eac",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

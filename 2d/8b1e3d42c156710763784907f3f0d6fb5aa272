@@ -1,0 +1,23 @@
+clifn/core/src/openapi/generate.ts
+  s_960bd04ba07d2a::t_b0e823458865bc 551-584,590,592-593
+clifn/core/tests/fixtures/openapi-paging.mjs
+  s_960bd04ba07d2a::t_c2561d35c1fda4 69-70,90-95,100-103,106
+clifn/core/tests/openapi.test.ts
+  s_960bd04ba07d2a::t_7fe7c6abad6d5f 2298,2311,2357-2363,2369,2372-2373,2388,2390
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d8b1e3d42c156710763784907f3f0d6fb5aa272",
+  "prompts": {},
+  "sessions": {
+    "s_960bd04ba07d2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a247d4-1cc2-7662-aac7-97ce554a1d4a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
