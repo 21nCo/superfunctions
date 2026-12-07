@@ -304,12 +304,14 @@ export function createFileService(config: FileServiceConfig) {
    * record (see `fileDeletionObjectOf` for what happens to it). Never
    * throws: the file is already gone, so a retried call would not find it.
    */
-  async function deleteRecordedObject(ref: string, recordId: string, fileId: string): Promise<void> {
+  async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
     try {
       await storage.deleteObject(parseStorageRef(ref));
     } catch (error) {
       if (!isObjectAlreadyDeleted(error)) {
-        logger?.warn('deleted file object not deleted; left for cleanupOrphanedArtifacts', {
+        logger?.warn(of === 'version'
+          ? 'deleted file object not deleted; cleanupOrphanedArtifacts retries it'
+          : 'deleted file artifact object not deleted; it stays recorded and is not retried', {
           fileId,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -872,7 +874,7 @@ export function createFileService(config: FileServiceConfig) {
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
         totalBytesFreed += versionBytesByStorageRef.get(ref)!;
-        await deleteRecordedObject(ref, recordId, fileId);
+        await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
       if (quota && totalBytesFreed > 0) {
@@ -975,7 +977,7 @@ export function createFileService(config: FileServiceConfig) {
       for (const ref of artifactStorageRefs) {
         if (artifactRefsReferencedElsewhere.has(ref)) continue;
         const recordId = artifactRecordIds.get(ref);
-        await (recordId ? deleteRecordedObject(ref, recordId, fileId) : deleteClientObject(ref));
+        await (recordId ? deleteRecordedObject(ref, recordId, fileId, 'artifact') : deleteClientObject(ref));
       }
 
       events.emit('file:deleted', createFileDeletedEvent({

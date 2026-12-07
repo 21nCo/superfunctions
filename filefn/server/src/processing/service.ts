@@ -1617,12 +1617,24 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * object, so the record is retired and the object kept. A row of the
    * record's own file means the deletion has not removed that row yet (or
    * the file ID was claimed again and names the key once more), so the
-   * record waits.
+   * record waits. So does a record whose object a deduplicated upload is
+   * publishing (a 'publishing' session whose publication names the key): its
+   * version row is not written yet, and it may still be.
    */
   async function fileDeletionObjectOwner(record: FileArtifactRecord, target: string): Promise<'other-file' | 'own-file' | null> {
     const files = await findFilesReferencing({ db, namespace, policies }, storageRef(target, record.storageKey));
     if ([...files].some((fileId) => fileId !== record.fileId)) return 'other-file';
-    return files.size > 0 ? 'own-file' : null;
+    if (files.size > 0) return 'own-file';
+    const publishing = await db.findMany<{ policy: string; completionPublication?: { storageKey?: unknown } | null }>({
+      model: 'uploadSessions',
+      where: [{ field: 'status', operator: 'eq', value: 'publishing' }],
+      select: ['policy', 'completionPublication'],
+      namespace,
+    });
+    const pending = publishing.some((session) =>
+      session.completionPublication?.storageKey === record.storageKey
+      && resolveStorageTarget(policies?.get(session.policy) ?? {}) === target);
+    return pending ? 'own-file' : null;
   }
 
   async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: FileVersionRecord } | null> {

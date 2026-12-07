@@ -1755,6 +1755,32 @@ describe('objects a file deletion could not delete', () => {
     expect(await versionObjects(app.root)).toEqual([versionObject]);
   });
 
+  it('wait while a deduplicated upload is publishing a version of the object', async () => {
+    const app = await createApp();
+    const [versionObject] = await versionObjects(app.root);
+    app.storageControl.failDeletes = () => true;
+    await app.clientFor('owner').deleteFile(app.fileId);
+    app.storageControl.failDeletes = null;
+    const [record] = await deletionRecords(app, 'version');
+
+    // Another upload decided to publish a version naming the object, and has not written its row yet.
+    await app.database.create({ model: 'uploadSessions', data: {
+      uploadSessionId: 'ups_publishing', status: 'publishing', policy: 'photo', fileId: 'file_dedup',
+      completionPublication: { versionId: 'ver_dedup', storageKey: record.storageKey, checksumSha256Base64: null, baseVersionId: null, unusedKeys: [] },
+    } });
+    later();
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
+    expect(await versionObjects(app.root)).toEqual([versionObject]);
+    expect(await deletionRecords(app, 'version')).toHaveLength(1);
+
+    // Once that upload ends without publishing, the object is deleted.
+    await app.database.updateMany({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: 'ups_publishing' }], data: { status: 'expired' },
+    });
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 1, keptRecords: 0 });
+    expect(await versionObjects(app.root)).toEqual([]);
+  });
+
   it("wait while a row of their own file still names them, when a deletion fails part way, and a retry finishes it", async () => {
     const app = await createApp({ processors: [thumbnailProcessor([])] });
     await app.drainJobs();
