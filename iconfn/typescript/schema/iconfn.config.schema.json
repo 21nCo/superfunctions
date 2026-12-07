@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "IconFn configuration",
+  "type": "object",
+  "required": ["icons", "targets"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "icons": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          { "$ref": "#/definitions/iconReference" },
+          {
+            "type": "object",
+            "required": ["icon", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "icon": { "$ref": "#/definitions/iconReference" },
+              "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+            }
+          }
+        ]
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["framework", "outDir"],
+        "additionalProperties": false,
+        "properties": {
+          "framework": { "enum": ["svg", "react", "svelte", "sprite"] },
+          "outDir": { "$ref": "#/definitions/path" }
+        }
+      }
+    },
+    "allowLicenses": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "custom": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9]+(-[a-z0-9]+)*$": {
+          "type": "object",
+          "required": ["dir", "license", "author"],
+          "additionalProperties": false,
+          "properties": {
+            "dir": { "$ref": "#/definitions/path" },
+            "license": { "type": "string", "minLength": 1 },
+            "author": { "type": "string", "minLength": 1 },
+            "monochrome": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "iconReference": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$"
+    }
+  }
+}
