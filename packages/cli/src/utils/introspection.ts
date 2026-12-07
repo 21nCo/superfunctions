@@ -4,7 +4,7 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import type { AdapterConfig } from '../index.js';
+import type { AdapterConfig, PrismaConfig } from '../index.js';
 import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
 
 export interface DatabaseColumn {
@@ -82,7 +82,7 @@ export interface PostgresVersionTracker {
 }
 
 export function quotePostgresIdentifier(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`;
+  return `"${name.replaceAll('"', '""')}"`;
 }
 
 export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string): Promise<number> {
@@ -112,7 +112,26 @@ function prismaPostgresDatasourceSchema(client: any): string | undefined {
   return datasource.searchParams.getAll('schema').at(-1) ?? 'public';
 }
 
-export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker> {
+function prismaPostgresModel(config: PrismaConfig | undefined, delegate: string | undefined) {
+  const client = config?.prisma;
+  if (!delegate || !client?.[delegate]) return undefined;
+  const model = Object.entries<any>(client._runtimeDataModel?.models ?? {}).find(([name]) =>
+    name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+  if (!model) return undefined;
+  const [name, definition] = model;
+  const source = client._engineConfig?.inlineSchema;
+  // Some generated clients prune @@schema from the runtime model. Use a datasource
+  // default only with positive evidence that it applies to this model.
+  const singleSchemaSource = typeof source === 'string' && source.length > 0 && !/\bschemas\b|@@\s*schema\b/.test(source);
+  const usesDefault = definition.schema == null && (source === undefined ? definition.schema === null : singleSchemaSource);
+  return {
+    table: definition.dbName ?? name,
+    schema: usesDefault ? prismaPostgresDatasourceSchema(client) : definition.schema,
+    fields: definition.fields,
+  };
+}
+
+async function postgresTrackerDefinition(config: AdapterConfig) {
   let schema: string | undefined;
   let table: string | undefined;
   let namespace = 'namespace';
@@ -133,22 +152,24 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     if (definition.appliedAt) timestamps = [definition.appliedAt.name];
     label = [schema, table].filter(Boolean).join('.');
   } else if (config.type === 'prisma') {
-    const client = config.prisma?.prisma;
     const delegate = config.prisma?.schemaVersionsTable;
-    label = delegate ?? label;
-    const model = Object.entries<any>(client?._runtimeDataModel?.models ?? {}).find(([name]) =>
-      name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
-    if (model && delegate && client[delegate]) {
-      const [name, definition] = model;
-      schema = definition.schema ?? prismaPostgresDatasourceSchema(client);
-      if (schema) table = definition.dbName ?? name;
-      const mapped = (field: string) => definition.fields.find(({ name }: { name: string }) => name === field)?.dbName ?? field;
-      namespace = mapped('namespace');
-      version = mapped('version');
-      timestamps = [mapped('appliedAt'), 'updated_at'];
-    }
+    const model = prismaPostgresModel(config.prisma, delegate);
+    schema = model?.schema;
+    table = schema ? model?.table : undefined;
+    label = [delegate ?? label, model && `(table ${model.table})`].filter(Boolean).join(' ');
+    const mapped = (field: string) => model?.fields?.find(({ name }: { name: string }) => name === field)?.dbName ?? field;
+    namespace = mapped('namespace');
+    version = mapped('version');
+    timestamps = [mapped('appliedAt'), 'updated_at'];
   }
-  const { rows: [resolved] } = table ? await postgresQuery(db, `
+  return { schema, table, namespace, version, timestamps, label };
+}
+
+export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker> {
+  const { schema, table, namespace, version, timestamps, label } = await postgresTrackerDefinition(config);
+  const unresolved = `Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`;
+  if (!table) throw new Error(unresolved);
+  const { rows: [resolved] } = await postgresQuery(db, `
     SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns
@@ -156,9 +177,9 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     WHERE c.oid = pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END)
       AND c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')
-  `, [schema ?? null, table]) : { rows: [] };
+  `, [schema ?? null, table]);
   if (!resolved || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
-    throw new Error(`Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`);
+    throw new Error(unresolved);
   }
   return { schema: resolved.schema, table: resolved.table, namespace, version,
     timestamp: timestamps.find((name) => resolved.tracker_columns.includes(name)) };
@@ -181,16 +202,17 @@ export async function introspectPostgres(
   const tablePrefix = typeof tableFilter === 'string' ? tableFilter : undefined;
   // Query tables unless the caller already resolved one in the catalog.
   const tablesQuery = `
-    SELECT table_name 
+    SELECT table_name::pg_catalog.text
     FROM information_schema.tables 
     WHERE table_schema = $1 
       AND table_type = 'BASE TABLE'
       ${tablePrefix ? `AND table_name LIKE $2` : ''}
     ORDER BY table_name
   `;
+  const tableParams = tablePrefix ? [schema, `${tablePrefix}%`] : [schema];
   const tables = typeof tableFilter === 'object'
     ? [{ table_name: tableFilter.resolvedTable }]
-    : (await postgresQuery(db, tablesQuery, tablePrefix ? [schema, `${tablePrefix}%`] : [schema])).rows;
+    : (await postgresQuery(db, tablesQuery, tableParams)).rows;
 
   const result: DatabaseTable[] = [];
 
@@ -198,12 +220,12 @@ export async function introspectPostgres(
     // Query columns
     const columnsQuery = `
       SELECT
-        c.column_name,
+        c.column_name::pg_catalog.text,
         c.data_type,
         c.character_maximum_length,
         c.is_nullable,
         c.column_default,
-        c.domain_name,
+        c.domain_name::pg_catalog.text,
         c.is_generated,
         CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END as is_primary_key,
         CASE WHEN uq.column_name IS NOT NULL THEN true ELSE false END as is_unique
@@ -230,14 +252,14 @@ export async function introspectPostgres(
         AND c.table_name = $2
       ORDER BY c.ordinal_position
     `;
-    const columns = await postgresQuery(db, columnsQuery, [schema, table_name]);
+    const columns = await postgresQuery(db, columnsQuery, [schema, table_name]); // NOSONAR S9382: Bound catalog reads on the shared connection.
 
     // Query indexes
     const indexesQuery = `
       SELECT
-        i.indexname as name,
-        i.tablename,
-        ARRAY_AGG(a.attname::text ORDER BY key.position) as columns,
+        i.indexname::pg_catalog.text AS name,
+        i.tablename::pg_catalog.text,
+        ARRAY_AGG(a.attname::pg_catalog.text ORDER BY key.position) as columns,
         ix.indisunique as is_unique
       FROM pg_catalog.pg_indexes i
       JOIN pg_catalog.pg_class c ON c.relname = i.indexname
@@ -251,7 +273,7 @@ export async function introspectPostgres(
         AND key.position <= ix.indnkeyatts
       GROUP BY i.indexname, i.tablename, ix.indisunique
     `;
-    const indexes = await postgresQuery(db, indexesQuery, [schema, table_name]);
+    const indexes = await postgresQuery(db, indexesQuery, [schema, table_name]); // NOSONAR S9382: Bound catalog reads on the shared connection.
 
     result.push({
       name: table_name,
@@ -306,6 +328,7 @@ export async function introspectPostgresMigrationTables(db: any, schema: string,
 /** Resolve the same relation the application would use, including search_path shadowing. */
 export async function introspectPostgresMarker(
   db: any, name: string, marker: string, indexNames: string[],
+  prisma?: { config: PrismaConfig; tableRequired: boolean },
 ): Promise<PostgresMarkerCatalog> {
   const { rows: [relation] } = await postgresQuery(db, `
     SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
@@ -323,6 +346,14 @@ export async function introspectPostgresMarker(
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
   const target = `${schema}.${name}`;
   const { oid, attnum, encoding, identifier_limit } = relation;
+  const delegate = prisma?.config.modelMap?.oauth_provider_tokens;
+  if (prisma && (oid || delegate || prisma.tableRequired)) {
+    const model = prismaPostgresModel(prisma.config, delegate);
+    if (!model || model.schema !== schema || model.table !== name) {
+      const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? delegate ?? 'oauth_provider_tokens'}`;
+      throw new Error(`Cannot verify PostgreSQL AuthFn token table: Prisma maps to ${mapped}. PostgreSQL search_path targets ${target}. Verify the Prisma mapping and search_path before retrying.`);
+    }
+  }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
   }

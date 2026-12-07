@@ -138,7 +138,7 @@ function escapeSqlString(value: string, dialect: Dialect): string {
 
 function escapeJavaScriptTemplateLiteral(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
+    .replaceAll('\\', String.raw`\\`)
     .replace(/\r/g, '\\r')
     .replace(/`/g, '\\`')
     .replace(/\$\{/g, '\\${');
@@ -705,9 +705,11 @@ function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[]
     if (diff.action === 'create') {
       const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, diff));
-        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)));
-        statements.push('');
+        statements.push(
+          generateCreateTableSQL(schema, dialect, diff),
+          ...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)),
+          '',
+        );
       }
     } else if (diff.action === 'alter') {
       const schema = findSchemaForTable(schemas, plan.namespace, diff);
@@ -732,12 +734,14 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const key = tracker ? quotePostgresIdentifier(tracker.namespace) : 'namespace';
   const version = tracker ? quotePostgresIdentifier(tracker.version) : 'version';
   const timestamp = tracker ? tracker.timestamp && quotePostgresIdentifier(tracker.timestamp) : 'updated_at';
-  const namespace = tracker ? `E${escapeSqlString(plan.namespace.replace(/\\/g, '\\\\'), 'postgres')}` : `'${plan.namespace}'`;
+  const namespace = tracker ? `E${escapeSqlString(plan.namespace.replaceAll('\\', '\\\\'), 'postgres')}` : `'${plan.namespace}'`;
   const where = `WHERE ${key} = ${namespace}`;
-  const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : ''} ${where};`;
+  const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
+  const timestampColumn = timestamp ? `, ${timestamp}` : '';
+  const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
   return {
     up: [update(plan.toVersion),
-      `INSERT INTO ${table} (${key}, ${version}${timestamp ? `, ${timestamp}` : ''}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
+      `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
     down: update(plan.fromVersion),
   };
 }
@@ -762,16 +766,10 @@ export function generateDrizzleMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}.sql`;
 
-  const statements: string[] = [];
-  statements.push(`-- Migration for ${plan.namespace}`);
-  statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
-  statements.push('');
-
-  statements.push(...generateMigrationStatements(plan, schemas, dialect));
-
-  // Add schema version update
-  statements.push(`-- Update schema version`);
-  statements.push(...versionStatements(plan, false).up);
+  const statements = [
+    `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
+    ...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...versionStatements(plan, false).up,
+  ];
 
   return {
     filename,
@@ -799,16 +797,10 @@ export function generatePrismaMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}`;
 
-  const statements: string[] = [];
-  statements.push(`-- Migration for ${plan.namespace}`);
-  statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
-  statements.push('');
-
-  statements.push(...generateMigrationStatements(plan, schemas, dialect));
-
-  // Add schema version update
-  statements.push(`-- Update schema version`);
-  statements.push(...versionStatements(plan).up);
+  const statements = [
+    `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
+    ...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...versionStatements(plan).up,
+  ];
 
   return {
     filename: `${filename}/migration.sql`,

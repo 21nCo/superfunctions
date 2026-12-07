@@ -75,12 +75,12 @@ export function parseLibraryInitializations(
             authFnChecker
               ? bindingDeclaration(identifier, authFnChecker)?.initializer ?? null
               : resolveVariable(identifier.text, sourceFile));
-          results.push({
-            ...init, config,
-            ...(authFnChecker && authFnConfigFacts(
-              configArg, authFnChecker, bindingReferences ??= collectBindingReferences(sourceFile, authFnChecker),
-            )),
-          });
+          let facts;
+          if (authFnChecker) {
+            bindingReferences ??= collectBindingReferences(sourceFile, authFnChecker);
+            facts = authFnConfigFacts(configArg, authFnChecker, bindingReferences);
+          }
+          results.push({ ...init, config, ...facts });
         } catch (e: any) {
           console.warn(`⚠️  Could not extract config from ${functionName} call: ${e.message}`);
           if (includeUnresolvedAuthFn && libraryName === 'authfn') {
@@ -212,6 +212,15 @@ function authFnConfigFacts(
     }
     return node;
   }
+  function propertyValue(entry: ts.ObjectLiteralElementLike, key: string): ts.Node | undefined {
+    if (!entry.name) return undefined;
+    const name = getPropertyName(entry.name);
+    if (name === null) return entry;
+    if (name !== key) return undefined;
+    if (ts.isPropertyAssignment(entry)) return entry.initializer;
+    if (ts.isShorthandPropertyAssignment(entry)) return entry.name;
+    return entry;
+  }
   function property(node: ts.Node, key: string, seen = new Set<ts.Node>()): ts.Node | undefined {
     node = dereference(node);
     // Preserve unknown spreads and computed properties, since they might supply this key.
@@ -220,17 +229,8 @@ function authFnConfigFacts(
     if (prototype) return prototype;
     seen.add(node);
     for (const entry of [...node.properties].reverse()) {
-      if (ts.isSpreadAssignment(entry)) {
-        const result = property(entry.expression, key, seen);
-        if (result) return result;
-      } else if (entry.name) {
-        const name = getPropertyName(entry.name);
-        if (name === null || name === key) {
-          if (name === key && ts.isPropertyAssignment(entry)) return entry.initializer;
-          if (name === key && ts.isShorthandPropertyAssignment(entry)) return entry.name;
-          return entry;
-        }
-      }
+      const result = ts.isSpreadAssignment(entry) ? property(entry.expression, key, seen) : propertyValue(entry, key);
+      if (result) return result;
     }
     seen.delete(node);
     return undefined;
@@ -243,7 +243,8 @@ function authFnConfigFacts(
     const entries = dereference(list);
     const wrapped = ts.isCallExpression(entries) && ts.isIdentifier(entries.expression) &&
       entries.expression.text === 'authFnPlugins';
-    const elements = ts.isArrayLiteralExpression(entries) ? entries.elements : wrapped ? entries.arguments : undefined;
+    const wrappedArguments = wrapped ? entries.arguments : undefined;
+    const elements = ts.isArrayLiteralExpression(entries) ? entries.elements : wrappedArguments;
     if (!elements || seen.has(entries)) return [describe(entries)];
     seen.add(entries);
     const unresolved = elements.flatMap((entry) => {
@@ -270,9 +271,11 @@ function authFnConfigFacts(
   const namespaceValue = literalString(namespace);
   const placement = property(config, 'credentialPlacement');
   const indexId = placement && property(placement, 'indexId');
+  let unresolvedNamespace;
+  if (namespaceValue === '') unresolvedNamespace = 'empty string';
+  else if (namespace && namespaceValue === undefined) unresolvedNamespace = describe(dereference(namespace));
   return {
-    unresolvedNamespace: namespaceValue === '' ? 'empty string'
-      : namespace && namespaceValue === undefined ? describe(dereference(namespace)) : undefined,
+    unresolvedNamespace,
     unresolvedPlugins: plugins ? [...new Set(unresolvedPlugins(plugins))] : [],
     placementIndexId: placement ? literalString(indexId) ??
       { unresolved: indexId ? describe(dereference(indexId)) : 'missing indexId' } : undefined,

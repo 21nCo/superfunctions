@@ -44,6 +44,7 @@ import {
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
 } from '../utils/authfn-marker-schema.js';
 import type { TableSchema } from '@superfunctions/db';
+import type { AdapterConfig } from '../index.js';
 
 interface LibrarySchema {
   libraryName?: string;
@@ -141,7 +142,7 @@ function oauthTokenTable(library: LibrarySchema) {
 }
 
 async function preflightPostgresAuthFnMarker(
-  connection: AdapterConnection, library: LibrarySchema, version: number,
+  connection: AdapterConnection, library: LibrarySchema, version: number, adapter: AdapterConfig,
 ): Promise<PostgresMarkerCatalog | undefined> {
   if (!needsPostgresAuthFnMarker(connection.dialect, library, version)) return;
   if (library.unresolvedPlugins?.length) {
@@ -149,8 +150,9 @@ async function preflightPostgresAuthFnMarker(
       'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
   }
   const { name, required } = oauthTokenTable(library);
+  const prisma = adapter.type === 'prisma' && adapter.prisma;
   const marker = await introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
-    required?.indexes?.map((index) => index.name) ?? []);
+    required?.indexes?.map((index) => index.name) ?? [], prisma ? { config: prisma, tableRequired: Boolean(required) } : undefined);
   return required || marker.table ? marker : undefined;
 }
 
@@ -207,17 +209,19 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
     for (const diff of tableDiffs) diff.tableSchema = postgresSchema;
   }
   if (needsPostgresAuthFnMarker(dialect, library, currentVersion)) {
-    const { name, required } = oauthTokenTable(library);
-    if (required || currentTables.some((table) => table.name === name)) {
-      const diff = tableDiffs.find((candidate) => candidate.tableName === name);
-      if (!input.postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
-      assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff, library.placementIndexId);
-      if (diff) {
-        diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
-      }
-    }
+    validatePlannedMarker(input, tableDiffs);
   }
   return createMigrationPlan(library.namespace, currentVersion, library.version, tableDiffs);
+}
+
+function validatePlannedMarker(input: PendingMigrationInput, tableDiffs: ReturnType<typeof diffTables>) {
+  const { library, currentTables, postgresMarker } = input;
+  const { name, required } = oauthTokenTable(library);
+  if (!required && !currentTables.some((table) => table.name === name)) return;
+  const diff = tableDiffs.find((candidate) => candidate.tableName === name);
+  if (!postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
+  assertPostgresAuthFnMarker(name, postgresMarker, required, diff, library.placementIndexId);
+  if (diff) diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
 }
 
 function renderMigration(adapterType: MigrationAdapter, plan: MigrationPlan, tables: TableSchema[], dialect: Dialect) {
@@ -408,8 +412,7 @@ export async function generateMigrations(
     return;
   }
 
-  let generationFailed = false;
-  try {
+  const generate = async () => {
     // Load library configs and generate schemas
     const librarySchemas: LibrarySchema[] = [];
     let authFnConfigError: string | undefined;
@@ -493,7 +496,7 @@ export async function generateMigrations(
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
         const version = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         preflightVersions.set(lib, version);
-        const marker = await preflightPostgresAuthFnMarker(connection, lib, version); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
+        const marker = await preflightPostgresAuthFnMarker(connection, lib, version, config.adapter); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
         if (marker) {
           if (batchMarker && batchMarker.schema !== marker.schema) {
             throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${batchMarker.schema}. Generate each namespace separately.`);
@@ -655,15 +658,17 @@ export async function generateMigrations(
       }
       console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
     }
+  };
+
+  try {
+    await generate();
   } catch (generationError) {
-    generationFailed = true;
-    throw generationError;
-  } finally {
     try {
       await connection.close();
     } catch (closeError) {
-      if (!generationFailed) throw closeError;
       console.error('❌ Failed to close database connection:', closeError instanceof Error ? closeError.message : closeError);
     }
+    throw generationError;
   }
+  await connection.close();
 }

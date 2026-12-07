@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { TableSchema } from '@superfunctions/db';
-import type { DatabaseTable } from './introspection.js';
+import type { DatabaseColumn, DatabaseTable } from './introspection.js';
 import type { TableDiff } from './schema-diff.js';
 
 export const OAUTH_TOKEN_MODEL = 'oauth_provider_tokens';
@@ -62,14 +62,15 @@ const LINE_BREAK = /[\r\n\u2028\u2029]/;
 export function assertPostgresSingleLineIdentifiers(schema: string, plans: readonly PostgresRenderedPlan[]): void {
   const check = (kind: string, name: string, namespace?: string) => {
     if (!LINE_BREAK.test(name)) return;
-    const display = JSON.stringify(name).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
-    throw new Error(`Cannot generate the PostgreSQL migration: ${kind} ${display}${namespace ? ` in the ${namespace} migration plan` : ''} ` +
+    const display = JSON.stringify(name).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? String.raw`\u2028` : String.raw`\u2029`);
+    const plan = namespace ? ` in the ${namespace} migration plan` : '';
+    throw new Error(`Cannot generate the PostgreSQL migration: ${kind} ${display}${plan} ` +
       'contains a line break (CR, LF, U+2028 or U+2029). Rename the object and retry.');
   };
   check('schema', schema);
   for (const { plan: { namespace, changes }, tables } of plans) {
     check('namespace', namespace);
-    for (const diff of changes) {
+    changes.forEach((diff) => {
       check('table', diff.tableName, namespace);
       const columns = [
         ...diff.missingColumns ?? [], ...diff.extraColumns ?? [], ...(diff.columnChanges ?? []).map(({ column }) => column),
@@ -80,14 +81,45 @@ export function assertPostgresSingleLineIdentifiers(schema: string, plans: reado
         columns.push(...'columns' in index ? index.columns : [...index.current.columns, ...index.required.columns]);
       }
       for (const column of columns) check('column', `${diff.tableName}.${column}`, namespace);
-    }
+    });
     // Names that only the library schema supplies, such as columns of a created table.
-    for (const table of tables) {
+    tables.forEach((table) => {
       check('model', table.modelName, namespace);
       for (const [key, field] of Object.entries(table.fields)) check('column', `${table.modelName}.${field.fieldName ?? key}`, namespace);
       for (const index of table.indexes ?? []) check('index', index.name, namespace);
-    }
+    });
   }
+}
+
+function assertPostgresClaimObjects(
+  schema: string, claim: PostgresPlanClaim, objects: readonly PostgresSchemaObject[], refuse: (reason: string) => never,
+): void {
+  const { name, table, replaces } = claim;
+  const qualified = `${schema}.${name}`;
+  let foundReplacement = false;
+  for (const object of objects) {
+    if (object.type_only && claim.kind !== 'table') continue;
+    if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
+      const owner = object.owner_table ? ` on ${schema}.${object.owner_table}` : '';
+      refuse(`name is occupied by ${object.kind} ${object.name}${owner}`);
+    }
+    foundReplacement = true;
+    const restriction = indexReplacementRestriction(qualified, object);
+    if (restriction) refuse(restriction);
+  }
+  if (replaces && !foundReplacement) refuse(`cannot verify the current index ${qualified} for replacement`);
+}
+
+function indexReplacementRestriction(qualified: string, object: PostgresSchemaObject): string | undefined {
+  if (object.parent_index) return `cannot replace index ${qualified} attached to partitioned index ${object.parent_index}`;
+  if (object.replica_identity) return `cannot replace replica identity index ${qualified}`;
+  if (object.nulls_not_distinct) return `cannot replace NULLS NOT DISTINCT index ${qualified}`;
+  if (object.constraint_name) {
+    const kind = object.constraint_type === 'f' ? 'foreign key' : 'constraint';
+    return `cannot replace index ${qualified} because ${kind} ${object.constraint_name} on ${object.constraint_table} depends on it`;
+  }
+  if (object.complex_index) return `cannot verify the required definition of index ${qualified}`;
+  return undefined;
 }
 
 /**
@@ -113,9 +145,8 @@ export function assertPostgresPlanClaims(
     return `${kind} ${target} in the ${namespace} migration plan`;
   };
   for (const claim of claims) {
-    const { name, table, replaces } = claim;
+    const { name, table } = claim;
     assertPostgresIdentifier(name, identifierLimit);
-    const qualified = `${schema}.${name}`;
     const key = JSON.stringify([claim.kind === 'column' ? table : null, name]);
     const previous = reserved.get(key);
     const refuse = (reason: string): never => {
@@ -128,41 +159,14 @@ export function assertPostgresPlanClaims(
       refuse(`index would depend on the AuthFn retirement marker ${schema}.${table}.${OAUTH_MARKER_COLUMN}`);
     }
 
-    let foundReplacement = false;
-    for (const object of byName.get(name) ?? []) {
-      if (object.type_only && claim.kind !== 'table') continue;
-      if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
-        refuse(`name is occupied by ${object.kind} ${object.name}${object.owner_table ? ` on ${schema}.${object.owner_table}` : ''}`);
-      }
-      foundReplacement = true;
-      if (object.parent_index) refuse(`cannot replace index ${qualified} attached to partitioned index ${object.parent_index}`);
-      if (object.replica_identity) refuse(`cannot replace replica identity index ${qualified}`);
-      if (object.nulls_not_distinct) refuse(`cannot replace NULLS NOT DISTINCT index ${qualified}`);
-      if (object.constraint_name) {
-        const kind = object.constraint_type === 'f' ? 'foreign key' : 'constraint';
-        refuse(`cannot replace index ${qualified} because ${kind} ${object.constraint_name} on ${object.constraint_table} depends on it`);
-      }
-      if (object.complex_index) refuse(`cannot verify the required definition of index ${qualified}`);
-    }
-    if (replaces && !foundReplacement) refuse(`cannot verify the current index ${qualified} for replacement`);
+    assertPostgresClaimObjects(schema, claim, byName.get(name) ?? [], refuse);
   }
 }
 
-/** Check the marker and dependencies specific to the token table. */
-export function assertPostgresAuthFnMarker(
-  name: string,
-  catalog: PostgresMarkerCatalog,
-  required: TableSchema | undefined,
-  diff: TableDiff | undefined,
-  indexId?: PlacementIndexId,
+function assertPostgresPlacementId(
+  column: DatabaseColumn | undefined,
+  indexId: PlacementIndexId | undefined, refuse: (reason: string) => never,
 ): void {
-  const target = `${catalog.schema}.${name}`;
-  const refuse = (reason: string): never => {
-    throw new Error(`Cannot verify AuthFn marker ${target}.${OAUTH_MARKER_COLUMN}: ${reason}. Correct the OAuth token schema and retry.`);
-  };
-  assertPostgresIdentifier(name, catalog.identifierLimit);
-  if (catalog.encoding !== 'UTF8') refuse(`unsupported PostgreSQL database encoding (${catalog.encoding ?? 'unknown'})`);
-  const column = catalog.table?.columns.find((candidate) => candidate.columnName === OAUTH_MARKER_COLUMN);
   if (indexId !== undefined) {
     if (typeof indexId === 'object') refuse(`credentialPlacement.indexId is not statically known (${indexId.unresolved})`);
     if (typeof indexId !== 'string' || !indexId.length || indexId.includes('\0') ||
@@ -174,6 +178,12 @@ export function assertPostgresAuthFnMarker(
       refuse(`credentialPlacement.indexId exceeds the marker capacity of ${column.maxLength} characters`);
     }
   }
+}
+
+function assertPostgresMarkerColumn(
+  column: DatabaseColumn | undefined, required: TableSchema | undefined, diff: TableDiff | undefined,
+  refuse: (reason: string) => never,
+): void {
   if (column) {
     const storesText = column.dataType === 'text' || (column.dataType === 'character varying' &&
       (column.maxLength === null || (column.maxLength ?? 0) >= INDEX_ID_LENGTH));
@@ -192,9 +202,28 @@ export function assertPostgresAuthFnMarker(
       refuse('the migration would not add a compatible nullable string column with a NULL default');
     }
   }
+}
 
+/** Check the marker and dependencies specific to the token table. */
+export function assertPostgresAuthFnMarker(
+  name: string,
+  catalog: PostgresMarkerCatalog,
+  required: TableSchema | undefined,
+  diff: TableDiff | undefined,
+  indexId?: PlacementIndexId,
+): void {
+  const target = `${catalog.schema}.${name}`;
+  const refuse = (reason: string): never => {
+    throw new Error(`Cannot verify AuthFn marker ${target}.${OAUTH_MARKER_COLUMN}: ${reason}. Correct the OAuth token schema and retry.`);
+  };
+  assertPostgresIdentifier(name, catalog.identifierLimit);
+  if (catalog.encoding !== 'UTF8') refuse(`unsupported PostgreSQL database encoding (${catalog.encoding ?? 'unknown'})`);
+  const column = catalog.table?.columns.find((candidate) => candidate.columnName === OAUTH_MARKER_COLUMN);
+  assertPostgresPlacementId(column, indexId, refuse);
+  assertPostgresMarkerColumn(column, required, diff, refuse);
   if (catalog.dependencies.length) {
-    refuse(`dependent or unresolved schema objects (${catalog.dependencies.map(({ kind, name }) => `${kind} ${name}`).join(', ')})`);
+    const objects = catalog.dependencies.map(({ kind, name }) => `${kind} ${name}`).join(', ');
+    refuse(`dependent or unresolved schema objects (${objects})`);
   }
 
   const replacements = new Set(diff?.changedIndexes?.map((index) => index.name));

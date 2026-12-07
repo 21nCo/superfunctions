@@ -33,8 +33,11 @@ test('allows the nullable text addition and resolves its schema', async () => {
 });
 
 test('accepts a verified pre-existing varchar marker with a NULL default', async () => {
-  await verify({ marker: { data_type: 'character varying', character_maximum_length: 255, column_default: 'NULL::character varying' } },
+  const catalog = await verify({ marker: { data_type: 'character varying', character_maximum_length: 255, column_default: 'NULL::character varying' } },
     { ...addMarker, missingColumns: [] });
+  const { dataType, maxLength, defaultValue } = catalog.table.columns.find(({ columnName }) => columnName === markerColumn);
+  assert.deepEqual([catalog.schema, dataType, maxLength, defaultValue],
+    ['Tenant.OAuth', 'character varying', 255, 'NULL::character varying']);
 });
 
 for (const [condition, marker] of Object.entries({
