@@ -31,6 +31,8 @@ Without `onEvent`, BillFn records no events. Configure the handler in every proc
 
 ## Events
 
+If the grant store is unavailable during a paid snapshot write, `entitlement.changed` reports the previous and next paid values. Consumers that need effective access can read entitlements again once the grant store recovers.
+
 | Type | When | `data` |
 | --- | --- | --- |
 | `entitlement.changed` | The account's projected source, plan, status, features, limits, or expiry changes on an entitlement write. Grants also emit notifications when they start, are revoked, or expire. | `cause` (`subscription` for a subscription-backed snapshot, `projection` for other snapshot writes, or `grant.started`, `grant.revoked`, `grant.expired`), `planKey`, `status`, and the applicable `subscriptionId` or `grantId`. Snapshot changes include `features`, `limits`, `previousPlanKey`, and `previousStatus`. |

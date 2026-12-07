@@ -61,6 +61,7 @@ import type {
   BillFnImportSubscriptionInput,
   BillFnImportSubscriptionRequest,
   BillFnImportSubscriptionResponse,
+  BillFnPlanDefinition,
   BillFnPriceDefinition,
   BillFnProviderOperationResult,
   BillFnProviderRefundResult,
@@ -129,9 +130,8 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
-/** Catalog price kind recorded by verification or backfilled during projection. */
+/** Catalog price kind recorded with verified provider state. */
 const PRICE_KIND_METADATA_KEY = 'billfnPriceKind';
-const PRICE_KIND_BACKFILL_METADATA_KEY = 'billfnPriceKindBackfill';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
@@ -4030,11 +4030,9 @@ async function applyVerificationState(
     }
     // A state write closes the window of an earlier committed mutation; a committed mutation opens its own.
     const merged = mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw);
-    const { [PRICE_KIND_BACKFILL_METADATA_KEY]: _backfill, ...mergedMetadata } =
-      (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     const metadata = {
-      ...mergedMetadata,
+      ...(input.keepMutationWindow ? merged : withoutMutationWindow(merged)),
       [PRICE_KIND_METADATA_KEY]: input.price.kind,
       ...(providerStateAt
         ? {
@@ -4386,53 +4384,18 @@ async function isProviderReferenceHeldElsewhere(
   return Boolean(holder && holder.id !== subscription.id);
 }
 
-/** Load the account's subscriptions and record known price kinds for legacy rows. Null restarts projection after a lost write. */
-async function loadProjectionSubscriptions(deps: ServiceDeps, billingAccountId: string) {
-  const subscriptions = await deps.db.findMany<BillFnSubscription>({
-    model: TABLES.subscriptions,
-    where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
-    namespace: deps.namespace
-  });
-  for (const [index, subscription] of subscriptions.entries()) {
-    const kind = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
-    if (kind === 'one_time' || kind === 'subscription' || isImportPending(subscription)) {
-      continue;
-    }
-    const plan = deps.catalog.plans.find(({ planKey }) => planKey === subscription.planKey);
-    const price = plan?.prices.find(
-      ({ priceId, provider }) => priceId === subscription.priceId && provider === subscription.provider
-    );
-    if (!price) {
-      continue;
-    }
-    const updatedAt = nextSubscriptionUpdatedAt(deps.now(), subscription.updatedAt);
-    // Advance the CAS version while preserving the state timestamp used for recency and entitlement provenance.
-    const update = {
-      updatedAt,
-      metadata: {
-        ...subscription.metadata,
-        [PRICE_KIND_METADATA_KEY]: price.kind,
-        [PRICE_KIND_BACKFILL_METADATA_KEY]: { updatedAt, previousUpdatedAt: subscription.updatedAt }
-      }
-    };
-    if (!(await writeOrderedSubscription(deps, subscription, update))) {
-      return null;
-    }
-    subscriptions[index] = { ...subscription, ...update };
-  }
-  return subscriptions;
-}
-
-function subscriptionStateUpdatedAt(subscription: BillFnSubscription) {
-  const backfill = asRecord(subscription.metadata?.[PRICE_KIND_BACKFILL_METADATA_KEY]);
-  if (backfill?.updatedAt === subscription.updatedAt && typeof backfill.previousUpdatedAt === 'string') {
-    return backfill.previousUpdatedAt;
-  }
-  return subscription.updatedAt;
-}
-
 function compareSubscriptionRecency(left: BillFnSubscription, right: BillFnSubscription) {
-  return compareCodeUnits(subscriptionStateUpdatedAt(right), subscriptionStateUpdatedAt(left));
+  return compareCodeUnits(right.updatedAt, left.updatedAt);
+}
+
+function priceKindForEntitlement(plan: BillFnPlanDefinition | undefined, subscription: BillFnSubscription) {
+  const recorded = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
+  if (recorded === 'one_time' || recorded === 'subscription') {
+    return recorded;
+  }
+  return plan?.prices.find(
+    ({ priceId, provider }) => priceId === subscription.priceId && provider === subscription.provider
+  )?.kind ?? 'unknown';
 }
 
 function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: BillFnSubscription[]) {
@@ -4445,13 +4408,14 @@ function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: BillFnSu
         subscription,
         plan,
         planRank: index === -1 ? Infinity : index,
-        oneTime: subscription.metadata?.[PRICE_KIND_METADATA_KEY] === 'one_time',
+        priceKind: priceKindForEntitlement(plan, subscription),
         status: plan ? mapSubscriptionToEntitlementStatus(subscription.status) : 'inactive' as const
       };
     })
     .sort((left, right) =>
       Number(left.status === 'inactive') - Number(right.status === 'inactive') ||
-      Number(right.oneTime) - Number(left.oneTime) ||
+      // An unclassified purchase has the same precedence as a known lifetime purchase.
+      Number(left.priceKind === 'subscription') - Number(right.priceKind === 'subscription') ||
       left.planRank - right.planRank ||
       entitlementPeriodEnd(right.subscription.currentPeriodEnd) - entitlementPeriodEnd(left.subscription.currentPeriodEnd) ||
       compareCodeUnits(left.subscription.id, right.subscription.id)
@@ -4553,19 +4517,17 @@ async function upsertEntitlements(
     // Read the snapshot version before its sources. Even a write that leaves the winner unchanged advances
     // this version: a racing projection that missed the latest source state must lose its CAS and reselect.
     const existing = await findEntitlementSnapshot(deps, billingAccountId);
-    const subscriptions = await loadProjectionSubscriptions(deps, billingAccountId);
-    if (!subscriptions) {
-      continue;
-    }
+    const subscriptions = await deps.db.findMany<BillFnSubscription>({
+      model: TABLES.subscriptions,
+      where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
+      namespace: deps.namespace
+    });
     const source = selectEntitlementSource(deps.catalog, subscriptions);
     if (!source && !existing) {
       return null;
     }
 
-    // The paid write needs grants only to compare effective entitlements for a lifecycle event.
-    const grants = deps.lifecycle.enabled ? await listGrantRecords(deps, billingAccountId) : undefined;
-    const now = deps.now();
-    const timestamp = nextSubscriptionUpdatedAt(now, existing?.updatedAt);
+    const timestamp = nextSubscriptionUpdatedAt(deps.now(), existing?.updatedAt);
     const snapshot: BillFnEntitlementSnapshot = source
       ? {
           id: existing?.id ?? `ent_${billingAccountId}`,
@@ -4590,8 +4552,14 @@ async function upsertEntitlements(
     }
 
     const events: LifecycleEventInput[] = [];
-    if (grants) {
+    if (deps.lifecycle.enabled) {
+      // A grant read failure only degrades the event payload. The paid snapshot still commits with its event.
+      const grants = await listGrantRecords(deps, billingAccountId).catch(() => {
+        deps.metrics.track('entitlement.event_grants_unavailable');
+        return [];
+      });
       // Use one grant view for both sides of the paid write. Later grant changes are reflected on the next read.
+      const now = deps.now();
       const previous = servedEntitlements(deps.catalog, billingAccountId, existing, grants, now);
       const next = servedEntitlements(deps.catalog, billingAccountId, snapshot, grants, now);
       // The overlay returns the original paid object when it wins. IDs are opaque within each source type.
@@ -8296,7 +8264,7 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
 }
 
 function buildEntitlementSourceEventId(subscription: BillFnSubscription) {
-  return `${subscription.id}@${subscriptionStateUpdatedAt(subscription)}`;
+  return `${subscription.id}@${subscription.updatedAt}`;
 }
 
 function parseProviderEventTime(value: string): number | null {
