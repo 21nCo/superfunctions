@@ -74,3 +74,46 @@ test("handles absent collections and redacts malformed collection entries as fre
     evidence: ["[REDACTED]", "[REDACTED]", [{ "[REDACTED]": "[REDACTED]" }]],
   });
 });
+
+test("keeps known references in their typed fields and redacts unknown references and credential echoes", async () => {
+  const raw = await harness.run("diff");
+  const [code, diff, source, receipt, artifact] = raw.evidence;
+  const path = "src/diff.ts";
+  const sourceId = "source:fixture";
+  const anchor = "L12";
+  const receiptId = "test-receipt";
+  const artifactDigest = "face".repeat(16);
+  const ref = { sourceId, anchor, excerpt: "source" };
+  diff.code.path = path;
+  code.code.path = "src/unknown-diff.ts";
+  source.source = ref;
+  receipt.receiptId = receiptId;
+  artifact.artifactDigest = artifactDigest;
+  raw.evidence.push({ ...artifact, id: "E6", artifactDigest: "face" + "00".repeat(30) });
+  raw.requirements[0].sources = [ref, { sourceId: "source:unknown", anchor }];
+  raw.assessments[0].waiverReference = ref;
+  raw.findings[0].anchor = { ...diff.code, symbol: "diff" };
+  raw.inspectedPaths = [path, code.code.path];
+  raw.uninspected = [{ scope: path, reason: "diff" }];
+
+  const output = redactHarnessOutput(raw, ["diff", "test", "source", "L12", "face"], {
+    paths: new Set([path]),
+    sourceIds: new Set([sourceId]),
+    sourceAnchor: (id, line) => id === sourceId && line === anchor,
+    receiptIds: new Set([receiptId]),
+    artifactDigests: new Set([artifactDigest]),
+  });
+  const redactedRef = { ...ref, excerpt: "[REDACTED]" };
+  assert.equal(output.evidence[0].code.path, "src/unknown-[REDACTED].ts");
+  assert.equal(output.evidence[1].code.path, path);
+  assert.deepEqual(output.evidence[2].source, redactedRef);
+  assert.equal(output.evidence[3].receiptId, receiptId);
+  assert.equal(output.evidence[4].artifactDigest, artifactDigest);
+  assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
+  assert.deepEqual(output.requirements[0].sources, [redactedRef, { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" }]);
+  assert.deepEqual(output.assessments[0].waiverReference, redactedRef);
+  assert.deepEqual(output.findings[0].anchor, { ...diff.code, symbol: "[REDACTED]" });
+  assert.deepEqual(output.inspectedPaths, [path, "src/unknown-[REDACTED].ts"]);
+  assert.deepEqual(output.uninspected, [{ scope: path, reason: "[REDACTED]" }]);
+  assert.deepEqual(output.events[0].data, { nested: [{ "[REDACTED]": "Echo [REDACTED]" }] });
+});

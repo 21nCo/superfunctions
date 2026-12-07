@@ -4,11 +4,11 @@ import path from "node:path";
 
 import { createAttemptId, digestJson, stableStringify } from "../canonical.js";
 import {
-  assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput,
+  assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, knownReviewReferences, normalizeHarnessOutput,
   preflightContexts, preflightExecution, preflightSince, prepareReview, type PreparedReview, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
-import { isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText } from "../redaction.js";
+import { isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type KnownHarnessReferences } from "../redaction.js";
 import type { Evidence, Finding, HarnessCapabilities, HarnessInput, HarnessOutput, PreflightDiagnostic, PreflightResult, ReviewFnConfig, ReviewPolicy, ReviewReport, ReviewRunRequest } from "../types.js";
 import { defaultLensRegistry, type LensRegistry } from "./lenses.js";
 import { effectiveMaxConcurrentSlots } from "./policy.js";
@@ -153,6 +153,7 @@ interface RunContext {
   prepared: PreparedReview;
   runId: string;
   secrets: string[];
+  knownReferences: KnownHarnessReferences;
   resolved: Map<string, PreflightResult["resolved"]>;
   provider: SlotWorkspaceProvider;
   runSignal: AbortSignal;
@@ -363,7 +364,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, secrets, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, secrets, knownReferences: knownReviewReferences(prepared, request.policy), resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -588,7 +589,12 @@ export class PanelCoordinator {
       const payloadBytes = structuredPayloadBytes(raw);
       // Lens slots have no requirements or assessments. Only the requirements slot validates and retains those fields.
       const inputOutput = requirements || !raw ? raw : { ...raw, requirements: [], assessments: [] };
-      let output: SlotHarnessOutput = normalizeHarnessOutput(inputOutput, { secrets: context.secrets, aborted: context.runSignal.aborted, payloadErrors: requirements ? undefined : payload => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }) });
+      let output: SlotHarnessOutput = normalizeHarnessOutput(inputOutput, {
+        secrets: context.secrets,
+        aborted: context.runSignal.aborted,
+        knownReferences: context.knownReferences,
+        payloadErrors: requirements ? undefined : payload => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }),
+      });
       // Only a harness terminal is taken from the harness; anything else (missing, unknown, or the panel's own `void` and
       // `collapsed`) makes the run malformed, with no findings, so it neither counts nor skips the panel's checks.
       if (!isHarnessTerminal(output.terminal)) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, type HarnessOutput } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
 
@@ -16,11 +16,19 @@ describe("ReviewCoordinator", () => {
   it("publishes a validated exact-head report", async () => {
     const publisher = new FakePublisher();
     const coordinator = new ReviewCoordinator({ sourceControl: new FakeSourceControlAdapter(), contexts: [new FakeContextAdapter("fixture", manifest)], harness: new FakeHarnessAdapter(output), execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(), publishers: [publisher] });
-    const result = await coordinator.run({ root: ".", base: "base", head: "head", config, policy: { ...DEFAULT_POLICY, requiredCategories: ["behavior"] }, issue: "ISS-1" });
-    expect(result.report.verdict).toBe("ready");
-    expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
-    expect(result.publications[0].status).toBe("published");
-    expect(publisher.requests).toHaveLength(1);
+    vi.stubEnv("REVIEWFN_FIXTURE_CREDENTIAL", "value");
+    try {
+      const inference = { ...config.inference, credentialEnv: "REVIEWFN_FIXTURE_CREDENTIAL" };
+      const result = await coordinator.run({ root: ".", base: "base", head: "head", config: { ...config, inference }, policy: { ...DEFAULT_POLICY, requiredCategories: ["behavior"] }, issue: "ISS-1" });
+      expect(result.report.verdict).toBe("ready");
+      expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
+      expect(result.report.evidence[0]).toMatchObject({ code: output.evidence[0].code, description: "[REDACTED]" });
+      expect(result.report.inspectedPaths).toEqual(output.inspectedPaths);
+      expect(result.publications[0].status).toBe("published");
+      expect(publisher.requests).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it("does not publish when head changed", async () => {
     const source = new FakeSourceControlAdapter(); source.current = "c".repeat(40);

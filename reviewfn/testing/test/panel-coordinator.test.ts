@@ -58,9 +58,9 @@ const reporting = (...titles: string[]) => () => slotOutput({ evidence: [evidenc
 const clean = () => slotOutput({ inspectedPaths: ["src/value.ts", "src/other.ts"] });
 const failing = (terminal: HarnessOutput["terminal"] = "failed") => () => slotOutput({ terminal, inspectedPaths: [], error: `${terminal} fixture` });
 
-function coordinator(harness: FakePanelHarness, overrides: Partial<PanelCoordinatorDependencies> = {}): { coordinator: PanelCoordinator; artifacts: MemoryArtifactStore; source: FakeSourceControlAdapter } {
+function coordinator(harness: FakePanelHarness, overrides: Partial<PanelCoordinatorDependencies> = {}, changedPaths = ["src/other.ts", "src/value.ts"]): { coordinator: PanelCoordinator; artifacts: MemoryArtifactStore; source: FakeSourceControlAdapter } {
   const artifacts = new MemoryArtifactStore();
-  const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths: ["src/other.ts", "src/value.ts"] });
+  const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths });
   return { coordinator: new PanelCoordinator({ sourceControl: source, contexts: [new FakeContextAdapter("fixture", manifest)], execution: new FakeExecutionAdapter(), artifacts, harnesses: [harness], workspaceRoot, abortGraceMs: 100, ...overrides }), artifacts, source };
 }
 
@@ -504,7 +504,7 @@ describe("PanelCoordinator incremental review", () => {
     const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths: ["src/other.ts", "src/value.ts"], hunks: { [base]: full(), [middle]: sinceDelta } });
     const verifyAnchor = source.verifyAnchor.bind(source);
     source.verifyAnchor = async (root: string, anchor: { commit: string; path: string }) => anchor.path === "src/temp.ts" ? anchor.commit === middle : verifyAnchor(root, anchor);
-    const setup = coordinator(harness, { sourceControl: source });
+    const setup = coordinator(harness, { sourceControl: source, environment: { FIXTURE_TOKEN: "temp" } });
     const result = await setup.coordinator.run(request(panelPolicy, { since: middle }));
     expect(result.report.changeDetail?.deltaPaths).toEqual(["src/other.ts", "src/temp.ts"]);
     expect(result.report.requirementsReport?.inspectedPaths).toContain("src/temp.ts");
@@ -995,29 +995,42 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
   it.each([null, "a"])("redacts slot text and events while retaining revalidatable findings (requirements slot %s)", async requirementsSlot => {
-    const credentials = ["output", "findings", "title", "code", "completed", "data"];
+    const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test"];
+    const changedPaths = ["src/diff.ts", "src/findings.ts"];
     const environment = Object.fromEntries(credentials.map((value, index) => [`FIXTURE_TOKEN_${index}`, value]));
     const original = credentials.map(value => `echo ${value}`).join(" / ");
     const redacted = credentials.map(() => "echo [REDACTED]").join(" / ");
     const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
+    const code = { ...evidence().code!, path: changedPaths[0] };
+    const receiptId = "test-receipt";
+    const evidenceItems: Evidence[] = [
+      { ...evidence(), kind: "diff", description: original, code },
+      { id: "E2", kind: "source", description: original, source: { sourceId: manifest.sources[0].id, anchor: "L1" } },
+      { id: "E3", kind: "test", description: original, receiptId },
+    ];
+    const evidenceIds = evidenceItems.map(item => item.id);
+    const execution = new FakeExecutionAdapter([{
+      id: receiptId, command: ["fixture-check"], cwd: ".", commit: head, startedAt: event.at, finishedAt: event.at,
+      runtimeMs: 0, exitCode: 0, signal: null, timedOut: false, canceled: false, stdoutDigest: sha256(""), stderrDigest: sha256(""), limitations: [],
+    }]);
     const harness = new FakePanelHarness({ behaviors: { a: () => ({
-      ...requirementsHarnessOutput([finding(original)]),
-      evidence: [{ ...evidence(), description: original }],
-      events: [event],
+      ...requirementsHarnessOutput([{ ...finding(original), anchor: code, evidenceIds }]),
+      evidence: evidenceItems, inspectedPaths: changedPaths, events: [event],
     }) } });
     const panelPolicy = panel([slot("a", 1)], { requirementsSlot });
-    const setup = coordinator(harness, { environment });
+    const setup = coordinator(harness, { environment, execution }, changedPaths);
     const result = await setup.coordinator.run(request(panelPolicy));
     const run = result.report.slotRuns[0];
     expect(run.terminal).toBe("completed");
-    expect(result.report.findings.map(({ title, evidenceIds }) => [title, evidenceIds])).toEqual([[redacted, ["a/E1"]]]);
-    expect(result.report.evidence).toMatchObject([{ id: "a/E1", kind: "code", description: redacted, code: evidence().code }]);
+    const redactedEvidence = evidenceItems.map(item => ({ ...item, description: redacted }));
+    expect(result.report.findings.map(finding => [finding.title, finding.evidenceIds])).toEqual([[redacted, evidenceIds.map(id => `a/${id}`)]]);
+    expect(result.report.evidence).toMatchObject(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` })));
     const document = await slotDocument(setup, run.outputArtifact);
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
-      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds: ["E1"] }],
-      evidence: [{ id: "E1", kind: "code", description: redacted, code: evidence().code }],
-      events,
+      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds, anchor: code }],
+      evidence: redactedEvidence,
+      inspectedPaths: changedPaths, events,
     } });
     expect(run.outputDigest).toBe(sha256((await setup.artifacts.get(run.outputArtifact!))!));
     if (requirementsSlot) {
