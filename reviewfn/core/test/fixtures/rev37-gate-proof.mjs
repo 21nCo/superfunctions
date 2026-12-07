@@ -1,10 +1,14 @@
+import { sha256 } from "../../src/canonical.ts";
 import { trusted } from "./rev37-gates.mjs";
 
 export const gateLogs = { stdout: "Fixture diagnostics\n", stderr: "" };
 
-/** @param {import("../../src/types.js").ArtifactStore["put"]} put */
-export async function gateProofFixture(put) {
-  const gate = { ...trusted[0], argv: [...trusted[0].argv, "token fixture-first"] };
+/**
+ * @param {import("../../src/types.js").ArtifactStore["put"]} put
+ * @param {string[]} argv
+ */
+export async function gateProofFixture(put, argv = [...trusted[0].argv, ["token", "fixture-first"].join(" ")]) {
+  const gate = { ...trusted[0], argv };
   const expected = { gate, commit: "b".repeat(40), runId: "fixture-run", attemptId: "fixture-attempt" };
   /** @type {import("../../src/panel/gate-proof.js").LiveGateReceipt} */
   const receipt = {
@@ -19,4 +23,17 @@ export async function gateProofFixture(put) {
     stderr: await put("test-stderr", gateLogs.stderr, 1),
   };
   return { expected, receipt };
+}
+
+export async function memoryGateProofFixture(argv) {
+  const retained = new Map();
+  const reads = [];
+  const { expected, receipt } = await gateProofFixture(async (kind, content) => {
+    const digest = sha256(content);
+    const id = `${kind}-${digest}`;
+    retained.set(id, Buffer.from(content));
+    return { id, digest };
+  }, argv);
+  const store = { get: async id => { reads.push(id); return retained.get(id); } };
+  return { expected, receipt, store, reads, retained };
 }
