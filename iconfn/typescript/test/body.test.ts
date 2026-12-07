@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { prepareIconBody } from "../src/generate/body.js";
 
-const prepare = (body: string) => prepareIconBody(body, "fixture:icon", "FixtureIcon");
+const prepare = (body: string) => prepareIconBody(body, "fixture:icon", "FixtureIcon").body;
 
 describe("prepareIconBody", () => {
   it.each([
