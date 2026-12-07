@@ -158,8 +158,7 @@ export interface FileFn extends FileProvider {
   cleanupExpiredSessions(): ReturnType<UploadSessionService['cleanupExpiredSessions']>;
   /**
    * Deletes artifact objects left recorded for versions that no longer exist,
-   * such as a client upload that finished after its file was deleted, and the
-   * version objects a file deletion could not delete. Call it
+   * such as a client upload that finished after its file was deleted. Call it
    * from a scheduled job; FileFn does not run it on its own.
    */
   cleanupOrphanedArtifacts(): ReturnType<ProcessingService['cleanupOrphanedArtifacts']>;

@@ -301,7 +301,7 @@ export function createFileService(config: FileServiceConfig) {
    * Deletes one stored object a file deletion recorded (see
    * `recordFileDeletionObject`) and then its record. An object storage
    * reports missing counts as deleted. A failed delete is logged and keeps the
-   * record (see `fileDeletionObjectOf` for what happens to it). Never
+   * record, the object's only locator (see `fileDeletionObjectOf`). Never
    * throws: the file is already gone, so a retried call would not find it.
    */
   async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
@@ -309,10 +309,9 @@ export function createFileService(config: FileServiceConfig) {
       await storage.deleteObject(parseStorageRef(ref));
     } catch (error) {
       if (!isObjectAlreadyDeleted(error)) {
-        logger?.warn(of === 'version'
-          ? 'deleted file object not deleted; cleanupOrphanedArtifacts retries it'
-          : 'deleted file artifact object not deleted; it stays recorded and is not retried', {
+        logger?.warn('deleted file object not deleted; it stays recorded', {
           fileId,
+          object: of,
           error: error instanceof Error ? error.message : String(error),
         });
         return;
@@ -323,7 +322,7 @@ export function createFileService(config: FileServiceConfig) {
       where: [{ field: 'artifactId', operator: 'eq', value: recordId }],
       namespace,
     }).catch(() => {
-      // The sweep deletes the object again, finds it gone and retires the record.
+      // The object is gone; a record left behind names nothing stored.
     });
   }
 
@@ -830,9 +829,8 @@ export function createFileService(config: FileServiceConfig) {
       // Each object this deletion removes is recorded (see
       // `recordFileDeletionObject`) before the rows naming it go, and the
       // record is retired once storage confirms the delete. A failed delete
-      // keeps it: `cleanupOrphanedArtifacts` deletes a version's object later
-      // (its bytes are released here all the same), and a server artifact's
-      // object stays recorded (see `fileDeletionObjectOf`).
+      // keeps it as the object's only locator (see `fileDeletionObjectOf`),
+      // and a version's bytes are released here all the same: the file is gone.
       //
       // Versions go before artifacts are listed. A queued processing job checks
       // its version after writing, so an artifact it writes before the version
