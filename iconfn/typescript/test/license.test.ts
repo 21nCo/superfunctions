@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { buildManifest, checkLicenses, classifyLicense, renderNotices, type ResolvedIcon } from "../src/index.js";
+
+function icon(prefix: string, spdx?: string, name = "example"): ResolvedIcon {
+  return {
+    prefix, name, body: "<path/>", width: 24, height: 24,
+    set: {
+      name: `Example ${prefix}`,
+      package: "@iconify/json",
+      version: "1.0.0",
+      author: { name: "Example author" },
+      license: spdx === undefined ? undefined : {
+        title: `Example ${spdx} license`, spdx, url: "https://example.com/license",
+      },
+    },
+  };
+}
+
+describe("classifyLicense", () => {
+  it.each([
+    ["MIT", "permissive"],
+    ["ISC", "permissive"],
+    ["Apache-2.0", "permissive"],
+    ["BSD-2-Clause", "permissive"],
+    ["BSD-3-Clause", "permissive"],
+    ["CC0-1.0", "permissive"],
+    ["Unlicense", "permissive"],
+    ["CC-BY-3.0", "attribution"],
+    ["CC-BY-4.0", "attribution"],
+    ["OFL-1.1", "attribution"],
+    ["CC-BY-SA-4.0", "restricted"],
+    ["GPL-3.0", "restricted"],
+    ["GPL-3.0-only", "restricted"],
+    ["LGPL-2.1-or-later", "restricted"],
+    ["MPL-2.0", "restricted"],
+    ["CC-BY-NC-4.0", "refused"],
+    ["LicenseRef-example", "refused"],
+    ["MIT OR Apache-2.0", "refused"],
+    ["", "refused"],
+    [undefined, "refused"],
+  ])("classifies %j as %s", (spdx, expected) => {
+    expect(classifyLicense(spdx)).toBe(expected);
+  });
+});
+
+describe("checkLicenses", () => {
+  it("reports all violations and identifies which licenses can be added", () => {
+    const violations = checkLicenses([
+      icon("permissive", "MIT"),
+      icon("credited", "CC-BY-4.0"),
+      icon("restricted", "GPL-3.0"),
+      icon("missing"),
+      icon("empty", ""),
+      icon("custom", "LicenseRef-example"),
+    ], {});
+    expect(violations.map(({ spdx }) => spdx)).toEqual(["GPL-3.0", null, null, "LicenseRef-example"]);
+    expect(violations[0]).toEqual({
+      icon: "restricted:example", set: "Example restricted", spdx: "GPL-3.0",
+      message: 'restricted:example (set "Example restricted", SPDX "GPL-3.0") is not allowed. Add "GPL-3.0" to allowLicenses to use it.',
+    });
+    expect(violations[1].message).not.toContain("allowLicenses");
+  });
+
+  it.each(["GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example"])("allows an exact opt-in for %s", (spdx) => {
+    const icons = [icon("fixture", spdx)];
+    expect(checkLicenses(icons, { allowLicenses: [spdx.toLowerCase(), "MIT", "Apache-2.0"] })).toHaveLength(1);
+    expect(checkLicenses(icons, { allowLicenses: [spdx] })).toEqual([]);
+  });
+
+  it.each(["CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "NOASSERTION", " "])(
+    "refuses %j even when listed",
+    (spdx) => {
+      const violations = checkLicenses([icon("fixture", spdx)], { allowLicenses: [spdx] });
+      expect(violations).toHaveLength(1);
+      expect(violations[0].message).not.toContain("allowLicenses");
+    },
+  );
+});
+
+describe("license manifest and notices", () => {
+  it("records each icon in order and groups attribution by set inside the aggregate package", () => {
+    const manifest = buildManifest([
+      icon("share-alike", "CC-BY-SA-4.0"),
+      icon("credited", "CC-BY-4.0", "second"),
+      icon("permissive", "MIT"),
+      icon("credited", "CC-BY-4.0", "first"),
+      icon("fonts", "OFL-1.1"),
+    ]);
+    expect(manifest.map(({ icon, attributionRequired }) => [icon, attributionRequired])).toEqual([
+      ["credited:first", true], ["credited:second", true], ["fonts:example", true],
+      ["permissive:example", false], ["share-alike:example", false],
+    ]);
+    expect(manifest[0]).toEqual({
+      icon: "credited:first", set: "Example credited", package: "@iconify/json", version: "1.0.0",
+      spdx: "CC-BY-4.0", licenseTitle: "Example CC-BY-4.0 license", licenseUrl: "https://example.com/license",
+      author: "Example author", attributionRequired: true,
+    });
+    expect(renderNotices(manifest)).toBe([
+      "Example credited", "Author: Example author", "License: Example CC-BY-4.0 license",
+      "License URL: https://example.com/license", "Icons: credited:first, credited:second", "",
+      "Example fonts", "Author: Example author", "License: Example OFL-1.1 license",
+      "License URL: https://example.com/license", "Icons: fonts:example", "",
+    ].join("\n"));
+    expect(renderNotices(buildManifest([icon("permissive", "MIT")]))).toBe("");
+  });
+});

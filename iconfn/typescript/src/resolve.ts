@@ -20,6 +20,7 @@ export interface ResolvedIcon {
   height: number;
   set: {
     name: string;
+    package: string;
     version: string;
     license: { title: string; spdx?: string; url?: string } | undefined;
     author: { name: string; url?: string } | undefined;
@@ -27,10 +28,10 @@ export interface ResolvedIcon {
 }
 
 interface PackageFiles {
+  package: string;
   manifest: string;
   icons: string;
   info: string;
-  aggregate: boolean;
 }
 
 interface CachedSet {
@@ -61,9 +62,7 @@ function resolveOptional(require: NodeRequire, specifier: string, subpath?: stri
   }
 }
 
-function locateData(
-  require: NodeRequire, name: string, iconsPath: string, infoPath: string, aggregate: boolean,
-): PackageFiles | undefined {
+function locateData(require: NodeRequire, name: string, iconsPath: string, infoPath: string): PackageFiles | undefined {
   const manifest = resolveOptional(require, `${name}/package.json`);
   if (!manifest) return undefined;
 
@@ -73,13 +72,13 @@ function locateData(
   const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
   if (!icons || !isWithinDirectory(root, icons)) return undefined;
   const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
-  return info && isWithinDirectory(root, info) ? { manifest, icons, info, aggregate } : undefined;
+  return info && isWithinDirectory(root, info) ? { package: name, manifest, icons, info } : undefined;
 }
 
 function locatePackage(require: NodeRequire, prefix: string): PackageFiles {
   const name = `@iconify-json/${prefix}`;
-  const files = locateData(require, name, "icons.json", "info.json", false)
-    ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json", true);
+  const files = locateData(require, name, "icons.json", "info.json")
+    ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json");
   if (files) return files;
   throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json and check that it exposes its JSON data.`);
 }
@@ -96,16 +95,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"], "version"> {
+function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"], "version" | "package"> {
   const value = readJson<unknown>(files.info);
   const invalid = () => new Error(`Invalid Iconify set metadata for "${prefix}" at ${files.info}`);
   if (!isRecord(value)) throw invalid();
-  const info = files.aggregate ? (Object.hasOwn(value, prefix) ? value[prefix] : {}) : value;
+  const info = files.package === "@iconify/json"
+    ? (Object.hasOwn(value, prefix) ? value[prefix] : {})
+    : value;
   if (!isRecord(info)) throw invalid();
 
   const { name = prefix, author, license } = info;
   if (typeof name !== "string") throw invalid();
-  const result: Omit<ResolvedIcon["set"], "version"> = { name, author: undefined, license: undefined };
+  const result: Omit<ResolvedIcon["set"], "version" | "package"> = { name, author: undefined, license: undefined };
   if (author !== undefined) {
     if (!isRecord(author) || typeof author.name !== "string" || (author.url !== undefined && typeof author.url !== "string")) throw invalid();
     result.author = { name: author.name, url: author.url };
@@ -158,7 +159,7 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
     throw new Error(`Missing Iconify package version at ${files.manifest}`);
   }
 
-  const result = { data, metadata: { ...info, version } };
+  const result = { data, metadata: { ...info, package: files.package, version } };
   sets.set(cacheKey, result);
   return result;
 }
