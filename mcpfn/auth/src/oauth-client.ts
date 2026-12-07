@@ -124,8 +124,6 @@ const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
 const TOKEN_WRITE_ATTEMPTS = 8;
-/** The redirects the SDK's `fetchWithinOrigin()` follows for one request. */
-const SDK_MAX_REDIRECTS = 5;
 /** The global `fetch`, as one function, so requests sent through it are the same request. */
 const globalFetch: FetchLike = (url, init) => fetch(url, init);
 
@@ -169,8 +167,6 @@ interface TokenResponseSnapshot {
 
 interface CoordinatedResult {
   snapshot: TokenResponseSnapshot;
-  /** A redirect the SDK sends the refresh on along, under its kept claim. */
-  redirect?: RedirectedRefresh;
   outcome?: CoordinatedOutcome;
   /** With an `"exchange"` outcome: the exchange its save completes. */
   exchange?: ExchangeContext;
@@ -201,60 +197,6 @@ interface HandedOutRefreshToken {
   version: string | undefined;
   issuer: unknown;
 }
-
-/**
- * A dispatched refresh answered with a 307 or 308, which the SDK's
- * `fetchWithinOrigin()` sends on, within its origin, with the same request
- * body in a new request. Each request that received it may be sent on once
- * (see `RedirectBinding`), under the same kept claim and within the SDK's
- * redirect budget; any other request for the grant meets the dispatched claim.
- */
-interface RedirectedRefresh {
-  /** The URL whose request received it: a request is sent on only within its origin. */
-  from: URL;
-  refreshToken: string;
-  /** The redirects followed once this one is. */
-  followed: number;
-  base: HandedOutRefreshToken;
-  /** The kept claim, as last held. */
-  claim: McpFnTokenRefreshClaim;
-  /**
-   * The request sent on, once one started: only the same request, to the
-   * same URL through the same fetch, joins it, and only until it settles.
-   */
-  hop?: {
-    flight: Promise<CoordinatedResult>;
-    send: FetchLike;
-    url: string;
-    request: RedirectRequest;
-    restore: Array<() => void>;
-  };
-  /** No further requests can join this hop. */
-  settled?: boolean;
-}
-
-/**
- * The continuation of one request that received a redirect, consumed once.
- * Only a new request (the SDK spreads its init for every hop) carrying its
- * body to `expected`, the redirect resolved against the URL that received
- * it, is sent on; a caller re-sending an init that received one is not.
- */
-interface RedirectBinding {
-  expected: string;
-  form: string;
-  send: FetchLike;
-  redirect: RedirectedRefresh;
-}
-
-interface RedirectedForm {
-  version: string | undefined;
-  bindings: RedirectBinding[];
-}
-
-type RedirectRequest = Omit<RequestInit, "signal" | "body" | "headers"> & {
-  body: string;
-  headers: [string, string][];
-};
 
 /**
  * Who still waits for one refresh flight. Its request is sent with `signal`,
@@ -312,17 +254,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
-  /** A redirected form stays marked even after it has no usable continuations. */
-  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectedForm | null>();
-  /** Refresh request inits that received a redirect: a request re-sending one is never sent on. */
-  private readonly redirectedInits = new WeakSet<RequestInit>();
-  /**
-   * Request targets (without fragment) the redirects of each refresh token
-   * named. A refresh of that token to one of them that carries no
-   * continuation (a follow whose form was rebuilt, a retry of one, or a new
-   * refresh sent there) cannot be told from a follow, so it is refused unsent.
-   */
-  private readonly redirectTargets = new Map<string, Set<string>>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -422,17 +353,18 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    */
   coordinateFetch(fetchFn?: FetchLike): FetchLike {
     const send: FetchLike = fetchFn ?? this.options.fetch ?? globalFetch;
-    return async (url, init) => {
+    return async (url, callerInit) => {
+      // One frozen copy of the request is classified and sent: a caller that
+      // changes its init, form, headers or URL object meanwhile changes
+      // neither what was classified nor what goes out.
+      const init = callerInit && frozenInit(callerInit);
+      const target = url instanceof URL ? new URL(url.href) : url;
       const grant = tokenGrantOf(init);
-      const body = init?.body;
-      const redirected = body instanceof URLSearchParams ? this.redirectedRequests.get(body) : undefined;
-      if (redirected === null || (redirected && grant?.type !== "refresh_token") ||
-          (grant?.type === "refresh_token" && this.redirectedInits.has(init!))) throw redirectNotShared();
-      // A serialized refresh form carries no continuation marker and no token version.
+      // A serialized refresh form carries no token version.
       if (!grant && this.versioned && await serializedRefresh(init)) {
         throw uncoordinatedRefresh("its form was not sent as the SDK's URLSearchParams body, so it is not sent");
       }
-      if (!grant) return send(url, init);
+      if (!grant) return send(target, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
       if (grant.type === "authorization_code") {
@@ -446,16 +378,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            const named = presentedClientId(init!);
+            const named = presentedClientIds(init!);
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
             // authorizationProvider(state) fails instead. (A request that
             // names no client, authenticated by an addClientAuthentication
             // hook, is the flow's own.)
-            if (bound && named !== undefined && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
+            if (bound && named && !named.includes(bound.client_id)) throw flowClientMismatch(named[named.length - 1], bound.client_id);
             // A response that arrives after the abort is cancelled unread.
-            return snapshotOf(await untilAborted(cancelLate(send(url, init), signal), signal), signal);
+            return snapshotOf(await untilAborted(cancelLate(send(target, init), signal), signal), signal);
           },
         );
       } else {
@@ -463,51 +395,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         if (init?.signal?.aborted) throw init.signal.reason;
         presented = grant.refreshToken;
         // The SDK built the request with the session's registration. It goes out as built.
-        const refreshForm = body as URLSearchParams;
-        const sentTo = urlOf(url);
-        if (!redirected && sentTo && this.redirectTargets.get(grant.refreshToken)?.has(requestTarget(sentTo))) {
-          throw redirectNotShared();
-        }
-        const manual = init!.redirect === "manual";
-        result = redirected
-          ? await this.sendRedirectedRefresh(grant.refreshToken, redirected.bindings, send, sentTo?.href, init!, refreshForm)
-          : await this.sendRefresh(grant.refreshToken, send, url, init!);
-        if (this.versioned && result.snapshot.status >= 300 && result.snapshot.status < 400) {
-          this.redirectedInits.add(init!);
-          this.rememberRedirect(refreshForm, send, manual ? sentTo : undefined, result);
-        }
+        result = await this.sendRefresh(grant.refreshToken, send, target, init!);
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
     };
-  }
-
-  private rememberRedirect(
-    body: URLSearchParams,
-    send: FetchLike,
-    from: URL | undefined,
-    result: CoordinatedResult,
-  ): void {
-    const redirect = result.redirect;
-    // Resolve Location for this caller and keep it within the sending origin.
-    const target = redirect && from ? sdkRedirectTarget(result.snapshot, from) : undefined;
-    // Each receiving caller carries its own form, which the adapter may have edited in place.
-    const binding = redirect && target && withinOrigin(redirect.from, target)
-      ? { expected: target.href, form: body.toString(), send, redirect }
-      : undefined;
-    if (redirect && target) {
-      const targets = this.redirectTargets.get(redirect.refreshToken) ?? new Set<string>();
-      remember(this.redirectTargets, redirect.refreshToken, targets.add(requestTarget(target)));
-    }
-    const prior = this.redirectedRequests.get(body);
-    // A form reused across versions before the first redirect is ambiguous: its follow is refused.
-    if (prior === null || (prior && redirect && prior.version !== redirect.base.version)) {
-      this.redirectedRequests.set(body, null);
-      return;
-    }
-    const state = prior ?? { version: redirect?.base.version, bindings: [] };
-    this.redirectedRequests.set(body, state);
-    if (binding) state.bindings.unshift(binding);
   }
 
   /**
@@ -522,7 +414,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     init: RequestInit,
     run: (signal: AbortSignal, sendOnce: () => Promise<TokenResponseSnapshot>) => Promise<CoordinatedResult>,
     detach: (flight: Promise<CoordinatedResult>) => void,
-    expected?: RedirectRequest,
   ): Promise<CoordinatedResult> {
     const control: RefreshFlightControl = {
       controller: new AbortController(),
@@ -536,8 +427,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
       const request = { ...init, body, signal };
-      // A request sent on goes out as captured, with the caller's own headers object.
-      if (expected && !sameRequest(expected, captureRequest(request), true)) throw new RefreshNotSent(redirectNotShared());
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
@@ -549,7 +438,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     return started;
   }
 
-  /** A refresh not sent on along a redirect: concurrent ones from one token version share one flight. */
+  /** A refresh: concurrent ones from one token version share one flight. */
   private sendRefresh(
     refreshToken: string,
     send: FetchLike,
@@ -560,13 +449,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const key = handed?.version === undefined ? `token:${refreshToken}` : `version:${handed.version}`;
     let flight = this.refreshFlights.get(key);
     if (!flight) {
-      // Sent to the URL as it is now: a redirect is judged against that URL.
-      const sentTo = urlOf(url);
       const started = this.startFlight(
         send,
-        sentTo?.href ?? url,
+        url,
         init,
-        (signal, sendOnce) => this.coordinatedRefresh(refreshToken, handed, signal, sendOnce, sentTo),
+        (signal, sendOnce) => this.coordinatedRefresh(refreshToken, handed, signal, sendOnce),
         (stopped) => this.releaseFlight(key, stopped),
       );
       this.refreshFlights.set(key, started);
@@ -577,78 +464,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       flight = started;
     }
     return this.awaitFlight(flight, init.signal ?? undefined);
-  }
-
-  /**
-   * The SDK sending a redirected refresh on, to `url`, the target the
-   * redirect named for the URL that received it, as validated (a later
-   * change to the caller's URL object never moves it): it goes out under the kept
-   * claim, through this request's own fetch. Once sent, it is never sent
-   * again. Only the same request through the same fetch joins it, until it
-   * settles; any other request sent on for the same redirect is refused,
-   * nothing is sent and the claim stays kept.
-   */
-  private sendRedirectedRefresh(
-    refreshToken: string,
-    bindings: RedirectBinding[],
-    send: FetchLike,
-    url: string | undefined,
-    init: RequestInit,
-    body: URLSearchParams,
-  ): Promise<CoordinatedResult> {
-    if (init.redirect !== "manual") throw redirectNotShared();
-    const form = body.toString();
-    const version = this.handedOut.get(refreshToken)?.version;
-    const index = bindings.findIndex(({ expected, form: received, send: receiver, redirect }) =>
-      !redirect.settled && expected === url && receiver === send &&
-      redirect.refreshToken === refreshToken && received === form &&
-      (version === undefined || redirect.base.version === version),
-    );
-    if (index === -1) throw redirectNotShared();
-    const signal = init.signal;
-    const request = captureRequest(init);
-    const binding = bindings[index]!;
-    const { redirect, expected } = binding;
-    const hop = redirect.hop;
-    if (hop && (hop.send !== send || hop.url !== expected || !sameRequest(hop.request, request))) {
-      throw redirectNotShared();
-    }
-    bindings.splice(index, 1);
-    const restoreBinding = () => { bindings.unshift(binding); };
-    if (hop) {
-      hop.restore.push(restoreBinding);
-      return this.awaitFlight(hop.flight, signal ?? undefined);
-    }
-    const restore = [restoreBinding];
-    const detach = (flight: Promise<CoordinatedResult>) => {
-      if (redirect.hop?.flight !== flight) return;
-      redirect.hop = undefined;
-      for (const restoreBinding of restore) restoreBinding();
-    };
-    // Sent with the caller's live headers, so an adapter's in-place edit
-    // reaches the SDK's next hop; joiners match the request as captured here.
-    const started = this.startFlight(
-      send,
-      expected,
-      init,
-      (signal, sendOnce) => this.continueRedirectedRefresh(refreshToken, redirect, signal, sendOnce, new URL(expected)),
-      detach,
-      request,
-    );
-    redirect.hop = { flight: started, send, url: expected, request, restore };
-    const settle = () => {
-      if (redirect.hop?.flight !== started) return;
-      redirect.settled = true;
-      redirect.hop = undefined;
-    };
-    started.then(
-      settle,
-      () => {
-        if (this.flightControls.get(started)?.sent) settle();
-        else detach(started);
-      },
-    );
-    return this.awaitFlight(started, signal ?? undefined);
   }
 
   /**
@@ -1047,7 +862,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     handed: HandedOutRefreshToken | undefined,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
-    from?: URL,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
@@ -1114,7 +928,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           }
           return this.answerWithCurrent(base, settled);
         }
-        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send, from);
+        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send);
         if (result) return result;
       }
       await untilAborted(sleep(delay), signal);
@@ -1161,7 +975,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     claim: McpFnTokenRefreshClaim,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
-    from?: URL,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     // Every caller left while the claim was taken: it is released, never renewed.
@@ -1193,7 +1006,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         if (!(error instanceof RefreshNotSent)) lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, 0, refreshToken, base, lease, from);
+      return await this.applyDispatched(snapshot, refreshToken, base, lease);
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1201,74 +1014,19 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * Sends a refresh on to the redirect target the SDK follows, under the
-   * claim its earlier request kept: no new claim is taken, so the request
-   * never waits on its own dispatched claim, and the SDK's redirect budget
-   * alone bounds the chain. It is sent only while the version it started
-   * from is still stored and the claim is held; the claim is kept whatever
-   * the answer, unless it carries a rotation that is stored.
-   */
-  private async continueRedirectedRefresh(
-    refreshToken: string,
-    redirect: RedirectedRefresh,
-    signal: AbortSignal,
-    send: () => Promise<TokenResponseSnapshot>,
-    from: URL,
-  ): Promise<CoordinatedResult> {
-    const { base } = redirect;
-    const lease = this.holdClaim(redirect.claim);
-    const stop = () => lease.stop();
-    signal.addEventListener("abort", stop, { once: true });
-    try {
-      let snapshot: TokenResponseSnapshot;
-      try {
-        if (signal.aborted) throw new RefreshNotSent(signal.reason);
-        const current = await untilAborted(this.store.getTokenRecord!(), signal);
-        // A clear or a newer version stops the stale grant.
-        if (current.version !== base.version) {
-          lease.keep();
-          const answer = this.answerWithCurrent(base, current);
-          if (answer.outcome === "current") return answer;
-          throw redirectNotShared();
-        }
-        if (!lease.usable()) {
-          lease.keep();
-          return {
-            snapshot: oauthErrorSnapshot(
-              "temporarily_unavailable",
-              "The refresh claim lapsed before its redirect was followed; its refresh token is not presented again",
-            ),
-          };
-        }
-        snapshot = await send();
-      } catch (error) {
-        // An earlier request of this refresh was sent: the claim stays dispatched.
-        lease.keep();
-        throw error instanceof RefreshNotSent ? error.reason : error;
-      }
-      return await this.applyDispatched(snapshot, redirect.followed, refreshToken, base, lease, from);
-    } finally {
-      signal.removeEventListener("abort", stop);
-      await lease.release();
-    }
-  }
-
-  /**
-   * Applies the answer to a refresh sent under `lease`, after `followed`
-   * redirects: an earlier request of a redirected refresh may have consumed
-   * the refresh token.
+   * Applies the answer to a refresh sent under `lease`. A token endpoint's
+   * redirect is never followed on a compare-and-set store: after any 3xx, or
+   * an answer the fetch itself reached through a redirect that carries no
+   * tokens, the request may have consumed the refresh token, so the
+   * dispatched claim is kept and the caller gets a non-OAuth error.
    */
   private async applyDispatched(
     snapshot: TokenResponseSnapshot,
-    followed: number,
     refreshToken: string,
     base: HandedOutRefreshToken,
-    lease: { keep(): void; heldUntil(): number; claim(): McpFnTokenRefreshClaim },
-    from?: URL,
+    lease: { keep(): void; heldUntil(): number },
   ): Promise<CoordinatedResult> {
     const version = base.version!;
-    // A redirect the fetch itself followed counts as well.
-    const redirected = followed > 0 || snapshot.redirected === true;
     const parsed = parseTokenResponse(snapshot);
     if (parsed) {
       const next = {
@@ -1281,27 +1039,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // a new authorization): its tokens win over this response.
       return this.answerWithCurrent(base, await this.store.getTokenRecord!());
     }
-    if (!redirected && oauthErrorOf(snapshot) === "invalid_grant" && definiteOAuthError(snapshot)) {
+    if (snapshot.redirected === true || (snapshot.status >= 300 && snapshot.status < 400)) {
+      lease.keep();
+      throw refreshRedirected(snapshot.status);
+    }
+    if (oauthErrorOf(snapshot) === "invalid_grant" && definiteOAuthError(snapshot)) {
       const after = await this.store.getTokenRecord!();
       if (after.version !== version && after.tokens) return this.answerWithCurrent(base, after);
       return { snapshot, rejection: { kind: "refresh", version } };
     }
     // Any other answer leaves the stored tokens unchanged; the SDK reports
-    // it. Only a well-formed OAuth error from the token endpoint, to a
-    // request no redirect led to, releases the claim: after any other (a
-    // redirect, a malformed body, or a gateway's error, JSON or not), the
-    // server may have consumed the refresh token, so the dispatched claim
-    // is kept and no worker presents it again.
-    if (!redirected && definiteOAuthError(snapshot)) return { snapshot };
+    // it. Only a well-formed OAuth error from the token endpoint releases
+    // the claim: after any other (a malformed body, or a gateway's error,
+    // JSON or not), the server may have consumed the refresh token, so the
+    // dispatched claim is kept and no worker presents it again.
+    if (definiteOAuthError(snapshot)) return { snapshot };
     lease.keep();
-    // A 307 or 308 within the origin of the URL that received it, which the
-    // SDK sends on while its budget lasts: each caller resolves its target
-    // against its own URL, and its request sent on goes out under this claim.
-    const sentOn = from && followed < SDK_MAX_REDIRECTS && sdkRedirectTarget(snapshot, from) !== undefined;
-    return {
-      snapshot: withoutClearingError(snapshot),
-      ...(sentOn ? { redirect: { from, followed: followed + 1, base, claim: lease.claim(), refreshToken } } : {}),
-    };
+    return { snapshot: withoutClearingError(snapshot) };
   }
 
   /**
@@ -1395,8 +1149,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       },
       /** When the claim lapses, by this worker's clock, unless renewed again. */
       heldUntil: () => heldUntil,
-      /** The claim as last held. */
-      claim: (): McpFnTokenRefreshClaim => ({ ...held, expiresAt: heldUntil }),
       /** Leaves the claim to expire on its own instead of releasing it. */
       keep: () => { kept = true; },
       /** Stops renewing the claim, so it lapses unless released first. */
@@ -1920,15 +1672,30 @@ function positiveInteger(value: number, name: string): number {
  * confidential registration is dropped so the client registers again; store
  * pre-registered confidential clients with their `issuer`.
  */
-/** The client_id a token request authenticates as (HTTP Basic or the body), if any. */
-function presentedClientId(init: RequestInit): string | undefined {
+/**
+ * The client_id a token request authenticates as (HTTP Basic or the body),
+ * if any. An HTTP Basic user is read both as sent (the SDK's own Basic
+ * header does not encode it) and form-url-decoded (RFC 6749 section 2.3.1,
+ * as an `addClientAuthentication` hook may send it); either names the
+ * client, and one that cannot be decoded is only read as sent.
+ */
+function presentedClientIds(init: RequestInit): string[] | undefined {
   const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
-  try {
-    if (basic) return atob(basic).split(":")[0];
-  } catch {
-    return undefined;
+  if (basic) {
+    let user: string;
+    try {
+      user = atob(basic).split(":")[0]!;
+    } catch {
+      return undefined;
+    }
+    try {
+      return [user, decodeURIComponent(user.replace(/\+/g, " "))];
+    } catch {
+      return [user];
+    }
   }
-  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
+  const named = init.body instanceof URLSearchParams ? init.body.get("client_id") : null;
+  return named === null ? undefined : [named];
 }
 
 function usableClientInformation(
@@ -1989,12 +1756,27 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
   };
 }
 
-function urlOf(url: string | URL): URL | undefined {
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
+/**
+ * A copy of `init` whose form, headers and bytes later changes to the
+ * caller's objects do not reach: the request classified is the request sent.
+ * Bodies that cannot change (strings, blobs) or be read without consuming
+ * them (streams) are kept as they are, as are other fetch options.
+ */
+function frozenInit(init: RequestInit): RequestInit {
+  const copy: RequestInit = { ...init };
+  const { headers, body } = init;
+  if (headers instanceof Headers) copy.headers = new Headers(headers);
+  else if (Array.isArray(headers)) copy.headers = headers.map(([name, value]) => [name, value] as [string, string]);
+  else if (headers) copy.headers = { ...headers };
+  if (body instanceof URLSearchParams) copy.body = new URLSearchParams(body);
+  else if (body instanceof ArrayBuffer) copy.body = body.slice(0);
+  else if (ArrayBuffer.isView(body)) copy.body = new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
+  else if (body instanceof FormData) {
+    const form = new FormData();
+    for (const [name, value] of body) form.append(name, value);
+    copy.body = form;
   }
+  return copy;
 }
 
 /**
@@ -2040,33 +1822,6 @@ async function bodyText(response: Response, signal: AbortSignal | undefined): Pr
   } finally {
     signal.removeEventListener("abort", cancel);
   }
-}
-
-/**
- * The 307 or 308 target within `from`'s origin that the SDK's token request
- * (sent with redirect "manual") sends its grant to again, as its
- * `fetchWithinOrigin()` decides; `undefined` for any other answer.
- */
-function sdkRedirectTarget(snapshot: TokenResponseSnapshot, from: URL): URL | undefined {
-  const location = snapshot.headers.find(([name]) => name.toLowerCase() === "location")?.[1];
-  if ((snapshot.status !== 307 && snapshot.status !== 308) || !location) return undefined;
-  let target: URL;
-  try {
-    target = new URL(location, from);
-  } catch {
-    return undefined;
-  }
-  return withinOrigin(from, target) ? target : undefined;
-}
-
-/** Whether the SDK's `fetchWithinOrigin()` follows a redirect from `from` to `target`. */
-function withinOrigin(from: URL, target: URL): boolean {
-  const sameOrigin = from.protocol === target.protocol && from.hostname === target.hostname && from.port === target.port;
-  const upgraded = from.hostname === target.hostname && from.protocol === "http:" && from.port === "" &&
-    target.protocol === "https:" && target.port === "";
-  const addsUserinfo = (target.username || target.password) &&
-    (target.username !== from.username || target.password !== from.password);
-  return !addsUserinfo && (sameOrigin || upgraded);
 }
 
 /** Cancels the body of a response that arrives after `signal` aborted: it is never read. */
@@ -2163,48 +1918,14 @@ function flowClientMismatch(presented: string | undefined, bound: string): Error
   );
 }
 
-function redirectNotShared(): Error & { code: string } {
+/** A compare-and-set refresh the token endpoint redirected: it is not followed, and its claim is kept. */
+function refreshRedirected(status: number): Error & { code: string } {
   return Object.assign(
     new Error(
-      "This redirected refresh has no matching continuation under its original claim",
+      `The token endpoint redirected a refresh (HTTP ${status}); token endpoint redirects are not followed on a compare-and-set session store. Its refresh token may have been consumed, so it is not presented again; authorize again if no rotation arrives.`,
     ),
-    { code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" },
+    { code: "MCPFN_OAUTH_REFRESH_REDIRECTED" },
   );
-}
-
-/** An immutable copy of a refresh request: its form, normalized headers and other options but its signal. */
-function captureRequest(init: RequestInit): RedirectRequest {
-  const options: RequestInit = { ...init };
-  delete options.signal;
-  return { ...options, body: String(init.body), headers: [...new Headers(init.headers)] };
-}
-
-/**
- * Whether two captured requests have the same form, normalized headers and
- * fetch options. An object option matches only when `sameObjects` allows the
- * very same object (a request checked against its own capture).
- */
-function sameRequest(sent: RedirectRequest, request: RedirectRequest, sameObjects = false): boolean {
-  if (sent.body !== request.body || JSON.stringify(sent.headers) !== JSON.stringify(request.headers)) return false;
-  const options = new Set([...Reflect.ownKeys(sent), ...Reflect.ownKeys(request)]);
-  for (const option of options) {
-    if (option === "body" || option === "headers") continue;
-    const value = (sent as Record<PropertyKey, unknown>)[option];
-    const other = (request as Record<PropertyKey, unknown>)[option];
-    // Fetch extensions can carry mutable or opaque options, such as a dispatcher.
-    if (value !== null && (typeof value === "object" || typeof value === "function") && !(sameObjects && value === other)) {
-      return false;
-    }
-    if (!Object.is(value, other)) return false;
-  }
-  return true;
-}
-
-/** A URL's HTTP request target: a fragment is never sent. */
-function requestTarget(url: URL): string {
-  const target = new URL(url);
-  target.hash = "";
-  return target.href;
 }
 
 /**
@@ -2270,7 +1991,8 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
  */
 function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
   const error = oauthErrorOf(snapshot);
-  if (error === undefined || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
+  // RFC 6749 section 5.2: a response without an error code is not one.
+  if (!error || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
   const body = parseBody(snapshot)!;
   return [body.error_description, body.error_uri].every((value) => value === undefined || typeof value === "string");
 }

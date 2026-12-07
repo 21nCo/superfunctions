@@ -585,35 +585,25 @@ claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
 instead. Only a well-formed OAuth error from the token endpoint (status 400,
-or 401 with `invalid_client`, with a valid error body; a 400 `invalid_grant`
-included) releases a sent request's claim, so another worker may present
-that refresh token again. A redirect is never followed by `coordinateFetch()`
-itself: a caller that sends with `redirect: "manual"` gets the 3xx back. When
-the SDK follows a same-origin 307 or 308 (within its own redirect limit), each
-request that received it is sent on once, in the new request the SDK builds,
-to the target resolved against that request's own URL and through its own
-fetch, under the same claim, only while its token version is still the one
-`tokens()` last returned and the claim is held. Another request sent on for
-the same redirect joins it only when it matches that request as sent on,
-through the same fetch; otherwise it fails with
-`MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED` and nothing is sent. A follow is
-recognised by the SDK's form object: a fetch wrapper between the SDK and
-`coordinateFetch()` must pass that `URLSearchParams` body through (a header it
-edits in place reaches the next hop). Any other follow, including a reused
-refresh `RequestInit`, fails with `MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED`,
-and so does any refresh of that refresh token, without a continuation, sent
-to a target one of its redirects named (fragment aside): a rebuilt follow, a
-retry of one and a new refresh there look the same, so none is sent. On a
-compare-and-set store, a refresh whose form is serialized (a string, bytes or
-a `Blob` declared as a URL-encoded form) is refused
-unsent with `MCPFN_OAUTH_REFRESH_SUPERSEDED`; a stream body is not inspected. A stale follow may receive the current tokens.
-After any redirect, including one
-the fetch followed, only a stored rotation releases the claim. While a claim
-is kept, an `invalid_client` or `unauthorized_client` answer is reported to
-the SDK as `server_error`, so the SDK does not clear the session's
-credentials. Any other
-answer (a malformed body, an unfollowed redirect, another 401, or a gateway or
-proxy error, with a JSON body or not)
+or 401 with `invalid_client`, with a non-empty `error` code and a valid error
+body; a 400 `invalid_grant` included) releases a sent request's claim, so
+another worker may present that refresh token again. On a compare-and-set
+store a token endpoint redirect is never followed: a refresh answered with
+any 3xx, or with an answer without tokens that the fetch itself reached
+through a redirect, keeps its dispatched claim, nothing more is sent for it,
+and `coordinateFetch()` rejects with `MCPFN_OAUTH_REFRESH_REDIRECTED`, which
+is not an OAuth error, so the SDK clears nothing. A rotation a redirect the
+fetch followed delivers is stored. (Binding a redirect's follow to its
+original claim is not supported; on a last-writer-wins store redirects are
+left to the SDK.) `coordinateFetch()` classifies and sends a copy of each
+request taken when it is called: a change the caller makes afterwards to its
+init, form, headers or URL object is not sent. On a compare-and-set store, a
+refresh whose form is serialized (a string, bytes or a `Blob` declared as a
+URL-encoded form) is refused unsent with `MCPFN_OAUTH_REFRESH_SUPERSEDED`; a
+stream body is not inspected. While a claim is kept, an `invalid_client` or
+`unauthorized_client` answer is reported to the SDK as `server_error`, so the
+SDK does not clear the session's credentials. Any other answer (a malformed
+body, another 401, or a gateway or proxy error, with a JSON body or not)
 and a request that fails with no answer once it was sent (a transport error,
 or a body that cannot be read) keep its dispatched claim: the server may have
 consumed the refresh token, so no worker presents it again, and the session
