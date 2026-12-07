@@ -1618,23 +1618,40 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * record's own file means the deletion has not removed that row yet (or
    * the file ID was claimed again and names the key once more), so the
    * record waits. So does a record whose object a deduplicated upload is
-   * publishing (a 'publishing' session whose publication names the key): its
-   * version row is not written yet, and it may still be.
+   * publishing (`publishing`, from `findPublishingRefs`): its version row is
+   * not written yet, and it may still be.
    */
-  async function fileDeletionObjectOwner(record: FileArtifactRecord, target: string): Promise<'other-file' | 'own-file' | null> {
-    const files = await findFilesReferencing({ db, namespace, policies }, storageRef(target, record.storageKey));
+  async function fileDeletionObjectOwner(
+    record: FileArtifactRecord,
+    target: string,
+    publishing: ReadonlySet<string>,
+  ): Promise<'other-file' | 'own-file' | null> {
+    const ref = storageRef(target, record.storageKey);
+    const files = await findFilesReferencing({ db, namespace, policies }, ref);
     if ([...files].some((fileId) => fileId !== record.fileId)) return 'other-file';
-    if (files.size > 0) return 'own-file';
-    const publishing = await db.findMany<{ policy: string; completionPublication?: { storageKey?: unknown } | null }>({
+    return files.size > 0 || publishing.has(ref) ? 'own-file' : null;
+  }
+
+  /**
+   * The objects 'publishing' upload sessions are about to publish versions
+   * of. Read before the rows that reference objects: a session that finishes
+   * after this read has written its version row by the time those are read,
+   * and a deduplicated upload finds an object only through a live version
+   * row, so no session starts publishing a recorded object later.
+   */
+  async function findPublishingRefs(): Promise<Set<string>> {
+    const sessions = await db.findMany<{ policy: string; completionPublication?: { storageKey?: unknown } | null }>({
       model: 'uploadSessions',
       where: [{ field: 'status', operator: 'eq', value: 'publishing' }],
       select: ['policy', 'completionPublication'],
       namespace,
     });
-    const pending = publishing.some((session) =>
-      session.completionPublication?.storageKey === record.storageKey
-      && resolveStorageTarget(policies?.get(session.policy) ?? {}) === target);
-    return pending ? 'own-file' : null;
+    const refs = new Set<string>();
+    for (const session of sessions) {
+      const key = session.completionPublication?.storageKey;
+      if (typeof key === 'string') refs.add(storageRef(resolveStorageTarget(policies?.get(session.policy) ?? {}), key));
+    }
+    return refs;
   }
 
   async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: FileVersionRecord } | null> {
@@ -2196,6 +2213,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           namespace,
         });
         const live = await findLiveVersionIds(records);
+        let publishing: Set<string> | undefined;
         // An upload renews the record while a store it gave up on may still publish.
         const expired = (record: FileArtifactRecord) => {
           const heldAt = (record.metadata?.processing as { heldAt?: unknown } | undefined)?.heldAt;
@@ -2217,7 +2235,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           const target = recordedStorageTarget(record) ?? getArtifactStorageTarget({ policy: '' });
           try {
             if (deletion) {
-              const owner = await fileDeletionObjectOwner(record, target);
+              publishing ??= await findPublishingRefs();
+              const owner = await fileDeletionObjectOwner(record, target, publishing);
               if (owner === 'own-file') {
                 offset += 1;
                 continue;
