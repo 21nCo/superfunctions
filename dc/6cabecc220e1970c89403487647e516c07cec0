@@ -1,0 +1,33 @@
+probefn/packages/analyzers/src/design/element-pairs.ts
+  s_446b514cece321::t_e80274224d543e 31,51-52,54-60,62-69
+probefn/packages/storage/src/redaction.ts
+  s_446b514cece321::t_c6fcb1aec4f849 97-105,111,129-130,138,158,177,181-186,190,196,201,203,214,220-225
+probefn/packages/visual-baselines/test/compare.test.ts
+  s_446b514cece321::t_a4de9e786f0990 156-164
+probefn/packages/browser-runner/test/checkpoint-source.test.ts
+  s_16752bc05a8fe4::t_03b016b7578c0e 63-67,97,199,216,236-242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dc6cabecc220e1970c89403487647e516c07cec0",
+  "prompts": {},
+  "sessions": {
+    "s_16752bc05a8fe4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252bd-181b-7830-8b8e-91f79f5dc39f",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_446b514cece321": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4bb8f6a-3455-424d-a927-d182e02f5f5e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
