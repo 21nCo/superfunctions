@@ -147,6 +147,7 @@ describe('semantic token validation', () => {
     expect(color.c).toBeGreaterThan(0);
     expect(color.h).toBeGreaterThanOrEqual(0);
     expect(color.h).toBeLessThan(360);
+    expect(() => parseColorToOklch('color(srgb 1e200 0 0)')).toThrowError(UIFnTokenError);
   });
 
   it('TV-STYLE-003 preserves unitless OKLCH lightness', () => {
@@ -175,6 +176,7 @@ describe('semantic token validation', () => {
       UIFnTokenError
     );
     expect(contrastRatio('oklch(+110% 0.8 255 / 100%)', '#fff')).toBe(1);
+    expect(() => validateContrastPair('oklch(0.5 1e200 240)', '#fff')).toThrowError(UIFnTokenError);
   });
 
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {

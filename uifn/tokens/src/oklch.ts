@@ -117,8 +117,8 @@ export function parseColorToOklch(input: string): OklchColor {
   const srgb = SRGB_COLOR_PATTERN.exec(input.trim().toLowerCase());
   if (srgb) {
     const channels = srgb.slice(2).map((channel) => channel === 'none' ? 0 : Number(channel));
-    if (!channels.every(Number.isFinite)) {
-      throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite sRGB components.', { input });
+    if (!channels.every((channel) => channel >= 0 && channel <= 1)) {
+      throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected sRGB components between zero and one.', { input });
     }
     const [r, g, b] = srgb[1] === 'srgb-linear' ? channels : channels.map(srgbToLinear);
     return linearSrgbToOklch(r, g, b);
@@ -176,8 +176,12 @@ function relativeLuminance(color: OklchColor): number {
 export function luminanceContrastRatio(first: number, second: number): number {
   const lighter = Math.max(first, second);
   const darker = Math.min(first, second);
+  const ratio = (lighter + 0.05) / (darker + 0.05);
 
-  return (lighter + 0.05) / (darker + 0.05);
+  if (!Number.isFinite(ratio)) {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected a finite contrast ratio.', { first, second });
+  }
+  return ratio;
 }
 
 /** The contrast ratio of two theme colors, rounded to two decimals. */
