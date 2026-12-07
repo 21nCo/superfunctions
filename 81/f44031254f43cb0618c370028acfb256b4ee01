@@ -1,0 +1,66 @@
+uifn/adapter-kit/package.json
+  h_bdc5b81c173ee9 24
+uifn/bare/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/bare/package.json
+  h_bdc5b81c173ee9 3,30,33
+uifn/components-svelte/package.json
+  h_bdc5b81c173ee9 21
+uifn/core/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/core/package.json
+  h_bdc5b81c173ee9 3
+uifn/create/package.json
+  h_bdc5b81c173ee9 26
+uifn/dom/package.json
+  h_bdc5b81c173ee9 28
+uifn/react/package.json
+  h_bdc5b81c173ee9 45
+uifn/registry/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/registry/package.json
+  h_bdc5b81c173ee9 3
+uifn/solid/package.json
+  h_bdc5b81c173ee9 50
+uifn/storybook/package.json
+  h_bdc5b81c173ee9 45
+uifn/svelte/CHANGELOG.md
+  h_bdc5b81c173ee9 3-8
+uifn/svelte/README.md
+  h_bdc5b81c173ee9 58-65
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  h_bdc5b81c173ee9 2,52-56,64
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  h_bdc5b81c173ee9 49-50,56
+uifn/svelte/lib/internal/compound.ts
+  h_bdc5b81c173ee9 117-132,259-268,452-460,467-471,473-610,620,624-628,630,661-662,748
+uifn/svelte/package.json
+  h_bdc5b81c173ee9 3,58,69
+uifn/svelte/tests/aria-references.test.ts
+  h_bdc5b81c173ee9 1-314
+uifn/svelte/tests/fixtures/AriaReferencesCustomRendererHarness.svelte
+  h_bdc5b81c173ee9 1-29
+uifn/svelte/tests/fixtures/AriaReferencesHarness.svelte
+  h_bdc5b81c173ee9 1-59
+uifn/svelte/tests/fixtures/AriaReferencesKeyedRenderHarness.svelte
+  h_bdc5b81c173ee9 1-25
+uifn/svelte/tests/fixtures/AriaReferencesOwnershipHarness.svelte
+  h_bdc5b81c173ee9 1-43
+uifn/svelte/tests/fixtures/AriaReferencesPinHarness.svelte
+  h_bdc5b81c173ee9 1-21
+uifn/svelte/tests/fixtures/AriaReferencesSwappedTriggerHarness.svelte
+  h_bdc5b81c173ee9 1-35
+uifn/svelte/tests/fixtures/AriaReferencesTabsHarness.svelte
+  h_bdc5b81c173ee9 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "81f44031254f43cb0618c370028acfb256b4ee01",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

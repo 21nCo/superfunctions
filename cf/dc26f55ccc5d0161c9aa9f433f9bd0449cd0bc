@@ -1,0 +1,34 @@
+uifn/registry/src/__tests__/registry-cli.test.ts
+  s_0b69746b0c6e0a::t_1f5db6e2c3b95b 215
+  s_0b69746b0c6e0a::t_ddcb5fd5d2039a 10,12-13,42,45,49,55,57,130,154,168,178-214,216-246
+  s_0b69746b0c6e0a::t_940492337f4bc2 247
+uifn/registry/src/preset/project.ts
+  s_0b69746b0c6e0a::t_3302d5df1d41b3 249
+  s_0b69746b0c6e0a::t_b03741ec4dab74 217-225,244-248,250-255
+  s_0b69746b0c6e0a::t_b55eb3144092bb 256
+uifn/registry/src/update.ts
+  s_0b69746b0c6e0a::t_9f0876b3682dd8 3
+  s_0b69746b0c6e0a::t_b4c7562728d3c4 4-6,21,39,42-55
+uifn/registry/README.md
+  s_0b69746b0c6e0a::t_e09ba363eef084 117
+uifn/registry/src/plan.ts
+  s_0b69746b0c6e0a::t_dad51dced24504 90-91,93,125-129
+  s_0b69746b0c6e0a::t_784d49d83f2167 30,33,52-53,66,110,121-124,130-139,141-144,147,149,151-152,155,225-247,250-251,264-265,268-269,284,293-295,319,339-342,348
+  s_0b69746b0c6e0a::t_89f03393523c68 50-51,54,65,160,206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cfdc26f55ccc5d0161c9aa9f433f9bd0449cd0bc",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

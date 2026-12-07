@@ -1,0 +1,31 @@
+mdfn/components-react/package.json
+  s_7bbd415aacca73::t_3538e88e14f759 5
+mdfn/components-solid/package.json
+  s_7bbd415aacca73::t_bcf8db247d7079 5
+uifn/components-react/CHANGELOG.md
+  s_7bbd415aacca73::t_a172d6bac2ecf7 3-6
+uifn/components-react/package.json
+  s_7bbd415aacca73::t_97f2530e707de6 3
+uifn/components-solid/CHANGELOG.md
+  s_7bbd415aacca73::t_93a72fdd82c9bb 3-6
+uifn/components-solid/package.json
+  s_7bbd415aacca73::t_a1accca2ed80d3 3
+uifn/create/package.json
+  s_7bbd415aacca73::t_3060d7ccc7c2b0 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5e2a7732a50aa8b71c919029f6017776f14f57c3",
+  "prompts": {},
+  "sessions": {
+    "s_7bbd415aacca73": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251d2-805d-7b70-a7c7-cb22c6fae0cf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
