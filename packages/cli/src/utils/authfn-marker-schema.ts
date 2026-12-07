@@ -91,37 +91,6 @@ export function assertPostgresSingleLineIdentifiers(schema: string, plans: reado
   }
 }
 
-function assertPostgresClaimObjects(
-  schema: string, claim: PostgresPlanClaim, objects: readonly PostgresSchemaObject[], refuse: (reason: string) => never,
-): void {
-  const { name, table, replaces } = claim;
-  const qualified = `${schema}.${name}`;
-  let foundReplacement = false;
-  for (const object of objects) {
-    if (object.type_only && claim.kind !== 'table') continue;
-    if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
-      const owner = object.owner_table ? ` on ${schema}.${object.owner_table}` : '';
-      refuse(`name is occupied by ${object.kind} ${object.name}${owner}`);
-    }
-    foundReplacement = true;
-    const restriction = indexReplacementRestriction(qualified, object);
-    if (restriction) refuse(restriction);
-  }
-  if (replaces && !foundReplacement) refuse(`cannot verify the current index ${qualified} for replacement`);
-}
-
-function indexReplacementRestriction(qualified: string, object: PostgresSchemaObject): string | undefined {
-  if (object.parent_index) return `cannot replace index ${qualified} attached to partitioned index ${object.parent_index}`;
-  if (object.replica_identity) return `cannot replace replica identity index ${qualified}`;
-  if (object.nulls_not_distinct) return `cannot replace NULLS NOT DISTINCT index ${qualified}`;
-  if (object.constraint_name) {
-    const kind = object.constraint_type === 'f' ? 'foreign key' : 'constraint';
-    return `cannot replace index ${qualified} because ${kind} ${object.constraint_name} on ${object.constraint_table} depends on it`;
-  }
-  if (object.complex_index) return `cannot verify the required definition of index ${qualified}`;
-  return undefined;
-}
-
 /**
  * Validate explicit table, index and column names in a batch scoped to one PostgreSQL schema.
  * Index claims on a token table in markerTables must not include the AuthFn retirement marker.
@@ -144,9 +113,10 @@ export function assertPostgresPlanClaims(
     const target = kind === 'column' ? `${schema}.${table}.${name}` : `${schema}.${name} for table ${schema}.${table}`;
     return `${kind} ${target} in the ${namespace} migration plan`;
   };
-  for (const claim of claims) {
-    const { name, table } = claim;
+  claims.forEach((claim) => {
+    const { name, table, replaces } = claim;
     assertPostgresIdentifier(name, identifierLimit);
+    const qualified = `${schema}.${name}`;
     const key = JSON.stringify([claim.kind === 'column' ? table : null, name]);
     const previous = reserved.get(key);
     const refuse = (reason: string): never => {
@@ -154,13 +124,30 @@ export function assertPostgresPlanClaims(
     };
     if (previous) refuse(`name is also claimed by ${describe(previous)}`);
     reserved.set(key, claim);
-    if (claim.kind === 'column') continue;
+    if (claim.kind === 'column') return;
     if (claim.kind === 'index' && markerTables.has(table) && claim.columns?.includes(OAUTH_MARKER_COLUMN)) {
       refuse(`index would depend on the AuthFn retirement marker ${schema}.${table}.${OAUTH_MARKER_COLUMN}`);
     }
 
-    assertPostgresClaimObjects(schema, claim, byName.get(name) ?? [], refuse);
-  }
+    let foundReplacement = false;
+    byName.get(name)?.forEach((object) => {
+      if (object.type_only && claim.kind !== 'table') return;
+      if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
+        const owner = object.owner_table ? ` on ${schema}.${object.owner_table}` : '';
+        refuse(`name is occupied by ${object.kind} ${object.name}${owner}`);
+      }
+      foundReplacement = true;
+      if (object.parent_index) refuse(`cannot replace index ${qualified} attached to partitioned index ${object.parent_index}`);
+      if (object.replica_identity) refuse(`cannot replace replica identity index ${qualified}`);
+      if (object.nulls_not_distinct) refuse(`cannot replace NULLS NOT DISTINCT index ${qualified}`);
+      if (object.constraint_name) {
+        const kind = object.constraint_type === 'f' ? 'foreign key' : 'constraint';
+        refuse(`cannot replace index ${qualified} because ${kind} ${object.constraint_name} on ${object.constraint_table} depends on it`);
+      }
+      if (object.complex_index) refuse(`cannot verify the required definition of index ${qualified}`);
+    });
+    if (replaces && !foundReplacement) refuse(`cannot verify the current index ${qualified} for replacement`);
+  });
 }
 
 function assertPostgresPlacementId(

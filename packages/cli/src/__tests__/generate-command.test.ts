@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
-import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
 import type { DatabaseTable } from '../utils/introspection.js';
@@ -708,6 +708,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
       authFnCliTables = ambiguousModels;
       await expectPostgresRefusal(ambiguousDiagnostic, ambiguousConfig);
       authFnCliTables = [tokenSchema];
+      if (adapterType === 'drizzle') {
+        const drizzle = postgresAdapter!.drizzle!;
+        drizzle.schema = { oauth_provider_tokens: pgSchema('test_application').table(tokenTable, {}) };
+        await expectPostgresRefusal(/Drizzle maps to test_application\..*search_path targets Tenant\.OAuth\./);
+        drizzle.schema.oauth_provider_tokens = pgSchema('Tenant.OAuth').table(tokenTable, {});
+      }
 
       const { stdout, stderr } = await runCli({
         mixed: true, args: ['--dry-run'], setup: 'const ns = "tenant_auth";',
@@ -779,6 +785,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
       postgresAdapter!.prisma!.prisma._runtimeDataModel.models.Token.schema = 'Tenant.OAuth';
       await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker tracker .* for prisma/);
       expect(authVersion).toBe(3);
+    });
+
+    it('refuses a multiline namespace in a version-only PostgreSQL plan', async () => {
+      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
+      authFnCliTables = [];
+      await expectPostgresRefusal(/namespace "test\\nnamespace" contains a line break/,
+        { authCall: 'authfn({ namespace: "test\\nnamespace" });', dryRun: true });
     });
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(

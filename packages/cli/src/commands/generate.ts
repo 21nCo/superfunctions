@@ -150,9 +150,8 @@ async function preflightPostgresAuthFnMarker(
       'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
   }
   const { name, required } = oauthTokenTable(library);
-  const prisma = adapter.type === 'prisma' && adapter.prisma;
   const marker = await introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
-    required?.indexes?.map((index) => index.name) ?? [], prisma ? { config: prisma, tableRequired: Boolean(required) } : undefined);
+    required?.indexes?.map((index) => index.name) ?? [], { adapter, namespace: library.namespace, required: Boolean(required) });
   return required || marker.table ? marker : undefined;
 }
 
@@ -596,9 +595,9 @@ export async function generateMigrations(
       pendingMigrations.push({ plan, tables: lib.tables, adapterType });
     }
 
+    if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     if (batchMarker) {
       const { schema, identifierLimit } = batchMarker;
-      assertPostgresSingleLineIdentifiers(schema, pendingMigrations);
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
       const markerTables = new Set([...markers.keys()].map((lib) => oauthTokenTable(lib).name));

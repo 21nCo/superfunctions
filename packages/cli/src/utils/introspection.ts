@@ -327,10 +327,34 @@ export async function introspectPostgresMigrationTables(db: any, schema: string,
   return tables;
 }
 
+async function assertPostgresTokenTarget(adapter: AdapterConfig, namespace: string, name: string, schema: string, required: boolean) {
+  const verify = (kind: string, model?: { schema?: string; table: string }) => {
+    if (model && model.schema === schema && model.table === name) return;
+    const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
+    throw new Error(`Cannot verify PostgreSQL AuthFn token table: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${schema}.${name}. Verify the mapping and search_path before retrying.`);
+  };
+  if (adapter.type === 'prisma' && adapter.prisma) {
+    const delegate = adapter.prisma.modelMap?.oauth_provider_tokens;
+    if (required || delegate) verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
+  } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
+    const registry = adapter.drizzle.schema;
+    const keys = [...new Set(['oauth_provider_tokens', `${namespace}_oauth_provider_tokens`, name])]
+      .filter((key) => Object.hasOwn(registry, key));
+    if (!required && !keys.length) return;
+    const { is } = await import('drizzle-orm');
+    const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
+    for (const key of keys.length ? keys : [undefined]) {
+      const definition = key === undefined ? undefined : registry[key];
+      const table = is(definition, PgTable) ? getTableConfig(definition) : undefined;
+      verify('Drizzle', table && { schema: table.schema ?? schema, table: table.name });
+    }
+  }
+}
+
 /** Resolve the same relation the application would use, including search_path shadowing. */
 export async function introspectPostgresMarker(
   db: any, name: string, marker: string, indexNames: string[],
-  prisma?: { config: PrismaConfig; tableRequired: boolean },
+  options?: { adapter: AdapterConfig; namespace: string; required: boolean },
 ): Promise<PostgresMarkerCatalog> {
   const { rows: [relation] } = await postgresQuery(db, `
     SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
@@ -348,13 +372,8 @@ export async function introspectPostgresMarker(
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
   const target = `${schema}.${name}`;
   const { oid, attnum, encoding, identifier_limit } = relation;
-  const delegate = prisma?.config.modelMap?.oauth_provider_tokens;
-  if (prisma && (oid || delegate || prisma.tableRequired)) {
-    const model = prismaPostgresModel(prisma.config, delegate);
-    if (!model || model.schema !== schema || model.table !== name) {
-      const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? delegate ?? 'oauth_provider_tokens'}`;
-      throw new Error(`Cannot verify PostgreSQL AuthFn token table: Prisma maps to ${mapped}. PostgreSQL search_path targets ${target}. Verify the Prisma mapping and search_path before retrying.`);
-    }
+  if (options) {
+    await assertPostgresTokenTarget(options.adapter, options.namespace, name, schema, Boolean(oid) || options.required);
   }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
