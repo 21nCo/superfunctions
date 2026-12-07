@@ -20,7 +20,7 @@ describe('runtime theme mounting', () => {
         success: expect.any(Object),
         info: { solid: { $type: 'color' }, subtle: { $type: 'color' }, contrast: { $type: 'color' } },
         overlay: { scrim: { $type: 'color' } },
-        focus: { ring: { $type: 'color' } },
+        focus: { ring: { $type: 'color', $value: 'initial' } },
       });
       expect(theme.tokens).toMatchObject({
         typography: expect.any(Object),

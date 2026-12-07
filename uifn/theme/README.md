@@ -8,4 +8,6 @@ Themes can be mounted globally, into scoped roots, or into shadow roots through 
 
 Use `createBrandTheme` with `scrim`, `focusRing`, and `info` to override the modal backdrop, keyboard focus indicator, and informational tone. The default scrim matches the components' built-in backdrop, and the default focus ring and info tone use the brand accent.
 
+The first-party themes set `color.focus.ring` to CSS `initial`, so component variants keep their own focus accent. Set the token to a CSS color to use a single focus ring color across variants.
+
 Status: `ga-candidate`.

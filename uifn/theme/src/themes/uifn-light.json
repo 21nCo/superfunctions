@@ -56,7 +56,7 @@
         "scrim": { "$type": "color", "$value": "color-mix(in srgb, #0f172a 56%, transparent)" }
       },
       "focus": {
-        "ring": { "$type": "color", "$value": "oklch(55% 0.18 250)" }
+        "ring": { "$type": "color", "$value": "initial" }
       }
     },
     "radius": {

@@ -140,8 +140,8 @@ describe('OKLCH to Display P3 and sRGB', () => {
   it('covers the default theme OKLCH colors plus black, white and three out-of-gamut values', () => {
     const themeColors = DEFAULT_THEME_FILES.flatMap((file) =>
       flattenTokens((JSON.parse(readFileSync(file, 'utf8')) as DesignTokenTheme).tokens.color as TokenTree)
-        // The web scrim uses CSS color-mix and has no generated Swift color.
-        .filter(({ path }) => path.join('.') !== 'overlay.scrim')
+        // The web scrim and focus ring use CSS-only defaults.
+        .filter(({ path }) => path[0] !== 'overlay' && path[0] !== 'focus')
         .map(({ token }) => String(token.$value))
     );
     expect(new Set(vectors.vectors.map((vector) => vector.oklch))).toEqual(new Set([...themeColors, ...EXTRA_VECTORS]));
@@ -460,6 +460,21 @@ describe('generateSwiftTokens', () => {
   it('validates each theme before generating', () => {
     const lowContrast = theme('light', { 'color.text.primary': 'oklch(97% 0.01 250)' });
     expect(errorOf(() => generateSwiftTokens({ light: lowContrast }, { name: 'fixture' })).code).toBe('UIFN_CONTRAST_BUDGET');
+  });
+
+  it('keeps web-only roles out of generated Swift appearances', () => {
+    const light = theme('light');
+    const dark = theme('dark', {
+      'color.overlay.scrim': 'rgb(0 0 0 / 56%)',
+      'color.focus.ring': 'initial',
+      'color.info.solid': 'oklch(73% 0.4 275)',
+      'color.info.contrast': '#fff',
+    });
+    const options = { name: 'fixture' };
+
+    expect(generateSwiftTokens({ light, dark }, options)).toBe(
+      generateSwiftTokens({ light, dark: theme('dark') }, options)
+    );
   });
 
   it('checks contrast for hex colors alone, mixed with OKLCH and through references', () => {
