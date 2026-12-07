@@ -6,7 +6,7 @@
  * statements (withWriteEvidence), as push, /mutation and /transact do.
  */
 import pg from "pg";
-import { Kysely, PostgresDialect } from "kysely";
+import type { Kysely } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,17 +18,15 @@ import {
   readRevisions,
   withWriteEvidence,
 } from "../src/execution/revisions.js";
+import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
+import { createPostgresKysely, postgresUrl as url } from "./helpers/postgres.js";
+import * as relationFixture from "./helpers/relation-authorization-fixture.js";
+
 // A schema whose `task` resource issues revisions (change rows record rev only then).
 const revisionSchema = { resources: [{ name: "task", version: 1, fields: [{ name: "title", type: "string" }] }], relations: [] } as any;
 configureRevisions(revisionSchema, { enabled: true });
 
-const url = process.env.DATAFN_TEST_POSTGRES_URL;
-// CI (.github/workflows/datafn-postgres.yml) sets this, so a missing server
-// fails the suite instead of skipping it.
-if (!url && process.env.DATAFN_TEST_POSTGRES_REQUIRED === "1") {
-  throw new Error("DATAFN_TEST_POSTGRES_REQUIRED is set but DATAFN_TEST_POSTGRES_URL is not");
-}
 const run = `${process.pid}_${Date.now()}`;
 const namespace = `data41-${run}`;
 const taskTable = `data41_task_${run}`;
@@ -60,9 +58,7 @@ async function deleteWithTombstone(tx: Adapter, id: string): Promise<number | un
 
 describe.skipIf(!url)("DATA-41 revisions on a PostgreSQL server", { timeout: 60_000 }, () => {
   beforeAll(async () => {
-    kysely = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 4 }) }),
-    });
+    kysely = createPostgresKysely(url, 4);
     adapter = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {} }) as Adapter;
     await ensureRevisionsTable(adapter);
     await adapter.rawSql!.execute(`CREATE TABLE "${taskTable}" (id text primary key, title text)`);
@@ -133,9 +129,7 @@ describe.skipIf(!url)("DATA-41 overlapping deletes on a PostgreSQL server", { ti
   const connect = () => {
     const target = new URL(url!);
     target.pathname = `/${database}`;
-    const instance = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: target.toString(), max: 4 }) }),
-    });
+    const instance = createPostgresKysely(target.toString(), 4);
     instances.push(instance);
     return kyselyAdapter({ db: instance, dialect: "postgres", schema: { task: "task" } }) as Adapter;
   };
@@ -215,3 +209,42 @@ describe.skipIf(!url)("DATA-41 overlapping deletes on a PostgreSQL server", { ti
     expect(await first.rawSql!.query(`SELECT id FROM "task" WHERE id = '${id}'`)).toEqual([]);
   });
 });
+
+// Keep the live relation authorization case in this suite so the DataFn
+// Postgres Integration workflow executes it with its PostgreSQL service.
+it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction and after rollback", async () => {
+  const { alice, linkWithExpansion, namespace, ownerGrant, permissionsTable, schema, target } = relationFixture;
+  const run = `data72_${process.pid}_${Date.now()}`;
+  const kysely = createPostgresKysely(url, 2);
+  const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {
+    [target.resource]: `${run}_notes`,
+    [permissionsTable]: `${run}_grants`,
+  } });
+
+  try {
+    await db.rawSql!.execute(`CREATE TABLE "${run}_notes" (id text PRIMARY KEY, "createdBy" text)`);
+    await db.rawSql!.execute(`CREATE TABLE "${run}_grants" (
+      id text PRIMARY KEY, "resourceType" text, "resourceNs" text, "resourceId" text,
+      "principalId" text, level text, "grantKind" text, "revokedAt" bigint
+    )`);
+    await db.create({ model: target.resource, namespace, data: { id: target.id, createdBy: "bob" } });
+    const request = { schema, namespace, ...alice };
+    const aborted = new Error("abort test write");
+
+    await expect(db.transaction(async (tx) => {
+      await tx.create({ model: permissionsTable, namespace, data: ownerGrant });
+      expect(await decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion)).toEqual({ ok: true });
+      throw aborted;
+    })).rejects.toThrow(aborted);
+
+    const retried = await db.transaction((tx) =>
+      decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion));
+    expect(retried).toMatchObject({ ok: false, code: "FORBIDDEN" });
+  } finally {
+    try {
+      await db.rawSql!.execute(`DROP TABLE IF EXISTS "${run}_notes", "${run}_grants"`);
+    } finally {
+      await db.close();
+    }
+  }
+}, 30_000);

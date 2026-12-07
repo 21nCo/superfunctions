@@ -6,7 +6,7 @@
  * suites are in revisions-postgres-writes.test.ts.
  */
 import pg from "pg";
-import { Kysely, PostgresDialect } from "kysely";
+import type { Kysely } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,13 +17,8 @@ import {
   readWithRevisions,
 } from "../src/execution/revisions.js";
 import { createDatafnServer } from "../src/server.js";
+import { createPostgresKysely, postgresUrl as url } from "./helpers/postgres.js";
 
-const url = process.env.DATAFN_TEST_POSTGRES_URL;
-// CI (.github/workflows/datafn-postgres.yml) sets this, so a missing server
-// fails the suite instead of skipping it.
-if (!url && process.env.DATAFN_TEST_POSTGRES_REQUIRED === "1") {
-  throw new Error("DATAFN_TEST_POSTGRES_REQUIRED is set but DATAFN_TEST_POSTGRES_URL is not");
-}
 const run = `${process.pid}_${Date.now()}`;
 const namespace = `data41-${run}`;
 const taskTable = `data41_task_${run}`;
@@ -33,9 +28,7 @@ let adapter: Adapter;
 
 describe.skipIf(!url)("DATA-41 clone on a PostgreSQL server", { timeout: 60_000 }, () => {
   beforeAll(async () => {
-    kysely = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 4 }) }),
-    });
+    kysely = createPostgresKysely(url, 4);
     adapter = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {} }) as Adapter;
     await ensureRevisionsTable(adapter);
     await adapter.rawSql!.execute(`CREATE TABLE "${taskTable}" (id text primary key, title text)`);
@@ -118,9 +111,7 @@ describe.skipIf(!url)("DATA-41 versioned query on a PostgreSQL server", { timeou
   const connect = () => {
     const target = new URL(url!);
     target.pathname = `/${database}`;
-    const instance = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: target.toString(), max: 4 }) }),
-    });
+    const instance = createPostgresKysely(target.toString(), 4);
     instances.push(instance);
     return kyselyAdapter({ db: instance, dialect: "postgres", schema: { project: "project", task: "task" } }) as Adapter;
   };
