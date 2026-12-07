@@ -9,11 +9,11 @@ import { ElasticsearchAdapter, type ElasticsearchAdapterOptions } from "@searchf
 export type OpenSearchAdapterOptions = Omit<ElasticsearchAdapterOptions, "engine">;
 
 /**
- * OpenSearch adapter. Versioned writes (`SearchDocument.version`, `RemoveParams.versions`) use
- * external versioning (`version_type=external`): a write applies only when its version is higher
- * than the stored one, an older write is a successful no-op, and a versioned remove keeps a
- * tombstone for `index.gc_deletes`, which `initialize` sets to outlast the adapter's longest
- * retried write (at least 60s).
+ * OpenSearch adapter. It honors write versions (`SearchDocument.version`, `RemoveParams.versions`):
+ * each document stores its version in `__searchfn_revision`, and every write is a scripted bulk
+ * update that applies only when its version is higher than the stored one. A versioned remove
+ * leaves a tombstone document that searches exclude and `clear` removes. Painless scripting
+ * (enabled by default) is required.
  */
 export class OpenSearchAdapter extends ElasticsearchAdapter {
   readonly name = "opensearch";

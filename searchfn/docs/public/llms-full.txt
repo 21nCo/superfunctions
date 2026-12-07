@@ -1538,11 +1538,13 @@ If a backend rejects unknown IDs, swallow that — `remove` should be idempotent
 
 A document may carry a `version` (for example a record's committed server revision from DataFn), and `remove` may get `versions`, keyed by `String(id)`. Versions are non-negative safe integers. An adapter that honors them declares `capabilities.versionedWrites: true` and:
 
-- applies an index or remove only when its version is higher than the version it holds for that id;
+- applies an index or remove only when its version is higher than the version it holds for that id, comparing and writing atomically;
 - treats an older or equal write as a successful no-op, not an error;
-- keeps the version of a remove as a tombstone, so a late upsert with a lower version cannot recreate the document. A tombstone must outlast the longest write the adapter may still be retrying.
+- keeps the version of a remove as a tombstone, so a late upsert with a lower version cannot recreate the document;
+- applies a write without a version as before, keeping the version it holds, and drops the held version on a remove without a version;
+- drops held versions and tombstones on `clear`, so a rebuild at the same versions applies.
 
-Writes without a version behave as before. An adapter that does not declare `versionedWrites` indexes and removes versioned writes as if they had no version. The memory adapter keeps versions until `clear` or `dispose`; the OpenSearch adapter uses external versioning (`version_type=external`) and sets `index.gc_deletes` in `initialize`.
+An adapter that does not declare `versionedWrites` indexes and removes versioned writes as if they had no version. The memory adapter keeps versions in memory until `clear` or `dispose`. The OpenSearch adapter stores the version on each document (`__searchfn_revision`), writes through Painless scripted upserts, and leaves tombstone documents that searches exclude; it does not use the engine's own `_version`, which unversioned writes and `_delete_by_query` also advance.
 
 ## Step 6 — implement clear
 

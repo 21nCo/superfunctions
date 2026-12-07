@@ -20,7 +20,8 @@ import type {
 import {
   SearchAdapterError,
   SEARCH_ADAPTER_DISPOSED,
-  normalizeWriteVersion
+  normalizeWriteVersion,
+  removeVersionFor
 } from "@searchfn/adapter-contracts";
 
 type DocId = string | number;
@@ -196,18 +197,11 @@ export class MemoryAdapter implements SearchAdapter {
     engine.postings.set(key, entry);
   }
 
-  /**
-   * Records `version` for the doc and returns true when the write should apply: always for an
-   * unversioned write, otherwise only when the version is higher than the one held.
-   */
-  private acceptVersion(engine: ResourceEngine, docId: DocId, version: unknown): boolean {
-    const next = normalizeWriteVersion(version);
-    if (next === undefined) return true;
-    const docKey = this.toKey(docId);
-    const held = engine.versions.get(docKey);
-    if (held !== undefined && next <= held) return false;
-    engine.versions.set(docKey, next);
-    return true;
+  /** True when a write with `version` should apply: unversioned, or higher than the version held. */
+  private isNewer(engine: ResourceEngine, docId: DocId, version: number | undefined): boolean {
+    if (version === undefined) return true;
+    const held = engine.versions.get(this.toKey(docId));
+    return held === undefined || version > held;
   }
 
   private postingKey(field: string, term: string): string {
@@ -411,9 +405,12 @@ export class MemoryAdapter implements SearchAdapter {
         );
         for (const doc of chunk) {
           this.assertNotAborted(signal, "Index operation");
-          if (!this.acceptVersion(engine, doc.id, doc.version)) continue;
+          const version = normalizeWriteVersion(doc.version);
+          if (!this.isNewer(engine, doc.id, version)) continue;
           this.removeDocFromEngine(engine, doc.id);
           this.addDocToEngine(engine, doc.id, doc.fields, doc.metadata);
+          // Recorded only once the write applied, so a failed write can be retried at its version.
+          if (version !== undefined) engine.versions.set(this.toKey(doc.id), version);
         }
       }
       return Promise.resolve();
@@ -451,8 +448,14 @@ export class MemoryAdapter implements SearchAdapter {
       if (!engine) return Promise.resolve();
       for (const id of ids) {
         this.assertNotAborted(signal, "Remove operation");
-        if (!this.acceptVersion(engine, id, versions?.[String(id)])) continue;
+        const version = removeVersionFor(versions, id);
+        if (!this.isNewer(engine, id, version)) continue;
         this.removeDocFromEngine(engine, id);
+        if (version === undefined) {
+          engine.versions.delete(this.toKey(id));
+        } else {
+          engine.versions.set(this.toKey(id), version);
+        }
       }
       return Promise.resolve();
     } catch (e) {

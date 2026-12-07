@@ -1,16 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
 import { OpenSearchAdapter } from "../src/index";
-import { installFakeOpenSearch, type FakeOpenSearch } from "./fake-opensearch";
+import { DELETED, REVISION, installFakeOpenSearch, type FakeOpenSearch } from "./fake-opensearch";
 
-const NODE = "http://opensearch.test:9200";
+const INDEX = "searchfn_versioned_docs";
 
-function createAdapter(options: Partial<ConstructorParameters<typeof OpenSearchAdapter>[0]> = {}): OpenSearchAdapter {
+function createAdapter(): OpenSearchAdapter {
   return new OpenSearchAdapter({
-    node: NODE,
+    node: "http://opensearch.test:9200",
     indexPrefix: "searchfn_versioned",
     retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 1 },
-    ...options,
   });
 }
 
@@ -36,74 +35,88 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
     });
   });
 
-  describe("external versioning", () => {
-    it("declares versioned writes", () => {
-      expect(createAdapter().capabilities.versionedWrites).toBe(true);
+  describe("versioned writes", () => {
+    let adapter: OpenSearchAdapter;
+
+    beforeEach(async () => {
+      fake.indices.clear();
+      fake.bulkItems.length = 0;
+      adapter = createAdapter();
+      await adapter.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] });
     });
 
-    it("sends versions as external versions and leaves unversioned writes as before", async () => {
-      fake.indices.clear();
-      fake.bulkActions.length = 0;
-      const adapter = createAdapter();
-      await adapter.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] });
+    it("declares versioned writes and maps the versioning fields", () => {
+      expect(adapter.capabilities.versionedWrites).toBe(true);
+      expect(fake.indices.get(INDEX)?.mappings).toMatchObject({
+        [REVISION]: { type: "long" },
+        [DELETED]: { type: "boolean" },
+      });
+    });
+
+    it("writes documents as scripted upserts that carry the version, or null without one", async () => {
       await adapter.index({
         resource: "docs",
         documents: [
-          { id: "d1", fields: { title: "alpha" }, version: 7 },
-          { id: "d2", fields: { title: "beta" } },
+          { id: "d1", fields: { title: "alpha" }, metadata: { __ns: "tenant-a" }, version: 7 },
+          { id: "d2", fields: { title: "beta" }, version: 1.5 },
         ],
       });
-      await adapter.remove({ resource: "docs", ids: ["d1", "d2"], versions: { d1: 8 } });
 
-      expect(fake.bulkActions).toEqual([
-        { _index: "searchfn_versioned_docs", _id: "d1", version: 7, version_type: "external" },
-        { _index: "searchfn_versioned_docs", _id: "d2" },
-        { _index: "searchfn_versioned_docs", _id: "d1", version: 8, version_type: "external" },
-        { _index: "searchfn_versioned_docs", _id: "d2" },
+      const scriptedUpsert = (id: string, params: Record<string, unknown>) => ({
+        kind: "update",
+        action: { _index: INDEX, _id: id, retry_on_conflict: 5 },
+        body: {
+          scripted_upsert: true,
+          upsert: {},
+          script: { lang: "painless", source: expect.stringContaining(REVISION), params },
+        },
+      });
+      expect(fake.bulkItems).toEqual([
+        scriptedUpsert("d1", { doc: { title: "alpha", __ns: "tenant-a" }, version: 7 }),
+        scriptedUpsert("d2", { doc: { title: "beta" }, version: null }),
       ]);
     });
 
-    it("ignores versions that are not non-negative safe integers", async () => {
-      fake.indices.clear();
-      fake.bulkActions.length = 0;
-      const adapter = createAdapter();
-      await adapter.index({
-        resource: "docs",
-        documents: [
-          { id: "d1", fields: { title: "alpha" }, version: -1 },
-          { id: "d2", fields: { title: "alpha" }, version: 1.5 },
-        ],
-      });
-      expect(fake.bulkActions.map((action) => action.version_type)).toEqual([undefined, undefined]);
+    it("leaves tombstones for versioned removes and deletes the rest as before", async () => {
+      const inherited = Object.create({ d3: 9 }) as Record<string, number>;
+      inherited.d1 = 4;
+      await adapter.remove({ resource: "docs", ids: ["d1", "d2", "d3"], versions: inherited });
+
+      expect(fake.bulkItems.map(({ kind, action }) => [kind, action._id])).toEqual([
+        ["update", "d1"],
+        ["delete", "d2"],
+        ["delete", "d3"],
+      ]);
+      expect(fake.indices.get(INDEX)?.docs.get("d1")).toEqual({ [REVISION]: 4, [DELETED]: true });
     });
 
-    it.each([
-      ["a versioned write that fails for another reason", 2, 400, "mapper_parsing_exception"],
-      ["a version conflict on an unversioned write", undefined, 409, "version_conflict_engine_exception"],
-    ])("still fails on %s", async (_label, version, status, type) => {
-      const bulkFailure = { _index: "searchfn_versioned_docs", _id: "d1", status, error: { type } };
+    it("excludes tombstones from search and searchAll hits", async () => {
+      const bodies: string[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+        bodies.push(init?.body as string);
+        return new Response(JSON.stringify({ hits: { hits: [] } }), { status: 200 });
+      });
+      await adapter.search({ resource: "docs", query: "alpha" });
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+        bodies.push(init?.body as string);
+        return new Response(JSON.stringify({ hits: { hits: [] } }), { status: 200 });
+      });
+      await adapter.searchAll({ query: "alpha", resources: ["docs"] });
+
+      for (const body of bodies) {
+        expect(JSON.parse(body).post_filter).toEqual({ bool: { must_not: [{ term: { [DELETED]: true } }] } });
+      }
+      expect(bodies).toHaveLength(2);
+    });
+
+    it("fails when a scripted upsert item fails", async () => {
+      const failure = { _index: INDEX, _id: "d1", status: 400, error: { type: "script_exception" } };
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response(JSON.stringify({ errors: true, items: [{ index: bulkFailure }] }), { status: 200 }),
+        new Response(JSON.stringify({ errors: true, items: [{ update: failure }] }), { status: 200 }),
       );
       await expect(
-        createAdapter().index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" }, version }] }),
-      ).rejects.toMatchObject({ code: "INTERNAL" });
-    });
-
-    it.each([
-      [{}, "100s"],
-      [{ requestTimeoutMs: 5_000, retry: { maxRetries: 1, baseDelayMs: 10, maxDelayMs: 1_000 } }, "60s"],
-      [{ requestTimeoutMs: 60_000, retry: { maxRetries: 3, baseDelayMs: 10, maxDelayMs: 10_000 } }, "270s"],
-    ])("keeps delete tombstones past the longest retried write (%o)", async (options, retention) => {
-      fake.indices.clear();
-      const adapter = createAdapter({ retry: undefined, ...options });
-      await adapter.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] });
-      expect(fake.indices.get("searchfn_versioned_docs")?.settings.gc_deletes).toBe(retention);
-
-      // An index created before this version gets the setting on the next initialize.
-      fake.indices.get("searchfn_versioned_docs")!.settings = {};
-      await adapter.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] });
-      expect(fake.indices.get("searchfn_versioned_docs")?.settings.gc_deletes).toBe(retention);
+        adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" }, version: 2 }] }),
+      ).rejects.toMatchObject({ code: "INTERNAL", message: expect.stringContaining("script_exception") });
     });
   });
 });

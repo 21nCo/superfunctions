@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
 import { OpenSearchAdapter } from "../src/index";
 
 const OPENSEARCH_URL = process.env.SEARCHFN_OS_URL ?? "http://localhost:9201";
@@ -99,6 +100,33 @@ describe("OpenSearchAdapter integration", () => {
 
     await adapter.clear("docs");
     await expect(adapter.clear("docs")).resolves.toBeUndefined();
+  });
+});
+
+describe("OpenSearchAdapter integration conformance", () => {
+  let available = false;
+  let prefixCounter = 0;
+
+  beforeAll(async () => {
+    available = await canConnect(OPENSEARCH_URL);
+  });
+
+  // Includes the versioned-write cases, which run the adapter's Painless scripts on the cluster.
+  runConformanceSuite({
+    name: "opensearch-live",
+    persistent: true,
+    shouldSkip: () => !available,
+    create: () =>
+      new OpenSearchAdapter({
+        node: OPENSEARCH_URL,
+        indexPrefix: `searchfn_os_conformance_${process.pid}_${++prefixCounter}`,
+        requestTimeoutMs: 10_000,
+        retry: { maxRetries: 1, baseDelayMs: 25, maxDelayMs: 100 },
+      }),
+    cleanup: async () => {
+      const prefix = `searchfn_os_conformance_${process.pid}_${prefixCounter}`;
+      await fetch(`${OPENSEARCH_URL}/${prefix}_items,${prefix}_notes?ignore_unavailable=true`, { method: "DELETE" });
+    },
   });
 });
 

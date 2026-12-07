@@ -244,6 +244,32 @@ export function runConformanceSuite(factory: ConformanceAdapterFactory): void {
       expect(await titleMatches("alpha")).not.toContain("d1");
     });
 
+    it("applies a write without a version and keeps the version held", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 3 }]);
+      await index(adapter, [{ id: "d1", fields: { title: "beta" } }]);
+      expect(await titleMatches("beta")).toContain("d1");
+      await index(adapter, [{ id: "d1", fields: { title: "gamma" }, version: 2 }]);
+      expect(await titleMatches("gamma")).not.toContain("d1");
+      expect(await titleMatches("beta")).toContain("d1");
+    });
+
+    it("drops held versions on clear so a rebuild at the same versions applies", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 5 }]);
+      await adapter.remove({ resource: "items", ids: ["d2"], versions: { d2: 5 } });
+      await adapter.clear("items");
+      await index(adapter, [
+        { id: "d1", fields: { title: "alpha" }, version: 5 },
+        { id: "d2", fields: { title: "alpha" }, version: 4 },
+      ]);
+      const results = await titleMatches("alpha");
+      expect(results).toContain("d1");
+      expect(results).toContain("d2");
+    });
+
     it("applies a newer upsert after a versioned remove", async () => {
       if (!honorsVersions()) return;
       await initialize(adapter);
@@ -330,7 +356,7 @@ export const CONFORMANCE_ASSERTIONS = [
   "index-search: basic indexing, search, upsert, limit",
   "deterministic-ordering: consistent tie-breaking",
   "remove: by id, idempotent",
-  "versioned-writes: versioned documents index and remove; adapters with versionedWrites apply only newer versions and keep remove tombstones",
+  "versioned-writes: versioned documents index and remove; adapters with versionedWrites apply only newer versions, keep remove tombstones and drop both on clear",
   "clear: per-resource, cross-resource isolation",
   "searchAll: merged results, deterministic global order",
   "lifecycle: dispose blocks ops, reinitialize restores",

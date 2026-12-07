@@ -266,7 +266,8 @@ function revisionsFor(
   revisions: Record<string, number> | undefined,
 ): Record<string, number> | undefined {
   if (!revisions) return undefined;
-  const versions: Record<string, number> = {};
+  // Null prototype: an id such as "__proto__" stays an own key.
+  const versions: Record<string, number> = Object.create(null) as Record<string, number>;
   let found = false;
   for (const id of ids) {
     const version = revisionOf(revisions, id);

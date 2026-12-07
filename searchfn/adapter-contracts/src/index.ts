@@ -5,8 +5,9 @@ export interface SearchDocument {
   /**
    * Optional write version, such as a record's committed server revision: a non-negative safe integer.
    * Adapters that honor versions apply the write only when it is higher than the version they hold
-   * for the id; an older or equal write is a successful no-op. Adapters that do not honor versions
-   * (see `SearchAdapterCapabilities.versionedWrites`) index the document as if it had none.
+   * for the id (including a remove tombstone's); an older or equal write is a successful no-op. A
+   * write without a version applies as before and keeps the version held. Adapters that do not honor
+   * versions (see `SearchAdapterCapabilities.versionedWrites`) index the document as if it had none.
    */
   version?: number;
 }
@@ -56,7 +57,8 @@ export interface RemoveParams {
   /**
    * Optional remove versions keyed by `String(id)`. Adapters that honor versions remove a document only
    * when its version is higher than the one they hold, and keep the version as a tombstone so a later
-   * write with a lower or equal version stays a no-op. Ids without an entry are removed unconditionally.
+   * write with a lower or equal version stays a no-op. Ids without an entry are removed unconditionally
+   * and their held version is dropped, as before. `clear` drops held versions and tombstones.
    */
   versions?: Record<string, number>;
   signal?: AbortSignal;
@@ -111,6 +113,16 @@ export interface SearchAdapterConfig {
 /** Returns the version when it is a non-negative safe integer, otherwise undefined. */
 export function normalizeWriteVersion(version: unknown): number | undefined {
   return typeof version === "number" && Number.isSafeInteger(version) && version >= 0 ? version : undefined;
+}
+
+/** Reads the remove version for an id from `RemoveParams.versions`, ignoring inherited keys. */
+export function removeVersionFor(
+  versions: Record<string, number> | undefined,
+  id: string | number,
+): number | undefined {
+  const key = String(id);
+  if (!versions || !Object.prototype.hasOwnProperty.call(versions, key)) return undefined;
+  return normalizeWriteVersion(versions[key]);
 }
 
 export const SEARCH_ADAPTER_DISPOSED = "SEARCH_ADAPTER_DISPOSED";
