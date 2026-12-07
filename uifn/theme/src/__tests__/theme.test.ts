@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateTokenTheme } from '@uifn/tokens';
+import { parseDtcgTokens, validateTokenTheme } from '@uifn/tokens';
 import { createBrandTheme } from '../brand';
 import { createThemeProvider, FIRST_PARTY_THEMES, listFirstPartyThemes } from '../provider';
 import { UIFnThemeError, mountTheme, themeToCSS, type ThemeStyleSheet } from '../mount';
@@ -70,6 +70,25 @@ describe('runtime theme mounting', () => {
     expect(css).toContain('--uifn-border-width-default:1px;');
     expect(css).toContain('--uifn-elevation-shadow-overlay:');
     expect(css).toContain('--uifn-icon-size-md:1rem;');
+  });
+
+  it('mounts imported numeric aliases as their resolved CSS values', () => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    const { density } = parseDtcgTokens({
+      density: {
+        $type: 'number',
+        compact: { $value: '{density.comfortable}', $extensions: { uifn: { fallbackValue: 0.875 } } },
+        comfortable: { $value: 1 },
+        spacious: { $value: 1.125 },
+      },
+    });
+    theme.tokens.density = density;
+
+    const mounted = mountTheme(theme);
+    expect(mounted.vars['--uifn-density-compact']).toBe('1');
+    expect(mounted.css).toContain('--uifn-density-compact:1;');
+    expect(themeToCSS(theme)).toBe(mounted.css);
+    expect(density).toMatchObject({ compact: { $value: '{density.comfortable}' } });
   });
 
   it('TV-STYLE-002 supports runtime root mounting and cleanup', () => {

@@ -27,10 +27,10 @@
     "@mcpfn/core": "0.3.0",
     "@superfunctions/admin": "0.1.9",
     "@sveltejs/kit": "2.69.3",
-    "@uifn/components": "0.0.3",
-    "@uifn/components-svelte": "0.0.5",
-    "@uifn/theme": "0.0.3",
-    "@uifn/theme-tailwind": "0.0.5",
+    "@uifn/components": "0.0.4",
+    "@uifn/components-svelte": "0.0.6",
+    "@uifn/theme": "0.0.4",
+    "@uifn/theme-tailwind": "0.0.6",
     "svelte": "5.46.4"
   },
   "devDependencies": {
