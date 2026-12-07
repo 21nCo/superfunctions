@@ -36,7 +36,13 @@ export function updateInstalled(options: UpdateOptions): UpdateResult {
   if (frameworks.size !== 1) return { ok: false, dryRun: Boolean(options.dryRun), updated: [], errors: [{ code: 'UIFN_REGISTRY_FRAMEWORK_CONFLICT', message: 'Update one framework at a time.' }] };
   const conflicts = diffInstalled(options.rootDir).changed.filter((entry) => requestedKeys.includes(entry.lockKey) && entry.status !== 'registry-update-available' && entry.status !== 'catalog-mismatch');
   if (conflicts.length) return { ok: false, dryRun: Boolean(options.dryRun), updated: [], errors: [{ code: 'UIFN_REGISTRY_DIRTY_CONFLICT', message: 'Update refuses to overwrite modified, missing, or invalid files.', conflicts }] };
-  const planned = planInstall({ rootDir: options.rootDir, artifacts: entries.map(([, entry]) => entry.slug), framework: entries[0][1].framework, registry });
+  const planned = planInstall({
+    rootDir: options.rootDir,
+    artifacts: entries.map(([, entry]) => entry.slug),
+    framework: entries[0][1].framework,
+    registry,
+    updateLockedDependencies: true,
+  });
   if (!planned.ok) return { ok: false, dryRun: Boolean(options.dryRun), updated: [], errors: [planned.error] };
   const { rootDir: _rootDir, changes, ...publicPlan } = planned.plan;
   if (options.dryRun) return { ok: true, dryRun: true, updated: [], plan: publicPlan, errors: [] };

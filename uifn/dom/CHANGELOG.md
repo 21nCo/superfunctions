@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.10
+
+- Update exact UIfn package versions for token and registry hardening.
+
 ## 0.0.9
 
 - Update exact UIfn package versions for brand palette support.

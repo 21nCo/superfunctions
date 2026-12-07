@@ -23,7 +23,7 @@ export interface RegistryPlanFile {
 }
 
 export interface RegistryPlanDependency extends RegistryDependency {
-  operation: 'add' | 'present';
+  operation: 'add' | 'present' | 'update';
   resolvedVersion: string;
 }
 
@@ -56,6 +56,8 @@ export interface PlanInstallOptions {
   artifacts: string[];
   framework: string;
   registry?: BuiltRegistry;
+  /** Allow source updates to advance first-party dependency pins recorded by an older catalog. */
+  updateLockedDependencies?: boolean;
   /** Read-only planning for a new scaffold; does not create its root. */
   allowMissingRoot?: boolean;
 }
@@ -83,6 +85,36 @@ function dependencyCompatible(actual: string, required: string): boolean {
   if (required === '>=5.0.0 <6') return major === 5;
   if (required === '>=1.8.0 <2') return major === 1;
   return false;
+}
+
+function advancesExactVersion(current: string, next: string): boolean {
+  const exactVersion = /^\d+\.\d+\.\d+$/;
+  if (!exactVersion.test(current) || !exactVersion.test(next)) return false;
+  const installed = current.split('.').map(Number);
+  const required = next.split('.').map(Number);
+  if (!installed.every(Number.isSafeInteger) || !required.every(Number.isSafeInteger)) return false;
+  const change = required.findIndex((part, index) => part !== installed[index]);
+  return installed[0] === required[0] && change !== -1 && required[change] > installed[change];
+}
+
+function canAdvanceLockedDependency(
+  current: string,
+  required: RegistryDependency,
+  lockfile: UifnLockFile,
+  updatedKeys: ReadonlySet<string>,
+): boolean {
+  if (required.relationship !== 'runtime' || !required.name.startsWith('@uifn/') ||
+    !advancesExactVersion(current, required.version)) return false;
+  const entries = Object.entries(lockfile.items);
+  if (entries.some(([, entry]) => !Array.isArray(entry?.dependencies))) return false;
+  const users = entries.flatMap(([key, entry]) =>
+    entry.dependencies
+      .filter((dependency) => dependency.name === required.name)
+      .map((dependency) => ({ key, dependency })),
+  );
+  return users.length > 0 && users.every(({ key, dependency }) =>
+    updatedKeys.has(key) && dependency.relationship === 'runtime' && dependency.version === current,
+  );
 }
 
 function resolveArtifacts(registry: BuiltRegistry, requested: string[]): RegistryManifest[] | undefined {
@@ -123,7 +155,7 @@ export function inferFrameworkDependencies(manifest: RegistryManifest, framework
   const dependencies = structuredClone(target.dependencies);
   const importsRecipes = target.files.some((file) => /(?:from\s+|import\s*)['"]@uifn\/recipes(?:\/[^'"]*)?['"]/.test(file.contents));
   if (importsRecipes && !dependencies.some((dependency) => dependency.name === '@uifn/recipes')) {
-    dependencies.push({ name: '@uifn/recipes', version: '0.0.7', relationship: 'runtime' });
+    dependencies.push({ name: '@uifn/recipes', version: '0.0.8', relationship: 'runtime' });
   }
   return dependencies;
 }
@@ -207,12 +239,20 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
   const dependencyMap = new Map<string, RegistryDependency>();
   manifests.forEach((manifest) => inferFrameworkDependencies(manifest, framework).forEach((dependency) => dependencyMap.set(dependency.name, dependency)));
   const dependencies: RegistryPlanDependency[] = [];
+  const updatedKeys = new Set(manifests.map(({ lockKey }) => lockKey));
+  const updateLockedDependencies = options.updateLockedDependencies && lockfile.catalogSha256 !== registry.trust.catalogSha256;
   for (const dependency of [...dependencyMap.values()].sort((left, right) => left.name.localeCompare(right.name))) {
     const current = packageDependencies[dependency.name];
-    if (current && !dependencyCompatible(current, dependency.version)) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Dependency ${dependency.name}@${current} does not satisfy ${dependency.version}.`);
-    const resolvedVersion = current ?? dependencyVersion(dependency);
-    dependencies.push({ ...dependency, operation: current ? 'present' : 'add', resolvedVersion });
-    if (!current) packageDependencies[dependency.name] = resolvedVersion;
+    let operation: RegistryPlanDependency['operation'] = current ? 'present' : 'add';
+    if (current && !dependencyCompatible(current, dependency.version)) {
+      if (!updateLockedDependencies || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
+        return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Dependency ${dependency.name}@${current} does not satisfy ${dependency.version}.`);
+      }
+      operation = 'update';
+    }
+    const resolvedVersion = operation === 'present' ? current : dependencyVersion(dependency);
+    dependencies.push({ ...dependency, operation, resolvedVersion });
+    if (operation !== 'present') packageDependencies[dependency.name] = resolvedVersion;
   }
   packageJson.dependencies = Object.fromEntries(Object.entries(packageDependencies).sort(([left], [right]) => left.localeCompare(right)));
   const packageContents = `${JSON.stringify(packageJson, null, 2)}\n`;

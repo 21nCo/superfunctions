@@ -7,7 +7,7 @@ import { addArtifact } from '../add';
 import { buildRegistry } from '../build-registry';
 import { infoArtifact, runCli } from '../cli';
 import { diffInstalled } from '../diff';
-import { readLockFile } from '../lockfile';
+import { lockfilePath, readLockFile, serializeLockFile } from '../lockfile';
 import { planInstall } from '../plan';
 import { removeInstalled } from '../remove';
 import { updateInstalled } from '../update';
@@ -35,6 +35,24 @@ function withProject(callback: (rootDir: string) => void) {
 async function withProjectAsync(callback: (rootDir: string) => Promise<void>) {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), 'uifn-phase16-registry-'));
   try { await callback(rootDir); } finally { rmSync(rootDir, { recursive: true, force: true }); }
+}
+
+function previousRecipePin(rootDir: string, installedPin?: string): string {
+  const lock = readLockFile(rootDir);
+  const dependencies = Object.values(lock.items).flatMap((entry) => entry.dependencies);
+  const current = dependencies.find(({ name }) => name === '@uifn/recipes')!.version;
+  const [major, minor, patch] = current.split('.').map(Number);
+  const previous = `${major}.${minor}.${patch - 1}`;
+  for (const dependency of dependencies) {
+    if (dependency.name === '@uifn/recipes') dependency.version = previous;
+  }
+  lock.catalogSha256 = 'test-previous-catalog';
+  writeFileSync(lockfilePath(rootDir), serializeLockFile(lock));
+  const packagePath = path.join(rootDir, 'package.json');
+  const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+  manifest.dependencies['@uifn/recipes'] = installedPin ?? previous;
+  writeFileSync(packagePath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return current;
 }
 
 describe('TV-REG-001-P/N transaction-safe registry', () => {
@@ -101,6 +119,57 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
         }],
       });
       expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('plans and applies an earlier first-party exact pin when upgrading installed source', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      const current = previousRecipePin(rootDir);
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
+        ok: true,
+        plan: { dependencies: expect.arrayContaining([
+          expect.objectContaining({ name: '@uifn/recipes', operation: 'update', resolvedVersion: current }),
+        ]) },
+      });
+      expect(snapshot(rootDir)).toBe(before);
+      expect(planInstall({ rootDir, artifacts: ['button'], framework: 'react' })).toMatchObject({
+        ok: false, error: { code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT' },
+      });
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
+      const manifest = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+      expect(manifest.dependencies['@uifn/recipes']).toBe(current);
+      const updated = snapshot(rootDir);
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
+      expect(snapshot(rootDir)).toBe(updated);
+    });
+  });
+
+  it('preserves an explicit dependency pin that differs from the recorded catalog pin', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      previousRecipePin(rootDir, '99.0.0');
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT' }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('keeps shared dependency pins until all installed users are included in the update', () => {
+    withProject((rootDir) => {
+      for (const artifact of ['button', 'badge']) {
+        expect(addArtifact({ rootDir, artifact, framework: 'react' }).ok).toBe(true);
+      }
+      previousRecipePin(rootDir);
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, lockKeys: ['button'] })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT' }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
     });
   });
 

@@ -113,6 +113,8 @@ Versioned presets are documented in [docs/PRESET.md](docs/PRESET.md). `init` and
 `add` validates the complete plan before writing. It rejects unsupported frameworks, dependency conflicts, dirty tracked files, traversal, symlink escapes, checksum failures, invalid signatures, dependency cycles, and license/provenance failures. Successful writes are staged on the consumer filesystem and committed atomically; an interruption restores the original bytes.
 
 `--dry-run` returns the exact public plan and writes nothing. Repeating an unchanged install is byte-idempotent.
+
+When `uifn update` replaces components from an older catalog, it can advance an exact UIfn dependency pin within the same major version. The consumer pin must match the previous catalog's recorded version, and the update must include every installed component that uses it. Other dependency conflicts still require a change to the consumer's `package.json`.
 <!-- endregion:commands -->
 
 ## Consumer metadata

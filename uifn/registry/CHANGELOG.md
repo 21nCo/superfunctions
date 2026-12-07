@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for brand palette support.

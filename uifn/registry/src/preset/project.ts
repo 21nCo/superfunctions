@@ -116,7 +116,7 @@ function tsconfig(): string {
 
 function mergePackageDependencies(
   source: string,
-  dependencies: Array<{ name: string; resolvedVersion: string; operation: 'add' | 'present' }>,
+  dependencies: Array<{ name: string; resolvedVersion: string }>,
 ): string {
   const parsed = JSON.parse(source) as { dependencies?: Record<string, string> };
   const next = { ...parsed.dependencies };
