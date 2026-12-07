@@ -18,6 +18,9 @@ describe('runtime theme mounting', () => {
         danger: expect.any(Object),
         warning: expect.any(Object),
         success: expect.any(Object),
+        info: { solid: { $type: 'color' }, subtle: { $type: 'color' }, contrast: { $type: 'color' } },
+        overlay: { scrim: { $type: 'color' } },
+        focus: { ring: { $type: 'color', $value: 'initial' } },
       });
       expect(theme.tokens).toMatchObject({
         typography: expect.any(Object),
@@ -28,6 +31,38 @@ describe('runtime theme mounting', () => {
         icon: expect.any(Object),
       });
     });
+  });
+
+  it('keeps the component focus accent and defaults brand info to the accent', () => {
+    const options = { name: 'example', mode: 'dark', accent: '#2563eb' } as const;
+    const defaults = mountTheme(createBrandTheme(options)).vars;
+    expect(defaults['--uifn-color-focus-ring']).toBe('initial');
+    expect(defaults['--uifn-color-info-solid']).toBe(defaults['--uifn-color-accent-solid']);
+    expect(defaults['--uifn-color-overlay-scrim']).toBe('color-mix(in srgb, #0f172a 56%, transparent)');
+
+    const scrim = 'color-mix(in srgb, rgb(0 0 0) 40%, transparent)';
+    const custom = mountTheme(createBrandTheme({
+      ...options, info: '#0284c7', focusRing: '#fde047', scrim,
+    })).vars;
+    expect(custom['--uifn-color-info-solid']).not.toBe(defaults['--uifn-color-info-solid']);
+    expect(custom['--uifn-color-focus-ring']).toBe('#fde047');
+    expect(custom['--uifn-color-overlay-scrim']).toBe(scrim);
+  });
+
+  it.each([
+    ['focusRing', 'red;', 'color.focus.ring'],
+    ['focusRing', 'oklch(50% 0.2 250', 'color.focus.ring'],
+    ['focusRing', 'rgb(0 0 0))(', 'color.focus.ring'],
+    ['scrim', 'rgb(0 0 0 / 40%', 'color.overlay.scrim'],
+    ['scrim', '"red', 'color.overlay.scrim'],
+    ['scrim', 'red !important', 'color.overlay.scrim'],
+  ])('rejects malformed declarations for %s (%s)', (key, value, path) => {
+    const options = { name: 'example', mode: 'light', accent: '#2563eb' } as const;
+
+    expect(() => createBrandTheme({ ...options, [key]: value })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: { path },
+    }));
   });
 
   it('TV-STYLE-003 creates contrast-checked brand themes from OKLCH and hex inputs', () => {
