@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, validateReport, type HarnessOutput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, validateReport, type ContextManifest, type HarnessOutput } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
@@ -49,7 +49,7 @@ describe("ReviewCoordinator", () => {
       expect(published.rendered).not.toContain(symbol);
       expect(published.rendered).not.toContain(source.content);
       const reportKey = [...artifacts.values.keys()].find(key => key.startsWith("review-report-"))!;
-      const stored = JSON.parse(Buffer.from((await artifacts.get(reportKey))!).toString("utf8")) as typeof result.report;
+      const stored = await artifacts.readJson<typeof result.report>(reportKey);
       expect(stored.uninspected).toEqual(payload.uninspected);
       const reasons = coverage === "complete" ? [] : ["Uninspected src/[REDACTED].ts: More checks are needed."];
       if (coverage === "missing path") reasons.push("Changed path src/[REDACTED]-missing.ts has no inspected or explicitly uninspected scope.");
@@ -61,7 +61,7 @@ describe("ReviewCoordinator", () => {
         expect(markdownReasons).toContain("Uninspected");
         expect(markdownReasons).not.toContain("value");
       }
-      const frozenContext = JSON.parse(Buffer.from((await artifacts.get(published.report.contextManifestArtifact))!).toString("utf8"));
+      const frozenContext = await artifacts.readJson<ContextManifest>(published.report.contextManifestArtifact);
       const validation = await validateReport(stored, policy, sourceControl, ".", frozenContext, artifacts);
       expect(validation.errors).toEqual(coverage === "missing path"
         ? [`Changed path ${missingPath} has no inspected or explicitly uninspected scope.`]
@@ -131,8 +131,7 @@ it("redacts raw event data when assembling a report directly", async () => {
     request, prepared, output: { ...output, events: [event] }, secrets: ["completed"], diagnostics: [],
     harness: { id: "fake", version: "1" }, promptDigest: "fixture-prompt", runId: "fixture-run", attemptId: "fixture-attempt",
   });
-  const stored = await artifacts.get(report.normalizedEventArtifact!);
-  expect(JSON.parse(Buffer.from(stored!).toString("utf8"))).toEqual([{ ...event, data: { "[REDACTED]": "[REDACTED]" } }]);
+  expect(await artifacts.readJson(report.normalizedEventArtifact!)).toEqual([{ ...event, data: { "[REDACTED]": "[REDACTED]" } }]);
 });
 
 it("uses content identity across attempts with different collection timestamps", async () => {

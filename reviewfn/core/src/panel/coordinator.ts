@@ -8,7 +8,7 @@ import {
   preflightContexts, preflightExecution, preflightSince, prepareReview, type PreparedReview, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
-import { isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText } from "../redaction.js";
+import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
 import type { Evidence, Finding, HarnessCapabilities, HarnessInput, HarnessOutput, PreflightDiagnostic, PreflightResult, ReviewFnConfig, ReviewPolicy, ReviewReport, ReviewRunRequest } from "../types.js";
 import { defaultLensRegistry, type LensRegistry } from "./lenses.js";
 import { effectiveMaxConcurrentSlots } from "./policy.js";
@@ -153,6 +153,7 @@ interface RunContext {
   prepared: PreparedReview;
   runId: string;
   secrets: string[];
+  slotIdDigest: SlotIdDigest;
   resolved: Map<string, PreflightResult["resolved"]>;
   provider: SlotWorkspaceProvider;
   runSignal: AbortSignal;
@@ -351,6 +352,7 @@ export class PanelCoordinator {
     const runId = digestJson({ kind: "reviewfn-panel", change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, panelPolicyDigest: policyDigest, slots: slotInputs, tests: prepared.tests.map(({ startedAt, finishedAt, runtimeMs, ...receipt }) => receipt), promptVersion: PANEL_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
     const environment = this.dependencies.environment ?? process.env;
     const secrets = harnessSecrets([request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)], environment);
+    const slotIdDigest = createSlotIdDigest();
     const runController = new AbortController();
     const forwardAbort = () => runController.abort();
     // Cancellation stays connected until run() returns: an abort at any point before then is reflected in the result.
@@ -363,7 +365,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, secrets, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -589,6 +591,7 @@ export class PanelCoordinator {
       const inputOutput = requirements || !raw ? raw : { ...raw, requirements: [], assessments: [] };
       const normalization = {
         secrets: context.secrets,
+        slotIdDigest: context.slotIdDigest,
         payloadErrors: requirements ? undefined : (payload: Record<string, unknown>) => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }),
       };
       // Reference probes use the slot's remaining inference budget and skip oversized payloads.

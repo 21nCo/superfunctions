@@ -558,7 +558,7 @@ describe("PanelCoordinator shared run path", () => {
 
 async function slotDocument(setup: ReturnType<typeof coordinator>, artifact: string | undefined): Promise<Record<string, unknown>> {
   expect(artifact).toBeDefined();
-  return JSON.parse(Buffer.from((await setup.artifacts.get(artifact!))!).toString("utf8"));
+  return setup.artifacts.readJson(artifact!);
 }
 
 describe("PanelCoordinator harness versions", () => {
@@ -1098,7 +1098,7 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       const linkedRequirements = requirementsReport.requirements.filter(requirement => linkedFinding.requirementIds.includes(requirement.id));
       expect(linkedRequirements).toMatchObject([{ statement: "Keep the fixture stable", sources: [sourceLocation] }]);
       const eventArtifact = requirementsReport.normalizedEventArtifact!;
-      expect(JSON.parse(Buffer.from((await setup.artifacts.get(eventArtifact))!).toString("utf8"))).toEqual(events);
+      expect(await setup.artifacts.readJson(eventArtifact)).toEqual(events);
     }
     for (const output of [document, persisted]) {
       const json = JSON.stringify(output);

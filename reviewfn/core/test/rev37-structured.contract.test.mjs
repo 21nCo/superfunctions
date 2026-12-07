@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { sourceReferenceChecker } from "../src/context/source-references.ts";
 import { DEFAULT_POLICY } from "../src/defaults.ts";
-import { redactHarnessOutput, verifyHarnessReferences } from "../src/redaction.ts";
+import { createSlotIdDigest, redactHarnessOutput, verifyHarnessReferences } from "../src/redaction.ts";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
 const context = JSON.parse(readFileSync(new URL("./fixtures/rev37-source-context.json", import.meta.url), "utf8"));
@@ -227,9 +228,15 @@ test("redacts colliding IDs without changing link targets or resolving a danglin
   raw.findings = ids.slice(0, 2).map(id => ({ ...raw.findings[0], fingerprint: id, requirementIds: [id], evidenceIds: [id, dangling] }));
 
   const secrets = ["title", "diff", "source"];
-  const output = redactHarnessOutput(raw, secrets);
+  const slotIdDigest = createSlotIdDigest();
+  const redactSlot = slot => redactHarnessOutput(slot, secrets, {}, slotIdDigest);
+  const output = redactSlot(raw);
   const evidenceIds = output.evidence.map(item => item.id);
   const requirementIds = output.requirements.map(item => item.id);
+  for (const [index, id] of requirementIds.entries()) {
+    const unkeyedDigest = createHash("sha256").update(JSON.stringify(ids[index])).digest("hex");
+    assert.equal(id.includes(unkeyedDigest), false, "a stored ID must not expose the raw ID's unkeyed digest");
+  }
   assert.equal(new Set(evidenceIds).size, ids.length);
   assert.deepEqual(evidenceIds.slice(2), ids.slice(2));
   assert.deepEqual(output.evidence.slice(0, 2).map(item => item.description), Array(2).fill("item-[REDACTED]"));
@@ -244,12 +251,16 @@ test("redacts colliding IDs without changing link targets or resolving a danglin
     assert.equal(output.assessments[index].requirementId, requirementIds[index]);
     assert.deepEqual(output.assessments[index].evidenceIds, [evidenceIds[index]]);
   }
-  const reordered = redactHarnessOutput({ ...raw, evidence: [...raw.evidence].reverse() }, secrets);
+  const reordered = redactSlot({ ...raw, evidence: [...raw.evidence].reverse() });
   assert.deepEqual(reordered.evidence.map(item => item.id).reverse(), evidenceIds);
-  const anotherSlot = redactHarnessOutput({ ...raw, requirements: [], assessments: [], findings: [raw.findings[0]] }, secrets);
+  const anotherSlot = redactSlot({ ...raw, requirements: [], assessments: [], findings: [raw.findings[0]] });
   assert.deepEqual(anotherSlot.findings[0].requirementIds, [requirementIds[0]]);
-  const forgedId = redactHarnessOutput({ ...raw, requirements: [{ ...raw.requirements[0], id: requirementIds[0] }] }, secrets);
+  const forgedId = redactSlot({ ...raw, requirements: [{ ...raw.requirements[0], id: requirementIds[0] }] });
   assert.notEqual(forgedId.requirements[0].id, requirementIds[0]);
+  const anotherRun = redactHarnessOutput(raw, secrets);
+  for (const [index, requirement] of anotherRun.requirements.entries()) {
+    assert.notEqual(requirement.id, requirementIds[index]);
+  }
 });
 
 test("does not trust a reference probe that finishes after cancellation", async () => {

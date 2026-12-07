@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac, generateKeySync, type KeyObject } from "node:crypto";
 
 import type { CodeAnchor, HarnessOutput, NormalizedRunEvent, SourceReference } from "./types.js";
 
@@ -141,13 +141,24 @@ function changesUnderRedaction(value: unknown, secrets: readonly string[]): valu
   return typeof value === "string" && redactText(value, secrets) !== value;
 }
 
+export type SlotIdDigest = (rawId: string) => string;
+
+/** Share one digest across the run's slots. Only the digest can leave this closure. */
+export function createSlotIdDigest(): SlotIdDigest {
+  let key: KeyObject | undefined;
+  return rawId => {
+    key ??= generateKeySync("hmac", { length: 256 });
+    return createHmac("sha256", key).update(JSON.stringify(rawId)).digest("hex");
+  };
+}
+
 /** The same raw ID must resolve identically even in a slot that only references it. */
-function redactId(value: unknown, secrets: readonly string[]): unknown {
+function redactId(value: unknown, secrets: readonly string[], slotIdDigest: SlotIdDigest): unknown {
   if (typeof value !== "string") return redactJson(value, secrets);
   const prefix = "[REDACTED]~";
   // Reserve the encoded namespace so raw IDs cannot impersonate a redacted ID in another slot.
   if (!value.startsWith(prefix) && !changesUnderRedaction(value, secrets)) return value;
-  return prefix + createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return prefix + slotIdDigest(value);
 }
 
 /** Keep a verified line anchor that covers the passage, or locate the first literal occurrence. */
@@ -253,8 +264,15 @@ function verifyReference(kind: ReferenceKind, value: ReferenceRecord, secrets: r
   return { record: value, identities: anchorValid ? { sourceId, anchor } : { sourceId } };
 }
 
-function redactField(value: unknown, policy: FieldPolicy, secrets: readonly string[], known: KnownHarnessReferences, verifiedIdentity?: string): unknown {
-  if (policy === "slotId") return redactId(value, secrets);
+interface FieldRedactionContext {
+  secrets: readonly string[];
+  known: KnownHarnessReferences;
+  slotIdDigest: SlotIdDigest;
+}
+
+function redactField(value: unknown, policy: FieldPolicy, context: FieldRedactionContext, verifiedIdentity?: string): unknown {
+  const { secrets, known, slotIdDigest } = context;
+  if (policy === "slotId") return redactId(value, secrets, slotIdDigest);
   if (policy === "freeform" || policy === "locatorText") return redactJson(value, secrets);
   if (policy === "text") return redactStructuredValues(value, secrets);
   if ("enum" in policy) return policy.enum(value) ? value : redactJson(value, secrets);
@@ -265,7 +283,7 @@ function redactField(value: unknown, policy: FieldPolicy, secrets: readonly stri
     return keep ? value : redactJson(value, secrets);
   }
   if ("list" in policy) {
-    if (Array.isArray(value)) return value.map(item => redactField(item, policy.list, secrets, known));
+    if (Array.isArray(value)) return value.map(item => redactField(item, policy.list, context));
     return policy.emptyIfMissing ? [] : redactJson(value, secrets);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return redactJson(value, secrets);
@@ -276,19 +294,22 @@ function redactField(value: unknown, policy: FieldPolicy, secrets: readonly stri
     const extra = !fieldPolicy && policy.freeformExtras;
     return [
       extra ? redactText(key, secrets) : key,
-      redactField(field, fieldPolicy ?? (extra ? "freeform" : "text"), secrets, known, verified?.identities[key]),
+      redactField(field, fieldPolicy ?? (extra ? "freeform" : "text"), context, verified?.identities[key]),
     ];
   }));
 }
 
 export function redactHarnessEvents(events: readonly NormalizedRunEvent[], secrets: readonly string[]): NormalizedRunEvent[] {
-  return redactField(events, HARNESS_FIELDS.events, secrets, {}) as NormalizedRunEvent[];
+  return redactField(events, HARNESS_FIELDS.events, { secrets, known: {}, slotIdDigest: createSlotIdDigest() }) as NormalizedRunEvent[];
 }
 
 /** Redact a validated harness payload and its telemetry before using either in a report. */
-export function redactHarnessOutput(output: HarnessOutput, secrets: readonly string[], known: KnownHarnessReferences = {}): HarnessOutput {
+export function redactHarnessOutput(
+  output: HarnessOutput, secrets: readonly string[], known: KnownHarnessReferences = {}, slotIdDigest = createSlotIdDigest(),
+): HarnessOutput {
+  const context = { secrets, known, slotIdDigest };
   const fields = Object.keys(HARNESS_FIELDS) as Array<keyof HarnessOutput>;
   return Object.fromEntries(fields
     .filter(key => (key !== "transcript" && key !== "error") || typeof output[key] === "string")
-    .map(key => [key, redactField(output[key], HARNESS_FIELDS[key], secrets, known)])) as unknown as HarnessOutput;
+    .map(key => [key, redactField(output[key], HARNESS_FIELDS[key], context)])) as unknown as HarnessOutput;
 }

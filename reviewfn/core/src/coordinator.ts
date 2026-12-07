@@ -3,7 +3,7 @@ import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommi
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
 import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
-import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences } from "./redaction.js";
+import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences, type SlotIdDigest } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
 import type {
@@ -209,6 +209,7 @@ interface HarnessNormalizationOptions {
   secrets: readonly string[];
   aborted: boolean;
   knownReferences?: KnownHarnessReferences;
+  slotIdDigest?: SlotIdDigest;
   payloadErrors?: (payload: Record<string, unknown>) => string[];
 }
 
@@ -227,7 +228,7 @@ export function normalizeHarnessOutput(raw: HarnessOutput, options: HarnessNorma
 function normalizeCheckedHarnessOutput(raw: HarnessOutput, options: HarnessNormalizationOptions, rawErrors: string[]): HarnessOutput {
   const malformed = (errors: string[], events: HarnessOutput["events"]): HarnessOutput => ({ terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "structured output", reason: [...new Set(errors)].join("; ") }], events });
   const rawFingerprints = rawErrors.length ? [] : raw.findings.map(findingFingerprint);
-  let output = redactHarnessOutput(rawErrors.length ? malformed(rawErrors, raw?.events ?? []) : raw, options.secrets, options.knownReferences);
+  let output = redactHarnessOutput(rawErrors.length ? malformed(rawErrors, raw?.events ?? []) : raw, options.secrets, options.knownReferences, options.slotIdDigest);
   if (!rawErrors.length) {
     const errors = harnessPayloadErrors(output, options.payloadErrors);
     if (errors.length) output = malformed(errors.map(error => redactText(error, options.secrets)), output.events);
@@ -240,7 +241,7 @@ function normalizeCheckedHarnessOutput(raw: HarnessOutput, options: HarnessNorma
 /** Check raw references against the prepared review before redacting a structurally valid payload. */
 export async function normalizeReviewOutput(
   raw: HarnessOutput, prepared: PreparedReview, request: Pick<ReviewRunRequest, "root" | "policy">, sourceControl: SourceControlAdapter,
-  options: Pick<HarnessNormalizationOptions, "secrets" | "payloadErrors"> & { signal?: AbortSignal },
+  options: Pick<HarnessNormalizationOptions, "secrets" | "payloadErrors" | "slotIdDigest"> & { signal?: AbortSignal },
 ): Promise<HarnessOutput> {
   const { change, changeDetail } = prepared;
   const { root, policy } = request;
