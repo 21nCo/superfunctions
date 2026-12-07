@@ -426,27 +426,14 @@ export interface Logger {
 // Adapter Implementation Types
 // ============================================================================
 
-export interface AdapterImplementation {
-  inspectSqliteModel?: Adapter['inspectSqliteModel'];
-  create<T = any>(params: CreateParams): Promise<T>;
-  findOne<T = any>(params: FindOneParams): Promise<T | null>;
-  findMany<T = any>(params: FindManyParams): Promise<T[]>;
-  update<T = any>(params: UpdateParams): Promise<T>;
-  delete(params: DeleteParams): Promise<void>;
-  createMany<T = any>(params: CreateManyParams): Promise<T[]>;
-  updateMany(params: UpdateManyParams): Promise<number>;
-  deleteMany(params: DeleteManyParams): Promise<number>;
-  upsert<T = any>(params: UpsertParams): Promise<T>;
-  count(params: CountParams): Promise<number>;
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
-  initialize(): Promise<void>;
-  isHealthy(): Promise<HealthStatus>;
-  close(): Promise<void>;
-  getSchemaVersion(namespace: string): Promise<number>;
-  setSchemaVersion(namespace: string, version: number): Promise<void>;
-  validateSchema(schema: TableSchema): Promise<ValidationResult>;
-  createSchema?(params: CreateSchemaParams): Promise<SchemaCreation>;
-}
+/** Operations an implementation supplies to the adapter factory. */
+export interface AdapterImplementation extends Pick<Adapter,
+  | 'create' | 'findOne' | 'findMany' | 'update' | 'delete'
+  | 'createMany' | 'updateMany' | 'deleteMany' | 'upsert' | 'count'
+  | 'transaction' | 'initialize' | 'isHealthy' | 'close'
+  | 'getSchemaVersion' | 'setSchemaVersion' | 'validateSchema' | 'createSchema'
+  | 'inspectSqliteModel'
+> {}
 
 export interface AdapterFactoryOptions {
   config: AdapterFactoryConfig;
