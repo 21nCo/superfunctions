@@ -23,6 +23,11 @@ const OKLCH_PATTERN = new RegExp(
   'i',
 );
 const HEX_COLOR_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const SRGB_COMPONENT = String.raw`(${SIGNED_NUMBER}|none)`;
+const SRGB_COLOR_PATTERN = new RegExp(
+  String.raw`^color\(\s*(srgb|srgb-linear)\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s*\)$`,
+  'i',
+);
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -109,6 +114,16 @@ export function parseColorToOklch(input: string): OklchColor {
     return parseOklch(input);
   }
 
+  const srgb = SRGB_COLOR_PATTERN.exec(input.trim().toLowerCase());
+  if (srgb) {
+    const channels = srgb.slice(2).map((channel) => channel === 'none' ? 0 : Number(channel));
+    if (!channels.every(Number.isFinite)) {
+      throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite sRGB components.', { input });
+    }
+    const [r, g, b] = srgb[1] === 'srgb-linear' ? channels : channels.map(srgbToLinear);
+    return linearSrgbToOklch(r, g, b);
+  }
+
   const [r, g, b] = parseHexColor(input);
   return linearSrgbToOklch(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
 }
@@ -148,6 +163,8 @@ function oklchToLinearSrgb(color: OklchColor): [number, number, number] {
 }
 
 function relativeLuminance(color: OklchColor): number {
+  if (color.l >= 1) return 1;
+  if (color.l <= 0) return 0;
   const [r, g, b] = oklchToLinearSrgb(color);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }

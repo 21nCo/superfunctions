@@ -174,6 +174,7 @@ describe('semantic token validation', () => {
     expect(() => validateContrastPair('oklch(50% 0.01 250)', 'oklch(52% 0.01 250)')).toThrowError(
       UIFnTokenError
     );
+    expect(contrastRatio('oklch(+110% 0.8 255 / 100%)', '#fff')).toBe(1);
   });
 
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {

@@ -138,6 +138,15 @@ describe('parseDtcgTokens', () => {
     }));
   });
 
+  it.each(['srgb', 'srgb-linear'])('validates imported %s text without a hex fallback', (colorSpace) => {
+    const source = { ink: { $type: 'color', $value: { colorSpace, components: [0, 0, 0] } } };
+    const tokens = parseDtcgTokens(source, { map: { ink: 'color.text.primary' } });
+    const theme = completeTheme();
+    const color = theme.tokens.color as typeof tokens;
+    Object.assign(color.text, (tokens.color as typeof tokens).text);
+    expect(validateTokenTheme(theme).ok).toBe(true);
+  });
+
   it('imports explicitly typed leaves beneath unsupported group defaults', () => {
     const json = { group: { $type: 'shadow', number: { $type: 'number', $value: 1 } } };
     expect(parseDtcgTokens(json, { map: { 'group.number': 'density.comfortable' } })).toEqual({

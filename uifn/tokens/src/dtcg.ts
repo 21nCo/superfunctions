@@ -216,9 +216,11 @@ function insert(tree: TokenTree, destination: string, token: DesignToken): void 
   const leaf = parts.pop()!;
   for (const part of parts) {
     checkSegment(part, destination);
-    if (!Object.hasOwn(tree, part)) setChild(tree, part, {});
-    const child = tree[part];
+    // Read only properties created on the result tree, never inherited values.
+    const existing = Object.getOwnPropertyDescriptor(tree, part);
+    const child: TokenTree | DesignToken = existing ? existing.value : {};
     if (isDesignToken(child)) return invalid(destination, 'DTCG destination conflicts with another token.');
+    if (!existing) setChild(tree, part, child);
     tree = child;
   }
   checkSegment(leaf, destination);
