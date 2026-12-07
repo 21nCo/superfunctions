@@ -69,8 +69,8 @@ function color(value: unknown, path: string): string {
     const opacity = alpha === 1 ? '' : ` / ${alpha}`;
     if (colorSpace === 'srgb' && typeof hex === 'string') {
       if (alpha === 1) return hex;
-      const byte = Math.round(alpha * 255).toString(16).padStart(2, '0');
-      return `${hex}${byte}`;
+      const rgb = [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
+      return `rgb(${rgb.join(' ')}${opacity})`;
     }
     if (colorSpace === 'oklch') return `oklch(${components.join(' ')}${opacity})`;
     if (colorSpace === 'srgb' || colorSpace === 'srgb-linear' || colorSpace === 'display-p3') {
@@ -188,6 +188,15 @@ function locate(root: JsonObject, path: string): { node: JsonObject; inherited?:
   return { node, inherited };
 }
 
+function hasSourceToken(root: JsonObject, path: string): boolean {
+  let node: unknown = root;
+  for (const key of path.split('.')) {
+    if (!isObject(node) || Object.hasOwn(node, '$value') || !Object.hasOwn(node, key)) return false;
+    node = node[key];
+  }
+  return isObject(node) && Object.hasOwn(node, '$value');
+}
+
 function setChild(tree: TokenTree, key: string, value: TokenTree | DesignToken): void {
   Object.defineProperty(tree, key, { value, enumerable: true, writable: true, configurable: true });
 }
@@ -292,9 +301,14 @@ export function parseDtcgTokens(json: unknown, options: DtcgTokenOptions = {}): 
     const type = resolveType(path, sources, types);
     const metadata = readMetadata(node, path);
     const extension = metadata.$extensions?.uifn;
-    const contrastTarget = extension?.contrastAgainst && sources.get(extension.contrastAgainst)?.destination;
-    if (contrastTarget && contrastTarget !== extension.contrastAgainst) {
-      metadata.$extensions = { ...metadata.$extensions, uifn: { ...extension, contrastAgainst: contrastTarget } };
+    if (extension?.contrastAgainst) {
+      const contrastTarget = sources.get(extension.contrastAgainst)?.destination;
+      if (contrastTarget === undefined && hasSourceToken(root, extension.contrastAgainst)) {
+        return invalid(path, 'DTCG contrast target is outside the import.');
+      }
+      if (contrastTarget !== undefined && contrastTarget !== extension.contrastAgainst) {
+        metadata.$extensions = { ...metadata.$extensions, uifn: { ...extension, contrastAgainst: contrastTarget } };
+      }
     }
     write({
       $type: type,

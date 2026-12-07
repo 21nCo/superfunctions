@@ -14,7 +14,7 @@ describe('parseDtcgTokens', () => {
     ['color', 'hsl(260, 80%, 55%)', 'hsl(260, 80%, 55%)'],
     ['color', 'oklch(65% 0.2 290)', 'oklch(65% 0.2 290)'],
     ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050' }, '#304050'],
-    ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050', alpha: 0.5 }, '#30405080'],
+    ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050', alpha: 0.001 }, 'rgb(48 64 80 / 0.001)'],
     ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4] }, 'color(srgb 0.2 0.3 0.4)'],
     ['color', { colorSpace: 'srgb-linear', components: [0.1, 0.2, 0.3] }, 'color(srgb-linear 0.1 0.2 0.3)'],
     ['color', { colorSpace: 'display-p3', components: [1, 0.2, 0.3], alpha: 0.5 }, 'color(display-p3 1 0.2 0.3 / 0.5)'],
@@ -112,19 +112,26 @@ describe('parseDtcgTokens', () => {
 
   it('updates imported contrast targets when their source paths are remapped', () => {
     const extension = { contrastAgainst: 'brand.background' };
-    const parsed = parseDtcgTokens({
+    const source = {
       brand: {
         $type: 'color',
         foreground: { $value: '#fff', $extensions: { uifn: extension } },
         background: { $value: '#fff' },
+        other: { $value: '#000' },
       },
-    }, {
+    };
+    const parsed = parseDtcgTokens(source, {
       map: { 'brand.foreground': 'color.custom.solid', 'brand.background': 'color.custom.subtle' },
     });
     expect(extension.contrastAgainst).toBe('brand.background');
     const theme = completeTheme();
     theme.tokens.color = { ...theme.tokens.color, ...parsed.color } as typeof parsed;
     expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({ code: 'UIFN_CONTRAST_BUDGET' }));
+    expect(() => parseDtcgTokens(source, {
+      map: { 'brand.foreground': 'color.custom.solid', 'brand.other': 'brand.background' },
+    })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID', details: { path: 'brand.foreground' },
+    }));
   });
 
   it('imports explicitly typed leaves beneath unsupported group defaults', () => {
