@@ -1,0 +1,16 @@
+reviewfn/core/src/redaction.ts
+  h_2d4740d904158b 6
+reviewfn/core/test/rev37-display.contract.test.mjs
+  h_2d4740d904158b 7,92-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "83304a193e6fe753c263d89254917d049036d90e",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
