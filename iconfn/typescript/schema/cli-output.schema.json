@@ -4,6 +4,16 @@
   "oneOf": [
     {
       "type": "object",
+      "required": ["added", "removed", "changed"],
+      "additionalProperties": false,
+      "properties": {
+        "added": { "$ref": "#/definitions/iconList" },
+        "removed": { "$ref": "#/definitions/iconList" },
+        "changed": { "$ref": "#/definitions/iconList" }
+      }
+    },
+    {
+      "type": "object",
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
@@ -68,6 +78,11 @@
     }
   ],
   "definitions": {
+    "iconList": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/icon" },
+      "uniqueItems": true
+    },
     "icon": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$" }
   }
 }
