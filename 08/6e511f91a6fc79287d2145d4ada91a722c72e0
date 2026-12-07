@@ -1,0 +1,16 @@
+uifn/svelte/lib/internal/compound.ts
+  h_bdc5b81c173ee9 268,532-538,595,597
+uifn/svelte/tests/aria-references.test.ts
+  h_bdc5b81c173ee9 278-313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "086e511f91a6fc79287d2145d4ada91a722c72e0",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
