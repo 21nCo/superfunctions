@@ -141,11 +141,8 @@ function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknow
   return direct !== '*' && (direct.startsWith('$') ? pins[direct.slice(1)] : direct) !== spec;
 }
 
-function newNpmOverrideConflict(previous: Record<string, unknown>, proposed: Record<string, unknown>): string | undefined {
-  const { overrides } = proposed;
+function newNpmOverrideConflict(overrides: unknown, before: Record<string, unknown>, after: Record<string, unknown>): string | undefined {
   if (!overrides || typeof overrides !== 'object') return undefined;
-  const before = npmDirectDependencies(previous);
-  const after = npmDirectDependencies(proposed);
   return Object.keys(after).find(name => conflictsWithNpmOverride(overrides, after, name) && !conflictsWithNpmOverride(overrides, before, name));
 }
 
@@ -323,8 +320,12 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     if (operation !== 'present') packageDependencies[dependency.name] = resolvedVersion;
   }
   packageJson.dependencies = Object.fromEntries(Object.entries(packageDependencies).sort(([left], [right]) => left.localeCompare(right)));
-  if (dependencies.some(dependency => dependency.operation === 'update')) {
-    const overridden = newNpmOverrideConflict(packageResult.value, packageJson);
+  const advanced = dependencies.filter(dependency => dependency.operation === 'update');
+  if (advanced.length) {
+    const effective = npmDirectDependencies(packageJson);
+    const shadowed = advanced.find(({ name, resolvedVersion }) => effective[name] !== resolvedVersion);
+    if (shadowed) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Another dependency section pins ${shadowed.name} to ${String(effective[shadowed.name])}.`);
+    const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);
     if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden} conflicts with the updated dependencies.`);
   }
   const packageContents = `${JSON.stringify(packageJson, null, 2)}\n`;
