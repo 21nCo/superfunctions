@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,12 +158,12 @@ describe("iconfn generate", () => {
     expect(run("--check")).toBe(0);
   });
 
-  it("leaves a complete SVG when its case-only replacement is interrupted", () => {
+  it("leaves a complete SVG when its case-only replacement is interrupted", async () => {
     config([{ icon: "plain:mark", name: "XIcon" }]);
     expect(run()).toBe(0);
     const before = read("XIcon.svg");
     config([{ icon: "plain:mark", name: "Xicon" }]);
-    const realRename = vi.mocked(renameSync).getMockImplementation()!;
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(renameSync).mockImplementation((source, destination) => {
       if (String(source).includes(".iconfn-")) throw new Error("test interruption");
       realRename(source, destination);
@@ -206,6 +206,32 @@ describe("iconfn generate", () => {
     if (!folds) expect(run("--check")).toBe(0);
   });
 
+  it("refuses an ambiguous overlap when the filesystem case policy is unknown", () => {
+    mkdirSync(join(project, "123"));
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [{ framework: "svg", outDir: "123" }, { framework: "svg", outDir: "123/plainmark.svg" }],
+    }));
+    expect(run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("overlaps an output directory"));
+    expect(readdirSync(join(project, "123"))).toEqual([]);
+  });
+
+  it("does not list a write-only parent for a single new output target", () => {
+    const parent = join(project, "blind");
+    mkdirSync(parent);
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"], targets: [{ framework: "svg", outDir: "blind/output" }],
+    }));
+    chmodSync(parent, 0o300);
+    try {
+      expect(run()).toBe(0);
+      expect(existsSync(join(parent, "output", "PlainMark.svg"))).toBe(true);
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  });
+
   it("recognizes and repairs generated files after CRLF checkout conversion", () => {
     expect(run()).toBe(0);
     const before = outputs.map(read);
@@ -223,8 +249,8 @@ describe("iconfn generate", () => {
     expect(read("PlainMark.svg")).toContain("Example\uFFFDPlain");
   });
 
-  it("converges after an interrupted rename without leaving a partial file", () => {
-    const realRename = vi.mocked(renameSync).getMockImplementation()!;
+  it("converges after an interrupted rename without leaving a partial file", async () => {
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(renameSync).mockImplementationOnce(realRename).mockImplementationOnce(() => { throw new Error("test interruption"); });
     expect(() => generate(configPath)).toThrow("test interruption");
     expect(readdirSync(out)).toEqual(["FixtureShape.svg"]);

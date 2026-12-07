@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, parse, sep } from "node:path";
 import { isWithinDirectory } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
@@ -30,12 +30,18 @@ function alternateCase(name: string): string {
   return name.replace(/[A-Za-z]/, (letter) => letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase());
 }
 
-function foldsCase(directory: string): boolean {
+function foldsCase(directory: string): boolean | undefined {
   // Check native lookup on a real name without creating a probe file. A new
   // output directory follows the nearest existing directory's lookup rules.
   let current = directory;
   while (!lookup(current)) current = dirname(current);
-  const children = directoryEntries(current);
+  let children: ReturnType<typeof directoryEntries>;
+  try {
+    children = directoryEntries(current);
+  } catch (error) {
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
   const sample = children.find(({ name }) => alternateCase(name) !== name);
   if (sample) {
     const swapped = alternateCase(sample.name);
@@ -46,7 +52,22 @@ function foldsCase(directory: string): boolean {
   const name = basename(current);
   const swapped = alternateCase(name);
   const original = lookup(current);
-  return name !== swapped && original !== undefined && sameEntry(original, lookup(join(dirname(current), swapped)));
+  return name !== swapped && original !== undefined
+    ? sameEntry(original, lookup(join(dirname(current), swapped)))
+    : undefined;
+}
+
+function mayContainPath(directory: string, path: string): boolean {
+  if (isWithinDirectory(directory, path)) return true;
+  if (!isWithinDirectory(directory.toLowerCase(), path.toLowerCase())) return false;
+  const parentParts = directory.split(sep);
+  const pathParts = path.split(sep);
+  const difference = parentParts.findIndex((part, index) => part !== pathParts[index]);
+  const root = parse(directory).root;
+  const sharedDirectory = parentParts.slice(0, difference).join(sep);
+  const lookupDirectory = sharedDirectory.length < root.length ? root : sharedDirectory;
+  // If lookup rules cannot be observed, refuse only the ambiguous overlap.
+  return foldsCase(lookupDirectory) !== false;
 }
 
 function inspect(target: OutputTarget, check: boolean) {
@@ -112,21 +133,17 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
 }
 
 export function applyOutputs(targets: OutputTarget[], check: boolean): string[] {
-  const destinations = targets.map((target) => ({
-    ...target, fold: foldsCase(target.directory),
-  }));
-  const seen = new Set<string>();
-  for (const { directory, fold } of destinations) {
-    const key = fold ? directory.toLowerCase() : directory;
-    if (seen.has(key)) throw new Error(`Targets share output directory ${directory}`);
-    seen.add(key);
+  const destinations: string[] = [];
+  for (const { directory } of targets) {
+    if (destinations.some((other) => other.toLowerCase() === directory.toLowerCase() && mayContainPath(other, directory))) {
+      throw new Error(`Targets share output directory ${directory}`);
+    }
+    destinations.push(directory);
   }
-  for (const { directory, icons, notices, fold } of destinations) {
+  for (const { directory, icons, notices } of targets) {
     for (const { path } of [...icons, ...notices]) {
       const file = join(directory, path);
-      if (destinations.some((output) => fold
-        ? isWithinDirectory(file.toLowerCase(), output.directory.toLowerCase())
-        : isWithinDirectory(file, output.directory))) {
+      if (destinations.some((output) => mayContainPath(file, output))) {
         throw new Error(`Generated file ${file} overlaps an output directory`);
       }
     }
