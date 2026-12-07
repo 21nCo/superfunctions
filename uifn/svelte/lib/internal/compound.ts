@@ -114,6 +114,22 @@ interface SvelteDomBinding {
 
 const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
 const ROOT_EVENT_PROP = /^on(?::)?[a-z]/;
+/** Generated ARIA attributes whose value is a list of ids of other parts. */
+const GENERATED_ID_REFERENCES = ['labelledby', 'describedby', 'errormessage', 'controls'] as const;
+/** Root inputs through which the app supplies ids it renders itself, per ARIA reference. */
+const APP_ID_INPUTS: Readonly<Record<string, readonly string[]>> = {
+  describedby: ['descriptionId', 'errorId'],
+  errormessage: ['errorId'],
+};
+const LABELLEDBY_PROBE = '\u0000uifn-labelledby-probe';
+
+function elementKey(part: string, value: unknown): string {
+  return `${part}:${value === undefined ? '' : String(value)}`;
+}
+
+function isRendered(id: string, roots: ReadonlyArray<Document | ShadowRoot>): boolean {
+  return roots.some((root) => root.getElementById(id)?.isConnected === true);
+}
 
 const EMPTY_DOM_RESOURCES: UIFnDomResourceSnapshot = Object.freeze({
   listener: 0,
@@ -240,6 +256,16 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private domCommitQueued = false;
   private domBindings: readonly SvelteDomBinding[] = [];
   private commitFocus: SvelteCommitFocusHandle | null = null;
+  private idReferencesConsulted = false;
+  private idReferenceRefreshQueued = false;
+  private idReferenceRoots: ReadonlyArray<Document | ShadowRoot> | null | undefined = undefined;
+  /**
+   * Per part (keyed like registered elements), whether each target id its last
+   * projection looked up was rendered; the refresh emits only on a change.
+   */
+  private readonly idReferenceSources = new Map<object | string, Map<string, boolean>>();
+  private projectedWithRoots = false;
+  private idReferenceChangePending = false;
 
   constructor(
     readonly definition: SveltePrimitiveDefinition<TInputs>,
@@ -423,18 +449,165 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (this.current?.getSnapshot().version === previousVersion) this.emit();
   }
 
-  getPartProps(part: string, value: unknown, userProps: UIFnPartProps): UIFnPartProps {
+  /**
+   * Project a part's props. `source` identifies the rendering part instance
+   * (a Svelte part passes a token it releases on destroy) so its tracked
+   * reference targets follow the instance across node replacements and value
+   * changes; without one the part and value identify it, and its entry goes
+   * when that element unregisters.
+   */
+  getPartProps(part: string, value: unknown, userProps: UIFnPartProps, source?: object): UIFnPartProps {
+    let project: (props: UIFnPartProps) => UIFnPartProps;
     if (this.staticProjection) {
       const projected = this.staticProjection.parts[part];
       const generated = typeof projected === 'function'
         ? projected(value)
         : projected;
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
-      return mergePartProps(generated as UIFnPartProps, userProps);
+      project = (props) => mergePartProps(generated as UIFnPartProps, props);
+    } else {
+      const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
+      if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
+      project = (props) => (value === undefined ? controllerPart.getProps(props) : controllerPart.getProps(value, props));
     }
-    const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    return value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    return this.reconcileIdReferences(project(userProps), userProps, project, source ?? elementKey(part, value));
+  }
+
+  /**
+   * Keep generated ARIA id references pointed only at rendered elements.
+   *
+   * An app's own value for one of these attributes is never pruned when the
+   * part accepted it (core keeps the generated value of a protected key). An
+   * app's own `aria-label` without `aria-labelledby` removes the generated
+   * `aria-labelledby` unless the part protects that key. Ids the app passes
+   * as root inputs (for example a description id) are the app's to render
+   * and are kept. Once any part of this primitive is mounted, the remaining
+   * generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and
+   * `aria-controls` tokens whose target is not rendered are dropped; a
+   * registration change re-projects the parts so a target that mounts later
+   * is referenced again. Before mount (including SSR) references are kept.
+   */
+  private reconcileIdReferences(
+    props: UIFnPartProps,
+    userProps: UIFnPartProps,
+    project: (props: UIFnPartProps) => UIFnPartProps,
+    source: object | string,
+  ): UIFnPartProps {
+    const aria = props.aria as Record<string, unknown> | undefined;
+    if (!aria) {
+      this.idReferenceSources.delete(source);
+      return props;
+    }
+    const userAria = (userProps.aria ?? {}) as Record<string, unknown>;
+    const supplied = (key: string) => userAria[key] !== undefined && userAria[key] !== null;
+    const accepted = (key: string) => supplied(key) && String(aria[key]) === String(userAria[key]);
+    let next: Record<string, unknown> | null = null;
+    const set = (key: string, value: unknown) => {
+      next ??= { ...aria };
+      if (value === undefined || value === null) delete next[key];
+      else next[key] = value;
+    };
+    if (supplied('label') && !supplied('labelledby') && aria.labelledby !== undefined) {
+      const probe = project({ ...userProps, aria: { ...userProps.aria, labelledby: LABELLEDBY_PROBE } });
+      if ((probe.aria as Record<string, unknown> | undefined)?.labelledby === LABELLEDBY_PROBE) set('labelledby', undefined);
+    }
+    const roots = this.mountedRoots();
+    const targets = new Map<string, boolean>();
+    for (const key of GENERATED_ID_REFERENCES) {
+      if (accepted(key)) continue;
+      const current = ((next ?? aria) as Record<string, unknown>)[key];
+      if (typeof current !== 'string') continue;
+      this.idReferencesConsulted = true;
+      if (!roots) continue;
+      this.projectedWithRoots = true;
+      const tokens = current.split(/\s+/).filter(Boolean);
+      const kept = tokens.filter((id) => {
+        if (this.isAppSuppliedId(key, id)) return true;
+        const rendered = isRendered(id, roots);
+        targets.set(id, rendered);
+        return rendered;
+      });
+      if (kept.length !== tokens.length) set(key, kept.length > 0 ? kept.join(' ') : undefined);
+    }
+    // A read that sees a target change before the queued refresh must not hide
+    // it from the subscribers that rendered the old state: refresh once more.
+    const previous = this.idReferenceSources.get(source);
+    if (previous && [...targets].some(([id, rendered]) => previous.has(id) && previous.get(id) !== rendered)) {
+      this.idReferenceChangePending = true;
+      this.scheduleIdReferenceRefresh();
+    }
+    if (targets.size > 0) this.idReferenceSources.set(source, targets);
+    else this.idReferenceSources.delete(source);
+    return next ? { ...props, aria: next as UIFnPartProps['aria'] } : props;
+  }
+
+  /** The document and shadow roots that hold this primitive's mounted parts; null before mount. */
+  private mountedRoots(): ReadonlyArray<Document | ShadowRoot> | null {
+    if (this.idReferenceRoots === undefined) {
+      const roots = new Set<Document | ShadowRoot>();
+      for (const { element } of this.elements.values()) {
+        if (!element.isConnected) continue;
+        roots.add(element.ownerDocument);
+        const root = element.getRootNode();
+        if (root !== element.ownerDocument && typeof (root as ShadowRoot).getElementById === 'function') {
+          roots.add(root as ShadowRoot);
+        }
+      }
+      this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
+    }
+    return this.idReferenceRoots;
+  }
+
+  /** An id the app supplies for this reference through an id input (`descriptionId`, `errorId`); the app renders it. */
+  private isAppSuppliedId(reference: string, id: string): boolean {
+    const inputs = this.latestInputs.current as AnyRecord;
+    return (APP_ID_INPUTS[reference] ?? []).some((name) => {
+      const value = inputs[name];
+      return typeof value === 'string' && value.split(/\s+/).includes(id);
+    });
+  }
+
+  /**
+   * Re-check the reference targets after a registration or DOM commit, and
+   * re-project the parts only when one of them was rendered or removed (or
+   * the primitive was first mounted), so the refresh never feeds itself.
+   */
+  /** A part instance that passed `source` to getPartProps was destroyed. */
+  releaseIdReferenceSource(source: object): void {
+    this.idReferenceSources.delete(source);
+  }
+
+  private scheduleIdReferenceRefresh(): void {
+    this.idReferenceRoots = undefined;
+    if (!this.idReferencesConsulted || this.idReferenceRefreshQueued || this.destroyed) return;
+    this.idReferenceRefreshQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.idReferenceRefreshQueued = false;
+      // Portal moves land in the ownership refresh queued before this one.
+      this.idReferenceRoots = undefined;
+      if (this.destroyed) return;
+      const roots = this.mountedRoots();
+      if (!roots) return;
+      // A tokenless read is tracked only while that part is registered.
+      for (const source of this.idReferenceSources.keys()) {
+        if (typeof source === 'string' && !this.elements.has(source)) this.idReferenceSources.delete(source);
+      }
+      let changed = !this.projectedWithRoots || this.idReferenceChangePending;
+      this.projectedWithRoots = true;
+      this.idReferenceChangePending = false;
+      // Record what is observed now, so a part that does not re-project (an
+      // outgoing transition, for example) cannot trigger the same refresh again.
+      for (const targets of this.idReferenceSources.values()) {
+        for (const [id, rendered] of targets) {
+          const now = isRendered(id, roots);
+          if (now !== rendered) {
+            targets.set(id, now);
+            changed = true;
+          }
+        }
+      }
+      if (changed) this.emit();
+    });
   }
 
   registerElement(
@@ -444,12 +617,17 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     portalTarget?: UIFnPortalTarget,
   ): void {
     if (this.destroyed) return;
-    const key = `${part}:${value === undefined ? '' : String(value)}`;
+    const key = elementKey(part, value);
     const previous = this.elements.get(key);
     if (element && previous?.element === element && Object.is(previous.portalTarget, portalTarget)) return;
     if (element) this.elements.set(key, { element, portalTarget });
-    else this.elements.delete(key);
+    else {
+      this.elements.delete(key);
+      // A caller without a source token is tracked by part and value.
+      this.idReferenceSources.delete(key);
+    }
     this.scheduleDomOwnershipRefresh();
+    this.scheduleIdReferenceRefresh();
   }
 
   private scheduleDomOwnershipRefresh(): void {
@@ -480,6 +658,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
         if (binding.update?.length === 0) binding.update();
       });
       this.commitFocus?.committed();
+      // A committed id change registers nothing; re-check the targets.
+      this.scheduleIdReferenceRefresh();
     });
   }
 
@@ -565,6 +745,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.destroyCurrent();
     this.listeners.clear();
     this.elements.clear();
+    this.idReferenceSources.clear();
     this.live = false;
   }
 }

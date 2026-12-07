@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for brand palette support.
