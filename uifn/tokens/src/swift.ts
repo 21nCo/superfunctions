@@ -3,6 +3,7 @@ import { oklchToGamutMappedRgb, rgbRelativeLuminance, type RgbGamut, type RgbTri
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
 import {
   PUBLIC_TOKEN_GROUPS,
+  REQUIRED_PUBLIC_TOKEN_PATHS,
   UIFnTokenError,
   flattenTokens,
   type DesignToken,
@@ -347,14 +348,14 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
   return { colors, values };
 }
 
-// The color paths Swift emits: every required color, and the custom tone
-// members the light theme defines.
+const REQUIRED_SWIFT_COLORS = REQUIRED_PUBLIC_TOKEN_PATHS
+  .filter(([group]) => group === 'color')
+  .map((path) => path.join('.'));
+const SWIFT_CUSTOM_COLOR_NAMES = ['solid', 'subtle', 'contrast'] as const;
+
 function colorPaths(light: Map<string, DesignToken>): string[] {
-  return [...COLOR_GROUPS.map(([group]) => group), 'custom'].flatMap((group) =>
-    (PUBLIC_TOKEN_GROUPS.color[group as keyof typeof PUBLIC_TOKEN_GROUPS.color] as readonly string[])
-      .map((name) => `color.${group}.${name}`)
-      .filter((path) => group !== 'custom' || light.has(path))
-  );
+  const custom = SWIFT_CUSTOM_COLOR_NAMES.map((name) => `color.custom.${name}`).filter((path) => light.has(path));
+  return [...REQUIRED_SWIFT_COLORS, ...custom];
 }
 
 function colorValue(token: DesignToken, path: string): SwiftColorValue {
@@ -457,9 +458,12 @@ function writeColor(
 function writeColors(writer: SwiftWriter, appearances: Record<SwiftAppearance, Map<string, DesignToken>>): void {
   const paths = colorPaths(appearances.light);
   // The custom tone is optional and so is each of its members.
-  const customNames = PUBLIC_TOKEN_GROUPS.color.custom.filter((name) => paths.includes(`color.custom.${name}`));
+  const customNames = SWIFT_CUSTOM_COLOR_NAMES.filter((name) => paths.includes(`color.custom.${name}`));
   const groups: Array<readonly [string, string, readonly string[]]> = [
-    ...COLOR_GROUPS.map(([group, type]) => [group, type, PUBLIC_TOKEN_GROUPS.color[group]] as const),
+    ...COLOR_GROUPS.map(([group, type]) => {
+      const prefix = `color.${group}.`;
+      return [group, type, paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))] as const;
+    }),
     ...(customNames.length > 0 ? [['custom', 'UIFnCustomColors', customNames] as const] : []),
   ];
 

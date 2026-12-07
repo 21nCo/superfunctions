@@ -6,6 +6,8 @@ This package is the source of truth for public token names and theme token valid
 
 Public tokens are semantic W3C Design Tokens-style entries such as `color.surface.canvas`, `color.text.primary`, `color.accent.solid`, `radius.md`, and `motion.easing.standard`. Cryptic public aliases and incomplete required semantic groups are rejected by validation.
 
+`color.text.subtle` and the accent roles `hover`, `hover-contrast`, and `text` are optional. Subtle text supports body copy and must reach 4.5:1 against the canvas. `color.accent.text` is a label on `color.accent.subtle`. `color.accent.hover-contrast` is a label on `color.accent.hover`, which uses `color.accent.contrast` when it has no dedicated label. Both optional accent pairings must reach 4.5:1.
+
 Status: `ga-candidate`.
 
 ## Import design tokens

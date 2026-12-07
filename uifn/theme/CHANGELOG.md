@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Generate light and dark themes from supplied brand colors and validate text contrast.
+
 ## 0.0.5
 
 - Expose scrim, focus ring and info colors in first-party and brand themes.

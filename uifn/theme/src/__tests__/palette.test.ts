@@ -1,0 +1,99 @@
+import { contrastRatio, validateTokenTheme } from '@uifn/tokens';
+import { describe, expect, it } from 'vitest';
+import { createThemeFromPalette, mountTheme, type ThemePalette } from '../index';
+import fixture from '../../../tokens/src/__tests__/fixtures/skillplane-brand-v2-tokens.json';
+
+const light = { canvas: '#fff', text: '#111', accent: '#252080' };
+const dark = { canvas: '#181020', text: '#f5f4fa', accent: '#ad5cf6' };
+const options = { name: 'example', light, dark };
+
+function fixturePalette(appearance: 'light' | 'dark'): ThemePalette {
+  const colors = fixture.color.ui[appearance];
+  return {
+    canvas: colors.canvas.$value.hex,
+    text: colors.text.$value.hex,
+    textMuted: colors['text-muted'].$value.hex,
+    accent: colors.accent.$value.hex,
+    accentSoft: colors['accent-soft'].$value.hex,
+    accentText: colors['accent-text'].$value.hex,
+  };
+}
+
+describe('brand palettes', () => {
+  it('preserves fixture colors exactly and derives solid accent contrast', () => {
+    const palettes = { light: fixturePalette('light'), dark: fixturePalette('dark') };
+    const themes = createThemeFromPalette({ name: 'example', ...palettes });
+
+    for (const appearance of ['light', 'dark'] as const) {
+      expect(themes[appearance].mode).toBe(appearance);
+      expect(validateTokenTheme(themes[appearance]).ok).toBe(true);
+      const vars = mountTheme(themes[appearance]).vars;
+      expect(vars['--uifn-color-accent-solid']).toBe(appearance === 'light' ? '#7c28db' : '#ad5cf6');
+      expect(vars['--uifn-color-accent-subtle']).toBe(palettes[appearance].accentSoft);
+      expect(vars['--uifn-color-accent-text']).toBe(palettes[appearance].accentText);
+      expect(vars['--uifn-color-text-muted']).toBe(palettes[appearance].textMuted);
+      expect(contrastRatio(vars['--uifn-color-accent-text'], vars['--uifn-color-accent-subtle'])).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(vars['--uifn-color-accent-contrast'], vars['--uifn-color-accent-solid'])).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('maps supplied roles exactly and picks an independent hover label', () => {
+    const themes = createThemeFromPalette({ ...options, light: {
+      ...light,
+      surface: '#f4f1f8', surfaceRaised: '#fffaff', surfaceMuted: '#e7e0f0',
+      border: '#aaa6ae', borderStrong: '#68646f', textSubtle: '#555', accentHover: '#ece4f1',
+      danger: '#a31528', dangerSoft: '#ffdbe7', warning: '#734410', warningSoft: '#fff0d1',
+      success: '#165b43', successSoft: '#e1fff0', info: '#174091', infoSoft: '#e4ecff',
+      overlay: 'rgb(0 0 0 / 48%)', focus: 'color-mix(in srgb, gold 90%, white)',
+    } });
+    const vars = mountTheme(themes.light).vars;
+    expect(vars).toMatchObject({
+      '--uifn-color-surface-depth-1': '#f4f1f8', '--uifn-color-surface-raised': '#fffaff', '--uifn-color-surface-sunken': '#e7e0f0',
+      '--uifn-color-border-default': '#aaa6ae', '--uifn-color-border-strong': '#68646f', '--uifn-color-text-subtle': '#555',
+      '--uifn-color-accent-hover': '#ece4f1', '--uifn-color-accent-hover-contrast': '#000', '--uifn-color-accent-contrast': '#fff',
+      '--uifn-color-danger-solid': '#a31528', '--uifn-color-danger-subtle': '#ffdbe7',
+      '--uifn-color-warning-solid': '#734410', '--uifn-color-warning-subtle': '#fff0d1',
+      '--uifn-color-success-solid': '#165b43', '--uifn-color-success-subtle': '#e1fff0',
+      '--uifn-color-info-solid': '#174091', '--uifn-color-info-subtle': '#e4ecff',
+      '--uifn-color-overlay-scrim': 'rgb(0 0 0 / 48%)', '--uifn-color-focus-ring': 'color-mix(in srgb, gold 90%, white)',
+    });
+    expect(contrastRatio(vars['--uifn-color-accent-hover-contrast'], vars['--uifn-color-accent-hover'])).toBeGreaterThanOrEqual(4.5);
+    expect(validateTokenTheme(themes.light).ok).toBe(true);
+  });
+
+  it('derives the remaining steps and applies shared foundation overrides', () => {
+    const themes = createThemeFromPalette({ ...options, foundations: { radius: { md: '7px' }, fontFamily: 'Example Sans, sans-serif' } });
+
+    for (const appearance of ['light', 'dark'] as const) {
+      const vars = mountTheme(themes[appearance]).vars;
+      expect(vars['--uifn-color-surface-depth-0']).toBe(options[appearance].canvas);
+      expect(vars['--uifn-color-surface-depth-3']).not.toBe(vars['--uifn-color-surface-depth-0']);
+      expect(vars['--uifn-color-text-disabled']).not.toBe(vars['--uifn-color-text-muted']);
+      expect(vars['--uifn-color-danger-subtle']).not.toBe(vars['--uifn-color-danger-solid']);
+      expect(vars['--uifn-color-accent-hover']).toBeUndefined();
+      expect(vars['--uifn-color-text-subtle']).toBeUndefined();
+      expect(vars['--uifn-radius-sm']).toBe('4px');
+      expect(vars['--uifn-radius-md']).toBe('7px');
+      expect(vars['--uifn-typography-family-sans']).toBe('Example Sans, sans-serif');
+    }
+  });
+
+  it.each([
+    [{ accentText: '#eee', accentSoft: '#fff' }, 'color.accent.text', 'color.accent.subtle'],
+    [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
+    [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
+  ])('rejects a failing supplied color pair for %j', (roles, foreground, background) => {
+    expect(() => createThemeFromPalette({ ...options, light: { ...light, ...roles } })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_CONTRAST_FAILED',
+      details: expect.objectContaining({ appearance: 'light', foreground, background, minimum: 4.5 }),
+    }));
+  });
+
+  it('rejects unknown input roles', () => {
+    const unknown = { ...dark, background: '#222' };
+    expect(() => createThemeFromPalette({ ...options, dark: unknown })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_PUBLIC_NAME_INVALID',
+      details: { path: 'dark.background' },
+    }));
+  });
+});

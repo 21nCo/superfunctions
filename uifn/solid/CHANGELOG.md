@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Update exact UIfn package versions for brand palette support.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for the public color roles.

@@ -184,18 +184,31 @@ export function luminanceContrastRatio(first: number, second: number): number {
   return ratio;
 }
 
-/** The contrast ratio of two theme colors, rounded to two decimals. */
-export function contrastRatio(foreground: string, background: string): number {
-  const ratio = luminanceContrastRatio(
+function measureContrastRatio(foreground: string, background: string): number {
+  return luminanceContrastRatio(
     relativeLuminance(parseColorToOklch(foreground)),
     relativeLuminance(parseColorToOklch(background))
   );
+}
 
-  return Math.round(ratio * 100) / 100;
+/** The contrast ratio of two theme colors, rounded to two decimals. */
+export function contrastRatio(foreground: string, background: string): number {
+  return Math.round(measureContrastRatio(foreground, background) * 100) / 100;
 }
 
 /** The minimum contrast ratio of every theme contrast pair (WCAG AA body text). */
 export const CONTRAST_MINIMUM = 4.5;
+
+const OPTIONAL_TEXT_CONTRAST_PAIRS: Array<[string, string]> = [
+  ['color.text.subtle', 'color.surface.canvas'],
+  ['color.accent.text', 'color.accent.subtle'],
+  ['color.accent.contrast', 'color.accent.hover'],
+  ['color.accent.hover-contrast', 'color.accent.hover'],
+];
+
+function isOptionalTextContrastPair(foreground: string, background: string): boolean {
+  return OPTIONAL_TEXT_CONTRAST_PAIRS.some(([text, surface]) => text === foreground && surface === background);
+}
 
 export function validateContrastPair(
   foreground: string,
@@ -257,6 +270,9 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
     ['color.warning.contrast', 'color.warning.solid'],
     ['color.success.contrast', 'color.success.solid'],
     ['color.info.contrast', 'color.info.solid'],
+    ...OPTIONAL_TEXT_CONTRAST_PAIRS.filter(([foreground]) =>
+      foreground !== 'color.accent.contrast' || !tokens.has('color.accent.hover-contrast')
+    ),
   ];
 
   tokens.forEach((token, path) => {
@@ -270,19 +286,48 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
     pair.split('|') as [string, string]
   );
 
-  return uniquePairs.filter((pair) => {
-    const [foreground, background] = pair.map((path) => tokens.get(path));
-    return foreground && background &&
-      !foreground.$extensions?.uifn?.decorativeOnly && !background.$extensions?.uifn?.decorativeOnly;
+  return uniquePairs.filter(([foregroundPath, backgroundPath]) => {
+    const foreground = tokens.get(foregroundPath);
+    const background = tokens.get(backgroundPath);
+    return foreground && background && (isOptionalTextContrastPair(foregroundPath, backgroundPath) ||
+      (!foreground.$extensions?.uifn?.decorativeOnly && !background.$extensions?.uifn?.decorativeOnly));
   });
 }
 
-export function validateThemeContrast(theme: DesignTokenThemeInput): { ok: true; checkedPairs: number } {
+export function validateThemeContrast(theme: DesignTokenThemeInput): { ok: true; checkedPairs: number };
+export function validateThemeContrast(
+  theme: DesignTokenThemeInput,
+  options: { exactContrast?: boolean }
+): { ok: true; checkedPairs: number };
+export function validateThemeContrast(
+  theme: DesignTokenThemeInput,
+  { exactContrast = false }: { exactContrast?: boolean } = {}
+): { ok: true; checkedPairs: number } {
   const byPath = new Map(flattenTokens(theme.tokens).map(({ path, token }) => [path.join('.'), token]));
   const pairs = themeContrastPairs(byPath);
 
   pairs.forEach(([foregroundPath, backgroundPath]) => {
-    validateContrastPair(String(byPath.get(foregroundPath)!.$value), String(byPath.get(backgroundPath)!.$value));
+    const foreground = String(byPath.get(foregroundPath)!.$value);
+    const background = String(byPath.get(backgroundPath)!.$value);
+    if (!exactContrast && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
+      validateContrastPair(foreground, background);
+      return;
+    }
+    const paths = { foreground: foregroundPath, background: backgroundPath };
+    let ratio: number;
+    try {
+      ratio = measureContrastRatio(foreground, background);
+    } catch (error) {
+      if (!(error instanceof UIFnTokenError)) throw error;
+      throw new UIFnTokenError(error.code, error.message, { ...error.details, ...paths });
+    }
+    if (ratio < CONTRAST_MINIMUM) {
+      throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Token contrast is below the required minimum.', {
+        ...paths,
+        contrastRatio: ratio,
+        minimum: CONTRAST_MINIMUM,
+      });
+    }
   });
 
   return {
