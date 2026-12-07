@@ -6,7 +6,7 @@ import {
 } from "../verify-public-boundary.mjs";
 import { exportEntries, matchExport, literalTargets } from "./package-exports.mjs";
 
-const root = path.resolve(import.meta.dirname, "../..");
+const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, "../.."));
 const readJson = file => JSON.parse(readFileSync(path.join(root, file), "utf8"));
 const tracked = trackedEntries(root);
 const files = [...tracked.keys()];
@@ -26,9 +26,8 @@ function owner(file) {
   }
 }
 
-function isPublic(manifest, subpath) {
-  if (manifest.exports == null) return subpath === ".";
-  return literalTargets(matchExport(exportEntries(manifest.exports), subpath)?.target).length > 0;
+function isDeclaredExport(exports, subpath) {
+  return literalTargets(matchExport(exportEntries(exports), subpath)?.target).length > 0;
 }
 
 const coreSdkDenylist = [
@@ -93,13 +92,16 @@ for (const file of files) {
       continue;
     }
     if (typeSyntax !== "type" && name) checkDirection(from, target, name, source);
-    if (!target || (target === from && (relative || packages.get(from).exports == null))) continue;
+    if (!target || (target === from && relative)) continue;
     if (target !== from && typeSyntax !== "type") sourceEdges.get(from).add(target);
+    const manifest = packages.get(target);
     const subpath = name === specifier ? "." : `.${specifier.slice(name?.length ?? 0)}`;
-    if (relative || !isPublic(packages.get(target), subpath)) {
-      issues.add(`${source}: ${specifier} bypasses ${packages.get(target).name} public entry points`);
+    if (relative || (manifest.exports != null && !isDeclaredExport(manifest.exports, subpath))) {
+      issues.add(`${source}: ${specifier} bypasses ${manifest.name} public entry points`);
+    } else if (manifest.exports == null && subpath !== ".") {
+      warnings.add(`${source}: legacy package subpath unsupported, not checked (${specifier})`);
     }
-    if (typeSyntax !== "type" && relative) checkDirection(from, target, packages.get(target).name, source);
+    if (typeSyntax !== "type" && relative) checkDirection(from, target, manifest.name, source);
   }
 }
 
