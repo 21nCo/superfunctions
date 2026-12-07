@@ -1,5 +1,3 @@
-# Iconfn
+# IconFn
 
-The icon library
-
-> Note: We recommend using `Iconify` for icon needs.
+IconFn is a build-time icon pipeline built on Iconify's open icon data.
