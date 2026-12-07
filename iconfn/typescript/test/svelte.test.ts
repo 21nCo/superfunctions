@@ -70,7 +70,8 @@ describe("Svelte target", () => {
       compilerOptions: {
         strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true,
       },
-      include: ["App.svelte", "generated/**/*.svelte", "generated/index.ts", "sprite/Icon.svelte", "sprite/index.ts"],
+      include: ["**/*"],
+      exclude: ["sprite/Icon.tsx"],
     }));
     const checker = join(dirname(require.resolve("svelte-check/package.json")), "bin", "svelte-check");
     const diagnostics = execFileSync(process.execPath, [checker, "--workspace", project, "--tsconfig", config], {
@@ -96,19 +97,21 @@ describe("Svelte target", () => {
     const view = execFileSync(process.execPath, ["--input-type=module", "-e", [
       'import Icon from "./sprite/Icon.js";',
       'import { render } from "svelte/server";',
-      'const titled = render(Icon, { props: {name: "fixture-shape", title: "An <icon>", size: 32, tabindex: 0, className: "example"} });',
+      'const titled = render(Icon, { props: {name: "fixture-shape", title: "An <icon>", size: 32, tabindex: 0, className: "alias", class: "example", viewBox: "0 0 48 48"} });',
       'const decorative = render(Icon, { props: {name: "plain-mark", tabindex: 0} });',
       'console.log(JSON.stringify([titled.body, decorative.body]));',
     ].join("\n")], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
     const [titled, decorative] = JSON.parse(view);
     expect(titled).toContain('href="/assets/icons.svg?v=2#fixture-shape"');
-    expect(titled).toContain('viewBox="0 0 16 24"');
+    expect(titled).toContain('viewBox="0 0 48 48"');
+    expect(titled).toMatch(/<use[^>]* width="16"[^>]* height="24"/);
     expect(titled).toContain('width="32"');
     expect(titled).toContain('class="example"');
     expect(titled).toContain('tabindex="0"');
     expect(titled).toContain('role="img"');
     expect(titled).toMatch(/<title>An &lt;icon(?:>|&gt;)<\/title>/);
     expect(decorative).toContain('href="/assets/icons.svg?v=2#plain-mark"');
+    expect(decorative).toContain('viewBox="0 0 16 24"');
     expect(decorative).toContain('aria-hidden="true"');
     expect(decorative).toContain('focusable="false"');
     expect(decorative).not.toContain('tabindex=');

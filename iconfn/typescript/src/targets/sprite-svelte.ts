@@ -4,7 +4,7 @@ export const svelteSpriteComponent = `<!-- ${generatedBy}
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconViewBoxes, spriteUrl, type IconName } from "./index.js";
+  import { iconSizes, spriteUrl, type IconName } from "./index.js";
 
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {
     name: IconName;
@@ -14,13 +14,15 @@ export const svelteSpriteComponent = `<!-- ${generatedBy}
   };
 
   let { name, size = "1em", title, class: classValue, className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
+  const icon = $derived(iconSizes[name]);
+  const viewBox = $derived(icon && "0 0 " + icon.width + " " + icon.height);
 </script>
 
 <svg
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
-  viewBox={rest.viewBox ?? iconViewBoxes[name]}
+  viewBox={rest.viewBox ?? viewBox}
   width={width ?? size}
   height={height ?? size}
   role={title ? "img" : rest.role}
@@ -28,6 +30,6 @@ export const svelteSpriteComponent = `<!-- ${generatedBy}
   focusable={title ? rest.focusable : "false"}
 >
   {#if title}<title>{title}</title>{/if}
-  <use href={spriteUrl + "#" + name} />
+  <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />
 </svg>
 `;

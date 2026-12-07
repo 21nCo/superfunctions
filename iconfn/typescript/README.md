@@ -73,15 +73,19 @@ fragment so the component can append the symbol name.
 
 In React, import `{ Icon }` from `./generated/sprite/Icon`. In Svelte, import the
 default component from `./generated/sprite/Icon.svelte`. Both use the names in
-the `IconName` type exported by `./generated/sprite/index`.
+the `IconName` type exported by `./generated/sprite/index`. In a Svelte-only
+project with a broad TypeScript include, add `generated/sprite/Icon.tsx` to the
+`tsconfig.json` excludes. Svelte uses `class` when both `class` and `className`
+are provided.
 
 ```tsx
 <Icon name="lucide-arrow-right" size={24} title="Next" />
 ```
 
 Names use the kebab-case form of each configured component name. Each symbol
-keeps its own viewBox and scope for internal fragment references. Pass a title for a named
-icon or omit it for a decorative icon. `iconfn generate --check` checks the
+keeps its own viewBox and scope for internal fragment references. A custom
+component `viewBox` changes the framing while preserving the symbol's
+dimensions. Pass a title for a named icon or omit it for a decorative icon. `iconfn generate --check` checks the
 sprite, component files and license manifest.
 
 ## Local SVG sets

@@ -113,12 +113,12 @@ export function validateConfig(config: unknown, path: string, configDir: string)
   if (config.spriteUrl !== undefined) {
     try {
       const url = new URL(config.spriteUrl, "https://iconfn.invalid/");
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      if (config.spriteUrl.startsWith("//") || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
         /[\s\u0000-\u001f\u007f#\\]/u.test(config.spriteUrl)) {
         throw new Error("Expected a URL without a fragment");
       }
     } catch {
-      throw new Error(`${path} $/spriteUrl: use a relative or HTTP(S) sprite URL without credentials, whitespace, or a fragment`);
+      throw new Error(`${path} $/spriteUrl: use a relative path or an explicit HTTP(S) sprite URL without credentials, whitespace, or a fragment`);
     }
   }
   validateComponentNames(config.icons, path);

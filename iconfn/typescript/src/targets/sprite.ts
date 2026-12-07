@@ -1,4 +1,3 @@
-import { prepareIconBody } from "../generate/body.js";
 import { generatedBy, svgAttribution } from "../generate/headers.js";
 import type { Emitter } from "./index.js";
 import { reactSpriteComponent } from "./sprite-react.js";
@@ -13,25 +12,26 @@ function symbolName(name: string): string {
 export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
   const symbols = icons.map(({ name, icon, license }) => ({
     id: symbolName(name),
-    viewBox: `0 0 ${icon.width} ${icon.height}`,
-    body: prepareIconBody(icon.body, `${icon.prefix}:${icon.name}`, name, { namespaceMissingReferences: true }).body,
+    icon,
     license,
   }));
-  const xlink = symbols.some(({ body }) => body.includes('xlink:href=')) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : "";
+  const xlink = symbols.some(({ icon }) => icon.body.includes('xlink:href=')) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : "";
   const svg = [
     `<!-- ${generatedBy}`,
     ...symbols.map(({ license }) => svgAttribution(license)),
     "-->",
     `<svg xmlns="http://www.w3.org/2000/svg"${xlink}>`,
-    ...symbols.map(({ id, viewBox, body }) => `<symbol id="${id}" viewBox="${viewBox}">${body}</symbol>`),
+    ...symbols.map(({ id, icon }) => `<symbol id="${id}" viewBox="0 0 ${icon.width} ${icon.height}">${icon.body}</symbol>`),
     "</svg>",
     "",
   ].join("\n");
+  const sizes = Object.fromEntries(symbols.map(({ id, icon }) => [id, { width: icon.width, height: icon.height }]));
   const index = [
     `// ${generatedBy}`,
     `export const spriteUrl = ${JSON.stringify(spriteUrl)};`,
-    `export const iconViewBoxes = ${JSON.stringify(Object.fromEntries(symbols.map(({ id, viewBox }) => [id, viewBox])), null, 2)} as const;`,
-    "export type IconName = keyof typeof iconViewBoxes;",
+    `const sizes = ${JSON.stringify(sizes, null, 2)} as const;`,
+    "export type IconName = keyof typeof sizes;",
+    "export const iconSizes: Readonly<Record<string, { width: number; height: number } | undefined>> = sizes;",
     "",
   ].join("\n");
   return [

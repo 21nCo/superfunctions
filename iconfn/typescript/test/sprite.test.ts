@@ -1,10 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import { fixtureSet, linkFixturePackage, linkIconifyTools } from "./fixtures/icon-set.js";
+
+const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
+  JSDOM: new (source: string, options: { contentType: string }) => { window: Window };
+};
 
 let project: string;
 let config: string;
@@ -69,7 +73,7 @@ describe("sprite target", () => {
       window.close();
     }
     expect(read("index.ts")).toContain('spriteUrl = "./sprite.svg"');
-    expect(read("index.ts")).toContain("export type IconName = keyof typeof iconViewBoxes;");
+    expect(read("index.ts")).toContain("export type IconName = keyof typeof sizes;");
     expect(JSON.parse(read("iconfn-licenses.json")).icons.map((entry: { spdx: string }) => entry.spdx))
       .toEqual(["LicenseRef-example", "LicenseRef-example", "ISC", "MIT"]);
     writeFileSync(config, JSON.stringify({ icons: [...icons].reverse(), targets, custom }));
@@ -83,9 +87,10 @@ describe("sprite target", () => {
     expect(read("sprite.svg")).toBe(stale);
   });
 
-  it("keeps an unresolved fragment from binding to a different symbol", async () => {
+  it.each(["fixture-second", "iconfn-FixtureFirst-1"])("isolates the unresolved fragment %s before rewriting IDs", async (fragment) => {
     fixtureSet(project, "fixture", "MIT", { icons: {
-      first: { body: '<use href="#fixture-second" fill="url(#fixture-second)"/>' },
+      first: { body: '<defs><path id="shape"/></defs>'
+        + `<use xlink:href="#${fragment}" fill="url(#${fragment})"/>` },
       second: { body: "<circle/>" },
     } });
     writeFileSync(config, JSON.stringify({
@@ -93,10 +98,13 @@ describe("sprite target", () => {
     }));
     expect(await generate()).toBe(0);
     const svg = read("sprite.svg");
+    expect(svg).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"');
     expect(svg).toContain('<symbol id="fixture-second"');
-    expect(svg).toContain('href="#iconfn-FixtureFirst-missing-fixture-second" fill="url(#iconfn-FixtureFirst-missing-fixture-second)"');
+    expect(svg).toContain('id="iconfn-FixtureFirst-1"');
+    const missing = `iconfn-FixtureFirst-missing-${fragment}`;
+    expect(svg).toContain(`xlink:href="#${missing}" fill="url(#${missing})"`);
     expect(readFileSync(join(project, "standalone", "FixtureFirst.svg"), "utf8"))
-      .toContain('href="#fixture-second" fill="url(#fixture-second)"');
+      .toContain(`xlink:href="#${fragment}" fill="url(#${fragment})"`);
   });
 
   it("refuses component names that would become the same sprite symbol ID", async () => {
@@ -110,7 +118,7 @@ describe("sprite target", () => {
   });
 
   it.each(["javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
-    "https://example:fixture@example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
+    "https://example:fixture@example.invalid/sprite.svg", "//assets.example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
     writeFileSync(config, JSON.stringify({ icons: [], targets, spriteUrl }));
     expect(await generate()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("$/spriteUrl"));
