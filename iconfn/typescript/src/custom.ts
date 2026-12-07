@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { compareColors } from "@iconify/utils/lib/colors";
 import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
@@ -116,22 +115,20 @@ function invalidFile(file: string, error: unknown): Error {
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   // Preserve gradients, including SVG’s implicit black stops.
   if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
-  const { colors, hasUnsetColor } = tools.parseColors(svg);
-  const visibleColors = (palette: typeof colors) => palette.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
-  const visible = visibleColors(colors);
-  const [color] = visible;
-  if (visible.length > 1 || typeof color === "string") return;
-  if (color && hasUnsetColor && !compareColors(color, defaultFill)) {
-    // Count a missing fill as black only on shapes that can render that fill.
-    const copy = new tools.SVG(svg.toString());
-    const filled = tools.parseColors(copy, {
-      defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
-    });
-    if (visibleColors(filled.colors).length > 1) return;
-  }
+  // Resolve implicit black fills on a copy. Lines cannot paint their fill.
+  const copy = new tools.SVG(svg.toString());
+  const { colors } = tools.parseColors(copy, {
+    defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
+    callback: (attribute, original, _parsed, tag) => attribute === "fill" && tag === "line" ? "unset" : original,
+  });
+  const visible = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
+  if (visible.length > 1 || typeof visible[0] === "string") return;
   tools.parseColors(svg, {
     defaultColor: (_property, element) => ({ type: element.tag === "line" ? "none" : "current" }),
-    callback: (_attribute, original, parsed) => parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original,
+    callback: (attribute, original, parsed, tag) => {
+      if (attribute === "fill" && tag === "line") return original;
+      return parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original;
+    },
   });
 }
 

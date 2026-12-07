@@ -98,13 +98,14 @@ describe("local SVG sets", () => {
   it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
     linkTools();
     source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');
-    source("Line.svg", '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>');
+    source("Line.svg", '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>'
+      + '<line fill="#8c86ff" stroke="#5368ff" x1="1" y1="0" x2="9" y2="8"/>');
     source("Gradient.svg", '<defs><linearGradient id="paint"><stop offset="0"/><stop offset="1" stop-color="#5368ff"/></linearGradient></defs>'
       + '<path fill="url(#paint)" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
     config({ icons: ["brand:mark", "brand:line", "brand:gradient"], custom: { brand: { ...definition, monochrome: true } } });
     expect(await run()).toBe(0);
     expect(read("svg/BrandMark.svg")).toContain('fill="currentColor" stroke="currentColor"');
-    expect(read("svg/BrandLine.svg")).toContain('stroke="currentColor"');
+    expect(read("svg/BrandLine.svg").match(/stroke="currentColor"/g)).toHaveLength(2);
     expect(read("svg/BrandGradient.svg")).not.toContain("currentColor");
     expect(read("svg/BrandGradient.svg")).toContain('stop-color="#5368ff"');
   });
