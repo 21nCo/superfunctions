@@ -164,6 +164,19 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       ]);
     });
 
+    it("still hides tombstones from searches when versioned writes are off", async () => {
+      await adapter.remove({ resource: "docs", ids: ["d1"], versions: { d1: 4 } });
+      const plain = createAdapter(false);
+      const spy = vi.spyOn(globalThis, "fetch");
+      await plain.search({ resource: "docs", query: "true", fields: ["*"], limit: 5 });
+      await plain.searchAll({ query: "true", resources: ["docs"], limit: 5 });
+      const bodies = spy.mock.calls
+        .filter(([input]) => String(input).includes("_search"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies).toHaveLength(2);
+      for (const body of bodies) expect(JSON.stringify(body.post_filter)).toContain(DELETED);
+    });
+
     it("fails a remove without versions when the role may not check the index", async () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 403 }));
       await expect(adapter.remove({ resource: "absent", ids: ["d1"] })).rejects.toMatchObject({

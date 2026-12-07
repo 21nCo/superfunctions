@@ -179,8 +179,12 @@ export class ElasticsearchAdapter implements SearchAdapter {
     );
   }
 
+  /**
+   * OpenSearch always excludes tombstones, so an index written in versioned mode stays correct
+   * after an adapter switches `versionedWrites` off. Plain Elasticsearch never writes them.
+   */
   private searchPostFilter(): { post_filter?: unknown } {
-    return this.versionedWrites ? { post_filter: EXCLUDE_TOMBSTONES } : {};
+    return this.versionedWrites || this.dialect === "opensearch" ? { post_filter: EXCLUDE_TOMBSTONES } : {};
   }
 
   private indexName(resource: string): string {

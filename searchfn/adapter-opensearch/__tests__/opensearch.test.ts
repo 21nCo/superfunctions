@@ -100,6 +100,19 @@ describe("OpenSearchAdapter integration", () => {
     expect(await adapter.search({ resource: "docs", query: "incident", fields: ["*"], limit: 5 })).toEqual(["d1"]);
   });
 
+  it("hides tombstones after an adapter switches versioned writes off", async () => {
+    if (!available) return;
+
+    await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "incident" }, version: 1 }] });
+    await adapter.remove({ resource: "docs", ids: ["d1"], versions: { d1: 2 } });
+    const plain = new OpenSearchAdapter({
+      node: OPENSEARCH_URL,
+      indexPrefix: `searchfn_os_test_${testCounter}`,
+      versionedWrites: false,
+    });
+    expect(await plain.search({ resource: "docs", query: "true", fields: ["*"], limit: 5 })).toEqual([]);
+  });
+
   it("initializes a resource whose index a versioned write created first", async () => {
     if (!available) return;
 
