@@ -2213,7 +2213,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           namespace,
         });
         const live = await findLiveVersionIds(records);
-        let publishing: Set<string> | undefined;
+        // One read per page; a failed read fails every record that needs it, each kept for the next run.
+        let publishing: Promise<Set<string>> | undefined;
         // An upload renews the record while a store it gave up on may still publish.
         const expired = (record: FileArtifactRecord) => {
           const heldAt = (record.metadata?.processing as { heldAt?: unknown } | undefined)?.heldAt;
@@ -2235,8 +2236,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           const target = recordedStorageTarget(record) ?? getArtifactStorageTarget({ policy: '' });
           try {
             if (deletion) {
-              publishing ??= await findPublishingRefs();
-              const owner = await fileDeletionObjectOwner(record, target, publishing);
+              publishing ??= findPublishingRefs();
+              const owner = await fileDeletionObjectOwner(record, target, await publishing);
               if (owner === 'own-file') {
                 offset += 1;
                 continue;
