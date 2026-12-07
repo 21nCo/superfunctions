@@ -25,6 +25,7 @@ for kit in 2.69.3 3.2.0; do
         assert.equal(typeof adapter[name], "function", `${name} must be a function`);
       }
     '
-    ./node_modules/.bin/tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --types node consumer.mts
+    ./node_modules/.bin/tsc --noEmit --strict --exactOptionalPropertyTypes \
+      --module NodeNext --moduleResolution NodeNext --types node consumer.mts
   )
 done
