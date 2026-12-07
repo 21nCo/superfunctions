@@ -218,6 +218,14 @@ export function runConformanceSuite(factory: ConformanceAdapterFactory): void {
       expect(await titleMatches("alpha")).not.toContain("d1");
     });
 
+    it("ignores a remove older than the document it holds", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 5 }]);
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 4 } });
+      expect(await titleMatches("alpha")).toContain("d1");
+    });
+
     it("treats a write with the version it holds as a no-op", async () => {
       if (!honorsVersions()) return;
       await initialize(adapter);

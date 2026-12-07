@@ -435,10 +435,10 @@ describe("ElasticsearchAdapter write versions", () => {
     fetchSpy.mockRestore();
 
     expect(adapter.capabilities.versionedWrites).toBeUndefined();
-    const actions = bulkBodies.map((body) => JSON.parse(body.split("\n")[0]));
-    expect(actions).toEqual([
-      { index: { _index: "searchfn_todos", _id: "t1" } },
-      { delete: { _index: "searchfn_todos", _id: "t1" } },
+    const lines = bulkBodies.map((body) => body.trim().split("\n").map((line) => JSON.parse(line)));
+    expect(lines).toEqual([
+      [{ index: { _index: "searchfn_todos", _id: "t1" } }, { title: "alpha" }],
+      [{ delete: { _index: "searchfn_todos", _id: "t1" } }],
     ]);
   });
 });

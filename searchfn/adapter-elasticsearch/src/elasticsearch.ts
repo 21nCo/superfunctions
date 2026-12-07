@@ -486,7 +486,11 @@ export class ElasticsearchAdapter implements SearchAdapter {
     const indexName = this.indexName(resource);
     for (let attempt = 1; ; attempt++) {
       if (this.versionedWrites) await this.refreshBeforeClear(indexName, signal);
-      const response = await this.client.request<{ version_conflicts?: number }>({
+      const response = await this.client.request<{
+        version_conflicts?: number;
+        timed_out?: boolean;
+        failures?: unknown[];
+      }>({
         method: "POST",
         path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
         body: { query: { match_all: {} } },
@@ -495,6 +499,13 @@ export class ElasticsearchAdapter implements SearchAdapter {
       });
       // A document rewritten while the query ran (such as a tombstone) is skipped as a version
       // conflict; with versioned writes it would block the rebuild, so delete again.
+      if (this.versionedWrites && (response.body?.timed_out || response.body?.failures?.length)) {
+        // A partial pass can leave tombstones that would block the rebuild.
+        throw new SearchAdapterError(
+          "INTERNAL",
+          `Clearing ${indexName} did not finish (${response.body.timed_out ? "timed out" : "shard failures"}); retry the clear`,
+        );
+      }
       if (!this.versionedWrites || !response.body?.version_conflicts) return;
       if (attempt >= CLEAR_ATTEMPTS) {
         throw new SearchAdapterError(

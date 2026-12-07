@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
 import { OpenSearchAdapter } from "../src/index";
 import { DELETED, REVISION, installFakeOpenSearch, type FakeOpenSearch } from "./fake-opensearch";
+import { TOMBSTONE_SCRIPT, UPSERT_SCRIPT } from "../../adapter-elasticsearch/src/versioned-writes";
 
 const INDEX = "searchfn_versioned_docs";
 
@@ -9,11 +10,12 @@ interface ScriptBody {
   script: { params: Record<string, unknown> };
 }
 
-function createAdapter(): OpenSearchAdapter {
+function createAdapter(versionedWrites?: boolean): OpenSearchAdapter {
   return new OpenSearchAdapter({
     node: "http://opensearch.test:9200",
     indexPrefix: "searchfn_versioned",
     retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 1 },
+    versionedWrites,
   });
 }
 
@@ -118,13 +120,48 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
     });
 
     it("fails a clear it cannot refresh instead of leaving tombstones behind", async () => {
-      await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" } }] });
+      await adapter.remove({ resource: "docs", ids: ["d1"], versions: { d1: 4 } });
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 403 }));
       await expect(adapter.clear("docs")).rejects.toMatchObject({
         code: "FORBIDDEN",
         message: expect.stringContaining("indices:admin/refresh"),
       });
-      expect(fake.indices.get(INDEX)?.docs.size).toBe(1);
+      expect(fake.indices.get(INDEX)?.docs.get("d1")).toEqual({ [REVISION]: 4, [DELETED]: true });
+    });
+
+    it.each([
+      [{ timed_out: true }],
+      [{ failures: [{ cause: { type: "shard_failure" } }] }],
+    ])("fails a clear whose delete-by-query only partly ran (%o)", async (partial) => {
+      const spy = vi.spyOn(globalThis, "fetch");
+      const fakeFetch = spy.getMockImplementation()!;
+      spy.mockImplementation(async (input, init) =>
+        String(input).includes("_delete_by_query")
+          ? new Response(JSON.stringify({ deleted: 0, version_conflicts: 0, ...partial }), { status: 200 })
+          : fakeFetch(input, init),
+      );
+      await expect(adapter.clear("docs")).rejects.toMatchObject({ code: "INTERNAL" });
+      spy.mockImplementation(fakeFetch);
+    });
+
+    it("compares versions in the scripts and no-ops stale writes", () => {
+      const staleCheck = "((Number) next).longValue() <= ((Number) held).longValue()";
+      for (const script of [UPSERT_SCRIPT, TOMBSTONE_SCRIPT]) {
+        expect(script).toContain(staleCheck);
+        expect(script).toContain("if (stale) { ctx.op = 'noop'; }");
+      }
+      expect(TOMBSTONE_SCRIPT).toContain("ctx.op == 'create' ? 'noop' : 'delete'");
+    });
+
+    it("keeps the plain bulk writes of earlier releases when versioned writes are off", async () => {
+      const plain = createAdapter(false);
+      expect(plain.capabilities.versionedWrites).toBeUndefined();
+      await plain.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" }, version: 3 }] });
+      await plain.remove({ resource: "docs", ids: ["d1"], versions: { d1: 4 } });
+      expect(fake.bulkItems.map(({ kind, body }) => [kind, body])).toEqual([
+        ["index", { title: "alpha" }],
+        ["delete", undefined],
+      ]);
     });
 
     it("fails a remove without versions when the role may not check the index", async () => {

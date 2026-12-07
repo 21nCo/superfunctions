@@ -119,15 +119,26 @@ export function installFakeOpenSearch(): FakeOpenSearch {
     const index = indices.get(indexName);
     if (!index) return json(404, { error: { type: "index_not_found_exception" } });
     const request = JSON.parse(body) as { size?: number; query?: unknown; post_filter?: unknown };
-    const queryText = JSON.stringify(request.query ?? {}).match(/"query":"([^"]*)"/)?.[1] ?? "";
+    const queryJson = JSON.stringify(request.query ?? {});
+    const queryText = queryJson.match(/"query":"([^"]*)"/)?.[1] ?? "";
     const terms = words(queryText);
+    // multi_match fields ("*" or names, boosts stripped) and the metadata `terms` filters.
+    const fieldsMatch = queryJson.match(/"fields":(\[[^\]]*\])/);
+    const fields = fieldsMatch ? (JSON.parse(fieldsMatch[1]) as string[]).map((f) => f.split("^")[0]) : ["*"];
+    const filters = [...queryJson.matchAll(/"terms":\{"(__ns|__region)":(\[[^\]]*\])\}/g)].map(
+      ([, field, values]) => ({ field, values: JSON.parse(values) as string[] }),
+    );
     const excludesTombstones = JSON.stringify(request.post_filter ?? {}).includes(DELETED);
     const hits = [...index.docs.entries()]
       .filter(([, source]) => !(excludesTombstones && source[DELETED] === true))
+      .filter(([, source]) => filters.every(({ field, values }) => values.includes(String(source[field]))))
       .filter(([, source]) =>
         Object.entries(source).some(
           ([field, value]) =>
-            !field.startsWith("__") && typeof value === "string" && words(value).some((w) => terms.includes(w)),
+            !field.startsWith("__") &&
+            (fields.includes("*") || fields.includes(field)) &&
+            typeof value === "string" &&
+            words(value).some((w) => terms.includes(w)),
         ),
       )
       .map(([id]) => id)
