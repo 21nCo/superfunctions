@@ -15,6 +15,7 @@ export interface DesignToken {
     uifn?: {
       decorativeOnly?: boolean;
       contrastAgainst?: string;
+      additionalContrastAgainst?: readonly string[];
       minimumContrast?: number;
       fallbackValue?: string | number;
       reducedMotionValue?: string | number;
@@ -74,12 +75,15 @@ export class UIFnTokenError extends Error {
   }
 }
 
+const REQUIRED_TEXT_COLORS = ['primary', 'secondary', 'muted', 'disabled'] as const;
+const REQUIRED_ACCENT_COLORS = ['solid', 'subtle', 'contrast'] as const;
+
 export const PUBLIC_TOKEN_GROUPS = {
   color: {
     surface: ['canvas', 'raised', 'sunken', 'overlay', 'depth-0', 'depth-1', 'depth-2', 'depth-3', 'depth-4'],
-    text: ['primary', 'secondary', 'muted', 'disabled'],
+    text: [...REQUIRED_TEXT_COLORS, 'subtle'],
     border: ['subtle', 'default', 'strong'],
-    accent: ['solid', 'subtle', 'contrast'],
+    accent: [...REQUIRED_ACCENT_COLORS, 'hover', 'hover-contrast', 'text'],
     danger: ['solid', 'subtle', 'contrast'],
     warning: ['solid', 'subtle', 'contrast'],
     success: ['solid', 'subtle', 'contrast'],
@@ -127,9 +131,9 @@ export const CRYPTIC_PUBLIC_TOKEN_NAMES = new Set(['bgs1', 'fgs1', 'aps1', 'ccs1
 
 export const REQUIRED_PUBLIC_TOKEN_PATHS = [
   ...PUBLIC_TOKEN_GROUPS.color.surface.map((name) => ['color', 'surface', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.text.map((name) => ['color', 'text', name]),
+  ...REQUIRED_TEXT_COLORS.map((name) => ['color', 'text', name]),
   ...PUBLIC_TOKEN_GROUPS.color.border.map((name) => ['color', 'border', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.accent.map((name) => ['color', 'accent', name]),
+  ...REQUIRED_ACCENT_COLORS.map((name) => ['color', 'accent', name]),
   ...PUBLIC_TOKEN_GROUPS.color.danger.map((name) => ['color', 'danger', name]),
   ...PUBLIC_TOKEN_GROUPS.color.warning.map((name) => ['color', 'warning', name]),
   ...PUBLIC_TOKEN_GROUPS.color.success.map((name) => ['color', 'success', name]),

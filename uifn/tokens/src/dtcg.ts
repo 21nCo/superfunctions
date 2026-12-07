@@ -144,6 +144,8 @@ function readMetadata(node: JsonObject, path: string): Metadata {
         || ('decorativeOnly' in extension && typeof extension.decorativeOnly !== 'boolean')
         || ('minimumContrast' in extension && !finite(extension.minimumContrast))
         || ('contrastAgainst' in extension && typeof extension.contrastAgainst !== 'string')
+        || ('additionalContrastAgainst' in extension && (!Array.isArray(extension.additionalContrastAgainst) ||
+          !Array.from(extension.additionalContrastAgainst).every((target) => typeof target === 'string')))
         || ('fallbackValue' in extension && !isExtensionValue(extension.fallbackValue))
         || ('reducedMotionValue' in extension && !isExtensionValue(extension.reducedMotionValue))) {
         return invalid(path, 'Invalid DTCG $extensions.uifn metadata.');
@@ -313,14 +315,20 @@ export function parseDtcgTokens(json: unknown, options: DtcgTokenOptions = {}): 
     const type = resolveType(path, sources, types);
     const metadata = readMetadata(node, path);
     const extension = metadata.$extensions?.uifn;
-    if (extension?.contrastAgainst) {
-      const contrastTarget = sources.get(extension.contrastAgainst)?.destination;
-      if (contrastTarget === undefined && hasSourceToken(root, extension.contrastAgainst)) {
+    const remapContrastTarget = (target: string): string => {
+      const destination = sources.get(target)?.destination;
+      if (destination === undefined && hasSourceToken(root, target)) {
         return invalid(path, 'DTCG contrast target is outside the import.');
       }
-      if (contrastTarget !== undefined && contrastTarget !== extension.contrastAgainst) {
-        metadata.$extensions = { ...metadata.$extensions, uifn: { ...extension, contrastAgainst: contrastTarget } };
+      return destination ?? target;
+    };
+    if (extension?.contrastAgainst || extension?.additionalContrastAgainst) {
+      const uifn = { ...extension };
+      if (extension.contrastAgainst) uifn.contrastAgainst = remapContrastTarget(extension.contrastAgainst);
+      if (extension.additionalContrastAgainst) {
+        uifn.additionalContrastAgainst = extension.additionalContrastAgainst.map(remapContrastTarget);
       }
+      metadata.$extensions = { ...metadata.$extensions, uifn };
     }
     write({
       $type: type,

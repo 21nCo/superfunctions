@@ -465,6 +465,8 @@ describe('generateSwiftTokens', () => {
   it('keeps web-only roles out of generated Swift appearances', () => {
     const light = theme('light');
     const dark = theme('dark', {
+      'color.accent.hover': '#fff',
+      'color.text.subtle': '#fff',
       'color.overlay.scrim': 'rgb(0 0 0 / 56%)',
       'color.focus.ring': 'initial',
       'color.info.solid': 'oklch(73% 0.4 275)',
