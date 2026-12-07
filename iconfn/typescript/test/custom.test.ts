@@ -1,14 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generatedBy } from "../src/generate/headers.js";
-import { aggregateFixtureSet, fixtureSet } from "./fixtures/icon-set.js";
+import { aggregateFixtureSet, fixtureSet, linkIconifyTools } from "./fixtures/icon-set.js";
 
-const require = createRequire(import.meta.url);
 const definition = { dir: "./icons", license: "LicenseRef-example", author: "Example Brand" };
 const io = { log: vi.fn(), error: vi.fn() };
 let project: string;
@@ -26,12 +24,6 @@ afterEach(() => {
   vi.clearAllMocks();
   rmSync(project, { recursive: true, force: true });
 });
-
-function linkTools(): void {
-  const link = join(project, "node_modules", "@iconify", "tools");
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(dirname(require.resolve("@iconify/tools/package.json")), link, "junction");
-}
 
 function config(overrides: Partial<IconFnConfig> = {}): void {
   writeFileSync(configPath, JSON.stringify({
@@ -56,7 +48,7 @@ function read(path: string): string {
 
 describe("local SVG sets", () => {
   it("generates all shipped targets, tracks the declared license and reports skipped entries", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/>');
     source("multi.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
     mkdirSync(join(icons, "nested"));
@@ -87,7 +79,7 @@ describe("local SVG sets", () => {
   });
 
   it("counts an implicit SVG fill as black when comparing colors", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
     config({ custom: { brand: { ...definition, monochrome: true } } });
     expect(await run()).toBe(0);
@@ -96,7 +88,7 @@ describe("local SVG sets", () => {
   });
 
   it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');
     source("Line.svg", '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>'
       + '<line fill="#8c86ff" stroke="#5368ff" x1="1" y1="0" x2="9" y2="8"/>');
@@ -111,7 +103,7 @@ describe("local SVG sets", () => {
   });
 
   it("only counts a group fill when a descendant can paint it", async () => {
-    linkTools();
+    linkIconifyTools(project);
     const line = '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>';
     source("Mark.svg", `<g fill="#8c86ff">${line}</g>`);
     source("Mixed.svg", `<g fill="#8c86ff">${line}<rect width="5" height="5"/></g>`);
@@ -141,7 +133,7 @@ describe("local SVG sets", () => {
     ["colour substitution", '<path style="fill:var(--example-color)" d="M1 1L10 1L10 10z"/>', "", "unsupported function var in fill"],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
     source("Unsafe.svg", body, props);
     config();
@@ -172,7 +164,7 @@ describe("local SVG sets", () => {
     ["comment within a selector", ".ma/**/rk"],
     ["empty selector list entry", ".mark,"],
   ])("refuses an embedded stylesheet with %s", async (_form, selector) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path id="shape" class="mark" fill="red" d="M1 1L10 1L10 10z"/>`);
     config();
     expect(await run()).toBe(2);
@@ -189,7 +181,7 @@ describe("local SVG sets", () => {
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
     source("Artwork.svg", body, props);
     config({
@@ -202,7 +194,7 @@ describe("local SVG sets", () => {
   });
 
   it("imports colours declared as inline styles", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path paint-order="stroke" style="fill:blue;stroke:red" d="M1 1L10 1L10 10z"/>');
     config();
     expect(await run()).toBe(0);
@@ -215,7 +207,7 @@ describe("local SVG sets", () => {
     + '<path mask="url(#stencil)" fill="red" d="M1 1L10 1L10 10z"/>';
 
   it.each(['fill="white"', 'style="fill:white"'])("refuses a direct mask inheriting root %s before writing", async (rootPaint) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", maskBody(), rootPaint);
     config();
     expect(await run()).toBe(2);
@@ -227,7 +219,7 @@ describe("local SVG sets", () => {
     ["paint-order", 'paint-order="stroke"'],
     ["transform-origin", 'transform="rotate(90)" transform-origin="6 8"'],
   ])("refuses %s that cleanup would discard from the root", async (property, attrs) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path fill="red" stroke="blue" stroke-width="2" d="M1 1L10 1L10 10z"/>', attrs);
     config();
     expect(await run()).toBe(2);
@@ -237,7 +229,7 @@ describe("local SVG sets", () => {
   });
 
   it("refuses inherited root colour in a direct gradient", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<linearGradient id="paint"><stop stop-color="currentColor"/></linearGradient>'
       + '<path fill="url(#paint)" d="M1 1L10 1L10 10z"/>', 'color="red"');
     config();
@@ -247,7 +239,7 @@ describe("local SVG sets", () => {
   });
 
   it("preserves the explicit paint of a direct mask", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", maskBody(' fill="white"'));
     config();
     expect(await run()).toBe(0);
@@ -256,7 +248,7 @@ describe("local SVG sets", () => {
   });
 
   it("keeps root paint when all artwork stays within the generated wrapper", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M1 1L10 1L10 10z"/>', 'style="fill:red" width="12" height="16" role="img" aria-label="Test mark"');
     config();
     expect(await run()).toBe(0);
@@ -264,7 +256,7 @@ describe("local SVG sets", () => {
   });
 
   it("reports the original filename when Iconify rejects a source", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/>', "", "wrong-box");
     config();
     expect(await run()).toBe(2);
@@ -273,7 +265,7 @@ describe("local SVG sets", () => {
   });
 
   it("reports a rename for a filename outside the icon name grammar", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Brand Logo.svg", '<path d="M0 0h10v10z"/>');
     config();
     expect(await run()).toBe(2);
@@ -295,7 +287,7 @@ describe("local SVG sets", () => {
   });
 
   it.each(["svg", "react", "svelte"] as const)("protects custom inputs from the %s output target", async (framework) => {
-    linkTools();
+    linkIconifyTools(project);
     const sourceName = join(icons, "Mark.svg");
     const original = `<!-- ${generatedBy}\n-->\n<svg viewBox="0 0 12 16"><path d="M0 0h10v10z"/></svg>`;
     writeFileSync(sourceName, original);
@@ -306,7 +298,7 @@ describe("local SVG sets", () => {
   });
 
   it("records an opaque local LicenseRef containing NC without interpreting the identifier", async () => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
     const license = "LicenseRef-NC-ExampleBrand";
     config({ custom: { brand: { ...definition, license } } });
@@ -324,7 +316,7 @@ describe("local SVG sets", () => {
   });
 
   it("refuses a custom directory symlink to a location outside the config directory", async () => {
-    linkTools();
+    linkIconifyTools(project);
     const outside = mkdtempSync(join(tmpdir(), "iconfn-custom-outside-"));
     try {
       symlinkSync(outside, join(project, "outside"), "junction");
@@ -337,7 +329,7 @@ describe("local SVG sets", () => {
   });
 
   it.each([undefined, "CC-BY-NC-4.0", "Example-Unknown"])("refuses an undeclared or disallowed license (%s)", async (license) => {
-    linkTools();
+    linkIconifyTools(project);
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
     const invalid = { ...definition, license } as typeof definition;
     config({ custom: { brand: invalid } });

@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import type { IconifyIcon, IconifyJSON } from "@iconify/types";
@@ -38,8 +38,10 @@ interface PackageFiles {
 interface CachedSet {
   data: IconifyJSON;
   metadata: ResolvedIcon["set"];
+  searchLabels: string[];
 }
 
+export const iconNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const referencePattern = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const sets = new Map<string, CachedSet>();
 
@@ -76,9 +78,80 @@ function locateData(require: NodeRequire, name: string, iconsPath: string, infoP
   return info && isWithinDirectory(root, info) ? { package: name, manifest, icons, info } : undefined;
 }
 
-export function findInstalledSet(require: NodeRequire, prefix: string): PackageFiles | undefined {
+export function findInstalledSet(require: NodeRequire, prefix: string, includeAggregate = true): PackageFiles | undefined {
   return locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json")
-    ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json");
+    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json") : undefined);
+}
+
+function directoryEntries(directory: string): string[] {
+  try {
+    return readdirSync(directory);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+    throw error;
+  }
+}
+
+function discoverSets(require: NodeRequire, report: (message: string) => void) {
+  const prefixes = new Set<string>();
+  let skipAggregate = false;
+  for (const directory of require.resolve.paths("@iconify-json") ?? []) {
+    for (const name of directoryEntries(join(directory, "@iconify-json"))) {
+      if (iconNamePattern.test(name)) prefixes.add(name);
+    }
+  }
+  try {
+    const aggregate = resolveOptional(require, "@iconify/json/package.json");
+    if (aggregate) {
+      const root = dirname(aggregate);
+      const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
+      if (collections && isWithinDirectory(root, collections)) {
+        const data = readJson<unknown>(collections);
+        if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
+        for (const prefix of Object.keys(data)) if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+      }
+      for (const filename of directoryEntries(join(root, "json"))) {
+        if (!filename.endsWith(".json")) continue;
+        const prefix = filename.slice(0, -5);
+        if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+      }
+    }
+  } catch (error) {
+    skipAggregate = true;
+    report(`Skipping @iconify/json: ${error instanceof Error ? error.message : String(error)}.`);
+  }
+  return { prefixes: [...prefixes].sort(), skipAggregate };
+}
+
+interface CatalogOptions {
+  prefix?: string;
+  keywords?: boolean;
+  report: (message: string) => void;
+}
+
+export function* installedIconSets(cwd: string, { prefix, keywords = false, report }: CatalogOptions) {
+  const require = createRequire(join(realpathSync.native(cwd), "iconfn.config.json"));
+  if (prefix !== undefined && !iconNamePattern.test(prefix)) throw new Error(`Invalid icon set "${prefix}".`);
+  const { prefixes, skipAggregate } = prefix === undefined
+    ? discoverSets(require, report) : { prefixes: [prefix], skipAggregate: false };
+  for (const name of prefixes) {
+    try {
+      const files = findInstalledSet(require, name, !skipAggregate);
+      if (!files) {
+        if (prefix !== undefined) throw new Error(`Icon set "${prefix}" was not found among the installed sets.`);
+        continue;
+      }
+      const set = loadSet(files, name, false);
+      const root = dirname(files.manifest);
+      const metadataPath = keywords && files.package !== "@iconify/json"
+        ? resolveOptional(require, `${files.package}/metadata.json`, "metadata.json") : undefined;
+      const metadata = metadataPath && isWithinDirectory(root, metadataPath) ? readJson<unknown>(metadataPath) : undefined;
+      yield { prefix: name, ...set, keywords: isRecord(metadata) ? metadata : undefined };
+    } catch (error) {
+      if (prefix !== undefined) throw error;
+      report(`Skipping Iconify set "${name}": ${error instanceof Error ? error.message : String(error)}.`);
+    }
+  }
 }
 
 function readJson<T>(path: string): T {
@@ -93,7 +166,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"], "version" | "package"> {
+function readInfo(files: PackageFiles, prefix: string) {
   const value = readJson<unknown>(files.info);
   const invalid = () => new Error(`Invalid Iconify set metadata for "${prefix}" at ${files.info}`);
   if (!isRecord(value)) throw invalid();
@@ -102,7 +175,7 @@ function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"]
     : value;
   if (!isRecord(info)) throw invalid();
 
-  const { name = prefix, author, license } = info;
+  const { name = prefix, author, license, category, tags } = info;
   if (typeof name !== "string") throw invalid();
   const result: Omit<ResolvedIcon["set"], "version" | "package"> = { name, author: undefined, license: undefined };
   if (author !== undefined) {
@@ -115,12 +188,14 @@ function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"]
       (license.url !== undefined && typeof license.url !== "string")) throw invalid();
     result.license = { title: license.title, spdx: license.spdx, url: license.url };
   }
-  return result;
+  const searchLabels = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
+  if (typeof category === "string") searchLabels.push(category);
+  return { info: result, searchLabels };
 }
 
-function loadSet(files: PackageFiles, prefix: string): CachedSet {
+function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
   const cacheKey = JSON.stringify([files.manifest, files.icons, prefix]);
-  const cached = sets.get(cacheKey);
+  const cached = cache ? sets.get(cacheKey) : undefined;
   if (cached) return cached;
 
   const raw = readJson<unknown>(files.icons);
@@ -151,7 +226,7 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
     entry.rotate = rotate % 4;
   }
 
-  const info = readInfo(files, prefix);
+  const { info, searchLabels } = readInfo(files, prefix);
   const manifest = readJson<{ name?: unknown; version?: unknown } | null>(files.manifest);
   const version = manifest?.version;
   if (typeof version !== "string" || !version) {
@@ -159,8 +234,8 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
   }
 
   const packageName = typeof manifest?.name === "string" && manifest.name ? manifest.name : files.package;
-  const result = { data, metadata: { ...info, package: packageName, version } };
-  sets.set(cacheKey, result);
+  const result = { data, metadata: { ...info, package: packageName, version }, searchLabels };
+  if (cache) sets.set(cacheKey, result);
   return result;
 }
 
@@ -180,7 +255,7 @@ function distance(left: string, right: string): number {
   return previous[right.length];
 }
 
-function aliasParents(data: IconifyJSON, name: string): string[] | undefined {
+export function aliasParents(data: IconifyJSON, name: string): string[] | undefined {
   const parents: string[] = [];
   const visited = new Set<string>();
   let current = name;
@@ -194,18 +269,15 @@ function aliasParents(data: IconifyJSON, name: string): string[] | undefined {
   return parents;
 }
 
-function unknownIcon(ref: string, name: string, data: IconifyJSON): Error {
-  const names = [...new Set([...Object.keys(data.icons), ...Object.keys(data.aliases ?? {})])];
-  const suggestions = names
-    .map((candidate) => ({ candidate, distance: distance(name, candidate) }))
+export function closestIconNames(name: string, names: Iterable<string>, usable = (_name: string) => true): string[] {
+  const ranked = Array.from(names, (candidate) => ({ candidate, distance: distance(name, candidate) }))
     .sort((left, right) => left.distance - right.distance || (left.candidate < right.candidate ? -1 : 1));
   const closest: string[] = [];
-  for (const { candidate } of suggestions) {
-    if (aliasParents(data, candidate)) closest.push(candidate);
+  for (const { candidate } of ranked) {
+    if (usable(candidate)) closest.push(candidate);
     if (closest.length === 5) break;
   }
-  const hint = closest.length ? ` Closest names: ${closest.join(", ")}.` : "";
-  return new Error(`Unknown icon "${ref}".${hint}`);
+  return closest;
 }
 
 /** Resolve one icon from local npm packages, including aliases and transforms. */
@@ -222,7 +294,10 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
   const parents = aliasParents(set.data, name);
   if (!parents) {
     if (set.data.aliases?.[name]) throw new Error(`Invalid alias "${ref}" at ${files.icons}: no base icon`);
-    throw unknownIcon(ref, name, set.data);
+    const names = new Set([...Object.keys(set.data.icons), ...Object.keys(set.data.aliases ?? {})]);
+    const suggestions = closestIconNames(name, names, (candidate) => aliasParents(set.data, candidate) !== undefined);
+    const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
+    throw new Error(`Unknown icon "${ref}".${hint}`);
   }
   // Iconify merges the icon with its chain. Supplying the resolved parents
   // avoids the recursive traversal in getIconData for long alias chains.

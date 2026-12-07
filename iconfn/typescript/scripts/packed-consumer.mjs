@@ -76,6 +76,7 @@ try {
   const [pack] = JSON.parse(runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
   const files = pack.files.map(({ path }) => path);
   assert.ok(files.includes("schema/iconfn.config.schema.json"));
+  assert.ok(files.includes("schema/cli-output.schema.json"));
   assert.ok(files.includes("dist/index.d.ts"));
   assert.ok(files.includes("dist/index.d.cts"));
   const consumer = {

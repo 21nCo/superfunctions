@@ -1,4 +1,5 @@
 import { attribution, generatedBy } from "../generate/headers.js";
+import { componentFile } from "./component-file.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 function component({ name, icon, license, instanceParts }: PreparedIcon): string {
@@ -46,7 +47,7 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
 }
 
 export const emitSvelte: Emitter = (icons) => [
-  ...icons.map((icon) => ({ path: `${icon.name}.svelte`, contents: component(icon) })),
+  ...icons.map((icon) => ({ path: componentFile("svelte", icon.name), contents: component(icon) })),
   {
     path: "index.ts",
     contents: [
