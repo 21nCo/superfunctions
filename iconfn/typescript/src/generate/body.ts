@@ -72,7 +72,9 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
 }
 
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
-export function prepareIconBody(body: string, ref: string, component: string): {
+export function prepareIconBody(
+  body: string, ref: string, component: string, { namespaceMissingReferences = false } = {},
+): {
   body: string;
   instanceParts: string[];
 } {
@@ -120,14 +122,20 @@ export function prepareIconBody(body: string, ref: string, component: string): {
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
+  const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
-    if (name === "href" || name === "xlink:href") return `#${ids.get(value.slice(1)) ?? value.slice(1)}`;
+    if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
-      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g,
-        (match, separator: string, id: string) => ids.has(id) ? `${separator}${ids.get(id)}.` : match);
+      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g, (match, separator: string, original: string) => {
+        const id = fragmentId(original);
+        return id ? `${separator}${id}.` : match;
+      });
     }
-    return value.replace(localUrl, (match, _quote: string, id: string) => ids.has(id) ? `url(#${ids.get(id)})` : match);
+    return value.replace(localUrl, (match, _quote: string, original: string) => {
+      const id = fragmentId(original);
+      return id ? `url(#${id})` : match;
+    });
   };
 
   const instanceParts = chunks.map((chunk) => {

@@ -3,6 +3,7 @@ const { JSDOM } = require("jsdom");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const { FixtureShape, PlainMark } = require("./compiled/generated/index.js");
+const { Icon: SpriteIcon } = require("./compiled/sprite/Icon.js");
 
 const { window } = new JSDOM();
 global.window = window;
@@ -46,6 +47,30 @@ assert.equal(titled.getAttribute("class"), "icon");
 assert.equal(titled.getAttribute("data-example"), "passed");
 assert.equal(titled.querySelector("title").textContent, title);
 assert.equal(titled.querySelector("title").firstElementChild, null);
+
+const sprite = render(React.createElement(SpriteIcon, {
+  name: "fixture-shape", size: 32, title, tabIndex: 0, className: "icon", viewBox: "0 0 48 48",
+})).querySelector("svg");
+assert.equal(sprite.getAttribute("width"), "32");
+assert.equal(sprite.getAttribute("viewBox"), "0 0 48 48");
+assert.equal(sprite.getAttribute("class"), "icon");
+assert.equal(sprite.getAttribute("role"), "img");
+assert.equal(sprite.getAttribute("aria-hidden"), null);
+assert.equal(sprite.getAttribute("tabindex"), "0");
+assert.equal(sprite.querySelector("title").textContent, title);
+assert.equal(sprite.querySelector("use").getAttribute("href"), "/assets/icons.svg?v=2#fixture-shape");
+assert.equal(sprite.querySelector("use").getAttribute("width"), "16");
+assert.equal(sprite.querySelector("use").getAttribute("height"), "24");
+
+const spriteDecorative = render(React.createElement(SpriteIcon, {
+  name: "plain-mark", tabIndex: 0, children: "ignored", dangerouslySetInnerHTML: { __html: "ignored" },
+})).querySelector("svg");
+assert.equal(spriteDecorative.getAttribute("viewBox"), "0 0 16 24");
+assert.equal(spriteDecorative.getAttribute("aria-hidden"), "true");
+assert.equal(spriteDecorative.getAttribute("focusable"), "false");
+assert.equal(spriteDecorative.getAttribute("tabindex"), null);
+assert.equal(spriteDecorative.querySelector("title"), null);
+assert.equal(spriteDecorative.textContent, "");
 
 const pair = render(React.createElement(
   React.Fragment,
