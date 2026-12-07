@@ -23,6 +23,7 @@ describe('parseDtcgTokens', () => {
     ['dimension', '-2px', '-2px'],
     ['dimension', { value: 0.5, unit: 'rem' }, '0.5rem'],
     ['fontFamily', 'system-ui, sans-serif', 'system-ui, sans-serif'],
+    ['fontFamily', '\u0661Brand, serif', '\u0661Brand, serif'],
     ['fontFamily', '123', '"123"'],
     ['fontFamily', ['Example Sans', 'system-ui'], '"Example Sans", system-ui'],
     ['fontFamily', ['123', 'A "Quoted" Name', 'serif'], '"123", "A \\"Quoted\\" Name", serif'],

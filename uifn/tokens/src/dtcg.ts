@@ -28,7 +28,10 @@ const CSS_COLORS = [
 const REFERENCE = /^\{([^{}]+)\}$/;
 const DIMENSION = new RegExp(`^${CSS_CHANNEL}(?:px|rem)$`, 'i');
 const DURATION = new RegExp(`^${CSS_CHANNEL}(?:ms|s)$`, 'i');
-const FONT_WORD = String.raw`(?!(?:default|inherit|initial|unset|revert|revert-layer)(?![-_\p{L}\p{N}]))(?:--|-?[_\p{L}])[-_\p{L}\p{N}]*`;
+// https://www.w3.org/TR/css-syntax-3/#non-ascii-ident-code-point
+const FONT_IDENT_START = String.raw`A-Z_\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u037D\u037F-\u1FFF\u200C\u200D\u203F\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{10FFFF}`;
+const FONT_IDENT_CHAR = `[-0-9${FONT_IDENT_START}]`;
+const FONT_WORD = `(?!(?:default|inherit|initial|unset|revert|revert-layer)(?!${FONT_IDENT_CHAR}))(?:--|-?[${FONT_IDENT_START}])${FONT_IDENT_CHAR}*`;
 const FONT_IDENTIFIER = new RegExp(`^${FONT_WORD}$`, 'iu');
 const CSS_FONT_NAME = String.raw`(?:"[^"\\\x00-\x1f]+"|'[^'\\\x00-\x1f]+'|${FONT_WORD}(?: +${FONT_WORD})*)`;
 const FONT_FAMILY = new RegExp(String.raw`^${CSS_FONT_NAME}(?:\s*,\s*${CSS_FONT_NAME})*$`, 'iu');

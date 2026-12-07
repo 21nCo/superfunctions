@@ -14,8 +14,12 @@ export interface OklchRampOptions {
 
 const UNSIGNED_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const SIGNED_NUMBER = String.raw`[+-]?${UNSIGNED_NUMBER}`;
+const HUE_TO_DEGREES = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
 const OKLCH_PATTERN = new RegExp(
-  String.raw`^oklch\(\s*(?:(${UNSIGNED_NUMBER})(%)?|none)\s+(?:(${UNSIGNED_NUMBER})|none)\s+(?:(${SIGNED_NUMBER})(?:deg)?|none)\s*\)$`,
+  String.raw`^oklch\(\s*(?:(?<lightness>${UNSIGNED_NUMBER})(?<lightnessPercent>%)?|none)\s+`
+    + String.raw`(?:(?<chroma>${UNSIGNED_NUMBER})(?<chromaPercent>%)?|none)\s+`
+    + String.raw`(?:(?<hue>${SIGNED_NUMBER})(?<unit>deg|grad|rad|turn)?|none)`
+    + String.raw`(?:\s*/\s*(?<alpha>${SIGNED_NUMBER})(?<alphaPercent>%)?)?\s*\)$`,
   'i',
 );
 const HEX_COLOR_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -29,18 +33,23 @@ function normalizeHue(hue: number): number {
 }
 
 export function parseOklch(input: string): OklchColor {
-  const match = input.trim().match(OKLCH_PATTERN);
+  const components = input.trim().match(OKLCH_PATTERN)?.groups;
 
-  if (!match) {
+  if (!components) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an OKLCH color string.', {
       input,
     });
   }
 
   // Missing components contribute zero outside of color interpolation.
-  const l = Number(match[1] ?? 0) / (match[2] ? 100 : 1);
-  const c = Number(match[3] ?? 0);
-  const h = Number(match[4] ?? 0);
+  const l = Number(components.lightness ?? 0) / (components.lightnessPercent ? 100 : 1);
+  const c = Number(components.chroma ?? 0) * (components.chromaPercent ? 0.004 : 1);
+  const unit = (components.unit?.toLowerCase() ?? 'deg') as keyof typeof HUE_TO_DEGREES;
+  const h = Number(components.hue ?? 0) * HUE_TO_DEGREES[unit];
+  const alpha = Number(components.alpha ?? 1) / (components.alphaPercent ? 100 : 1);
+  if (alpha !== 1) {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an opaque OKLCH color.', { input });
+  }
   if (![l, c, h].every(Number.isFinite)) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite OKLCH components.', {
       input,
