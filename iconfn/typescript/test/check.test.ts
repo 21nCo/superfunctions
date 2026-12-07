@@ -120,6 +120,57 @@ describe("iconfn check", () => {
     });
   });
 
+  it("checks the union of exports for targets sharing one specifier", async () => {
+    configure({
+      targets: definitions.targets.map((target) => ({ ...target, importPath: "./icons" })),
+    });
+    file("src/app.ts", 'import { TestHouse, IconName, spriteUrl, iconSizes, IconProps } from "./icons";');
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([
+      { file: "src/app.ts", line: 1, kind: "import", name: "IconProps" },
+    ]);
+    expect(output().unused).toEqual(["test:arrow", "test:star", "test:unused"]);
+  });
+
+  it("reports a dynamic prop override even when its earlier literal was unrelated", async () => {
+    file("src/app.tsx", "const view = <Tile icon='placeholder' {...props}/>;");
+    expect(await run("--json", "--unused-fail")).toBe(0);
+    expect(output()).toEqual({
+      missing: [],
+      unused: [],
+      unknown: [{ file: "src/app.tsx", line: 1, kind: "prop" }],
+    });
+  });
+
+  it("checks Svelte slot props and keeps line numbers after a BOM", async () => {
+    linkFixturePackage(project, "svelte");
+    file("src/bom.svelte", [
+      "\uFEFF<script>",
+      "import {",
+      "MissingImport",
+      "} from '$lib/icons'",
+      "</script>",
+      '<slot icon="test:missing"/>',
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([
+      { file: "src/bom.svelte", line: 3, kind: "import", name: "MissingImport" },
+      { file: "src/bom.svelte", line: 6, kind: "prop", name: "test:missing" },
+    ]);
+  });
+
+  it.each([
+    "export @sealed class Standard { accessor width = 24; }",
+    "@injectable class Legacy { constructor(@inject value: string) {} }",
+    "import defer * as library from 'test-module';",
+  ])("still checks TypeScript imports alongside %s", async (syntax) => {
+    file("src/decorated.ts", `import { MissingIcon } from '$lib/icons';\n${syntax}`);
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([
+      { file: "src/decorated.ts", line: 1, kind: "import", name: "MissingIcon" },
+    ]);
+  });
+
   it("warns on unused icons by default and fails with --unused-fail", async () => {
     file("src/app.ts", "import { TestHouse } from '$lib/icons';");
     expect(await run()).toBe(0);

@@ -11,6 +11,30 @@ import { symbolName } from "./targets/sprite.js";
 const defaultIncludes = ["src/**/*.{ts,tsx,js,jsx,svelte}"];
 const supported = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".svelte"]);
 
+const targetSupportExports = {
+  react: ["IconName"],
+  svelte: ["IconName"],
+  svg: ["IconName"],
+  sprite: ["IconName", "iconSizes", "spriteUrl"],
+} satisfies Record<IconFnConfig["targets"][number]["framework"], string[]>;
+
+interface TargetExports {
+  components: boolean;
+  support: Set<string>;
+}
+
+function configuredImports(targets: IconFnConfig["targets"]): Map<string, TargetExports> {
+  const imports = new Map<string, TargetExports>();
+  for (const { framework, importPath } of targets) {
+    if (importPath === undefined) continue;
+    const exports = imports.get(importPath) ?? { components: false, support: new Set<string>() };
+    exports.components ||= framework !== "sprite";
+    for (const name of targetSupportExports[framework]) exports.support.add(name);
+    imports.set(importPath, exports);
+  }
+  return imports;
+}
+
 interface Location {
   file: string;
   line: number;
@@ -52,10 +76,8 @@ export function checkIcons(configPath: string): CheckResult {
   const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
   const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
   const refs = new Set(components.values());
-  const imports = new Set(config.targets.flatMap(({ importPath }) => importPath === undefined ? [] : [importPath]));
-  const componentImports = new Set(config.targets.flatMap(({ framework, importPath }) =>
-    framework !== "sprite" && importPath !== undefined ? [importPath] : []));
-  const settings = { imports, sprite: config.targets.some(({ framework }) => framework === "sprite"),
+  const imports = configuredImports(config.targets);
+  const settings = { imports: new Set(imports.keys()), sprite: config.targets.some(({ framework }) => framework === "sprite"),
     stringProps: new Set(config.check?.stringProps) };
   const outputDirs = config.targets.map(({ outDir }, index) =>
     resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`));
@@ -68,7 +90,7 @@ export function checkIcons(configPath: string): CheckResult {
     if (!supported.has(extension)) continue;
     const path = realpathSync.native(join(configDir, file));
     if (!isWithinDirectory(configDir, path)) throw new Error(`Source file "${file}" must stay inside the config directory.`);
-    const source = readFileSync(path, "utf8");
+    const source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
     if (isGenerated(source) && outputDirs.some((output) => isWithinDirectory(output, path))) continue;
     let tree: unknown;
     try {
@@ -76,7 +98,7 @@ export function checkIcons(configPath: string): CheckResult {
         svelte ??= require("svelte/compiler") as typeof import("svelte/compiler");
         tree = svelte.parse(source, { modern: true });
       } else {
-        tree = parseJavaScript(source, extension);
+        tree = parseJavaScript(source, file);
       }
     } catch (error) {
       throw new Error(`Cannot scan "${file}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -94,11 +116,10 @@ export function checkIcons(configPath: string): CheckResult {
           result.unknown.push(location);
           continue;
         }
-        if (kind === "import" && (name === "IconProps" || name === "IconName") && !components.has(name)) continue;
-        const spriteImport = module !== undefined && !componentImports.has(module);
-        if (spriteImport && (name === "iconSizes" || name === "spriteUrl")) continue;
-        const ref = kind === "import" ? (spriteImport ? undefined : components.get(name))
+        const exports = module === undefined ? undefined : imports.get(module);
+        const ref = kind === "import" ? (exports?.components ? components.get(name) : undefined)
           : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : undefined;
+        if (!ref && exports?.support.has(name)) continue;
         if (ref) used.add(ref);
         else result.missing.push({ ...location, name });
       }

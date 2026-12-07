@@ -1,4 +1,5 @@
-import { parse, type ParserPlugin } from "@babel/parser";
+import { parse, type ParserOptions, type ParserPlugin } from "@babel/parser";
+import { extname } from "node:path";
 import { referencePattern } from "./resolve.js";
 
 export interface SourceUse {
@@ -89,17 +90,13 @@ function scanAttributes(node: SyntaxNode, settings: ScanSettings, emit: (use: So
       spriteUse = { kind: "sprite", offset: offset(attribute), name: attributeText(attribute.value) };
     } else if (settings.stringProps.has(key)) {
       const name = attributeText(attribute.value);
-      if (name === undefined || referencePattern.test(name)) {
-        propUses.set(key, { kind: "prop", offset: offset(attribute), name });
-      } else {
-        propUses.delete(key);
-      }
+      propUses.set(key, { kind: "prop", offset: offset(attribute), name });
     }
   }
   if (spriteUse) emit(spriteUse);
   for (const use of propUses.values()) {
     if (use.offset < lastSpread) use.name = undefined;
-    emit(use);
+    if (use.name === undefined || referencePattern.test(use.name)) emit(use);
   }
 }
 
@@ -114,7 +111,8 @@ export function scanIconSource(
     if (!node) continue;
     if (node.type === "ImportDeclaration" || node.type === "ImportExpression") scanImport(node, settings.imports, emit);
     if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
-      node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf") {
+      node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf" ||
+      node.type === "SlotElement") {
       scanAttributes(node, settings, emit);
     }
     const children = Object.values(node);
@@ -129,9 +127,21 @@ export function scanIconSource(
   }
 }
 
-export function parseJavaScript(source: string, extension: string): unknown {
-  const plugins: ParserPlugin[] = [];
-  if ([".ts", ".tsx", ".mts", ".cts"].includes(extension)) plugins.push("typescript");
+export function parseJavaScript(source: string, file: string): unknown {
+  const extension = extname(file).toLowerCase();
+  const plugins: ParserPlugin[] = ["decoratorAutoAccessors", "deferredImportEvaluation"];
+  if ([".ts", ".tsx", ".mts", ".cts"].includes(extension)) {
+    plugins.push(["typescript", { dts: /\.d\.[cm]?ts$/i.test(file) }]);
+  }
   if ([".js", ".jsx", ".tsx"].includes(extension)) plugins.push("jsx");
-  return parse(source, { sourceType: "unambiguous", createImportExpressions: true, attachComment: false, plugins });
+  const sourceType = extension === ".cjs" || extension === ".cts" ? "commonjs" : "unambiguous";
+  const options: ParserOptions = { sourceType, createImportExpressions: true, attachComment: false };
+  try {
+    // Legacy mode accepts TypeScript's parameter decorators. Standard mode
+    // additionally allows `export @decorator class`, which legacy mode rejects.
+    return parse(source, { ...options, plugins: [...plugins, "decorators-legacy"] });
+  } catch (legacyError) {
+    if (!source.includes("@")) throw legacyError;
+    return parse(source, { ...options, plugins: [...plugins, "decorators"] });
+  }
 }
