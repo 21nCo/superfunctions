@@ -838,6 +838,7 @@ function mdxSpecifiers({ mdx }, source) {
  */
 export function importSpecifiers(file, source, parsed, { includeTypeSyntax = false } = {}) {
   const extension = path.posix.extname(file).toLowerCase();
+  const declaration = /\.d\.[cm]?ts$/i.test(file);
   let found;
   if (MODULE_EXTENSIONS.has(extension)) found = tsSpecifiers(parsed.ts, file, source, scriptKind(parsed.ts, extension));
   else if (extension === ".svelte") found = svelteSpecifiers(parsed, file, source);
@@ -846,7 +847,9 @@ export function importSpecifiers(file, source, parsed, { includeTypeSyntax = fal
   else return [];
   return found
     .map(({ specifier, offset, line, typeSyntax }) => ({
-      specifier, line: line ?? lineAt(source, offset), ...(includeTypeSyntax && typeSyntax && { typeSyntax }),
+      specifier,
+      line: line ?? lineAt(source, offset),
+      ...(includeTypeSyntax && (declaration || typeSyntax) && { typeSyntax: declaration ? "type" : typeSyntax }),
     }))
     .sort((left, right) => left.line - right.line);
 }

@@ -27,7 +27,7 @@ function owner(file) {
 }
 
 function isPublic(manifest, subpath) {
-  if (manifest.exports === undefined) return subpath === ".";
+  if (manifest.exports == null) return subpath === ".";
   return literalTargets(matchExport(exportEntries(manifest.exports), subpath)?.target).length > 0;
 }
 
@@ -61,11 +61,15 @@ for (const [dir, manifest] of packages) {
 }
 
 const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|fixtures)\/|\.(?:test|spec)\.[^.]+$/;
+const testTool = /^(?:vitest|playwright|jest)\.(?:config|global-setup|setup)(?:\.[^/]+)?$/;
+// The DOM workspace keeps its Playwright page harnesses in browser/.
+const browserHarness = "uifn/dom/browser/";
 const sourceEdges = new Map(workspaces.map(dir => [dir, new Set()]));
 for (const file of files) {
   if (!isSourceFile(file) || !["100644", "100755"].includes(tracked.get(file))) continue;
   const from = owner(file);
-  if (!from || testSource.test(path.posix.relative(from, file))) continue;
+  if (!from || testSource.test(path.posix.relative(from, file)) ||
+      testTool.test(path.posix.basename(file)) || file.startsWith(browserHarness)) continue;
   let imports;
   try {
     imports = importSpecifiers(file, readFileSync(path.join(root, file), "utf8"), parsers, {
@@ -89,8 +93,8 @@ for (const file of files) {
       continue;
     }
     if (typeSyntax !== "type" && name) checkDirection(from, target, name, source);
-    if (!target || target === from) continue;
-    if (typeSyntax !== "type") sourceEdges.get(from).add(target);
+    if (!target || (target === from && (relative || packages.get(from).exports == null))) continue;
+    if (target !== from && typeSyntax !== "type") sourceEdges.get(from).add(target);
     const subpath = name === specifier ? "." : `.${specifier.slice(name?.length ?? 0)}`;
     if (relative || !isPublic(packages.get(target), subpath)) {
       issues.add(`${source}: ${specifier} bypasses ${packages.get(target).name} public entry points`);

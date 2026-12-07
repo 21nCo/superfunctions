@@ -44,8 +44,8 @@ function packedArtifact(source, destination) {
   const legacyRoot = manifest.main ? `./${manifest.main.replace(/^\.\//, "")}` : "./index.js";
   return {
     version: manifest.version,
-    legacy: manifest.exports === undefined,
-    entries: exportEntries(manifest.exports === undefined ? legacyRoot : manifest.exports),
+    legacy: manifest.exports == null,
+    entries: exportEntries(manifest.exports ?? legacyRoot),
     files: new Set(pack.files.map(file => file.path)),
   };
 }
