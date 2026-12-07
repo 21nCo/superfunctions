@@ -4,4 +4,14 @@
 
 Install it with `npm install @datafn/admin`.
 
-On the server, pass your DataFn executor and a function that maps the admin operation context to your DataFn context to `createDataFnDomainAdminService`. Pass the resulting service to `createDataFnAdminAdapter` to bind the capability's operations. Clients can pass their shared `AdminClient` to `createDataFnAdminClient` to call those operations from TypeScript.
+On the server, pass your DataFn executor and a function that maps the admin operation context to your DataFn context to `createDataFnDomainAdminService`. Pass the resulting service to `createDataFnAdminAdapter` to bind the capability's operations.
+
+For TypeScript clients, install `@superfunctions/admin@0.1.0` alongside this package and use its `createAdminClient` to connect to your admin API:
+
+```ts
+import { createDataFnAdminClient } from "@datafn/admin";
+import { createAdminClient } from "@superfunctions/admin";
+
+const admin = createAdminClient({ baseUrl: "https://console.example.com/api/admin/v1" });
+const datafn = createDataFnAdminClient(admin);
+```
