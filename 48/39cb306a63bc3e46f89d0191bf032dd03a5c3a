@@ -1,0 +1,19 @@
+cifn/typescript/control-plane/package.json
+  s_75ed18e8894ee4::t_3b91edec1ed52c 52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4839cb306a63bc3e46f89d0191bf032dd03a5c3a",
+  "prompts": {},
+  "sessions": {
+    "s_75ed18e8894ee4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23bf6-795c-7960-bed2-700fc4cb795b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

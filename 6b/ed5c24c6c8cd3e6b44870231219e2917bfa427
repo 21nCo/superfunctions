@@ -1,0 +1,21 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_59c99d08651f0e::t_8128a223937493 1831-1840,1869-1889
+packages/oauth-core/src/redaction.ts
+  s_59c99d08651f0e::t_933bf00f8e30e5 370,372-373,422,424,1618-1624,1673,1685-1697,1709-1714,1923,1929-1931,1937-1938,1941-1945,1960,1990
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6bed5c24c6c8cd3e6b44870231219e2917bfa427",
+  "prompts": {},
+  "sessions": {
+    "s_59c99d08651f0e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f6d-2548-7631-94ec-68c6a8369131",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+uifn/adapter-kit/package.json
+  s_08314f7d0f536c::t_a6fc9e461661ca 24
+uifn/bare/CHANGELOG.md
+  s_08314f7d0f536c::t_ae2d47043003fd 3-6
+uifn/bare/package.json
+  s_08314f7d0f536c::t_05524a30a10354 3,30
+uifn/core/CHANGELOG.md
+  s_08314f7d0f536c::t_d1690accb84277 3-6
+uifn/core/package.json
+  s_08314f7d0f536c::t_71f3d555e5ae92 3
+uifn/dom/package.json
+  s_08314f7d0f536c::t_63f8be8cb07b68 28
+uifn/react/package.json
+  s_08314f7d0f536c::t_c1a653c7330be6 45
+uifn/solid/package.json
+  s_08314f7d0f536c::t_ae547538b3fe40 50
+uifn/svelte/package.json
+  s_08314f7d0f536c::t_9ab8a7d2a0da3f 58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "551b9c7fd815f77d0318563d6231fd9b171c5fa5",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

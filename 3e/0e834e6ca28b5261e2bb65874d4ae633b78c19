@@ -1,0 +1,19 @@
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  s_2fdb049916f46c::t_52e6a71cbd3345 330-369,503,508,512,525-532,534-535,556-559
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e0e834e6ca28b5261e2bb65874d4ae633b78c19",
+  "prompts": {},
+  "sessions": {
+    "s_2fdb049916f46c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f72-6394-7f53-96c1-2117e45a6323",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

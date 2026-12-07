@@ -1,0 +1,19 @@
+packages/cli/README.md
+  s_454d0bf5fa6054::t_4f4abedd703dc7 131-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41227770fc9c96d05084b8743550208654b87322",
+  "prompts": {},
+  "sessions": {
+    "s_454d0bf5fa6054": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2463b-24e4-7a81-a9bb-a3d4e1733d4c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

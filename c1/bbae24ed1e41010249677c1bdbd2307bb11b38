@@ -1,0 +1,23 @@
+clifn/core/src/openapi/body.ts
+  s_8844a259d588e3::t_91a1857ecf9bac 121,130-136
+clifn/core/src/openapi/generate.ts
+  s_8844a259d588e3::t_a58b237e9d6d33 1053-1055,1102-1111
+clifn/core/tests/openapi.test.ts
+  s_8844a259d588e3::t_aff8bbcf4df379 806-831,2556-2563
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1bbae24ed1e41010249677c1bdbd2307bb11b38",
+  "prompts": {},
+  "sessions": {
+    "s_8844a259d588e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24019-be70-74b3-b367-a614edea8d0e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

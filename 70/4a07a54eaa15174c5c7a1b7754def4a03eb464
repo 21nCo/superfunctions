@@ -1,0 +1,25 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_92cf599c496a60::t_c5652171899f50 149-155,218-233,235,245-246,264-271,273,277-278,283
+packages/cli/src/commands/generate.ts
+  s_92cf599c496a60::t_80c3836773b499 375,397,454,500,503-504,506,508
+packages/cli/src/utils/authfn-v4-mysql-refusal.ts
+  s_92cf599c496a60::t_a6bcf4f7675ba8 3-9,17-24
+packages/cli/test/authfn-v4-mysql-refusal.test.mjs
+  s_92cf599c496a60::t_8cd415a040e4a8 40-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "704a07a54eaa15174c5c7a1b7754def4a03eb464",
+  "prompts": {},
+  "sessions": {
+    "s_92cf599c496a60": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2477f-4f2b-7191-9b2c-5cbec7184b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_039107285a9827::t_8f47890780f581 2483-2484,2573-2574,2578,2648,2655,2662-2671,3769,3783,4004,4019,4021
+mcpfn/auth/README.md
+  s_08314f7d0f536c::t_6ddc8792bd28eb 239-241,243-248,256-258,371-372
+mcpfn/auth/src/oauth-client.ts
+  s_08314f7d0f536c::t_4c77422ec1b5ce 397-400,432,1692,1758-1759,1775-1777,1800-1801,1807,2003-2007,2010-2012,2020-2021
+mcpfn/docs/content/docs/reference/auth.md
+  s_08314f7d0f536c::t_0a5869def4ec62 153-155,157-162,170-172
+mcpfn/docs/static/llms-full.txt
+  s_08314f7d0f536c::t_66ab101d15e3a6 588-590,592-597,605-607
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c932e390d8e5f6a0d680035fcbd8a7335cf5dee",
+  "prompts": {},
+  "sessions": {
+    "s_039107285a9827": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25111-8477-7911-ba91-c48cc1e63dbf",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

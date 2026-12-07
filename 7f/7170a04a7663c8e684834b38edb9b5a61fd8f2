@@ -1,0 +1,40 @@
+uifn/adapter-kit/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/adapter-kit/package.json
+  h_bdc5b81c173ee9 3
+uifn/components-react/package.json
+  h_bdc5b81c173ee9 19
+uifn/components-solid/package.json
+  h_bdc5b81c173ee9 19
+uifn/components-svelte/package.json
+  h_bdc5b81c173ee9 21
+uifn/create/package.json
+  h_bdc5b81c173ee9 31
+uifn/dom/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/dom/package.json
+  h_bdc5b81c173ee9 3
+uifn/react/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/react/package.json
+  h_bdc5b81c173ee9 3,44,46
+uifn/solid/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/solid/package.json
+  h_bdc5b81c173ee9 3,49,51
+uifn/svelte/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/svelte/package.json
+  h_bdc5b81c173ee9 3,57,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f7170a04a7663c8e684834b38edb9b5a61fd8f2",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
