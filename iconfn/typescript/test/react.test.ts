@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
-import { fixtureSet } from "./fixtures/icon-set.js";
+import { writeFrameworkFixture } from "./fixtures/icon-set.js";
 
 const require = createRequire(import.meta.url);
 const react19 = createRequire(require.resolve("@iconfn/react-19-test/package.json"));
@@ -15,19 +15,7 @@ const io = { log: () => {}, error: vi.fn() };
 
 beforeEach(() => {
   project = mkdtempSync(join(tmpdir(), "iconfn-react-"));
-  configFile = join(project, "iconfn.config.json");
-  fixtureSet(project, "fixture", "CC-BY-4.0", {
-    icons: {
-      shape: { body: '<defs><path id="shape"/></defs><use href="#shape" fill="url(#shape)"/>' },
-      arrow: { body: '<path d="M0 0"/>' },
-    },
-    aliases: { turned: { parent: "arrow", rotate: 1 } },
-  });
-  fixtureSet(project, "plain", "MIT", { icons: { mark: { body: "<circle/>" } } });
-  writeFileSync(configFile, JSON.stringify({
-    icons: ["plain:mark", "fixture:turned", "fixture:shape"],
-    targets: [{ framework: "react", outDir: "generated" }],
-  }));
+  configFile = writeFrameworkFixture(project, "react");
 });
 
 afterEach(() => {
