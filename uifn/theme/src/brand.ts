@@ -43,9 +43,18 @@ function colorToken(value: string, contrastAgainst?: string): DesignToken {
 }
 
 function cssColorToken(path: string, value: string): DesignToken {
-  if (typeof value !== 'string' || !value.trim() || /[{};<>\\]|\/\*/.test(value)) {
-    throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a CSS color without declaration delimiters.', { path });
+  const invalidValue = () => new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a complete CSS color value.', { path });
+  if (typeof value !== 'string' || !value.trim() || /[[\]{};<>\\'"!]|\/\*/.test(value)) {
+    throw invalidValue();
   }
+
+  let depth = 0;
+  for (const [parenthesis] of value.matchAll(/[()]/g)) {
+    depth += parenthesis === '(' ? 1 : -1;
+    if (depth < 0) throw invalidValue();
+  }
+  if (depth !== 0) throw invalidValue();
+
   return colorToken(value);
 }
 

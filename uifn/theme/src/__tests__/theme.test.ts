@@ -40,21 +40,26 @@ describe('runtime theme mounting', () => {
     expect(defaults['--uifn-color-info-solid']).toBe(defaults['--uifn-color-accent-solid']);
     expect(defaults['--uifn-color-overlay-scrim']).toBe('color-mix(in srgb, #0f172a 56%, transparent)');
 
+    const scrim = 'color-mix(in srgb, rgb(0 0 0) 40%, transparent)';
     const custom = mountTheme(createBrandTheme({
-      ...options, info: '#0284c7', focusRing: '#fde047', scrim: 'rgb(0 0 0 / 40%)',
+      ...options, info: '#0284c7', focusRing: '#fde047', scrim,
     })).vars;
     expect(custom['--uifn-color-info-solid']).not.toBe(defaults['--uifn-color-info-solid']);
     expect(custom['--uifn-color-focus-ring']).toBe('#fde047');
-    expect(custom['--uifn-color-overlay-scrim']).toBe('rgb(0 0 0 / 40%)');
+    expect(custom['--uifn-color-overlay-scrim']).toBe(scrim);
   });
 
   it.each([
-    ['focusRing', 'color.focus.ring'],
-    ['scrim', 'color.overlay.scrim'],
-  ])('requires a single CSS value for %s', (key, path) => {
+    ['focusRing', 'red;', 'color.focus.ring'],
+    ['focusRing', 'oklch(50% 0.2 250', 'color.focus.ring'],
+    ['focusRing', 'rgb(0 0 0))(', 'color.focus.ring'],
+    ['scrim', 'rgb(0 0 0 / 40%', 'color.overlay.scrim'],
+    ['scrim', '"red', 'color.overlay.scrim'],
+    ['scrim', 'red !important', 'color.overlay.scrim'],
+  ])('rejects malformed declarations for %s (%s)', (key, value, path) => {
     const options = { name: 'example', mode: 'light', accent: '#2563eb' } as const;
 
-    expect(() => createBrandTheme({ ...options, [key]: 'red;' })).toThrowError(expect.objectContaining({
+    expect(() => createBrandTheme({ ...options, [key]: value })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_TYPE_INVALID',
       details: { path },
     }));
