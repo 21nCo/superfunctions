@@ -65,7 +65,9 @@ function resolveOptional(require: NodeRequire, specifier: string, subpath?: stri
   }
 }
 
-function locateData(require: NodeRequire, name: string, iconsPath: string, infoPath: string): PackageFiles | undefined {
+function locateData(
+  require: NodeRequire, name: string, iconsPath: string, infoPath: string, reportIncomplete?: (path: string) => void,
+): PackageFiles | undefined {
   const manifest = resolveOptional(require, `${name}/package.json`);
   // require.resolve can remember a path across commands in the same process.
   if (!manifest || !existsSync(manifest)) return undefined;
@@ -74,15 +76,30 @@ function locateData(require: NodeRequire, name: string, iconsPath: string, infoP
   // for a missing subpath. All three files must come from the selected copy.
   const root = dirname(manifest);
   const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
-  if (!icons || !isWithinDirectory(root, icons) || !existsSync(icons)) return undefined;
+  if (!icons || !isWithinDirectory(root, icons) || !existsSync(icons)) {
+    // An aggregate installation can legitimately omit an entire set.
+    if (name !== "@iconify/json") reportIncomplete?.(join(root, iconsPath));
+    return undefined;
+  }
   const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
-  return info && isWithinDirectory(root, info) && existsSync(info)
-    ? { package: name, manifest, icons, info } : undefined;
+  if (!info || !isWithinDirectory(root, info) || !existsSync(info)) {
+    reportIncomplete?.(join(root, infoPath));
+    return undefined;
+  }
+  return { package: name, manifest, icons, info };
 }
 
-export function findInstalledSet(require: NodeRequire, prefix: string, includeAggregate = true): PackageFiles | undefined {
-  return locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json")
-    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json") : undefined);
+export function findInstalledSet(
+  require: NodeRequire, prefix: string, includeAggregate = true, rejectIncomplete = false,
+): PackageFiles | undefined {
+  const missing: string[] = [];
+  const report = rejectIncomplete ? (path: string) => { missing.push(path); } : undefined;
+  const files = locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json", report)
+    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json", report) : undefined);
+  if (!files && missing.length) {
+    throw new Error(`Incomplete Iconify installation for "${prefix}". Missing or unexported JSON: ${missing.join(", ")}.`);
+  }
+  return files;
 }
 
 function directoryEntries(directory: string): string[] {
@@ -283,7 +300,7 @@ export function closestIconNames(name: string, names: Iterable<string>, usable =
 }
 
 function readInstalledSet(require: NodeRequire, prefix: string, cache?: Map<string, CachedSet>) {
-  const files = findInstalledSet(require, prefix);
+  const files = findInstalledSet(require, prefix, true, cache === undefined);
   return files && { files, set: loadSet(files, prefix, cache) };
 }
 

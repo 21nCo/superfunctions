@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import Ajv from "ajv";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import outputSchema from "../schema/cli-output.schema.json";
@@ -24,9 +24,10 @@ const initialIcons = {
 const run = (command: string, ...flags: string[]) => runCli([command, "--config", configPath, ...flags], io);
 const configure = (icons: IconFnConfig["icons"] = refs, outDir = "generated") =>
   writeFileSync(configPath, JSON.stringify({ icons, targets: [{ framework: "svg", outDir }] }));
-const install = (version: string, icons = initialIcons) =>
+const install = (version: string, icons: Record<string, { body: string; width?: number }> = initialIcons) =>
   fixtureSet(project, "example", "MIT", { icons }, version);
 const lockContents = () => readFileSync(lockPath, "utf8");
+const snapshot = (contents = lockContents()) => JSON.parse(contents).configs[basename(configPath)];
 
 beforeEach(() => {
   project = realpathSync.native(mkdtempSync(join(tmpdir(), "iconfn-lock-")));
@@ -45,13 +46,13 @@ describe("IconFn lock", () => {
   it("records exact versions and the normalized body, independent of config order and component name", async () => {
     expect(await run("generate")).toBe(0);
     const before = lockContents();
-    const normal = '<defs><path id="iconfn-Lock-1"/></defs><use href="#iconfn-Lock-1"/>';
-    expect(JSON.parse(before)).toMatchObject({
-      schemaVersion: 1,
+    const normal = '<defs><path id="\u00001"/></defs><use href="#\u00001"/>';
+    expect(JSON.parse(before).schemaVersion).toBe(1);
+    expect(snapshot(before)).toMatchObject({
       sets: { example: { package: "@iconify-json/example", version: "1.0.0" } },
-      icons: { "example:stable": createHash("sha256").update(normal).digest("hex") },
+      icons: { "example:stable": { bodySha256: createHash("sha256").update(normal).digest("hex"), width: 16, height: 24 } },
     });
-    expect(Object.keys(JSON.parse(before).icons)).toEqual([...refs].sort());
+    expect(Object.keys(snapshot(before).icons)).toEqual([...refs].sort());
 
     configure([refs[2], { icon: refs[0], name: "Renamed" }, refs[1]]);
     utimesSync(lockPath, 1, 1);
@@ -77,8 +78,8 @@ describe("IconFn lock", () => {
     expect(await run("generate", "--update-lock", "--check")).toBe(2);
     expect(lockContents()).toBe(before);
     expect(await run("generate", "--update-lock")).toBe(0);
-    expect(JSON.parse(lockContents()).sets.example.version).toBe("2.0.0");
-    expect(JSON.parse(lockContents()).icons).toEqual(JSON.parse(before).icons);
+    expect(snapshot().sets.example.version).toBe("2.0.0");
+    expect(snapshot().icons).toEqual(snapshot(before).icons);
     expect(await run("generate", "--check")).toBe(0);
   });
 
@@ -115,9 +116,9 @@ describe("IconFn lock", () => {
 
   it.each([
     ["invalid JSON", "{", "JSON"],
-    ["unknown format", '{"schemaVersion":2,"sets":{},"icons":{}}', "invalid lock format"],
-    ["unrecognized hash", '{"schemaVersion":1,"sets":{},"icons":{"example:stable":"not-a-hash"}}', "invalid lock format"],
-    ["missing pin", `{"schemaVersion":1,"sets":{},"icons":{"example:stable":"${"a".repeat(64)}"}}`, "invalid lock format"],
+    ["unknown format", '{"schemaVersion":2,"configs":{}}', "invalid lock format"],
+    ["unrecognized hash", '{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"not-a-hash","width":16,"height":24}}}}}', "invalid lock format"],
+    ["missing pin", `{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"${"a".repeat(64)}","width":16,"height":24}}}}}`, "invalid lock format"],
   ])("rejects %s in an existing lock", async (_reason, contents, error) => {
     writeFileSync(lockPath, contents);
     for (const [command, ...flags] of [["generate"], ["generate", "--update-lock"], ["diff", "--json"]]) {
@@ -127,6 +128,53 @@ describe("IconFn lock", () => {
     }
     expect(lockContents()).toBe(contents);
     expect(existsSync(join(project, "generated"))).toBe(false);
+  });
+
+  it("reports a viewBox-only change and distinguishes rewritten and missing SVG references", async () => {
+    expect(await run("generate")).toBe(0);
+    const before = snapshot().icons;
+    install("2.0.0", {
+      stable: { body: stable.replace('href="#shape"', 'href="#iconfn-Lock-1"') },
+      retired: initialIcons.retired,
+      edited: { ...initialIcons.edited, width: 48 },
+    });
+    expect(await run("diff", "--json")).toBe(0);
+    expect(JSON.parse(io.log.mock.lastCall![0]).changed).toEqual(["example:edited", "example:stable"]);
+    expect(await run("generate", "--update-lock")).toBe(0);
+    const after = snapshot().icons;
+    expect(after["example:edited"]).toEqual({ ...before["example:edited"], width: 48 });
+    expect(after["example:stable"].bodySha256).not.toBe(before["example:stable"].bodySha256);
+  });
+
+  it("keeps sibling configs' lock entries independent", async () => {
+    const first = configPath;
+    expect(await run("generate")).toBe(0);
+    const before = snapshot();
+    const second = join(project, "second.json");
+    configPath = second;
+    fixtureSet(project, "second", "MIT", { icons: { mark: { body: "<circle/>" } } });
+    configure(["second:mark"], "out-second");
+    expect(await run("diff")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("snapshot for second.json"));
+    expect(await run("generate")).toBe(0);
+    expect(snapshot().sets).toEqual({ second: { package: "@iconify-json/second", version: "1.0.0" } });
+    configPath = first;
+    expect(snapshot()).toEqual(before);
+    install("2.0.0");
+    expect(await run("generate")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("example: @iconify-json/example@1.0.0"));
+    expect(await run("generate", "--update-lock")).toBe(0);
+    configPath = second;
+    expect(await run("generate", "--check")).toBe(0);
+  });
+
+  it.each(["icons.json", "info.json"])("reports missing %s in an otherwise installed set", async (name) => {
+    expect(await run("generate")).toBe(0);
+    rmSync(join(setFiles(project, "example"), name));
+    expect(await run("diff", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("Incomplete Iconify installation"));
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(name));
+    expect(io.log).not.toHaveBeenCalled();
   });
 
   it("distinguishes a removed set from malformed data", async () => {

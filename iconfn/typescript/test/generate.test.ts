@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
@@ -10,7 +10,7 @@ import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
   vi.clearAllMocks();
@@ -115,6 +116,23 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(readdirSync(out).sort()).toEqual(["ICON-NOTICES.txt", "PlainMark.svg", "hand.svg", "iconfn-licenses.json", "index.ts"]);
     expect(read("hand.svg")).toBe("<svg/>");
+  });
+
+  it("does not change target files if the new lock cannot be staged", async () => {
+    expect(await run()).toBe(0);
+    config(["plain:mark"]);
+    const lockPath = join(project, "iconfn.lock.json");
+    const beforeLock = readFileSync(lockPath, "utf8");
+    const before = outputs.map(read);
+    const root = realpathSync.native(project);
+    const { openSync: realOpen } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      if (dirname(String(path)) === root) throw new Error("test lock staging failure");
+      return realOpen(path, flags, mode);
+    });
+    await expect(generate(configPath)).rejects.toThrow("test lock staging failure");
+    expect(readFileSync(lockPath, "utf8")).toBe(beforeLock);
+    expect(outputs.map(read)).toEqual(before);
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {

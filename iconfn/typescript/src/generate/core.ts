@@ -1,4 +1,5 @@
-import { componentName, iconReference, loadConfig, resolveOutputDirectory } from "../config.js";
+import { basename } from "node:path";
+import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
@@ -17,8 +18,9 @@ export async function generate(
   configPath: string, { check = false, updateLock = false, report = () => {} }: GenerateOptions = {},
 ): Promise<string[]> {
   if (check && updateLock) throw new Error("--check and --update-lock cannot be used together.");
-  const { config, configDir } = loadConfig(configPath);
-  const previous = readLock(configDir);
+  const { config, configDir, file } = readConfigSnapshot(configPath);
+  const configName = basename(file);
+  const previous = readLock(configDir, configName);
   const targets = config.targets.map(({ framework, outDir }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
@@ -27,7 +29,7 @@ export async function generate(
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolver = createProjectIconResolver(configDir, custom);
-  if (previous && !updateLock) checkSetPins(previous.lock, config.icons.map(iconReference), resolver.pin);
+  if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.map(iconReference), resolver.pin);
   const resolved = config.icons.map((item) => ({
     name: componentName(item),
     icon: resolver.resolve(iconReference(item))!,
@@ -56,7 +58,7 @@ export async function generate(
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  const contents = renderLock(icons);
+  const contents = renderLock(icons, configName, previous?.lock);
   return applyOutputs(outputs, check, {
     directory: configDir,
     file: { path: lockName, contents },

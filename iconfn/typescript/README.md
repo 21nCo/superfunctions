@@ -46,8 +46,10 @@ license metadata is represented by `null`.
 
 Commit `iconfn.lock.json` alongside your config. The first `iconfn generate`
 creates it with each configured set's package and exact version, plus a
-SHA-256 hash of each configured icon's normalized SVG body. Local SVG sets
-use a `local:<prefix>` package label and a `local` version. Their body hashes
+SHA-256 hash of each configured icon's normalized SVG body and its viewBox
+dimensions. Configs in the same directory share the file, with a snapshot
+under each config's filename. Local SVG sets use a `local:<prefix>` package
+label and a `local` version. Their body hashes
 still track changes to the artwork.
 
 After upgrading an installed set, preview the changes and regenerate:
@@ -60,7 +62,7 @@ iconfn generate --update-lock
 
 Diff reports added, removed and changed configured icons. Remove or replace a
 configured icon if its new set version no longer contains it. A version-only
-change with identical bodies reports no icon changes. Diff leaves files
+change with identical bodies and dimensions reports no icon changes. Diff leaves files
 untouched and accepts `--config path`. The JSON output uses the CLI schema
 and returns the sorted `added`, `removed` and `changed` reference lists.
 

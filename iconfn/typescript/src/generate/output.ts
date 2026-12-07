@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
 import { isPortableOutputName } from "../paths.js";
@@ -84,7 +84,7 @@ function inspect(target: OutputTarget, check: boolean) {
   return { ...target, icons: writes(target.icons), notices: writes(target.notices), remove };
 }
 
-function atomicWrite(directory: string, { path, contents, previousName }: OutputWrite): void {
+function withStagedWrite(directory: string, contents: string, apply: (temp: string) => void): void {
   const temp = join(directory, `.iconfn-${randomUUID()}.tmp`);
   const fd = openSync(temp, "wx");
   try {
@@ -93,6 +93,14 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
     } finally {
       closeSync(fd);
     }
+    apply(temp);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function atomicWrite(directory: string, { path, contents, previousName }: OutputWrite): void {
+  withStagedWrite(directory, contents, (temp) => {
     const destination = join(directory, path);
     if (previousName && previousName !== path) {
       // Rename the existing file to fix its spelling before replacing its
@@ -100,9 +108,7 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
       renameSync(join(directory, previousName), destination);
     }
     renameSync(temp, destination);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  });
 }
 
 export function applyOutputs(targets: OutputTarget[], check: boolean, lock: LockOutput): string[] {
@@ -132,19 +138,28 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
   }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
-  for (const { directory, icons, notices, remove } of operations) {
-    if (icons.length + notices.length + remove.length === 0) continue;
-    changed.push(...icons.map(({ path }) => join(directory, path)), ...remove,
-      ...notices.map(({ path }) => join(directory, path)));
-    if (check) continue;
-    mkdirSync(directory, { recursive: true });
-    for (const file of icons) atomicWrite(directory, file);
-    for (const path of remove) rmSync(path);
-    for (const file of notices) atomicWrite(directory, file);
-  }
-  if (lock.changed) {
-    changed.push(lockPath);
-    if (!check) atomicWrite(lock.directory, lock.file);
+  const applyTargets = () => {
+    for (const { directory, icons, notices, remove } of operations) {
+      if (icons.length + notices.length + remove.length === 0) continue;
+      changed.push(...icons.map(({ path }) => join(directory, path)), ...remove,
+        ...notices.map(({ path }) => join(directory, path)));
+      if (check) continue;
+      mkdirSync(directory, { recursive: true });
+      for (const file of icons) atomicWrite(directory, file);
+      for (const path of remove) rmSync(path);
+      for (const file of notices) atomicWrite(directory, file);
+    }
+  };
+  if (lock.changed) changed.push(lockPath);
+  if (check || !lock.changed) {
+    applyTargets();
+  } else {
+    if (lookup(lockPath)) accessSync(lockPath, constants.W_OK);
+    // Validate that the lock can be staged before writing any target.
+    withStagedWrite(lock.directory, lock.file.contents, (temp) => {
+      applyTargets();
+      renameSync(temp, lockPath);
+    });
   }
   return changed.sort();
 }
