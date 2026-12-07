@@ -2,7 +2,7 @@
   import { Dialog } from '../../lib/index.js';
 
   interface Props {
-    container: HTMLElement;
+    container: HTMLElement | string;
     open?: boolean;
     triggerTitle?: string;
   }

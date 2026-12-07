@@ -9,6 +9,7 @@ import {
   type UIFnAdapterDomBindingContext,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
+  type UIFnPortalHandle,
   type UIFnPortalTarget,
 } from '@uifn/dom';
 import type { Snippet } from 'svelte';
@@ -141,12 +142,6 @@ function isRendered(id: string, roots: ReadonlyArray<IdReferenceRoot>): boolean 
     : (root as Document | ShadowRoot).getElementById(id)?.isConnected === true));
 }
 
-/** The element or shadow root a portal target names now, when it names one without a document lookup. */
-function resolvePortalContainer(target: UIFnPortalTarget | undefined): Element | ShadowRoot | null {
-  if (!target || typeof target === 'string') return null;
-  return typeof target === 'function' ? target() : target;
-}
-
 /** Every id in a detached tree, including its top node's. */
 function indexDetachedIds(top: Node): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -265,6 +260,8 @@ function inputChanged(key: string, previous: unknown, next: unknown): boolean {
 export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly listeners = new Set<() => void>();
   private readonly elements = new Map<string, RegisteredElement>();
+  /** The live portal handles of the current DOM ownership, by portal node. */
+  private portalHandles: ReadonlyMap<HTMLElement, UIFnPortalHandle> = new Map();
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
   private current: AnyController | null = null;
@@ -570,8 +567,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   /**
    * The trees that hold this primitive's mounted parts; null before mount. A
-   * portal that sits, still inside its target container, in a tree the app has
-   * not attached yet counts that tree, so references between parts inside it,
+   * portal that sits, still inside the container its live handle moved it
+   * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
    * and to it, are kept while it is detached and need no refresh when it is
    * attached. Any other detached part (a node removed by hand while still
    * registered) counts nothing, so references to it are pruned.
@@ -580,7 +577,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
       const detachedTops = new Set<Node>();
-      for (const [key, { element, portalTarget }] of this.elements) {
+      for (const [key, { element }] of this.elements) {
         if (element.isConnected) {
           roots.add(element.ownerDocument);
           const root = element.getRootNode();
@@ -590,7 +587,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           continue;
         }
         if (!key.startsWith('portal:')) continue;
-        const container = resolvePortalContainer(portalTarget);
+        const handle = this.portalHandles.get(element);
+        const container = handle?.mounted ? handle.target : null;
         if (container && container.contains(element)) detachedTops.add(element.getRootNode());
       }
       for (const top of detachedTops) roots.add(indexDetachedIds(top));
@@ -725,6 +723,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (!root) return;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
+    const portals = new Map<HTMLElement, UIFnPortalHandle>();
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
@@ -733,12 +732,14 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;
-        bindings.push(createUIFnPortal(lease.platform.scope, {
+        const portal = createUIFnPortal(lease.platform.scope, {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
           restoreOnDestroy: true,
-        }));
+        });
+        portals.set(record.element, portal);
+        bindings.push(portal);
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {
@@ -760,11 +761,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     let active = true;
     this.domGeneration += 1;
     this.domBindings = bindings;
+    this.portalHandles = portals;
+    this.idReferenceRoots = undefined;
     this.releaseDom = () => {
       if (!active) return;
       active = false;
       this.domDestroyCount += 1;
       this.domBindings = [];
+      if (this.portalHandles === portals) this.portalHandles = new Map();
+      this.idReferenceRoots = undefined;
       bindings.reverse().forEach((binding) => binding.destroy());
       lease.release();
       this.lastDomResources = Object.freeze({ ...lease.platform.scope.resources() });

@@ -122,6 +122,27 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
     container.remove();
   });
 
+  it('keeps references into a selector-target container the app detaches for a while', async () => {
+    const destination = document.createElement('div');
+    destination.id = 'dest';
+    document.body.append(destination);
+    const view = render(AriaReferencesDetachedPortalHarness, { props: { container: '#dest', open: true } });
+    for (let index = 0; index < 3; index += 1) await settle();
+    const content = destination.querySelector<HTMLElement>('[data-testid="detached-content"]');
+    if (!content) throw new Error('portal did not render into #dest');
+    expect(byTestId('detached-trigger').getAttribute('aria-controls')).toBe(content.id);
+
+    destination.remove();
+    await view.rerender({ container: '#dest', open: true, triggerTitle: 'Open the editor' });
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(byTestId('detached-trigger').getAttribute('aria-controls')).toBe(content.id);
+
+    document.body.append(destination);
+    await settle();
+    expect(byTestId('detached-trigger').getAttribute('aria-controls')).toBe(content.id);
+    destination.remove();
+  });
+
   it('keeps references to parts that are rendered', async () => {
     render(AriaReferencesHarness, { props: { withDescriptions: true, withSegmentLabel: true } });
     await settle();
