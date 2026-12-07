@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
@@ -58,8 +58,13 @@ function consumerLock(consumer, pack) {
 }
 
 try {
-  run("npm", ["run", "build"], packageDir);
-  const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temp], packageDir));
+  const staging = join(temp, "package");
+  mkdirSync(staging);
+  for (const path of ["package.json", "README.md", "schema"]) {
+    cpSync(join(packageDir, path), join(staging, path), { recursive: true });
+  }
+  run("npm", ["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
+  const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
   const files = pack.files.map(({ path }) => path);
   assert.ok(files.includes("schema/iconfn.config.schema.json"));
   assert.ok(files.includes("dist/index.d.ts"));

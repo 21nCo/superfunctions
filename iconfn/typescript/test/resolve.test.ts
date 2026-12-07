@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -11,12 +11,14 @@ const cwd = process.cwd();
 const tempDirs: string[] = [];
 
 function aggregateFixture(changes: Record<string, unknown> = {}): { cwd: string; icons: string } {
-  const root = mkdtempSync(join(tmpdir(), "iconfn-icon-sets-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "iconfn-icon-sets-")));
   tempDirs.push(root);
   const directory = join(root, "node_modules", "@iconify", "json");
   mkdirSync(join(directory, "json"), { recursive: true });
   const icons = join(directory, "json", "fixture.json");
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "@iconify/json", version: "1.0.0" }));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({
+    name: "@iconify/json", version: "1.0.0", exports: { "./*": "./*" },
+  }));
   writeFileSync(join(directory, "collections.json"), JSON.stringify({
     fixture: { name: "Fixture icons", license: { title: "CC BY", spdx: "CC-BY-4.0" }, author: { name: "Example" } },
   }));
@@ -110,6 +112,7 @@ describe("resolveIcon", () => {
   it.each([
     [{ aliases: 42 }, /Invalid Iconify data/],
     [{ aliases: { turned: { parent: "base", rotate: 1.5 } } }, /Invalid Iconify data/],
+    [{ rotate: 1.5 }, /Invalid Iconify data/],
     [{ width: -1 }, /Invalid SVG dimensions/],
   ])("rejects malformed set data %j", (changes, expected) => {
     const fixture = aggregateFixture(changes);
@@ -122,6 +125,15 @@ describe("resolveIcon", () => {
     expect(() => resolveIcon("fixture:broke", fixture)).toThrow('Unknown icon "fixture:broke". Closest names: base.');
   });
 
+  it("follows a long alias chain without overflowing the stack", () => {
+    const aliases = Object.fromEntries(Array.from({ length: 12_000 }, (_, index) => [
+      `alias-${index}`, { parent: index === 0 ? "base" : `alias-${index - 1}` },
+    ]));
+    const fixture = aggregateFixture({ aliases });
+    const base = resolveIcon("fixture:base", fixture);
+    expect(resolveIcon("fixture:alias-11999", fixture)).toEqual({ ...base, name: "alias-11999" });
+  });
+
   it("reports the metadata file when a provided author or license has the wrong shape", () => {
     const fixture = aggregateFixture();
     const info = join(fixture.cwd, "node_modules", "@iconify", "json", "collections.json");
@@ -130,7 +142,9 @@ describe("resolveIcon", () => {
   });
 
   it("explains which packages to install for a missing prefix", () => {
-    expect(() => resolveIcon("uninstalled:house", { cwd })).toThrow(/@iconify-json\/uninstalled or @iconify\/json/);
+    for (const project of [{ cwd }, aggregateFixture()]) {
+      expect(() => resolveIcon("uninstalled:house", project)).toThrow(/@iconify-json\/uninstalled or @iconify\/json/);
+    }
   });
 
   it("names up to five nearby matches for an unknown icon", () => {
