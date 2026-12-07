@@ -7,8 +7,10 @@ import { addArtifact } from '../add';
 import { buildRegistry } from '../build-registry';
 import { infoArtifact, runCli } from '../cli';
 import { diffInstalled } from '../diff';
-import { lockfilePath, readLockFile, serializeLockFile } from '../lockfile';
+import { checksumContent, lockfilePath, readLockFile, serializeLockFile } from '../lockfile';
 import { planInstall } from '../plan';
+import { encodePreset } from '../preset/codec';
+import { applyPreset, initProject, PRESET_STATE_PATH, readProjectPreset } from '../preset/project';
 import { removeInstalled } from '../remove';
 import { updateInstalled } from '../update';
 
@@ -37,22 +39,22 @@ async function withProjectAsync(callback: (rootDir: string) => Promise<void>) {
   try { await callback(rootDir); } finally { rmSync(rootDir, { recursive: true, force: true }); }
 }
 
-function previousRecipePin(rootDir: string, installedPin?: string): string {
+function previousPin(rootDir: string, name: string, installedPin?: string) {
   const lock = readLockFile(rootDir);
   const dependencies = Object.values(lock.items).flatMap((entry) => entry.dependencies);
-  const current = dependencies.find(({ name }) => name === '@uifn/recipes')!.version;
+  const current = dependencies.find((dependency) => dependency.name === name)!.version;
   const [major, minor, patch] = current.split('.').map(Number);
   const previous = `${major}.${minor}.${patch - 1}`;
   for (const dependency of dependencies) {
-    if (dependency.name === '@uifn/recipes') dependency.version = previous;
+    if (dependency.name === name) dependency.version = previous;
   }
   lock.catalogSha256 = 'test-previous-catalog';
   writeFileSync(lockfilePath(rootDir), serializeLockFile(lock));
   const packagePath = path.join(rootDir, 'package.json');
   const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
-  manifest.dependencies['@uifn/recipes'] = installedPin ?? previous;
+  manifest.dependencies[name] = installedPin ?? previous;
   writeFileSync(packagePath, `${JSON.stringify(manifest, null, 2)}\n`);
-  return current;
+  return { current, previous };
 }
 
 describe('TV-REG-001-P/N transaction-safe registry', () => {
@@ -125,7 +127,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
   it('plans and applies an earlier first-party exact pin when upgrading installed source', () => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
-      const current = previousRecipePin(rootDir);
+      const { current } = previousPin(rootDir, '@uifn/recipes');
       const before = snapshot(rootDir);
       expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
         ok: true,
@@ -149,7 +151,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
   it('preserves an explicit dependency pin that differs from the recorded catalog pin', () => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
-      previousRecipePin(rootDir, '99.0.0');
+      previousPin(rootDir, '@uifn/recipes', '0.0.1');
       const before = snapshot(rootDir);
       expect(updateInstalled({ rootDir })).toMatchObject({
         ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT' }],
@@ -163,13 +165,83 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       for (const artifact of ['button', 'badge']) {
         expect(addArtifact({ rootDir, artifact, framework: 'react' }).ok).toBe(true);
       }
-      previousRecipePin(rootDir);
+      previousPin(rootDir, '@uifn/recipes');
       const before = snapshot(rootDir);
       expect(updateInstalled({ rootDir, lockKeys: ['button'] })).toMatchObject({
         ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT' }],
       });
       expect(snapshot(rootDir)).toBe(before);
       expect(updateInstalled({ rootDir }).ok).toBe(true);
+    });
+  });
+
+  it('advances shared pins across installed frameworks in one transaction', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      expect(addArtifact({ rootDir, artifact: 'badge', framework: 'solid' }).ok).toBe(true);
+      const { current } = previousPin(rootDir, '@uifn/components');
+      const before = snapshot(rootDir);
+      const plan = updateInstalled({ rootDir, dryRun: true });
+      expect(plan).toMatchObject({ ok: true, plan: { framework: 'mixed', dependencies: expect.arrayContaining([
+        expect.objectContaining({ name: '@uifn/components', operation: 'update', resolvedVersion: current }),
+      ]) } });
+      expect(snapshot(rootDir)).toBe(before);
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
+      expect(readLockFile(rootDir).items).toMatchObject({
+        'component:button': { framework: 'react', dependencies: expect.arrayContaining([expect.objectContaining({ name: '@uifn/components', version: current })]) },
+        'component:badge': { framework: 'solid', dependencies: expect.arrayContaining([expect.objectContaining({ name: '@uifn/components', version: current })]) },
+      });
+    });
+  });
+
+  it('advances a remaining old pin after a partial update records the latest catalog', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      expect(addArtifact({ rootDir, artifact: 'badge', framework: 'solid' }).ok).toBe(true);
+      const { current } = previousPin(rootDir, '@uifn/solid');
+      expect(updateInstalled({ rootDir, lockKeys: ['button'] }).ok).toBe(true);
+      expect(readLockFile(rootDir).catalogSha256).toBe(buildRegistry().trust.catalogSha256);
+      expect(updateInstalled({ rootDir, lockKeys: ['badge'] }).ok).toBe(true);
+      expect(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).dependencies['@uifn/solid']).toBe(current);
+    });
+  });
+
+  it.each(['version', 'scoped'] as const)('refuses to advance a pin past its npm %s override', (shape) => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      const { previous } = previousPin(rootDir, '@uifn/recipes');
+      const packagePath = path.join(rootDir, 'package.json');
+      const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+      manifest.overrides = shape === 'version' ? { '@uifn/recipes': previous } : { '@uifn/recipes@0.0.x': { '.': previous } };
+      writeFileSync(packagePath, JSON.stringify(manifest));
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('npm override') }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('updates clean preset manifest tracking atomically and preserves full apply', () => {
+    withProject((rootDir) => {
+      const preset = encodePreset({ installMode: 'source' });
+      expect(initProject({ rootDir, preset }).ok).toBe(true);
+      previousPin(rootDir, '@uifn/recipes');
+      const packagePath = path.join(rootDir, 'package.json');
+      const statePath = path.join(rootDir, PRESET_STATE_PATH);
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      state.files['package.json'] = checksumContent(readFileSync(packagePath));
+      writeFileSync(statePath, JSON.stringify(state));
+      const before = snapshot(rootDir);
+      const dryRun = updateInstalled({ rootDir, dryRun: true });
+      expect(dryRun.plan?.files).toContainEqual(expect.objectContaining({ path: PRESET_STATE_PATH, operation: 'update' }));
+      expect(snapshot(rootDir)).toBe(before);
+      const writes = dryRun.plan!.files.filter(file => file.operation !== 'unchanged').length;
+      expect(updateInstalled({ rootDir, faultAfterWrites: writes })).toMatchObject({ ok: false, rolledBack: true });
+      expect(snapshot(rootDir)).toBe(before);
+      expect(updateInstalled({ rootDir }).ok).toBe(true);
+      expect(readProjectPreset(rootDir)).toMatchObject({ ok: true, state: { files: { 'package.json': checksumContent(readFileSync(packagePath)) } } });
+      expect(applyPreset({ rootDir, preset }).ok).toBe(true);
     });
   });
 

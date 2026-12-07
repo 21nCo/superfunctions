@@ -214,7 +214,15 @@ export function readProjectPreset(rootDir: string): { ok: true; state: PresetPro
   const pathname = path.join(rootDir, PRESET_STATE_PATH);
   if (!existsSync(pathname)) return presetFailure('UIFN_PRESET_PROJECT_MISSING', 'No .uifn/preset.json was found in this project.');
   try {
-    const parsed = JSON.parse(readFileSync(pathname, 'utf8')) as PresetProjectState;
+    return parseProjectPreset(readFileSync(pathname, 'utf8'));
+  } catch {
+    return presetFailure('UIFN_PRESET_INVALID_JSON', 'Project preset state could not be read.');
+  }
+}
+
+function parseProjectPreset(source: string): ReturnType<typeof readProjectPreset> {
+  try {
+    const parsed = JSON.parse(source) as PresetProjectState;
     if (parsed?.schemaVersion !== 1 || !parsed.preset ||
         !APPROVED_SUPPORT_MATRIX.templates.includes(parsed.template) ||
         !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files) ||
@@ -231,6 +239,19 @@ export function readProjectPreset(rootDir: string): { ok: true; state: PresetPro
     if (cause instanceof UIFnPresetError) return presetFailure(cause.code, cause.message, cause.details);
     return presetFailure('UIFN_PRESET_INVALID_JSON', 'Project preset state could not be parsed.');
   }
+}
+
+export function planPresetManifestTracking(rootDir: string, previousSha256: string, nextSha256: string): TransactionChange | undefined {
+  const pathname = assertContainedPath(rootDir, PRESET_STATE_PATH);
+  if (!existsSync(pathname)) return undefined;
+  const source = readFileSync(pathname, 'utf8');
+  const parsed = parseProjectPreset(source);
+  if (!parsed.ok) throw Object.assign(new Error(parsed.error.message), { code: parsed.error.code });
+  if (parsed.state.files['package.json'] !== previousSha256) return undefined;
+
+  const state = JSON.parse(source) as PresetProjectState;
+  state.files['package.json'] = nextSha256;
+  return { path: PRESET_STATE_PATH, operation: 'update', contents: `${JSON.stringify(state, null, 2)}\n`, expectedSha256: checksumContent(source) };
 }
 
 export function resolveProjectPreset(rootDir: string) {

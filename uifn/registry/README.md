@@ -114,7 +114,7 @@ Versioned presets are documented in [docs/PRESET.md](docs/PRESET.md). `init` and
 
 `--dry-run` returns the exact public plan and writes nothing. Repeating an unchanged install is byte-idempotent.
 
-When `uifn update` replaces components from an older catalog, it can advance an exact UIfn dependency pin within the same major version. The consumer pin must match the previous catalog's recorded version, and the update must include every installed component that uses it. Other dependency conflicts still require a change to the consumer's `package.json`.
+When `uifn update` replaces older components, it can advance an exact UIfn runtime dependency pin within the same major version. The consumer pin must match each installed component's recorded version, and the update must include every installed component that uses it. A single update can include components from multiple frameworks. Conflicting npm overrides or custom pins require a change to the consumer's `package.json`. If a preset tracks the previous manifest, the same transaction refreshes its recorded hash.
 <!-- endregion:commands -->
 
 ## Consumer metadata

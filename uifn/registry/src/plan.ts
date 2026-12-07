@@ -27,10 +27,10 @@ export interface RegistryPlanDependency extends RegistryDependency {
   resolvedVersion: string;
 }
 
-export interface RegistryInstallPlan {
+export interface RegistryInstallPlan<Framework = RegistryFramework> {
   schemaVersion: 1;
   rootDir: string;
-  framework: RegistryFramework;
+  framework: Framework;
   requested: string[];
   resolved: string[];
   lockKeys: string[];
@@ -47,23 +47,23 @@ export interface RegistryInstallPlan {
   }>;
 }
 
-export type RegistryPlanResult =
-  | { ok: true; plan: RegistryInstallPlan }
-  | { ok: false; error: { code: string; message: string; path?: string; conflicts?: unknown[] } };
+type RegistryPlanFailure = { ok: false; error: { code: string; message: string; path?: string; conflicts?: unknown[] } };
+
+export type RegistryPlanResult<Framework = RegistryFramework> =
+  | { ok: true; plan: RegistryInstallPlan<Framework> }
+  | RegistryPlanFailure;
 
 export interface PlanInstallOptions {
   rootDir: string;
   artifacts: string[];
   framework: string;
   registry?: BuiltRegistry;
-  /** Allow source updates to advance first-party dependency pins recorded by an older catalog. */
-  updateLockedDependencies?: boolean;
   /** Read-only planning for a new scaffold; does not create its root. */
   allowMissingRoot?: boolean;
 }
 
-function failure(code: string, message: string, extras: Record<string, unknown> = {}): RegistryPlanResult {
-  return { ok: false, error: { code, message, ...extras } } as RegistryPlanResult;
+function failure(code: string, message: string, extras: Record<string, unknown> = {}): RegistryPlanFailure {
+  return { ok: false, error: { code, message, ...extras } };
 }
 
 function normalizeArtifact(value: string): string {
@@ -87,9 +87,10 @@ function dependencyCompatible(actual: string, required: string): boolean {
   return false;
 }
 
+const EXACT_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+
 function advancesExactVersion(current: string, next: string): boolean {
-  const exactVersion = /^\d+\.\d+\.\d+$/;
-  if (!exactVersion.test(current) || !exactVersion.test(next)) return false;
+  if (!EXACT_VERSION.test(current) || !EXACT_VERSION.test(next)) return false;
   const installed = current.split('.').map(Number);
   const required = next.split('.').map(Number);
   if (!installed.every(Number.isSafeInteger) || !required.every(Number.isSafeInteger)) return false;
@@ -106,7 +107,7 @@ function canAdvanceLockedDependency(
   if (required.relationship !== 'runtime' || !required.name.startsWith('@uifn/') ||
     !advancesExactVersion(current, required.version)) return false;
   const entries = Object.entries(lockfile.items);
-  if (entries.some(([, entry]) => !Array.isArray(entry?.dependencies))) return false;
+  if (entries.some(([, entry]) => !Array.isArray(entry?.dependencies) || entry.dependencies.some(dependency => !dependency))) return false;
   const users = entries.flatMap(([key, entry]) =>
     entry.dependencies
       .filter((dependency) => dependency.name === required.name)
@@ -117,28 +118,46 @@ function canAdvanceLockedDependency(
   );
 }
 
-function resolveArtifacts(registry: BuiltRegistry, requested: string[]): RegistryManifest[] | undefined {
-  const resolved: RegistryManifest[] = [];
+function conflictsWithNpmOverride(overrides: unknown, dependency: RegistryDependency): boolean {
+  if (!overrides || typeof overrides !== 'object') return false;
+  return Object.entries(overrides).some(([selector, value]) => {
+    if (selector !== dependency.name && !selector.startsWith(`${dependency.name}@`)) return false;
+    const range = selector.slice(dependency.name.length + 1);
+    if (EXACT_VERSION.test(range) && range !== dependency.version) return false;
+    // Treat range selectors as potentially applicable. A bare nesting rule has no direct override.
+    const direct = value && typeof value === 'object' ? value['.'] ?? range : value;
+    return Boolean(direct && direct !== '*' && direct !== dependency.version && direct !== `$${dependency.name}`);
+  });
+}
+
+interface RequestedArtifact {
+  artifact: string;
+  framework: RegistryFramework;
+}
+
+function resolveArtifacts(registry: BuiltRegistry, requested: RequestedArtifact[]): Array<{ manifest: RegistryManifest; framework: RegistryFramework }> | undefined {
+  const resolved: Array<{ manifest: RegistryManifest; framework: RegistryFramework }> = [];
   const visited = new Set<string>();
-  const visit = (manifest: RegistryManifest) => {
-    if (visited.has(manifest.slug)) return;
+  const visit = (manifest: RegistryManifest, framework: RegistryFramework) => {
+    const id = `${manifest.lockKey}:${framework}`;
+    if (visited.has(id)) return;
+    visited.add(id);
     manifest.artifactDependencies.forEach((slug) => {
       const dependency = registry.bySlug[slug];
-      if (dependency) visit(dependency);
+      if (dependency) visit(dependency, framework);
     });
-    visited.add(manifest.slug);
-    resolved.push(manifest);
+    resolved.push({ manifest, framework });
   };
-  for (const value of requested) {
-    const normalized = normalizeArtifact(value);
+  for (const { artifact, framework } of requested) {
+    const normalized = normalizeArtifact(artifact);
     const manifest = registry.bySlug[normalized] ?? registry.artifacts.find((candidate) => normalizeArtifact(candidate.name) === normalized);
     if (!manifest) return undefined;
-    visit(manifest);
+    visit(manifest, framework);
   }
   return resolved;
 }
 
-function readPackageJson(rootDir: string): { pathname: string; source: string | undefined; value: Record<string, unknown> } | RegistryPlanResult {
+function readPackageJson(rootDir: string): { pathname: string; source: string | undefined; value: Record<string, unknown> } | RegistryPlanFailure {
   const pathname = path.join(rootDir, 'package.json');
   if (!existsSync(pathname)) return { pathname, source: undefined, value: { name: 'uifn-source-consumer', private: true, version: '0.0.0' } };
   try {
@@ -184,7 +203,7 @@ function lockEntry(manifest: RegistryManifest, framework: RegistryFramework): Ui
   };
 }
 
-function compareFile(rootDir: string, relativePath: string, contents: string, previous?: UifnLockFileEntry): RegistryPlanFile | RegistryPlanResult {
+function compareFile(rootDir: string, relativePath: string, contents: string, previous?: UifnLockFileEntry): RegistryPlanFile | RegistryPlanFailure {
   try { assertContainedPath(rootDir, relativePath); } catch (cause) {
     return failure(typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_PATH_ESCAPE', cause instanceof Error ? cause.message : String(cause), { path: relativePath });
   }
@@ -202,12 +221,34 @@ function compareFile(rootDir: string, relativePath: string, contents: string, pr
 
 export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
   if (!REQUIRED_FRAMEWORKS.includes(options.framework as RegistryFramework)) return failure('UIFN_REGISTRY_UNSUPPORTED_FRAMEWORK', `Unsupported framework: ${options.framework}`);
-  if (!options.artifacts.length) return failure('UIFN_REGISTRY_USAGE', 'At least one artifact is required.');
   const framework = options.framework as RegistryFramework;
+  return planArtifacts(options, options.artifacts.map(artifact => ({ artifact, framework })), framework);
+}
+
+export function planUpdate(rootDir: string, entries: UifnLockFileEntry[], registry: BuiltRegistry): RegistryPlanResult<RegistryFramework | 'mixed'> {
+  const frameworks = [...new Set(entries.map(entry => entry.framework))];
+  if (frameworks.some(framework => !REQUIRED_FRAMEWORKS.includes(framework))) {
+    return failure('UIFN_REGISTRY_UNSUPPORTED_FRAMEWORK', 'Installed sources record an unsupported framework.');
+  }
+  return planArtifacts(
+    { rootDir, registry },
+    entries.map(({ slug: artifact, framework }) => ({ artifact, framework })),
+    frameworks.length === 1 ? frameworks[0] : 'mixed',
+    true,
+  );
+}
+
+function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
+  options: Pick<PlanInstallOptions, 'rootDir' | 'registry' | 'allowMissingRoot'>,
+  requested: RequestedArtifact[],
+  planFramework: Framework,
+  updateLockedDependencies = false,
+): RegistryPlanResult<Framework> {
+  if (!requested.length) return failure('UIFN_REGISTRY_USAGE', 'At least one artifact is required.');
   const registry = options.registry ?? buildRegistry();
   if (!registry.ok) return failure(registry.errors[0]?.code ?? 'UIFN_REGISTRY_CATALOG_INVALID', registry.errors[0]?.message ?? 'Registry catalog validation failed.');
-  const manifests = resolveArtifacts(registry, options.artifacts);
-  if (!manifests) return failure('UIFN_REGISTRY_ARTIFACT_NOT_FOUND', `Unknown registry artifact in: ${options.artifacts.join(', ')}`);
+  const artifacts = resolveArtifacts(registry, requested);
+  if (!artifacts) return failure('UIFN_REGISTRY_ARTIFACT_NOT_FOUND', `Unknown registry artifact in: ${requested.map(({ artifact }) => artifact).join(', ')}`);
 
   const rootDir = path.resolve(options.rootDir);
   if (!existsSync(rootDir) && !options.allowMissingRoot) return failure('UIFN_REGISTRY_PROJECT_ROOT_MISSING', 'Consumer project root does not exist.');
@@ -220,9 +261,12 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
 
   const files: RegistryPlanFile[] = [];
   const sourceChanges: TransactionChange[] = [];
-  for (const manifest of manifests) {
+  const updatedKeys = new Set<string>();
+  for (const { manifest, framework } of artifacts) {
     const previous = lockfile.items[manifest.lockKey];
     if (previous && previous.framework !== framework) return failure('UIFN_REGISTRY_FRAMEWORK_CONFLICT', `${manifest.slug} is already installed for ${previous.framework}.`);
+    if (updatedKeys.has(manifest.lockKey)) return failure('UIFN_REGISTRY_FRAMEWORK_CONFLICT', `${manifest.slug} is required by multiple frameworks.`);
+    updatedKeys.add(manifest.lockKey);
     for (const template of manifest.frameworks[framework].files) {
       const comparison = compareFile(rootDir, template.destination, template.contents, previous);
       if ('ok' in comparison) return comparison;
@@ -237,16 +281,17 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
   const packageJson = structuredClone(packageResult.value);
   const packageDependencies = { ...((packageJson.dependencies && typeof packageJson.dependencies === 'object' && !Array.isArray(packageJson.dependencies)) ? packageJson.dependencies as Record<string, string> : {}) };
   const dependencyMap = new Map<string, RegistryDependency>();
-  manifests.forEach((manifest) => inferFrameworkDependencies(manifest, framework).forEach((dependency) => dependencyMap.set(dependency.name, dependency)));
+  artifacts.forEach(({ manifest, framework }) => inferFrameworkDependencies(manifest, framework).forEach((dependency) => dependencyMap.set(dependency.name, dependency)));
   const dependencies: RegistryPlanDependency[] = [];
-  const updatedKeys = new Set(manifests.map(({ lockKey }) => lockKey));
-  const updateLockedDependencies = options.updateLockedDependencies && lockfile.catalogSha256 !== registry.trust.catalogSha256;
   for (const dependency of [...dependencyMap.values()].sort((left, right) => left.name.localeCompare(right.name))) {
     const current = packageDependencies[dependency.name];
     let operation: RegistryPlanDependency['operation'] = current ? 'present' : 'add';
     if (current && !dependencyCompatible(current, dependency.version)) {
       if (!updateLockedDependencies || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
         return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Dependency ${dependency.name}@${current} does not satisfy ${dependency.version}.`);
+      }
+      if (conflictsWithNpmOverride(packageJson.overrides, dependency)) {
+        return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${dependency.name} conflicts with ${dependency.version}.`);
       }
       operation = 'update';
     }
@@ -271,7 +316,7 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
     signatureKeyId: registry.trust.keyId,
     items: { ...lockfile.items },
   };
-  manifests.forEach((manifest) => { nextLock.items[manifest.lockKey] = lockEntry(manifest, framework); });
+  artifacts.forEach(({ manifest, framework }) => { nextLock.items[manifest.lockKey] = lockEntry(manifest, framework); });
   const metadata = [
     { path: '.uifn/registry.lock', contents: serializeLockFile(nextLock) },
     { path: '.uifn/selected-components.json', contents: serializeSelectedComponents(selectedFromLock(nextLock)) },
@@ -291,15 +336,15 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
   return { ok: true, plan: {
     schemaVersion: 1,
     rootDir,
-    framework,
-    requested: options.artifacts.map(normalizeArtifact),
-    resolved: manifests.map((manifest) => manifest.slug),
-    lockKeys: manifests.map((manifest) => manifest.lockKey),
+    framework: planFramework,
+    requested: requested.map(({ artifact }) => normalizeArtifact(artifact)),
+    resolved: artifacts.map(({ manifest }) => manifest.slug),
+    lockKeys: [...updatedKeys],
     files,
     dependencies,
     changes: sourceChanges,
     catalogSha256: registry.trust.catalogSha256,
     signatureKeyId: registry.trust.keyId,
-    provenance: manifests.map((manifest) => ({ lockKey: manifest.lockKey, definitionSha256: manifest.definitionSha256, generatorSha256: manifest.generatorSha256, templateSha256: manifest.frameworks[framework].templateSha256 })),
+    provenance: artifacts.map(({ manifest, framework }) => ({ lockKey: manifest.lockKey, definitionSha256: manifest.definitionSha256, generatorSha256: manifest.generatorSha256, templateSha256: manifest.frameworks[framework].templateSha256 })),
   } };
 }
