@@ -2,10 +2,21 @@ clifn/core/README.md
   s_9c4158f61dcd0d::t_740e1f5809710e 356
 clifn/core/src/openapi/generate.ts
   s_9c4158f61dcd0d::t_6a352f678fa881 2-3,551-581,583-584,587-592,596-602,605-619,624-632
+  s_48c617a1453ec8::t_a56feb6be3b8f5 2-3,551-581,584,587-592,596-602,605-619,624-632
+  s_bb8d008256f4de::t_421cf0f7912667 555-556,559-560,564,576,584,591-592,596-600,617,619,624-627
+  s_0b69746b0c6e0a::t_c5363731e319ad 2-3,551-554,557-558,561-563,565-575,578-581,587,601-602,605-615
+  s_38379aeee86e7e::t_c8e3c56ed8dd3d 577,588-590,616,618,628-632
 clifn/core/tests/fixtures/openapi-paging.mjs
   s_9c4158f61dcd0d::t_9dfcd5cadd19ae 3-5,10-12,31-75,81-86,89-91,115-116,124-133,135,137,140-147,151-162,164-192,194-216
+  s_48c617a1453ec8::t_f9ae8b27ef514e 3-4,10-11,31-45,52-75,82-86,89-91,115-116,124,132,137,140-147,151-162,164-170,173-192,194-209,211-216
+  s_0b69746b0c6e0a::t_3b4cadea503a82 3-4,10-11,31-45,52-75,82-86,89-91,115-116,137,151-162,164-170,173-192,194,197-198
+  s_38379aeee86e7e::t_8a24a77849ea11 195-196,199-209,211-216
 clifn/core/tests/openapi.test.ts
   s_9c4158f61dcd0d::t_33c38d3db8b478 2297-2301,2304,2313-2321,2323-2325,2330,2332-2336,2342,2350-2351,2358-2359,2361-2367,2370-2387,2391-2410,2431-2437,2440-2470
+  s_48c617a1453ec8::t_f32a8c5940d71b 2299-2301,2304,2313-2321,2323-2325,2330,2332-2336,2342,2350-2351,2358-2359,2361-2367,2370-2387,2391,2392,2395-2410,2431-2437,2440-2470
+  s_0b69746b0c6e0a::t_2709dd3b97efd7 2299-2301,2304,2313-2321,2323-2325,2330,2332-2336,2342,2350-2351,2361-2367,2370-2387,2391,2392,2395-2410,2431-2437,2440-2462,2465-2470
+  s_bb8d008256f4de::t_2d85d0ac2f02c7 2358-2359
+  s_38379aeee86e7e::t_7431a8af1911d6 2463-2464
 clifn/docs/content/docs/reference/core-readme.md
   s_9c4158f61dcd0d::t_fff7da472bf692 359
 clifn/docs/static/llms-full.txt
@@ -17,11 +28,59 @@ clifn/docs/static/llms-full.txt
   "base_commit_sha": "dbaa50941ce7876e1c11f9d70c52909de191b66e",
   "prompts": {},
   "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_38379aeee86e7e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2b0511b-2a74-4962-84e0-f312e2c8c08a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_48c617a1453ec8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2524e-026c-7931-ab78-728b533c5678",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
     "s_9c4158f61dcd0d": {
       "agent_id": {
         "tool": "codex",
         "id": "01a2527b-c735-7d42-ad0a-5872936fd8c3",
         "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bb8d008256f4de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251c4-00cb-7180-82d3-e1f5f74bf54d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c3ffc990ba41f0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ff3-da35-7e53-865a-e8fb627e14d7",
+        "model": "gpt-6.2-sol"
       },
       "human_author": "thyaravind <samalaaravind02@gmail.com>"
     }
