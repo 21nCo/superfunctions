@@ -205,8 +205,11 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Verify ReviewFn gate policy contract
-        run: node --experimental-strip-types --test reviewfn/core/test/rev37-policy.contract.test.mjs
+      - name: Verify ReviewFn gate policy and live receipt contracts
+        run: |
+          node --experimental-strip-types --test \
+            reviewfn/core/test/rev37-policy.contract.test.mjs \
+            reviewfn/core/test/rev37-proof.contract.test.mjs
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
