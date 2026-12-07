@@ -129,8 +129,9 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
-/** Catalog price kind recorded when BillFn applies verified subscription state. */
+/** Catalog price kind recorded by verification or backfilled during projection. */
 const PRICE_KIND_METADATA_KEY = 'billfnPriceKind';
+const PRICE_KIND_BACKFILL_METADATA_KEY = 'billfnPriceKindBackfill';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
@@ -2530,7 +2531,7 @@ async function processReconciliationJob(
         orderBy: [{ field: 'updatedAt', direction: 'desc' }],
         namespace: deps.namespace
       });
-      for (const subscription of subscriptions) {
+      for (const subscription of subscriptions.sort(compareSubscriptionRecency)) {
         await syncSubscriptionByIdForJob(deps, subscription.id, assertLease);
       }
       return;
@@ -3494,7 +3495,7 @@ async function findActiveSubscription(deps: ServiceDeps, billingAccountId: strin
     namespace: deps.namespace
   });
   // A pending import row is not the account's until its import accepts it.
-  return candidates.find((candidate) => !isImportPending(candidate)) ?? null;
+  return candidates.sort(compareSubscriptionRecency).find((candidate) => !isImportPending(candidate)) ?? null;
 }
 
 /**
@@ -3525,7 +3526,7 @@ async function findChargeSubscription(deps: ServiceDeps, billingAccountId: strin
     orderBy: [{ field: 'updatedAt', direction: 'desc' }],
     namespace: deps.namespace
   });
-  const subscriptions = candidates.filter((candidate) => !isImportPending(candidate));
+  const subscriptions = candidates.filter((candidate) => !isImportPending(candidate)).sort(compareSubscriptionRecency);
   const [subscription] = subscriptions;
   if (subscription && subscriptions.some((candidate) => candidate.provider !== subscription.provider)) {
     throw createBillFnError({
@@ -4029,7 +4030,8 @@ async function applyVerificationState(
     }
     // A state write closes the window of an earlier committed mutation; a committed mutation opens its own.
     const merged = mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw);
-    const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
+    const { [PRICE_KIND_BACKFILL_METADATA_KEY]: _backfill, ...mergedMetadata } =
+      (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     const metadata = {
       ...mergedMetadata,
@@ -4330,7 +4332,11 @@ async function updateSubscriptionAfterImportAudit(
 }
 
 /** Writes a subscription row ordered against the row it was computed from; false when that row changed. */
-async function writeOrderedSubscription(deps: ServiceDeps, current: BillFnSubscription, next: BillFnSubscription) {
+async function writeOrderedSubscription(
+  deps: ServiceDeps,
+  current: BillFnSubscription,
+  next: Partial<BillFnSubscription> & Pick<BillFnSubscription, 'updatedAt'>
+) {
   try {
     const updated = await deps.db.updateMany({
       model: TABLES.subscriptions,
@@ -4380,12 +4386,53 @@ async function isProviderReferenceHeldElsewhere(
   return Boolean(holder && holder.id !== subscription.id);
 }
 
-function listProjectionSubscriptions(deps: ServiceDeps, billingAccountId: string) {
-  return deps.db.findMany<BillFnSubscription>({
+/** Load the account's subscriptions and record known price kinds for legacy rows. Null restarts projection after a lost write. */
+async function loadProjectionSubscriptions(deps: ServiceDeps, billingAccountId: string) {
+  const subscriptions = await deps.db.findMany<BillFnSubscription>({
     model: TABLES.subscriptions,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
     namespace: deps.namespace
   });
+  for (const [index, subscription] of subscriptions.entries()) {
+    const kind = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
+    if (kind === 'one_time' || kind === 'subscription' || isImportPending(subscription)) {
+      continue;
+    }
+    const plan = deps.catalog.plans.find(({ planKey }) => planKey === subscription.planKey);
+    const price = plan?.prices.find(
+      ({ priceId, provider }) => priceId === subscription.priceId && provider === subscription.provider
+    );
+    if (!price) {
+      continue;
+    }
+    const updatedAt = nextSubscriptionUpdatedAt(deps.now(), subscription.updatedAt);
+    // Advance the CAS version while preserving the state timestamp used for recency and entitlement provenance.
+    const update = {
+      updatedAt,
+      metadata: {
+        ...subscription.metadata,
+        [PRICE_KIND_METADATA_KEY]: price.kind,
+        [PRICE_KIND_BACKFILL_METADATA_KEY]: { updatedAt, previousUpdatedAt: subscription.updatedAt }
+      }
+    };
+    if (!(await writeOrderedSubscription(deps, subscription, update))) {
+      return null;
+    }
+    subscriptions[index] = { ...subscription, ...update };
+  }
+  return subscriptions;
+}
+
+function subscriptionStateUpdatedAt(subscription: BillFnSubscription) {
+  const backfill = asRecord(subscription.metadata?.[PRICE_KIND_BACKFILL_METADATA_KEY]);
+  if (backfill?.updatedAt === subscription.updatedAt && typeof backfill.previousUpdatedAt === 'string') {
+    return backfill.previousUpdatedAt;
+  }
+  return subscription.updatedAt;
+}
+
+function compareSubscriptionRecency(left: BillFnSubscription, right: BillFnSubscription) {
+  return compareCodeUnits(subscriptionStateUpdatedAt(right), subscriptionStateUpdatedAt(left));
 }
 
 function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: BillFnSubscription[]) {
@@ -4394,17 +4441,11 @@ function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: BillFnSu
     .map((subscription) => {
       const index = catalog.plans.findIndex((plan) => plan.planKey === subscription.planKey);
       const plan = catalog.plans[index];
-      const storedKind = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
-      const kind = storedKind === 'one_time' || storedKind === 'subscription'
-        ? storedKind
-        : plan?.prices.find(
-            (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
-          )?.kind;
       return {
         subscription,
         plan,
         planRank: index === -1 ? Infinity : index,
-        oneTime: kind === 'one_time',
+        oneTime: subscription.metadata?.[PRICE_KIND_METADATA_KEY] === 'one_time',
         status: plan ? mapSubscriptionToEntitlementStatus(subscription.status) : 'inactive' as const
       };
     })
@@ -4512,7 +4553,10 @@ async function upsertEntitlements(
     // Read the snapshot version before its sources. Even a write that leaves the winner unchanged advances
     // this version: a racing projection that missed the latest source state must lose its CAS and reselect.
     const existing = await findEntitlementSnapshot(deps, billingAccountId);
-    const subscriptions = await listProjectionSubscriptions(deps, billingAccountId);
+    const subscriptions = await loadProjectionSubscriptions(deps, billingAccountId);
+    if (!subscriptions) {
+      continue;
+    }
     const source = selectEntitlementSource(deps.catalog, subscriptions);
     if (!source && !existing) {
       return null;
@@ -8252,7 +8296,7 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
 }
 
 function buildEntitlementSourceEventId(subscription: BillFnSubscription) {
-  return `${subscription.id}@${subscription.updatedAt}`;
+  return `${subscription.id}@${subscriptionStateUpdatedAt(subscription)}`;
 }
 
 function parseProviderEventTime(value: string): number | null {

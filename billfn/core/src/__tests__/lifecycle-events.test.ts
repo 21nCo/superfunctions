@@ -11,6 +11,7 @@ import type {
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
   BillFnProviderAdapter,
+  BillFnSubscription,
   SubscriptionStatus
 } from '../types.js';
 import { findEntitlementSnapshot } from './helpers.js';
@@ -644,25 +645,61 @@ describe('account entitlement projection', () => {
     expect(env.ofType('entitlement.changed')).toHaveLength(eventCount);
   });
 
-  it('keeps lifetime precedence after its price is removed from the catalog', async () => {
-    const sold = setup({ catalog: projectionCatalog });
-    const monthly = await sold.subscribe();
-    const lifetime = await sold.subscribe(secondary.planKey, 'lifetime');
-    const env = setup({
-      db: sold.db,
-      clock: sold.clock,
-      catalog: { plans: [primary, { ...secondary, prices: secondary.prices.filter(({ kind }) => kind === 'subscription') }] }
-    });
+  it.each(['verified', 'legacy', 'legacy with a concurrent update'] as const)(
+    'keeps %s lifetime precedence after its price is removed from the catalog',
+    async (purchase) => {
+      const base = memoryAdapter({ debug: false });
+      const { db, faults } = faultyLifecycleDb(base, { transactions: false });
+      const sold = setup({ db, catalog: projectionCatalog });
+      const lifetime = await sold.subscribe(secondary.planKey, 'lifetime');
+      sold.advance(MINUTE);
+      const monthly = await sold.subscribe();
+      if (purchase !== 'verified') {
+        const rowQuery = {
+          model: 'subscriptions',
+          where: [{ field: 'id', operator: 'eq' as const, value: lifetime.subscriptionId }],
+          namespace: 'billfn'
+        };
+        const row = (await base.findOne<BillFnSubscription>(rowQuery))!;
+        const { billfnPriceKind: _kind, ...metadata } = row.metadata ?? {};
+        await base.updateMany({ ...rowQuery, data: { metadata } });
+        const racing = purchase === 'legacy with a concurrent update';
+        const updatedAt = racing ? new Date(Date.parse(row.updatedAt) + 1).toISOString() : row.updatedAt;
+        if (racing) {
+          // A competing writer changes the subscription after projection has read it.
+          faults.raceSubscription = async () => {
+            await base.updateMany({ ...rowQuery, data: { updatedAt, metadata: { ...metadata, testNote: 'kept' } } });
+          };
+        }
+        sold.advance(MINUTE);
+        const eventCount = sold.delivered.length;
+        expect(await sold.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject({
+          planKey: secondary.planKey,
+          sourceEventId: `${lifetime.subscriptionId}@${updatedAt}`
+        });
+        expect(sold.delivered).toHaveLength(eventCount);
+        const current = await sold.billfn.getEntitlements(sold.subject);
+        expect(current.ok && current.data.subscription?.id).toBe(monthly.subscriptionId);
+        if (racing) {
+          expect((await base.findOne<BillFnSubscription>(rowQuery))?.metadata?.testNote).toBe('kept');
+        }
+      }
+      const env = setup({
+        db: sold.db,
+        clock: sold.clock,
+        catalog: { plans: [primary, { ...secondary, prices: secondary.prices.filter(({ kind }) => kind === 'subscription') }] }
+      });
 
-    env.advance(MINUTE);
-    const renewal = await env.providerEvent('monthly-renewed', monthly.providerSubscriptionId, 'active');
-    expect(renewal.ok && renewal.data.processed).toBe(1);
-    const winner = { planKey: secondary.planKey, sourceEventId: expect.stringMatching(lifetime.subscriptionId) };
-    expect(await env.snapshot()).toMatchObject(winner);
-    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(winner);
-    expect(await env.effective()).toMatchObject(winner);
-    expect(env.ofType('entitlement.changed')).toEqual([]);
-  });
+      env.advance(MINUTE);
+      const renewal = await env.providerEvent('monthly-renewed', monthly.providerSubscriptionId, 'active');
+      expect(renewal.ok && renewal.data.processed).toBe(1);
+      const winner = { planKey: secondary.planKey, sourceEventId: expect.stringMatching(lifetime.subscriptionId) };
+      expect(await env.snapshot()).toMatchObject(winner);
+      expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(winner);
+      expect(await env.effective()).toMatchObject(winner);
+      expect(env.ofType('entitlement.changed')).toEqual([]);
+    }
+  );
 
   it('removes paid access on cancellation during a grant read failure with lifecycle disabled', async () => {
     const env = setup({ onEvent: null });
