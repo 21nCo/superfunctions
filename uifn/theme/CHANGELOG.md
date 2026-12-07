@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4
+
+- Resolve token aliases when emitting CSS variables. Invalid aliases now raise the corresponding token reference error.
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.3
 
 - Add an appearance controller for theme schemes, contrast, shape, typography, size, density, and direction.

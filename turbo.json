@@ -21,6 +21,7 @@
     "!scripts/notify-next-sync-workflow.*",
     "!scripts/turbo-cache-merge.*",
     "!scripts/workflow-pins.test.mjs",
+    "!scripts/architecture/*",
     "package.json",
     "tsconfig*.json",
     "vitest.config.*",

@@ -14,11 +14,20 @@ export interface OklchRampOptions {
 
 const UNSIGNED_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const SIGNED_NUMBER = String.raw`[+-]?${UNSIGNED_NUMBER}`;
+const HUE_TO_DEGREES = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
 const OKLCH_PATTERN = new RegExp(
-  String.raw`^oklch\(\s*(${UNSIGNED_NUMBER})(%)?\s+(${UNSIGNED_NUMBER})\s+(${SIGNED_NUMBER})(?:deg)?\s*\)$`,
+  String.raw`^oklch\(\s*(?:(?<lightness>${SIGNED_NUMBER})(?<lightnessPercent>%)?|none)\s+`
+    + String.raw`(?:(?<chroma>${SIGNED_NUMBER})(?<chromaPercent>%)?|none)\s+`
+    + String.raw`(?:(?<hue>${SIGNED_NUMBER})(?<unit>deg|grad|rad|turn)?|none)`
+    + String.raw`(?:\s*/\s*(?<alpha>${SIGNED_NUMBER})(?<alphaPercent>%)?)?\s*\)$`,
   'i',
 );
 const HEX_COLOR_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const SRGB_COMPONENT = String.raw`(${SIGNED_NUMBER}|none)`;
+const SRGB_COLOR_PATTERN = new RegExp(
+  String.raw`^color\(\s*(srgb|srgb-linear)\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s*\)$`,
+  'i',
+);
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -29,24 +38,30 @@ function normalizeHue(hue: number): number {
 }
 
 export function parseOklch(input: string): OklchColor {
-  const match = input.trim().match(OKLCH_PATTERN);
+  const components = input.trim().match(OKLCH_PATTERN)?.groups;
 
-  if (!match) {
+  if (!components) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an OKLCH color string.', {
       input,
     });
   }
 
-  const l = Number(match[1]) / (match[2] ? 100 : 1);
-  const c = Number(match[3]);
-  const h = Number(match[4]);
-  if (![l, c, h].every(Number.isFinite)) {
+  // Missing components contribute zero outside of color interpolation.
+  const l = Number(components.lightness ?? 0) / (components.lightnessPercent ? 100 : 1);
+  const c = Number(components.chroma ?? 0) * (components.chromaPercent ? 0.004 : 1);
+  const unit = (components.unit?.toLowerCase() ?? 'deg') as keyof typeof HUE_TO_DEGREES;
+  const h = Number(components.hue ?? 0) * HUE_TO_DEGREES[unit];
+  const alpha = Number(components.alpha ?? 1) / (components.alphaPercent ? 100 : 1);
+  if (![l, c, h, alpha].every(Number.isFinite)) {
     throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected finite OKLCH components.', {
       input,
     });
   }
+  if (alpha < 1) {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an opaque OKLCH color.', { input });
+  }
 
-  return { l, c, h: normalizeHue(h) };
+  return { l: clamp(l, 0, 1), c: Math.max(0, c), h: normalizeHue(h) };
 }
 
 function parseHexColor(input: string): [number, number, number] {
@@ -99,6 +114,16 @@ export function parseColorToOklch(input: string): OklchColor {
     return parseOklch(input);
   }
 
+  const srgb = SRGB_COLOR_PATTERN.exec(input.trim().toLowerCase());
+  if (srgb) {
+    const channels = srgb.slice(2).map((channel) => channel === 'none' ? 0 : Number(channel));
+    if (!channels.every((channel) => channel >= 0 && channel <= 1)) {
+      throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected sRGB components between zero and one.', { input });
+    }
+    const [r, g, b] = srgb[1] === 'srgb-linear' ? channels : channels.map(srgbToLinear);
+    return linearSrgbToOklch(r, g, b);
+  }
+
   const [r, g, b] = parseHexColor(input);
   return linearSrgbToOklch(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
 }
@@ -138,6 +163,8 @@ function oklchToLinearSrgb(color: OklchColor): [number, number, number] {
 }
 
 function relativeLuminance(color: OklchColor): number {
+  if (color.l >= 1) return 1;
+  if (color.l <= 0) return 0;
   const [r, g, b] = oklchToLinearSrgb(color);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
@@ -149,8 +176,12 @@ function relativeLuminance(color: OklchColor): number {
 export function luminanceContrastRatio(first: number, second: number): number {
   const lighter = Math.max(first, second);
   const darker = Math.min(first, second);
+  const ratio = (lighter + 0.05) / (darker + 0.05);
 
-  return (lighter + 0.05) / (darker + 0.05);
+  if (!Number.isFinite(ratio)) {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected a finite contrast ratio.', { first, second });
+  }
+  return ratio;
 }
 
 /** The contrast ratio of two theme colors, rounded to two decimals. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3
+
+- Import DTCG primitive tokens, with mode selection and semantic path mapping.
+
 ## 0.0.2
 
 - Skip dollar-prefixed group metadata when walking tokens and report malformed leaves with their token path.
