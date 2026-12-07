@@ -1,0 +1,53 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_49f1aa87be1bbd::t_aed16a208c6f19 200-224
+authfn/docs/static/llms-full.txt
+  s_49f1aa87be1bbd::t_39959ba70a2941 328-352
+packages/cli/src/__tests__/generate-command.test.ts
+  s_281cfa7444c89a::t_ad6bd5ab8d9df3 7,9,52-63,194,339-342,344-345,391,408,412-419,499-501,522,534,554-564,605-609,617-622,624-627,641-643,649,659-665,686-688,701,716-717,720-724,783
+packages/cli/src/commands/generate.ts
+  s_281cfa7444c89a::t_d28cce3c0109e9 16,31-32,54,141,162,200,202,449,486-488,511-512,514,516-519,522,563
+packages/cli/src/utils/generators.ts
+  s_281cfa7444c89a::t_b3ff5b57d0b807 6,142,414,416,419-420,706,713,727-744,774,811,865,878,910,1036-1043,1073,1075-1076,1087-1088
+packages/cli/src/utils/introspection.ts
+  s_281cfa7444c89a::t_8093717fb7b4f4 7,76-146
+packages/cli/src/utils/parse-library-init.ts
+  s_281cfa7444c89a::t_86eaf441983ab8 20,261,265
+packages/cli/src/utils/schema-diff.ts
+  s_281cfa7444c89a::t_914e49f71097fb 2,33-53,144,201,232,238,665-667
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  s_ef3b56b7ab96d9::t_0f1a9d6ed82ee9 7,104,113,121
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_ef3b56b7ab96d9::t_7507069a320442 26,30-33,37,48-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa2adb1c42957f11fb3fe36f878cdeae29f22292",
+  "prompts": {},
+  "sessions": {
+    "s_281cfa7444c89a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ef2-29d2-7aa2-8a69-1041e836c4c5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_49f1aa87be1bbd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3b3512ba-daa0-4eff-8e5b-0414f8ff060a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_ef3b56b7ab96d9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "af39e304-33d1-4d63-8f07-b701eaa7e99e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

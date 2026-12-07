@@ -1,0 +1,37 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_236752ba47f50b::t_d03896f2ba7896 200-203,207-210,215-217
+authfn/docs/static/llms-full.txt
+  s_236752ba47f50b::t_5eae80d544ea08 328-331,335-338,343-345
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_16df18f102a6b0::t_96d980c43175d5 18,34,45,59-68,94,118
+packages/cli/src/utils/introspection.ts
+  s_16df18f102a6b0::t_f2ed7da489121c 106-125,232,289,296,302
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  s_16df18f102a6b0::t_c52fa5c692077c 71,83-87
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_16df18f102a6b0::t_5ee326aad0df59 35-40,42-44,46-49,52-53,55,59-61,65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad8086a5026e740c933d49b89f6370898d5a6f80",
+  "prompts": {},
+  "sessions": {
+    "s_16df18f102a6b0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ded-5477-7ed1-aa70-665f560bea51",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_236752ba47f50b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24dce-54c2-7bb0-9e05-a018b1dc6406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
