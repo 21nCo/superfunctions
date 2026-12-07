@@ -1,0 +1,81 @@
+name: Architecture report
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: architecture-report-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  import-boundaries:
+    name: Architecture report / Import boundaries
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Inspect workspace imports
+        run: |
+          set -o pipefail
+          node scripts/architecture/import-boundaries.mjs | tee "$RUNNER_TEMP/architecture.log"
+      - name: Summarize report
+        if: always()
+        run: |
+          {
+            echo "### Architecture report (report-only)"
+            grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
+              echo "ARCHITECTURE_REPORT import-boundaries warn (comparison did not finish)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  public-api:
+    name: Architecture report / Public API (${{ matrix.shard }})
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Compare packed exports with npm
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          timeout 40m node scripts/architecture/public-api.mjs "$SHARD" 8 | tee "$RUNNER_TEMP/architecture.log"
+      - name: Summarize report
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          {
+            echo "### Architecture report (report-only)"
+            grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
+              echo "ARCHITECTURE_REPORT public-api warn (shard $((SHARD + 1))/8 did not finish)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
