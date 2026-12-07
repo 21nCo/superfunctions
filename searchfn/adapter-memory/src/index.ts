@@ -443,7 +443,8 @@ export class MemoryAdapter implements SearchAdapter {
       this.assertNotDisposed();
       this.assertNotAborted(signal, "Remove operation");
       // A versioned remove of an unseen id still records its tombstone.
-      const engine = versions
+      const tombstones = ids.some((id) => removeVersionFor(versions, id) !== undefined);
+      const engine = tombstones
         ? this.getOrCreateResource(resource)
         : this.resources.get(resource);
       if (!engine) return Promise.resolve();

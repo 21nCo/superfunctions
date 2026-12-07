@@ -53,7 +53,7 @@
     "@superfunctions/observability": "0.0.4"
   },
   "peerDependencies": {
-    "@datafn/core": "0.1.0"
+    "@datafn/core": ">=0.1.0 <0.3.0"
   },
   "devDependencies": {
     "@datafn/core": "*",

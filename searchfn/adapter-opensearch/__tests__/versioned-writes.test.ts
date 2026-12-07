@@ -141,11 +141,16 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       expect(fake.bulkItems.map(({ kind, action }) => [kind, action._id])).toEqual([["update", "d2"]]);
     });
 
-    it("leaves the bookkeeping mappings of an index that writes created first", async () => {
+    it("adds missing bookkeeping mappings to an existing index and leaves mapped ones alone", async () => {
       await adapter.remove({ resource: "early", ids: ["d1"], versions: { d1: 2 } });
-      fake.indices.get("searchfn_versioned_early")!.mappings = {};
+      // As if a write mapped the revision dynamically before initialize ran.
+      fake.indices.get("searchfn_versioned_early")!.mappings = { [REVISION]: { type: "long" } };
       await adapter.initialize({ resources: [{ name: "early", searchFields: ["title"] }] });
-      expect(fake.indices.get("searchfn_versioned_early")?.mappings).not.toHaveProperty(REVISION);
+      expect(fake.indices.get("searchfn_versioned_early")?.mappings).toMatchObject({
+        [REVISION]: { type: "long" },
+        [DELETED]: { type: "boolean" },
+        title: { type: "text" },
+      });
     });
 
     it.each([
@@ -155,7 +160,9 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       const spy = vi.spyOn(globalThis, "fetch");
       const fakeFetch = spy.getMockImplementation()!;
       let calls = 0;
+      let refreshes = 0;
       spy.mockImplementation(async (input, init) => {
+        if (String(input).includes("_refresh")) refreshes++;
         if (!String(input).includes("_delete_by_query")) return fakeFetch(input, init);
         const version_conflicts = conflicts[calls++] ?? 0;
         return new Response(JSON.stringify({ deleted: 0, version_conflicts }), { status: 200 });
@@ -168,6 +175,8 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       }
       spy.mockImplementation(fakeFetch);
       expect(calls).toBe(outcome === "resolves" ? 2 : 3);
+      // Each pass refreshes first, so a retry sees the rewritten documents.
+      expect(refreshes).toBe(calls);
     });
 
     it("refreshes before clearing so delete-by-query sees every tombstone", async () => {

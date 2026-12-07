@@ -151,17 +151,30 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return this.capabilities.versionedWrites === true;
   }
 
-  /**
-   * The bookkeeping mappings go only on indexes this adapter creates: an index that writes created
-   * first has them mapped dynamically, and changing those mappings would fail.
-   */
-  private mappingProperties(fields: string[], creating: boolean): Record<string, unknown> {
+  private mappingProperties(fields: string[], bookkeeping: Record<string, unknown>): Record<string, unknown> {
     return {
       ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
       __ns: { type: "keyword" },
       __region: { type: "keyword" },
-      ...(this.versionedWrites && creating ? VERSIONED_MAPPING_PROPERTIES : {}),
+      ...bookkeeping,
     };
+  }
+
+  /**
+   * Bookkeeping mappings an existing index still lacks. One already mapped (dynamically, by writes
+   * that came first) is left alone: changing it would fail.
+   */
+  private async missingBookkeepingMappings(indexName: string): Promise<Record<string, unknown>> {
+    if (!this.versionedWrites) return {};
+    const names = Object.keys(VERSIONED_MAPPING_PROPERTIES);
+    const response = await this.client.request<Record<string, { mappings?: Record<string, unknown> }>>({
+      method: "GET",
+      path: `/${indexName}/_mapping/field/${names.join(",")}`,
+    });
+    const mapped = new Set(Object.values(response.body ?? {}).flatMap((entry) => Object.keys(entry.mappings ?? {})));
+    return Object.fromEntries(
+      Object.entries(VERSIONED_MAPPING_PROPERTIES).filter(([name]) => !mapped.has(name)),
+    );
   }
 
   private searchPostFilter(): { post_filter?: unknown } {
@@ -265,7 +278,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
             },
             mappings: {
               dynamic: true,
-              properties: this.mappingProperties(fields, true),
+              properties: this.mappingProperties(fields, this.versionedWrites ? VERSIONED_MAPPING_PROPERTIES : {}),
             },
           },
           ignoreStatuses: [400],
@@ -275,7 +288,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
           method: "PUT",
           path: `/${indexName}/_mapping`,
           body: {
-            properties: this.mappingProperties(fields, false),
+            properties: this.mappingProperties(fields, await this.missingBookkeepingMappings(indexName)),
           },
         });
       }
@@ -450,25 +463,27 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return response.status !== 404;
   }
 
+  /** Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild. */
+  private async refreshBeforeClear(indexName: string, signal?: AbortSignal): Promise<void> {
+    const refresh = await this.client.request({
+      method: "POST",
+      path: `/${indexName}/_refresh`,
+      signal,
+      ignoreStatuses: [403, 404],
+    });
+    if (refresh.status === 403) {
+      throw new SearchAdapterError(
+        "FORBIDDEN",
+        `Clearing ${indexName} needs the indices:admin/refresh permission so every remove tombstone is deleted`,
+      );
+    }
+  }
+
   async clear(resource: string, signal?: AbortSignal): Promise<void> {
     this.assertNotDisposed();
     const indexName = this.indexName(resource);
-    if (this.versionedWrites) {
-      // Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild.
-      const refresh = await this.client.request({
-        method: "POST",
-        path: `/${indexName}/_refresh`,
-        signal,
-        ignoreStatuses: [403, 404],
-      });
-      if (refresh.status === 403) {
-        throw new SearchAdapterError(
-          "FORBIDDEN",
-          `Clearing ${indexName} needs the indices:admin/refresh permission so every remove tombstone is deleted`,
-        );
-      }
-    }
     for (let attempt = 1; ; attempt++) {
+      if (this.versionedWrites) await this.refreshBeforeClear(indexName, signal);
       const response = await this.client.request<{ version_conflicts?: number }>({
         method: "POST",
         path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
