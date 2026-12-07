@@ -108,6 +108,22 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       expect(await adapter.search({ resource: "docs", query: "alpha" })).toEqual(["d1"]);
     });
 
+    it("does not create a missing index for removes without a version", async () => {
+      await adapter.remove({ resource: "absent", ids: ["d1"] });
+      expect(fake.bulkItems).toEqual([]);
+      expect(fake.indices.has("searchfn_versioned_absent")).toBe(false);
+
+      await adapter.remove({ resource: "absent", ids: ["d1", "d2"], versions: { d2: 3 } });
+      expect(fake.bulkItems.map(({ action }) => action._id)).toEqual(["d2"]);
+    });
+
+    it("clears without the refresh when the role may not refresh", async () => {
+      await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" } }] });
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 403 }));
+      await adapter.clear("docs");
+      expect(fake.indices.get(INDEX)?.docs.size).toBe(0);
+    });
+
     it("refreshes before clearing so delete-by-query sees every tombstone", async () => {
       const paths: string[] = [];
       const spy = vi.spyOn(globalThis, "fetch");

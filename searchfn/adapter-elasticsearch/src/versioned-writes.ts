@@ -54,12 +54,12 @@ export const UPSERT_SCRIPT = [
 
 /**
  * Painless: replace the source with a tombstone at the newest version known. With no version
- * either way, delete the document (an empty source is an id the index does not hold).
+ * either way, delete the document, or do nothing for an id the index does not hold (`create`).
  */
 export const TOMBSTONE_SCRIPT = [
   HELD_AND_NEWER,
   "if (stale) { ctx.op = 'noop'; }",
-  "else if (next == null && held == null) { ctx.op = ctx._source.isEmpty() ? 'noop' : 'delete'; }",
+  "else if (next == null && held == null) { ctx.op = ctx.op == 'create' ? 'noop' : 'delete'; }",
   "else {",
   "def kept = next != null ? next : held;",
   `ctx._source.clear(); ctx._source['${REVISION_FIELD}'] = kept; ctx._source['${DELETED_FIELD}'] = true;`,

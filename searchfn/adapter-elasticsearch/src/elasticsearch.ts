@@ -396,13 +396,22 @@ export class ElasticsearchAdapter implements SearchAdapter {
 
     const indexName = this.indexName(resource);
     const payload: string[] = [];
+    // A scripted remove would auto-create a missing index, which a plain delete never did. Only a
+    // versioned remove needs to write there (its tombstone); without a version there is nothing to do.
+    const skipUnversioned =
+      this.versionedWrites &&
+      ids.some((id) => removeVersionFor(versions, id) === undefined) &&
+      !(await this.indexExists(indexName, signal));
     for (const id of ids) {
       if (this.versionedWrites) {
-        payload.push(...versionedRemoveLines(indexName, id, removeVersionFor(versions, id)));
+        const version = removeVersionFor(versions, id);
+        if (version === undefined && skipUnversioned) continue;
+        payload.push(...versionedRemoveLines(indexName, id, version));
         continue;
       }
       payload.push(JSON.stringify({ delete: { _index: indexName, _id: String(id) } }));
     }
+    if (payload.length === 0) return;
 
     const response = await this.client.request<ElasticBulkResponse>({
       method: "POST",
@@ -417,12 +426,23 @@ export class ElasticsearchAdapter implements SearchAdapter {
     }
   }
 
+  private async indexExists(indexName: string, signal?: AbortSignal): Promise<boolean> {
+    const response = await this.client.request({ method: "HEAD", path: `/${indexName}`, signal, ignoreStatuses: [404] });
+    return response.status !== 404;
+  }
+
   async clear(resource: string, signal?: AbortSignal): Promise<void> {
     this.assertNotDisposed();
     const indexName = this.indexName(resource);
     if (this.versionedWrites) {
       // Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild.
-      await this.client.request({ method: "POST", path: `/${indexName}/_refresh`, signal, ignoreStatuses: [404] });
+      // A role without refresh permission keeps the previous behaviour.
+      await this.client.request({
+        method: "POST",
+        path: `/${indexName}/_refresh`,
+        signal,
+        ignoreStatuses: [403, 404],
+      });
     }
     await this.client.request({
       method: "POST",

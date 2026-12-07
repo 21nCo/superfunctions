@@ -100,6 +100,15 @@ describe("OpenSearchAdapter integration", () => {
     expect(await adapter.search({ resource: "docs", query: "incident", fields: ["*"], limit: 5 })).toEqual(["d1"]);
   });
 
+  it("removes a document indexed without fields", async () => {
+    if (!available) return;
+
+    await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: {} }] });
+    await adapter.remove({ resource: "docs", ids: ["d1"] });
+    const response = await fetch(`${OPENSEARCH_URL}/searchfn_os_test_${testCounter}_docs/_doc/d1`);
+    expect(response.status).toBe(404);
+  });
+
   it("remove and clear are idempotent", async () => {
     if (!available) return;
 
