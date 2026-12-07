@@ -386,3 +386,10 @@ describe('appearance', () => {
     expect(getSnapshot().fallbacks).toEqual([]);
   });
 });
+
+describe('appearance registry', () => {
+  it('keeps the built-in registries internal', async () => {
+    const entry = await import('../index');
+    expect('createAppearanceRegistry' in entry).toBe(false);
+  });
+});

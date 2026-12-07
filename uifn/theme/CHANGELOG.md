@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Add per-product appearance policies: `definePolicy` fixes or limits each appearance setting, `resolveAppearance` applies a policy to a saved appearance, and `editableAxes` lists the settings users may change.
+
 ## 0.0.5
 
 - Expose scrim, focus ring and info colors in first-party and brand themes.
