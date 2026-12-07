@@ -98,6 +98,38 @@ describe("iconfn check", () => {
     });
   });
 
+  it.each(["tsx", "svelte"])("distinguishes the generated sprite alias from another Icon in %s", async (extension) => {
+    const path = `src/bindings.${extension}`;
+    const external = "import Icon from 'test-design-system';";
+    const elements = '<Icon name="design-system-settings"/><SpriteMark name="test-arrow"/><SpriteMark name="missing-symbol"/>';
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, `<script>${external}
+import SpriteMark from '$lib/sprite/Icon.svelte';</script>
+${elements}`);
+    } else {
+      file(path, `${external}
+import { Icon as SpriteMark } from '$lib/sprite/Icon';
+const card = <>${elements}</>;`);
+    }
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }],
+      unused: ["test:house", "test:star", "test:unused"],
+      unknown: [],
+    });
+  });
+
+  it("recognises a relative sprite wrapper when no index alias is configured", async () => {
+    configure({ targets: [{ framework: "sprite", outDir: "src/sprite" }] });
+    file("src/pages/app.tsx", [
+      "import { Icon as Sprite } from '../sprite/Icon.js';",
+      'const card = <Sprite name="test-house"/>;',
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
   it.each(["tsx", "svelte"])("reports dynamic names conservatively in %s", async (extension) => {
     const path = `src/dynamic.${extension}`;
     const uses = '<Icon name={chosen}/><Tile icon={ref}/><Icon name="unknown-after-spread" {...rest}/>';

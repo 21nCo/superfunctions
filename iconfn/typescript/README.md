@@ -98,8 +98,11 @@ named index imports, literal sprite names such as `<Icon name="lucide-house">`
 or `<Icon name={'lucide-house'}>`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
-`<Icon>` still uses the sprite check. Comments and strings outside those
-usages are ignored.
+`<Icon>` still uses the sprite check. Import the sprite wrapper via its
+relative path, or via the configured index alias plus `/Icon` or
+`/Icon.svelte`. The check follows the local name of these imports and ignores
+an `Icon` imported from another module. Comments and strings outside the
+supported usages are ignored.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
 default and also fail with `--unused-fail`. When a name cannot be resolved

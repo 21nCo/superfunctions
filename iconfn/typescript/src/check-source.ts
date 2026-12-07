@@ -15,6 +15,7 @@ interface ScanSettings {
   imports: ReadonlySet<string>;
   stringProps: ReadonlySet<string>;
   sprite: boolean;
+  spritePaths: ReadonlySet<string>;
 }
 
 function syntax(value: unknown): SyntaxNode | undefined {
@@ -70,8 +71,27 @@ function attributeName(value: unknown): string | undefined {
   return identifier(value);
 }
 
-function scanAttributes(node: SyntaxNode, settings: ScanSettings, emit: (use: SourceUse) => void): void {
-  const sprite = settings.sprite && (node.name === "Icon" || identifier(node.name) === "Icon");
+function scanBindings(node: SyntaxNode, spritePaths: ReadonlySet<string>, bindings: Map<string, boolean>): void {
+  const source = stringLiteral(node.source);
+  if (source === undefined || node.importKind === "type") return;
+  const wrapper = /\/Icon(?:\.(?:tsx|jsx|js|svelte))?$/.exec(source);
+  const generated = wrapper !== null && spritePaths.has(source.slice(0, wrapper.index));
+  for (const entry of items(node.specifiers)) {
+    const specifier = syntax(entry);
+    if (!specifier || specifier.importKind === "type") continue;
+    const local = identifier(specifier.local);
+    if (!local) continue;
+    const sprite = generated && (specifier.type === "ImportDefaultSpecifier" ||
+      (identifier(specifier.imported) ?? stringLiteral(specifier.imported)) === "Icon");
+    bindings.set(local, sprite);
+  }
+}
+
+function scanAttributes(
+  node: SyntaxNode, settings: ScanSettings, bindings: ReadonlyMap<string, boolean>, emit: (use: SourceUse) => void,
+): void {
+  const component = typeof node.name === "string" ? node.name : identifier(node.name);
+  const sprite = settings.sprite && component !== undefined && (bindings.get(component) ?? (component === "Icon"));
   let spriteUse: SourceUse | undefined;
   const propUses = new Map<string, SourceUse>();
   let lastSpread = -1;
@@ -107,14 +127,17 @@ export function scanIconSource(
   // Visit only tagged syntax nodes. Parser locations, raw strings and parsed
   // comment contents cannot be mistaken for source syntax.
   const pending = [tree];
+  const tags: SyntaxNode[] = [];
+  const bindings = new Map<string, boolean>();
   while (pending.length) {
     const node = syntax(pending.pop());
     if (!node) continue;
     if (node.type === "ImportDeclaration" || node.type === "ImportExpression") scanImport(node, settings.imports, emit);
+    if (settings.sprite && node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
     if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
       node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf" ||
       node.type === "SlotElement") {
-      scanAttributes(node, settings, emit);
+      tags.push(node);
     }
     const children = Object.values(node);
     for (let index = children.length - 1; index >= 0; index--) {
@@ -126,6 +149,7 @@ export function scanIconSource(
       }
     }
   }
+  for (const tag of tags) scanAttributes(tag, settings, bindings, emit);
 }
 
 export function parseJavaScript(source: string, file: string): unknown {

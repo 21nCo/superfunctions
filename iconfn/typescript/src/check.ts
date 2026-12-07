@@ -1,9 +1,9 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join } from "node:path";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, loadConfig, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -33,6 +33,15 @@ function configuredImports(targets: IconFnConfig["targets"]): Map<string, Target
     imports.set(importPath, exports);
   }
   return imports;
+}
+
+function spriteImports(configDir: string, configPath: string, targets: IconFnConfig["targets"]) {
+  return targets.flatMap(({ framework, outDir, importPath }, index) => {
+    if (framework !== "sprite") return [];
+    const directory = resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`);
+    const alias = importPath?.replace(/\/index(?:\.[cm]?[jt]s)?$/, "").replace(/\/$/, "");
+    return [{ directory, alias }];
+  });
 }
 
 interface Location {
@@ -77,7 +86,8 @@ export function checkIcons(configPath: string): CheckResult {
   const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
   const refs = new Set(components.values());
   const imports = configuredImports(config.targets);
-  const settings = { imports: new Set(imports.keys()), sprite: config.targets.some(({ framework }) => framework === "sprite"),
+  const sprites = spriteImports(configDir, configPath, config.targets);
+  const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
     stringProps: new Set(config.check?.stringProps) };
   const result: CheckResult = { missing: [], unused: [], unknown: [] };
   const used = new Set<string>();
@@ -103,7 +113,13 @@ export function checkIcons(configPath: string): CheckResult {
     }
     const lines = lineNumbers(source);
     const uses: Array<SourceUse[] | undefined> = [];
-    scanIconSource(tree, settings, (use) => (uses[use.offset] ??= []).push(use));
+    const spritePaths = new Set<string>();
+    for (const { directory, alias } of sprites) {
+      const target = relative(dirname(path), directory).split(sep).join("/");
+      spritePaths.add(target ? (target.startsWith("../") || target === ".." ? target : `./${target}`) : ".");
+      if (alias !== undefined) spritePaths.add(alias);
+    }
+    scanIconSource(tree, { ...settings, spritePaths }, (use) => (uses[use.offset] ??= []).push(use));
     // Svelte stores markup and script syntax separately. Emit diagnostics in
     // source order without sorting all the usages.
     for (const atOffset of uses) {
