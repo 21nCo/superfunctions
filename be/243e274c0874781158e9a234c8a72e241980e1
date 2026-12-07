@@ -1,0 +1,43 @@
+.github/workflows/ci.yml
+  s_d73a806a79cb09::t_934145d39670e7 318-325
+package-lock.json
+  s_d73a806a79cb09::t_58cb08b75ad6a5 34986-35015,49298-49316,60397,60401,60403,60408,60411-60417,60420-61657
+packages/http-sveltekit/README.md
+  s_d73a806a79cb09::t_cf416af8cc7327 249-251
+packages/http-sveltekit/package.json
+  s_d73a806a79cb09::t_44994e13c23ada 3,20,28,32,34
+packages/http-sveltekit/src/__tests__/adapter.test.ts
+  s_e76b1ccd18f990::t_78c2f8f86efcb2 3
+packages/http-sveltekit/src/index.ts
+  s_e76b1ccd18f990::t_11b17563a4ccad 1
+packages/http-sveltekit/test/consumer.mts
+  s_d73a806a79cb09::t_fc4fbf0615c958 1-11
+packages/http-sveltekit/test/packed-package.sh
+  s_d73a806a79cb09::t_3f43cc27e4bd41 1-28
+packages/http-sveltekit/tsconfig.json
+  s_e76b1ccd18f990::t_9a2191a40951f3 4,6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "be243e274c0874781158e9a234c8a72e241980e1",
+  "prompts": {},
+  "sessions": {
+    "s_d73a806a79cb09": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b30a2f41-4b1c-49c3-b7bf-8d5e4ba90b5e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e76b1ccd18f990": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f24-b476-7441-9358-944b9845c866",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
