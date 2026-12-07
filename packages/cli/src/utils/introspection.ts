@@ -122,7 +122,9 @@ function prismaPostgresModel(config: PrismaConfig | undefined, delegate: string 
   const source = client._engineConfig?.inlineSchema;
   // Some generated clients prune @@schema from the runtime model. Use a datasource
   // default only with positive evidence that it applies to this model.
-  const singleSchemaSource = typeof source === 'string' && source.length > 0 && !/\bschemas\b|@@\s*schema\b/.test(source);
+  const code = typeof source === 'string' ? source.replaceAll(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, ' ') : '';
+  const datasource = /\bdatasource\s+\w+\s*\{([^}]*)\}/.exec(code);
+  const singleSchemaSource = datasource && !/\bschemas\s*=/.test(datasource[1]) && !/@@\s*schema\b/.test(code);
   const usesDefault = definition.schema == null && (source === undefined ? definition.schema === null : singleSchemaSource);
   return {
     table: definition.dbName ?? name,

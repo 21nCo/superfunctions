@@ -195,7 +195,7 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
 
   const preserveAuthFnV1MySqlText =
     dialect === 'mysql' &&
-    (library.libraryName === 'authfn' || (!library.libraryName && library.namespace === 'authfn')) &&
+    (library.libraryName || library.namespace) === 'authfn' &&
     currentVersion > 0 &&
     library.version >= 2;
   const postgresSchema = input.postgresSchema ?? input.postgresMarker?.schema;
@@ -205,23 +205,19 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
-  if (postgresSchema) {
-    for (const diff of tableDiffs) diff.tableSchema = postgresSchema;
-  }
+  if (postgresSchema) tableDiffs.forEach((diff) => { diff.tableSchema = postgresSchema; });
   if (needsPostgresAuthFnMarker(dialect, library, currentVersion)) {
-    validatePlannedMarker(input, tableDiffs);
+    const { name, required } = oauthTokenTable(library);
+    if (required || currentTables.some((table) => table.name === name)) {
+      const diff = tableDiffs.find((candidate) => candidate.tableName === name);
+      if (!input.postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
+      assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff, library.placementIndexId);
+      if (diff) {
+        diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
+      }
+    }
   }
   return createMigrationPlan(library.namespace, currentVersion, library.version, tableDiffs);
-}
-
-function validatePlannedMarker(input: PendingMigrationInput, tableDiffs: ReturnType<typeof diffTables>) {
-  const { library, currentTables, postgresMarker } = input;
-  const { name, required } = oauthTokenTable(library);
-  if (!required && !currentTables.some((table) => table.name === name)) return;
-  const diff = tableDiffs.find((candidate) => candidate.tableName === name);
-  if (!postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
-  assertPostgresAuthFnMarker(name, postgresMarker, required, diff, library.placementIndexId);
-  if (diff) diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
 }
 
 function renderMigration(adapterType: MigrationAdapter, plan: MigrationPlan, tables: TableSchema[], dialect: Dialect) {
@@ -516,7 +512,9 @@ export async function generateMigrations(
     console.log('🔍 Introspecting database schema...');
     const postgresSchema = batchMarker?.schema;
     const db = getRawConnection(connection);
-    const tracker = postgresSchema ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
+    const needsTracker = plannableLibraries.some((lib) =>
+      needsPostgresAuthFnMarker(connection.dialect, lib, preflightVersions.get(lib) ?? lib.version));
+    const tracker = needsTracker ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
     const plannedTables = new Set<string>();
     if (tracker) {
       for (const lib of plannableLibraries) {
@@ -525,7 +523,7 @@ export async function generateMigrations(
           throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
         }
         preflightVersions.set(lib, version);
-        if (version >= lib.version) continue;
+        if (!postgresSchema || version >= lib.version) continue;
         for (const name of indexPhysicalTables(lib.namespace, lib.tables, true).keys()) plannedTables.add(name);
       }
     }

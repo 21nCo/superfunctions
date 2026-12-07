@@ -648,7 +648,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
       useAdapter('prisma');
       const client = postgresAdapter!.prisma!.prisma;
       for (const model of Object.values<{ schema?: string }>(client._runtimeDataModel.models)) delete model.schema;
-      client._engineConfig = { inlineSchema: '// Prisma schema\ndatasource db { provider = "postgresql" }', ...engineConfig };
+      const inlineSchema = '// Application schemas\ndatasource db {\n  provider = "postgresql"\n}\nmodel Token {\n  id Int @id\n  schemas String\n}';
+      client._engineConfig = { inlineSchema, ...engineConfig };
     }
 
     const lineBreakName = (separator: string) => `test_note${separator}DROP TABLE test_child; --`;
@@ -780,16 +781,6 @@ describe('generate-migration AuthFn v4 preflight', () => {
       expect(authVersion).toBe(3);
     });
 
-    it('keeps a Prisma version-only upgrade when no OAuth token model or table exists', async () => {
-      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
-      useAdapter('prisma');
-      delete postgresAdapter!.prisma!.modelMap;
-      authFnCliTables = [];
-      const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
-      expect(stderr).toBe('');
-      expect(stdout).toContain('version-only migration');
-    });
-
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
       'applies a corrected v3 fixture for %s and generates no migration on retry', async (adapterType) => {
       const { Client } = await import('pg');
@@ -814,7 +805,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           CREATE TABLE _superfunctions_schema_versions (namespace text PRIMARY KEY, version integer, updated_at timestamptz);
           INSERT INTO _superfunctions_schema_versions VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
           CREATE TABLE ${sibling}._superfunctions_schema_versions (LIKE _superfunctions_schema_versions INCLUDING ALL);
-          INSERT INTO ${sibling}._superfunctions_schema_versions VALUES ('${authNamespace}', 3, now());
+          INSERT INTO ${sibling}._superfunctions_schema_versions VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
           CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text,
             CONSTRAINT test_unrelated_check CHECK (grant_id <> '${markerColumn}'));
           CREATE TABLE ${otherAuthTable} (id text PRIMARY KEY);
@@ -928,15 +919,26 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const result = await runCli({ mixed: true, indexId });
         expect(result.stderr).toBe('');
         expect(result.stdout).not.toContain(`CREATE table ${otherAuthTable}`);
+        if (adapterType === 'prisma') {
+          authFnCliTables = [];
+          const prisma = postgresAdapter!.prisma!;
+          const modelMap = prisma.modelMap;
+          delete prisma.modelMap;
+          const versionOnly = await runCli({ mixed: false, authCall: 'authfn({ namespace: "__tenant" });' });
+          expect(versionOnly.stderr).toBe('');
+          expect(versionOnly.stdout).toContain('version-only migration');
+          prisma.modelMap = modelMap;
+          authFnCliTables = validModels;
+        }
         const files = fs.readdirSync(migrationsDir);
-        expect(files).toHaveLength(2);
+        expect(files).toHaveLength(adapterType === 'prisma' ? 3 : 2);
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`);
         for (const file of files) {
           const relative = adapterType === 'prisma' ? path.join(file, 'migration.sql') : file;
           await client.query(fs.readFileSync(path.join(migrationsDir, relative), 'utf8'));
         }
-        const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = $1`, [authNamespace]);
-        expect(shadow.rows[0].version).toBe(3);
+        const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace IN ($1, '__tenant')`, [authNamespace]);
+        expect(shadow.rows.map(({ version }) => version)).toEqual([3, 3]);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
         const { rows: reservedRows } = await client.query(`
           INSERT INTO ${newPlugTable} ("order", "user") VALUES (1, 'test-user') RETURNING "order", "user"
@@ -953,6 +955,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(indexes.map(({ indexname }) => indexname)).toContain(siblingIndex);
         expect(await version(authNamespace)).toBe(4);
         expect(await version('plugfn')).toBe(2);
+        expect(await version('__tenant')).toBe(adapterType === 'prisma' ? 4 : 3);
 
         const retry = await runCli({ mixed: true, indexId });
         expect(retry.stderr).toBe('');
