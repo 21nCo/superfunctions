@@ -1,0 +1,21 @@
+filefn/server/package.json
+  s_d73a806a79cb09::t_27c664cc839ad9 44
+package-lock.json
+  s_d73a806a79cb09::t_0b1f387760980b 13868
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36de2fbd040e77674db123e34f68582ac489d308",
+  "prompts": {},
+  "sessions": {
+    "s_d73a806a79cb09": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b30a2f41-4b1c-49c3-b7bf-8d5e4ba90b5e",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
