@@ -136,17 +136,25 @@ export function parseJavaScript(source: string, file: string): unknown {
   }
   if ([".js", ".jsx", ".tsx"].includes(extension)) plugins.push("jsx");
   const sourceType = extension === ".cjs" ? "commonjs" : "unambiguous";
-  const options: ParserOptions = {
-    sourceType, createImportExpressions: true, attachComment: false,
-    // A .js file can run inside Node's CommonJS wrapper without a .cjs suffix.
-    allowReturnOutsideFunction: extension === ".js",
+  const options: ParserOptions = { sourceType, createImportExpressions: true, attachComment: false };
+  const attempt = (decorators: ParserPlugin) => {
+    const settings = { ...options, plugins: [...plugins, decorators] };
+    try {
+      return parse(source, settings);
+    } catch (error) {
+      // A .js file may run inside Node's CommonJS wrapper. The CommonJS
+      // retry accepts its guard without allowing a return in an ES module.
+      if (extension !== ".js" || !(error instanceof Error) ||
+        !("reasonCode" in error) || error.reasonCode !== "IllegalReturn") throw error;
+      return parse(source, { ...settings, sourceType: "commonjs" });
+    }
   };
   try {
     // Legacy mode accepts TypeScript's parameter decorators. Standard mode
     // additionally allows `export @decorator class`, which legacy mode rejects.
-    return parse(source, { ...options, plugins: [...plugins, "decorators-legacy"] });
+    return attempt("decorators-legacy");
   } catch (legacyError) {
     if (!source.includes("@")) throw legacyError;
-    return parse(source, { ...options, plugins: [...plugins, "decorators"] });
+    return attempt("decorators");
   }
 }

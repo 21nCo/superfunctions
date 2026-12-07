@@ -223,6 +223,13 @@ describe("iconfn check", () => {
     expect(output().missing).toEqual([{ file: "src/consumer.ts", line: 1, kind: "import", name: "MissingIcon" }]);
   });
 
+  it("rejects a top-level return in a file with static ES imports", async () => {
+    file("src/invalid.js", "import { TestHouse } from '$lib/icons'; return;");
+    expect(await run("--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining('Cannot scan "src/invalid.js"'));
+    expect(io.log).not.toHaveBeenCalled();
+  });
+
   it("honours a configured name prop without confusing it with a sprite symbol", async () => {
     configure({ check: { stringProps: ["name"] } });
     file("src/consumer.tsx", [
