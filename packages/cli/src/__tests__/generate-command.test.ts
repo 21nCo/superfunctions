@@ -521,6 +521,49 @@ describe('generate-migration AuthFn v4 preflight', () => {
       await expectPostgresRefusal(duplicateMarkerClaim, { plugNamespace: 'tenant' });
     });
 
+    function useAdapter(adapterType: 'drizzle' | 'prisma' | 'kysely') {
+      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      fs.writeFileSync(configPath, JSON.stringify({ ...config, adapter: { type: adapterType } }));
+    }
+
+    const lineBreakName = (separator: string) => `test_note${separator}DROP TABLE test_child; --`;
+    const lineBreakCases = (['drizzle', 'prisma', 'kysely'] as const).flatMap((adapterType) =>
+      [['LF', '\n', '\\n'], ['CR', '\r', '\\r'], ['U+2028', ' ', '\\u2028']].flatMap(([label, separator, escaped]) =>
+        (['extra', 'changed'] as const).map((shape) => ({ adapterType, label, separator, escaped, shape }))));
+
+    it.each(lineBreakCases)('refuses an $shape token-table column with $label for $adapterType', async ({
+      adapterType, separator, escaped, shape,
+    }) => {
+      const name = lineBreakName(separator);
+      connectPostgres(postgresMarkerFixture({ columns: [name] }));
+      if (shape === 'changed') {
+        authFnCliTables = [{ ...tokenSchema, fields: { ...tokenSchema.fields, note: { type: 'string', required: true, fieldName: name } } }];
+      }
+      useAdapter(adapterType);
+      const display = `column "${tokenTable}.${lineBreakName(escaped)}" in the ${authNamespace} migration plan contains a line break`;
+      await expectPostgresRefusal(new RegExp(display.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    });
+
+    const markerIndexClaim =
+      `test_sibling_token_idx for table .*${tokenTable} in the tenant migration plan: index would depend on the AuthFn retirement marker`;
+    const markerSiblingTable = (fields: string[]) => ({
+      ...siblingSchema,
+      modelName: 'auth_oauth_provider_tokens',
+      fields: { ...siblingSchema.fields, [markerColumn]: { type: 'string' } },
+      indexes: [{ name: 'test_sibling_token_idx', fields, unique: true }],
+    } as TableSchema);
+
+    it.each([false, true])('refuses a sibling index on the retirement marker with AuthFn first = %s', async (authFirst) => {
+      plugFnCliTables = [markerSiblingTable(['id', markerColumn])];
+      connectPostgres(postgresMarkerFixture({ marker: {} }));
+      await expectPostgresRefusal(new RegExp(`Tenant\\.OAuth\\.${markerIndexClaim}`), { authFirst, plugNamespace: 'tenant' });
+
+      plugFnCliTables = [markerSiblingTable(['id'])];
+      const { stdout, stderr } = await runCli({ mixed: true, authFirst, args: ['--dry-run'], plugNamespace: 'tenant' });
+      expect(stderr).toBe('');
+      expect(stdout).toContain(`CREATE UNIQUE INDEX "test_sibling_token_idx" ON "Tenant.OAuth"."${tokenTable}" ("id")`);
+    });
+
     it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table, column type and index DDL for %s', async (adapterType) => {
       plugFnCliTables = reservedNameTables;
       const raw = postgresMarkerFixture({
@@ -529,8 +572,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         siblings: [{ name: plugTable, schema: 'Tenant.OAuth' }],
       });
       connectPostgres(raw);
-      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      fs.writeFileSync(configPath, JSON.stringify({ ...config, adapter: { type: adapterType } }));
+      useAdapter(adapterType);
 
       const { stdout, stderr } = await runCli({ mixed: true, args: ['--dry-run'] });
       expect(stderr).toBe('');
@@ -603,6 +645,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
         plugFnCliTables = [duplicateMarkerTable];
         await refuseAtVersionThree(duplicateMarkerClaim, { plugNamespace: 'tenant' });
 
+        await client.query(`SAVEPOINT marker_index; ALTER TABLE ${tokenTable} ADD COLUMN ${markerColumn} text`);
+        plugFnCliTables = [markerSiblingTable(['id', markerColumn])];
+        await refuseAtVersionThree(new RegExp(markerIndexClaim), { plugNamespace: 'tenant' });
+        await client.query('ROLLBACK TO marker_index; RELEASE marker_index');
+
         const leafIndex = 'test_partition_leaf_idx';
         const parentIndex = 'test_partition_parent_idx';
         plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: leafIndex, fields: ['id'] }] }];
@@ -624,6 +671,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
             ALTER TABLE ${tokenTable} REPLICA IDENTITY USING INDEX ${tokenIndex}`, /replica identity index.*test_token_lookup/],
           [`ALTER TABLE ${tokenTable} ENABLE ROW LEVEL SECURITY`, /row-level security/],
           [`CREATE POLICY test_token_policy ON ${tokenTable} USING (true)`, /policy test_token_policy/],
+          ...['\n', '\r', '\u2028'].map((separator) => [
+            `ALTER TABLE ${tokenTable} ADD COLUMN "${lineBreakName(separator)}" text`,
+            new RegExp(`column "${tokenTable}\\.test_note\\\\(?:n|r|u2028)DROP TABLE test_child; --" .*contains a line break`),
+          ] as const),
           [nameCollision(`CREATE TABLE ${tokenIndex} (id text)`), /occupied by table test_token_lookup/],
           [nameCollision(`CREATE VIEW ${tokenIndex} AS SELECT 1 AS id`), /occupied by view test_token_lookup/],
           [nameCollision(`CREATE MATERIALIZED VIEW ${tokenIndex} AS SELECT 1 AS id`), /occupied by materialized view test_token_lookup/],

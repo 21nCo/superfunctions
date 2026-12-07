@@ -36,6 +36,13 @@ export interface PostgresPlanClaim {
   table: string;
   namespace: string;
   replaces?: boolean;
+  /** Physical key columns of an index claim. */
+  columns?: readonly string[];
+}
+
+export interface PostgresRenderedPlan {
+  plan: { namespace: string; changes: readonly TableDiff[] };
+  tables: readonly TableSchema[];
 }
 
 export type PlacementIndexId = string | { unresolved: string };
@@ -46,12 +53,53 @@ function assertPostgresIdentifier(identifier: string, limit: number): void {
   }
 }
 
-/** Validate explicit table, index and column names in a batch scoped to one PostgreSQL schema. */
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+
+/**
+ * Generated SQL and Kysely comments repeat schema, table, column and index names on one line.
+ * Refuse any such name that contains a line break so no part of it can become executable DDL.
+ */
+export function assertPostgresSingleLineIdentifiers(schema: string, plans: readonly PostgresRenderedPlan[]): void {
+  const check = (kind: string, name: string, namespace?: string) => {
+    if (!LINE_BREAK.test(name)) return;
+    const display = JSON.stringify(name).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+    throw new Error(`Cannot generate the PostgreSQL migration: ${kind} ${display}${namespace ? ` in the ${namespace} migration plan` : ''} ` +
+      'contains a line break (CR, LF, U+2028 or U+2029). Rename the object and retry.');
+  };
+  check('schema', schema);
+  for (const { plan: { namespace, changes }, tables } of plans) {
+    check('namespace', namespace);
+    for (const diff of changes) {
+      check('table', diff.tableName, namespace);
+      const columns = [
+        ...diff.missingColumns ?? [], ...diff.extraColumns ?? [], ...(diff.columnChanges ?? []).map(({ column }) => column),
+      ];
+      const indexes = [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? [], ...diff.rebuiltIndexes ?? []];
+      for (const index of indexes) {
+        check('index', index.name, namespace);
+        columns.push(...'columns' in index ? index.columns : [...index.current.columns, ...index.required.columns]);
+      }
+      for (const column of columns) check('column', `${diff.tableName}.${column}`, namespace);
+    }
+    // Names that only the library schema supplies, such as columns of a created table.
+    for (const table of tables) {
+      check('model', table.modelName, namespace);
+      for (const [key, field] of Object.entries(table.fields)) check('column', `${table.modelName}.${field.fieldName ?? key}`, namespace);
+      for (const index of table.indexes ?? []) check('index', index.name, namespace);
+    }
+  }
+}
+
+/**
+ * Validate explicit table, index and column names in a batch scoped to one PostgreSQL schema.
+ * Index claims on a token table in markerTables must not include the AuthFn retirement marker.
+ */
 export function assertPostgresPlanClaims(
   schema: string,
   identifierLimit: number,
   claims: readonly PostgresPlanClaim[],
   objects: readonly PostgresSchemaObject[],
+  markerTables: ReadonlySet<string> = new Set(),
 ): void {
   const reserved = new Map<string, PostgresPlanClaim>();
   const byName = new Map<string, PostgresSchemaObject[]>();
@@ -76,6 +124,9 @@ export function assertPostgresPlanClaims(
     if (previous) refuse(`name is also claimed by ${describe(previous)}`);
     reserved.set(key, claim);
     if (claim.kind === 'column') continue;
+    if (claim.kind === 'index' && markerTables.has(table) && claim.columns?.includes(OAUTH_MARKER_COLUMN)) {
+      refuse(`index would depend on the AuthFn retirement marker ${schema}.${table}.${OAUTH_MARKER_COLUMN}`);
+    }
 
     let foundReplacement = false;
     for (const object of byName.get(name) ?? []) {

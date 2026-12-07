@@ -37,7 +37,7 @@ import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../ut
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
 import {
-  assertPostgresAuthFnMarker, assertPostgresPlanClaims, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
+  assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
 } from '../utils/authfn-marker-schema.js';
 import type { TableSchema } from '@superfunctions/db';
@@ -162,13 +162,17 @@ function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof dif
       const table = findPhysicalTable(library, diff.tableName);
       return [
         { ...claim, kind: 'table', name: diff.tableName },
-        ...(table?.indexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
+        ...(table?.indexes ?? []).map(({ name, fields }) => ({
+          ...claim, kind: 'index' as const, name, columns: fields.map((field) => table?.fields[field]?.fieldName ?? field),
+        })),
       ];
     }
     return [
       ...(diff.missingColumns ?? []).map((name) => ({ ...claim, kind: 'column' as const, name })),
-      ...(diff.missingIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
-      ...(diff.changedIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name, replaces: true })),
+      ...(diff.missingIndexes ?? []).map(({ name, columns }) => ({ ...claim, kind: 'index' as const, name, columns })),
+      ...(diff.changedIndexes ?? []).map(({ name, required }) => ({
+        ...claim, kind: 'index' as const, name, replaces: true, columns: required.columns,
+      })),
     ];
   });
 }
@@ -579,9 +583,11 @@ export async function generateMigrations(
 
     if (batchMarker) {
       const { schema, identifierLimit } = batchMarker;
+      assertPostgresSingleLineIdentifiers(schema, pendingMigrations);
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
-      assertPostgresPlanClaims(schema, identifierLimit, claims, objects);
+      const markerTables = new Set([...markers.keys()].map((lib) => oauthTokenTable(lib).name));
+      assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }
 
     const generatedFiles = pendingMigrations.map(({ plan, tables, adapterType: adapter }) =>

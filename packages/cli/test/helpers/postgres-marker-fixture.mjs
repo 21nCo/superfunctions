@@ -32,7 +32,9 @@ export const incomingForeignKey = {
   constraint_table: 'test_child',
 };
 
-export function postgresMarkerFixture({ relation = {}, marker, dependencies = [], objects = [], indexes = [], siblings = [] } = {}) {
+export function postgresMarkerFixture({
+  relation = {}, marker, dependencies = [], objects = [], indexes = [], siblings = [], columns = [],
+} = {}) {
   const target = {
     oid: '42', schema: 'Tenant.OAuth', creation_schema: 'Tenant.OAuth', relkind: 'r', relpersistence: 'p',
     encoding: 'UTF8', identifier_limit: 63, attnum: marker ? 4 : null, ...relation,
@@ -54,6 +56,7 @@ export function postgresMarkerFixture({ relation = {}, marker, dependencies = []
       return { rows: [
         id, textColumn('grant_id'), textColumn('legacy_id'),
         ...(marker ? [textColumn(markerColumn, marker)] : []),
+        ...columns.map((name) => textColumn(name)),
       ] };
     }
     if (sql.includes('FROM pg_catalog.pg_indexes')) {

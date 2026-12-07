@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { introspectPostgresMarker, introspectPostgresSchemaObjects } from '../src/utils/introspection.ts';
-import { assertPostgresAuthFnMarker, assertPostgresPlanClaims } from '../src/utils/authfn-marker-schema.ts';
+import {
+  assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers,
+} from '../src/utils/authfn-marker-schema.ts';
 import { incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
 const addIndex = { name: tokenIndex, columns: ['grant_id'], unique: false };
@@ -124,4 +126,32 @@ test('names both indexes when a partition prevents replacement', async () => {
 test('refuses an index planned on the retirement marker itself', async () => {
   const index = { name: tokenIndex, fields: [markerColumn] };
   await assert.rejects(verify({}, addMarker, { ...tokenSchema, indexes: [index] }), /planned index.*would depend on the marker/);
+});
+
+test('refuses a sibling index claim on the marker of a resolved token table only', () => {
+  const claim = { kind: 'index', name: 'test_sibling_idx', table: tokenTable, namespace: 'tenant', columns: ['id', markerColumn] };
+  const markerTables = new Set([tokenTable]);
+  assert.throws(() => assertPostgresPlanClaims('Tenant.OAuth', 63, [claim], [], markerTables),
+    /index Tenant\.OAuth\.test_sibling_idx for table Tenant\.OAuth\.tenant_auth_oauth_provider_tokens in the tenant migration plan: index would depend on the AuthFn retirement marker/);
+  assertPostgresPlanClaims('Tenant.OAuth', 63, [{ ...claim, columns: ['id'] }], [], markerTables);
+  assertPostgresPlanClaims('Tenant.OAuth', 63, [{ ...claim, table: 'test_other_table' }], [], markerTables);
+});
+
+test('refuses every line terminator in a name that generated comments repeat', () => {
+  const plan = (diff, tables = []) => [{ plan: { namespace: 'tenant_auth', changes: [diff] }, tables }];
+  for (const separator of ['\n', '\r', '\u2028', '\u2029']) {
+    const name = `test_note${separator}DROP TABLE test_child; --`;
+    for (const diff of [
+      { ...addMarker, extraColumns: [name] },
+      { ...addMarker, columnChanges: [{ column: name, change: 'changed to NOT NULL' }] },
+      { tableName: name, action: 'drop' },
+      { ...addMarker, missingIndexes: [{ ...addIndex, name }] },
+    ]) {
+      assert.throws(() => assertPostgresSingleLineIdentifiers('Tenant.OAuth', plan(diff)), /contains a line break/);
+    }
+    const created = { ...tokenSchema, fields: { ...tokenSchema.fields, note: { type: 'string', fieldName: name } } };
+    assert.throws(() => assertPostgresSingleLineIdentifiers('Tenant.OAuth', plan(addMarker, [created])), /column .*contains a line break/);
+    assert.throws(() => assertPostgresSingleLineIdentifiers(`Tenant${separator}OAuth`, []), /schema .*contains a line break/);
+  }
+  assertPostgresSingleLineIdentifiers('Tenant.OAuth', plan(replaceIndex, [tokenSchema]));
 });

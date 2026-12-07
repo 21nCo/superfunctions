@@ -347,7 +347,12 @@ objects, expression indexes, unvalidated constraints, enabled write rules or
 triggers, and row security or policies on the token table. It also refuses
 table and index name collisions across the selected migration plans and in the
 resolved schema, including types that occupy a planned table name. If two plans
-would add the same column to a table, correct the overlapping namespaces. The
+would add the same column to a table, correct the overlapping namespaces. It
+refuses an index in any selected plan that includes the retirement marker on
+the resolved token table; remove the marker from that index definition. It
+refuses a schema, table, column or index name that contains a line break (CR,
+LF, U+2028 or U+2029), because generated migration comments repeat these
+names; rename the object first. The
 CLI refuses to replace indexes attached to a partitioned index, replica identity
 indexes, unique indexes with `NULLS NOT DISTINCT`, and indexes that support
 constraints, including incoming foreign keys. Correct the named object or conflicting plan,
