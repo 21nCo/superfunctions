@@ -166,12 +166,14 @@ export class ElasticsearchAdapter implements SearchAdapter {
    */
   private async missingBookkeepingMappings(indexName: string): Promise<Record<string, unknown>> {
     if (!this.versionedWrites) return {};
-    const names = Object.keys(VERSIONED_MAPPING_PROPERTIES);
-    const response = await this.client.request<Record<string, { mappings?: Record<string, unknown> }>>({
+    // GET /{index} needs only the permission the existence check already uses.
+    const response = await this.client.request<Record<string, { mappings?: { properties?: Record<string, unknown> } }>>({
       method: "GET",
-      path: `/${indexName}/_mapping/field/${names.join(",")}`,
+      path: `/${indexName}`,
     });
-    const mapped = new Set(Object.values(response.body ?? {}).flatMap((entry) => Object.keys(entry.mappings ?? {})));
+    const mapped = new Set(
+      Object.values(response.body ?? {}).flatMap((entry) => Object.keys(entry.mappings?.properties ?? {})),
+    );
     return Object.fromEntries(
       Object.entries(VERSIONED_MAPPING_PROPERTIES).filter(([name]) => !mapped.has(name)),
     );

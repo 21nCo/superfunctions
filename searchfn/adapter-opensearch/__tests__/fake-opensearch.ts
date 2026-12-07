@@ -158,10 +158,10 @@ export function installFakeOpenSearch(): FakeOpenSearch {
     }
     if (action === "_search") return search(indexName, body);
     if (action === "_refresh") return json(indices.has(indexName) ? 200 : 404, {});
-    if (method === "GET" && action === "_mapping" && segments[2] === "field") {
-      const mappings = indices.get(indexName)?.mappings ?? {};
-      const present = segments[3].split(",").filter((name) => name in mappings);
-      return json(200, { [indexName]: { mappings: Object.fromEntries(present.map((name) => [name, {}])) } });
+    if (method === "GET" && action === undefined) {
+      const index = indices.get(indexName);
+      if (!index) return json(404, { error: { type: "index_not_found_exception" } });
+      return json(200, { [indexName]: { mappings: { properties: index.mappings } } });
     }
     if (action === "_delete_by_query") {
       const index = indices.get(indexName);
