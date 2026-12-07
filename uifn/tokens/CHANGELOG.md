@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Add optional brand palette roles for subtle text, accent hover, and accent labels.
+
 ## 0.0.4
 
 - Validate optional scrim, focus ring and info color roles.

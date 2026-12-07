@@ -114,8 +114,9 @@ describe('parseDtcgTokens', () => {
     expect(resolveTokenReferences(theme).theme.tokens.density).toMatchObject({ compact: { $value: 1.125 } });
   });
 
-  it('updates imported contrast targets when their source paths are remapped', () => {
-    const extension = { contrastAgainst: 'brand.background' };
+  it.each(['contrastAgainst', 'additionalContrastAgainst'] as const)('remaps imported %s targets', (field) => {
+    const target = field === 'contrastAgainst' ? 'brand.background' : ['brand.background'];
+    const extension = { [field]: target };
     const source = {
       brand: {
         $type: 'color',
@@ -127,7 +128,7 @@ describe('parseDtcgTokens', () => {
     const parsed = parseDtcgTokens(source, {
       map: { 'brand.foreground': 'color.custom.solid', 'brand.background': 'color.custom.subtle' },
     });
-    expect(extension.contrastAgainst).toBe('brand.background');
+    expect(extension[field]).toEqual(target);
     const theme = completeTheme();
     theme.tokens.color = { ...theme.tokens.color, ...parsed.color } as typeof parsed;
     expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({ code: 'UIFN_CONTRAST_BUDGET' }));
