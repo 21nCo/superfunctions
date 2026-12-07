@@ -23,7 +23,9 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
 /**
  * True when a delete failed only because the object is already gone. Only an
  * object-specific answer counts: a bare HTTP 404 may come from a missing
- * bucket or a proxy route, with the object still stored.
+ * bucket or a proxy route, with the object still stored. Stricter on
+ * purpose than the not-found checks for reads and imports, since a wrong
+ * answer here drops the only record of a stored object.
  */
 export function isObjectAlreadyDeleted(error: unknown): boolean {
   const err = error as { code?: unknown; name?: unknown } | null;

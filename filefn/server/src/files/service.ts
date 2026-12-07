@@ -301,7 +301,7 @@ export function createFileService(config: FileServiceConfig) {
    * Deletes one stored object a file deletion recorded (see
    * `recordFileDeletionObject`) and then its record. An object storage
    * reports missing counts as deleted. A failed delete is logged and keeps the
-   * record, the object's only locator (see `fileDeletionObjectOf`). Never
+   * record, the object's only locator (see `recordFileDeletionObject`). Never
    * throws: the file is already gone, so a retried call would not find it.
    */
   async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
@@ -309,11 +309,19 @@ export function createFileService(config: FileServiceConfig) {
       await storage.deleteObject(parseStorageRef(ref));
     } catch (error) {
       if (!isObjectAlreadyDeleted(error)) {
-        logger?.warn('deleted file object not deleted; it stays recorded', {
-          fileId,
-          object: of,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        // A failing logger must not fail the deletion: its rows are already gone.
+        try {
+          const sent: unknown = logger?.warn('deleted file object not deleted; it stays recorded', {
+            fileId,
+            object: of,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
+            (sent as PromiseLike<unknown>).then(undefined, () => {});
+          }
+        } catch {
+          // Ignored, as above.
+        }
         return;
       }
     }
@@ -328,7 +336,11 @@ export function createFileService(config: FileServiceConfig) {
 
   /** Deletes one stored object best effort; the object a client artifact row named stays recorded either way. */
   async function deleteClientObject(ref: string): Promise<void> {
-    await storage.deleteObject(parseStorageRef(ref)).catch(() => undefined);
+    try {
+      await storage.deleteObject(parseStorageRef(ref));
+    } catch {
+      // Best effort: the client artifact's record stays until a confirmed delete.
+    }
   }
 
   async function getVersionChecked(fileId: string, versionId: string): Promise<FileVersionRecord> {
@@ -829,7 +841,7 @@ export function createFileService(config: FileServiceConfig) {
       // Each object this deletion removes is recorded (see
       // `recordFileDeletionObject`) before the rows naming it go, and the
       // record is retired once storage confirms the delete. A failed delete
-      // keeps it as the object's only locator (see `fileDeletionObjectOf`),
+      // keeps it as the object's only locator (see `recordFileDeletionObject`),
       // and a version's bytes are released here all the same: the file is gone.
       //
       // Versions go before artifacts are listed. A queued processing job checks

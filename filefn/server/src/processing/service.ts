@@ -155,36 +155,27 @@ export const PROCESSING_RUN_KIND = 'filefn.processing-run';
  * `cleanupOrphanedArtifacts`. A server object's record stays, and nothing
  * deletes its object, since its key may be published again at any moment
  * (see `discardDisplacedObject`). File deletion also writes one for each
- * object it removes (see `fileDeletionObjectOf`). The artifact list, lookup
+ * object it removes (see `recordFileDeletionObject`). The artifact list, lookup
  * and download operations never return them.
  */
 export const DISPLACED_OBJECT_KIND = 'filefn.displaced-object';
 
-/** What a file deletion's record (see `fileDeletionObjectOf`) is of. */
+/** What a file deletion's record (see `recordFileDeletionObject`) is of. */
 export type FileDeletionObject = 'version' | 'artifact';
 
 /**
- * Which object a displaced-object record that file deletion wrote is of, or
- * undefined for any other row. File deletion writes one for each object it
- * removes, a version's object or a server artifact's object, that no row of
- * another file named, before the rows naming the object go, and retires it
- * once storage confirms the delete (an object already gone counts). A failed
- * delete leaves the record as the object's only locator. Nothing deletes
- * such an object later: a deduplicated upload or a processor may name its
- * key again between any reference check and a delete, so reclaiming it
- * needs coordination with them (FILE-14). Every other path keeps the
- * record, as it keeps other server records.
- */
-export function fileDeletionObjectOf(row: { kind: string; metadata?: Record<string, unknown> }): FileDeletionObject | undefined {
-  if (row.kind !== DISPLACED_OBJECT_KIND) return undefined;
-  const object = (row.metadata?.processing as { fileDeletion?: unknown } | undefined)?.fileDeletion;
-  return object === 'version' || object === 'artifact' ? object : undefined;
-}
-
-/**
- * Writes the record (see `fileDeletionObjectOf`) of the object at `target`
- * that one version of a file being deleted names, and returns its ID.
- * Writing the same object twice, as a retried deletion does, keeps one record.
+ * Writes the displaced-object record of the object at `target` that one
+ * version of a file being deleted names, and returns its ID; its
+ * `metadata.processing.fileDeletion` says whether the object is a version's
+ * or a server artifact's. File deletion writes one for each object it
+ * removes that no row of another file names, before the rows naming the
+ * object go, and retires it once storage confirms the delete (an object
+ * already gone counts). A failed delete leaves the record as the object's
+ * only locator. Nothing deletes such an object later: a deduplicated upload
+ * or a processor may name its key again between any reference check and a
+ * delete, so reclaiming it needs coordination with them (FILE-14). Every
+ * other path keeps the record, as it keeps other server records. Writing the
+ * same object twice, as a retried deletion does, keeps one record.
  */
 export async function recordFileDeletionObject(
   store: { db: Adapter; namespace: string },
