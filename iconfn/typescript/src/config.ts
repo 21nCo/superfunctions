@@ -104,24 +104,38 @@ export function resolveOutputDirectory(base: string, outDir: string, location: s
   return directory;
 }
 
-/** Read and validate the JSON configuration without executing project code. */
-export function loadConfig(path: string): LoadedIconFnConfig {
+export function validateConfig(config: unknown, path: string, configDir: string): asserts config is IconFnConfig {
+  if (!validate(config)) {
+    const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n") ?? "";
+    throw new Error(`${path}: invalid IconFn config\n${details}`);
+  }
+  validateComponentNames(config.icons, path);
+  config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`));
+}
+
+export function readConfigSnapshot(path: string): LoadedIconFnConfig & { file: string; contents: Buffer } {
   let file: string;
+  let contents: Buffer;
   let config: unknown;
   try {
     file = realpathSync.native(path);
-    config = JSON.parse(readFileSync(file, "utf8"));
+    contents = readFileSync(file);
+    config = JSON.parse(contents.toString("utf8"));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${path} $: ${message}`, { cause: error });
   }
-  if (!validate(config)) {
-    const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n");
-    throw new Error(`${path}: invalid IconFn config\n${details}`);
-  }
+  const configDir = dirname(file);
+  validateConfig(config, path, configDir);
+  return { config, configDir, file, contents };
+}
 
-  const base = dirname(file);
-  validateComponentNames(config.icons, path);
-  config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(base, outDir, `${path} $/targets/${index}/outDir`));
-  return { config, configDir: base };
+/** Read and validate the JSON configuration without executing project code. */
+export function loadConfig(path: string): LoadedIconFnConfig {
+  const { config, configDir } = readConfigSnapshot(path);
+  return { config, configDir };
+}
+
+export function iconReference(item: IconFnConfig["icons"][number]): string {
+  return typeof item === "string" ? item : item.icon;
 }

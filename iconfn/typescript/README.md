@@ -15,6 +15,33 @@ Install the icon sets you use, for example `npm install @iconify-json/lucide`. T
 
 The license manifest records each icon set's published metadata, and the attribution notices use the set's author and license links when available. When redistributing icons, include any license text and notice files required by the upstream terms.
 
+## Pick icons from installed sets
+
+```sh
+iconfn search arrow --set lucide --limit 10
+iconfn add lucide:arrow-left lucide:arrow-right
+iconfn add lucide:arrow-up --name ScrollToTop --generate
+iconfn list --json
+```
+
+Search looks at icon and alias names, categories and tags in local Iconify
+packages. It ranks exact names first, followed by prefixes, substrings and
+category or tag matches. Within each rank, names sort alphabetically. The
+default limit is 20.
+
+Add checks the icon and its license, sorts the configured icons by reference
+and skips duplicates. It only generates files when you pass `--generate`.
+Use `--name` with one icon to set its component name. All three commands
+accept `--config path` to resolve sets and configured icons from that project.
+When the config path is a symlink, `add` updates the file it points to.
+
+The JSON contract for `search --json` and `list --json` is published as
+`@iconfn/core/schema/cli-output.schema.json`. Search returns `results` with
+each icon's reference, set name and license category. List returns `sets`
+with each installed set's version, count of primary icons and license, and
+`configuredIcons` with each configured reference and component name. Missing
+license metadata is represented by `null`.
+
 ## Svelte target
 
 Set a target's `framework` to `"svelte"` to generate typed Svelte components. The
