@@ -472,6 +472,12 @@ const CLIENT_ARTIFACT_UPLOAD_MS = 30 * 60 * 1000;
 /** How long after an upload's lifetime a sweep still leaves its record alone, for storage writes already in flight. */
 const CLIENT_ARTIFACT_RECORD_GRACE_MS = 24 * 60 * 60 * 1000;
 /**
+ * How long a sweep leaves a file deletion's record alone after writing it, so
+ * the deletion's own delete of the object is long over and the sweep never
+ * issues a second delete beside it.
+ */
+const FILE_DELETION_RECORD_GRACE_MS = 60 * 60 * 1000;
+/**
  * How often an upload renews the record of an object whose store it gave up
  * on while that store is still under way, well within the grace period, so a
  * sweep never retires it while that store may still publish the object.
@@ -2141,7 +2147,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
      * `discardDisplacedObject`): a processor of another file may publish the
      * same key at any moment, so this sweep never deletes it. The one
      * exception is an object a file deletion recorded and could not delete
-     * (see `isFileDeletionRecord`): once its version is gone, the sweep
+     * (see `isFileDeletionRecord`): once its version is gone and the
+     * deletion is long over (see `FILE_DELETION_RECORD_GRACE_MS`), the sweep
      * checks right before the delete that no row names the object (see
      * `fileDeletionObjectOwner`), as the deletion itself did, and deletes it.
      * A publish landing between that check and the delete is the same race
@@ -2176,8 +2183,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         for (const record of records) {
           const intent = record.kind === UPLOAD_INTENT_KIND;
           const deletion = isFileDeletionRecord(record);
+          const settled = (candidate: FileArtifactRecord) =>
+            new Date(candidate.createdAt).getTime() < Date.now() - FILE_DELETION_RECORD_GRACE_MS;
           const due = !live.has(record.versionId)
-            && (deletion || (artifactSourceOf(record) === 'client' && (!intent || expired(record))));
+            && (deletion ? settled(record) : artifactSourceOf(record) === 'client' && (!intent || expired(record)));
           if (!due) {
             offset += 1;
             continue;

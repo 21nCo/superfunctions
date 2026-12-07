@@ -1639,6 +1639,14 @@ describe('client-supplied processing artifacts', () => {
 });
 
 describe('objects a file deletion could not delete', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** Moves the clock past the time a sweep leaves a new deletion record alone. */
+  const later = () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+  };
   /** Records of the objects file deletion removes (see the processing service). */
   const deletionRecords = async (app: Awaited<ReturnType<typeof createApp>>) =>
     (await app.displacedRecords()).filter((record: any) => record.metadata?.processing?.fileDeletion === true);
@@ -1664,13 +1672,19 @@ describe('objects a file deletion could not delete', () => {
       expect(before.some((path) => path.endsWith(record.storageKey))).toBe(true);
     }
 
-    // A cleanup whose deletes fail keeps the records; the next deletes the objects.
+    // Right after the deletion a cleanup leaves the new records alone.
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
+    expect(await deletionRecords(app)).toHaveLength(3);
+    // Later, a cleanup whose deletes fail keeps the records; the next deletes the objects.
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 3 });
     expect(await deletionRecords(app)).toHaveLength(3);
     app.storageControl.failDeletes = null;
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 3, keptRecords: 0 });
     expect(await storedObjects(app.root)).toEqual([]);
     expect(await app.displacedRecords()).toEqual([]);
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
   });
 
@@ -1699,6 +1713,7 @@ describe('objects a file deletion could not delete', () => {
     expect(await deletionRecords(app)).toHaveLength(3);
     app.storageControl.failDeletes = null;
     app.storageControl.missingOnDelete = () => true;
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 3, keptRecords: 0 });
     expect(await app.displacedRecords()).toEqual([]);
   });
@@ -1727,6 +1742,7 @@ describe('objects a file deletion could not delete', () => {
     expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
     let sharedDeletes = 0;
     app.storageControl.failDeletes = (key) => { if (key === sharedKey) sharedDeletes += 1; return false; };
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 1, keptRecords: 0 });
     expect(sharedDeletes).toBe(0);
     expect(await app.displacedRecords()).toEqual([]);
@@ -1756,6 +1772,7 @@ describe('objects a file deletion could not delete', () => {
 
     // The version object no row names any more is deleted; the thumbnails
     // their own file's rows still name wait, with their records.
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 1, keptRecords: 0 });
     expect(await storedObjects(app.root)).toHaveLength(2);
     expect(await deletionRecords(app)).toHaveLength(2);
@@ -1764,6 +1781,7 @@ describe('objects a file deletion could not delete', () => {
     await app.clientFor('owner').deleteFile(app.fileId);
     expect(await storedObjects(app.root)).toEqual([]);
     expect(await app.displacedRecords()).toEqual([]);
+    later();
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
   });
 });
