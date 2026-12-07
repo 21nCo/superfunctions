@@ -193,28 +193,22 @@ describe("iconfn generate", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it("uses native directory lookup rules for differently cased nested targets", () => {
-    const folds = existsSync(join(project, "ICONFN.CONFIG.JSON"));
+  it.each([
+    ["output", "output/plainmark.svg", false],
+    ["output", "output/PlainMark.ſvg", false],
+    ["output", "output/PlainMark.svg.", false],
+    ["empty", "empty/plainmark.svg", true],
+  ])("refuses ambiguous overlap between %s and %s on every filesystem", (outDir, nested, existing) => {
+    const directory = join(project, outDir);
+    if (existing) mkdirSync(directory);
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
-      targets: [
-        { framework: "svg", outDir: "output" },
-        { framework: "svg", outDir: "output/plainmark.svg" },
-      ],
-    }));
-    expect(run()).toBe(folds ? 2 : 0);
-    if (!folds) expect(run("--check")).toBe(0);
-  });
-
-  it("refuses an ambiguous overlap when the filesystem case policy is unknown", () => {
-    mkdirSync(join(project, "123"));
-    writeFileSync(configPath, JSON.stringify({
-      icons: ["plain:mark"],
-      targets: [{ framework: "svg", outDir: "123" }, { framework: "svg", outDir: "123/plainmark.svg" }],
+      targets: [{ framework: "svg", outDir }, { framework: "svg", outDir: nested }],
     }));
     expect(run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("overlaps an output directory"));
-    expect(readdirSync(join(project, "123"))).toEqual([]);
+    if (existing) expect(readdirSync(directory)).toEqual([]);
+    else expect(existsSync(directory)).toBe(false);
   });
 
   it("does not list a write-only parent for a single new output target", () => {

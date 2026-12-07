@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
-import { basename, dirname, join, parse, sep } from "node:path";
-import { isWithinDirectory } from "../paths.js";
+import { join, sep } from "node:path";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
 
@@ -26,60 +25,28 @@ function directoryEntries(directory: string) {
   }
 }
 
-function alternateCase(name: string): string {
-  return name.replace(/[A-Za-z]/, (letter) => letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase());
+// Reject ambiguous target paths on every filesystem, including paths that do
+// not exist yet and directories whose case rules differ from their parent's.
+function portableName(name: string): string {
+  return name.normalize("NFKD").toLowerCase().toUpperCase()
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replace(/[. ]+$/, "");
 }
 
-function foldsCase(directory: string): boolean | undefined {
-  // Check native lookup on a real name without creating a probe file. A new
-  // output directory follows the nearest existing directory's lookup rules.
-  let current = directory;
-  while (!lookup(current)) current = dirname(current);
-  let children: ReturnType<typeof directoryEntries>;
-  try {
-    children = directoryEntries(current);
-  } catch (error) {
-    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-    throw error;
-  }
-  const sample = children.find(({ name }) => alternateCase(name) !== name);
-  if (sample) {
-    const swapped = alternateCase(sample.name);
-    if (children.some(({ name }) => name === swapped)) return false;
-    const original = lookup(join(current, sample.name));
-    return original !== undefined && sameEntry(original, lookup(join(current, swapped)));
-  }
-  const name = basename(current);
-  const swapped = alternateCase(name);
-  const original = lookup(current);
-  return name !== swapped && original !== undefined
-    ? sameEntry(original, lookup(join(dirname(current), swapped)))
-    : undefined;
-}
-
-function mayContainPath(directory: string, path: string): boolean {
-  if (isWithinDirectory(directory, path)) return true;
-  if (!isWithinDirectory(directory.toLowerCase(), path.toLowerCase())) return false;
-  const parentParts = directory.split(sep);
-  const pathParts = path.split(sep);
-  const difference = parentParts.findIndex((part, index) => part !== pathParts[index]);
-  const root = parse(directory).root;
-  const sharedDirectory = parentParts.slice(0, difference).join(sep);
-  const lookupDirectory = sharedDirectory.length < root.length ? root : sharedDirectory;
-  // If lookup rules cannot be observed, refuse only the ambiguous overlap.
-  return foldsCase(lookupDirectory) !== false;
+function mayContainPath(directory: string[], path: string[]): boolean {
+  return directory.length <= path.length && directory.every((part, index) => part === path[index]);
 }
 
 function inspect(target: OutputTarget, check: boolean) {
   const expected = new Map([...target.icons, ...target.notices].map((file) => [file.path, file.contents]));
-  const foldedNames = new Map(Array.from(expected.keys(), (name) => [name.toLowerCase(), name]));
+  const foldedNames = new Map(Array.from(expected.keys(), (name) => [portableName(name), name]));
   const matched = new Set<string>();
   const existing = new Map<string, { name: string; contents: string }>();
   const remove: string[] = [];
   const entries = directoryEntries(target.directory);
   const actualNames = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
-    const match = foldedNames.get(entry.name.toLowerCase());
+    const match = foldedNames.get(portableName(entry.name));
     if (!match && !/\.(?:svg|ts|tsx|svelte|json|txt)$/.test(entry.name)) continue;
     const path = join(target.directory, entry.name);
     const contents = entry.isFile() ? readFileSync(path, "utf8") : undefined;
@@ -133,17 +100,19 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
 }
 
 export function applyOutputs(targets: OutputTarget[], check: boolean): string[] {
-  const destinations: string[] = [];
+  const destinations: string[][] = [];
   for (const { directory } of targets) {
-    if (destinations.some((other) => other.toLowerCase() === directory.toLowerCase() && mayContainPath(other, directory))) {
+    const destination = directory.split(sep).map(portableName);
+    if (destinations.some((other) => other.length === destination.length && mayContainPath(other, destination))) {
       throw new Error(`Targets share output directory ${directory}`);
     }
-    destinations.push(directory);
+    destinations.push(destination);
   }
   for (const { directory, icons, notices } of targets) {
     for (const { path } of [...icons, ...notices]) {
       const file = join(directory, path);
-      if (destinations.some((output) => mayContainPath(file, output))) {
+      const fileParts = file.split(sep).map(portableName);
+      if (destinations.some((output) => mayContainPath(fileParts, output))) {
         throw new Error(`Generated file ${file} overlaps an output directory`);
       }
     }
