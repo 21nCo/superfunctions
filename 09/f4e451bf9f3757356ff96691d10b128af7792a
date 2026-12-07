@@ -1,0 +1,29 @@
+datafn/server/src/__tests__/testing.test.ts
+  s_570486a5ac6ad7::t_c7d8f688133b11 1-23
+datafn/server/src/testing.ts
+  s_92cf599c496a60::t_1f1922a110b4f2 34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09f4e451bf9f3757356ff96691d10b128af7792a",
+  "prompts": {},
+  "sessions": {
+    "s_570486a5ac6ad7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2475c-1603-71f3-ab3d-60cc6748e7b2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_92cf599c496a60": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2477f-4f2b-7191-9b2c-5cbec7184b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
