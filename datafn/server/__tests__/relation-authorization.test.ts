@@ -12,6 +12,8 @@ import { seedFixture } from "./helpers/seed-fixture.js";
 
 type DecisionContext = Parameters<typeof decideRelationAuthorization>[0];
 type DecisionInput = Parameters<typeof decideRelationAuthorization>[1];
+type DecisionOverrides = Omit<DecisionContext, "db" | "schema" | "namespace">
+  & Partial<Pick<DecisionContext, "db" | "namespace">>;
 const bob = {
   actorId: "bob",
   source: { ...source, permissions: { unlink: true, editJoinMetadata: true } },
@@ -22,12 +24,12 @@ describe("relation authorization decisions", () => {
   let db: Adapter;
 
   async function expectDecision(
-    endpoints: Omit<DecisionContext, "db" | "schema" | "namespace"> & { namespace?: string },
+    overrides: DecisionOverrides,
     request: DecisionInput,
     allowed: boolean,
   ) {
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...endpoints }, request);
-    expect(result.ok).toBe(allowed);
+    const result = await decideRelationAuthorization({ db, schema, namespace, ...overrides }, request);
+    expect(result).toMatchObject(allowed ? { ok: true } : { ok: false, code: "FORBIDDEN" });
   }
 
   beforeAll(() => {
@@ -156,10 +158,9 @@ describe("relation authorization decisions", () => {
     ["endpoint", { ...expansion, endpoint: "source" }],
   ] as const)("checks the %s of every proposed grant", async (_label, extraGrant) => {
     await seedOwnerGrant(db);
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, {
+    await expectDecision(alice, {
       ...linkWithExpansion, grantChanges: [expansion, extraGrant],
-    });
-    expect(result).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    }, false);
   });
 
   it.each([
@@ -185,10 +186,8 @@ describe("relation authorization decisions", () => {
     }],
   ] as const)("denies %s", async (_label, contextOverrides, inputOverrides) => {
     await seedOwnerGrant(db);
-    const context = { db, schema, namespace, ...alice, ...contextOverrides };
-    const result = await decideRelationAuthorization(context as DecisionContext, {
+    await expectDecision({ ...alice, ...contextOverrides } as DecisionOverrides, {
       ...link, ...inputOverrides,
-    } as DecisionInput);
-    expect(result).toMatchObject({ ok: false, code: "FORBIDDEN" });
+    } as DecisionInput, false);
   });
 });
