@@ -1,0 +1,27 @@
+uifn/svelte/lib/internal/compound.ts
+  s_fcdcb2a2dfd75e::t_159094c9ea738a 119-123,252,437,444-448,450,456-463,467-472,475-476,483-485,487,489,493,495,501-513,515,518-519,523,528-529
+uifn/svelte/tests/fixtures/AriaReferencesOwnershipHarness.svelte
+  s_fcdcb2a2dfd75e::t_ada7678170c838 1-31
+uifn/svelte/CHANGELOG.md
+  s_fcdcb2a2dfd75e::t_a6912c375118f9 6
+uifn/svelte/README.md
+  s_fcdcb2a2dfd75e::t_e521f4374b4b0c 62
+uifn/svelte/tests/aria-references.test.ts
+  s_fcdcb2a2dfd75e::t_24d10eb0fca472 6,118-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b1e8892b0fbc61e9c6f58f6e8d4cb929f3ff6881",
+  "prompts": {},
+  "sessions": {
+    "s_fcdcb2a2dfd75e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81fb7ffd-838b-4bcd-a4af-89ed017db815",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
