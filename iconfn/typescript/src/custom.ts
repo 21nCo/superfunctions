@@ -76,8 +76,8 @@ const cssCompound = `(?:${cssName}(?:${cssQualifier})*|(?:${cssQualifier})+)`;
 const cssSpace = String.raw`[\t\n\f\r ]`;
 const simpleSvgSelector = new RegExp(`^${cssSpace}*${cssCompound}(?:${cssSpace}+${cssCompound})*${cssSpace}*$`, "u");
 
-function stylesheetSelector(css: string, withoutComments: string, index: number, fallback: string): string {
-  const end = withoutComments.indexOf("{", index);
+function stylesheetSelector(css: string, withoutComments: string, ruleBoundaries: string, index: number, fallback: string): string {
+  const end = ruleBoundaries.indexOf("{", index);
   if (end === -1) return fallback;
   const prelude = withoutComments.slice(index, end);
   const start = prelude.search(/[^\t\n\f\r ]/);
@@ -87,23 +87,29 @@ function stylesheetSelector(css: string, withoutComments: string, index: number,
 }
 
 function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = false): Set<string> {
-  const tokens = getCssTokens(inline ? `.iconfn-source { ${css} }` : css);
+  // Iconify finds punctuation in a lowercased copy. Preserve offsets when a
+  // character such as İ expands during lowercasing, then read selectors from css.
+  const tokenSource = Array.from(css, (character) => {
+    return character.toLowerCase().length === character.length ? character : "·".repeat(character.length);
+  }).join("");
+  const tokens = getCssTokens(inline ? `.iconfn-source { ${tokenSource} }` : tokenSource);
   if (!Array.isArray(tokens)) throw new Error(inline ? "invalid SVG inline style" : "invalid SVG stylesheet");
   if (inline && (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close" ||
     tokens.slice(1, -1).some((token) => token.type !== "rule"))) {
     throw new Error("expected only declarations in the SVG inline style");
   }
-  // Keep comment offsets so selector validation can see the original spelling.
-  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => " ".repeat(comment.length));
+  // Keep source offsets while hiding braces inside comments, strings and escapes.
+  const spaces = (text: string) => " ".repeat(text.length);
+  const cssChunks = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/g;
+  const withoutComments = css.replace(cssChunks, (part) => part.startsWith("/*") ? spaces(part) : part);
+  const ruleBoundaries = css.replace(cssChunks, spaces);
   const properties = new Set<string>();
   let openSelector = false;
   for (const token of tokens) {
     if (token.type === "at-rule") throw new Error(`unsupported CSS at-rule @${token.rule}`);
     if (token.type === "selector" && !inline) {
-      const original = stylesheetSelector(css, withoutComments, token.index, token.code);
-      const supported = [original, token.code].every((list) => list.split(",").every((part) => simpleSvgSelector.test(part)));
-      if (openSelector || !supported) {
-        const selector = original.includes("/*") ? original : token.code;
+      const selector = stylesheetSelector(css, withoutComments, ruleBoundaries, token.index, token.code);
+      if (openSelector || !selector.split(",").every((part) => simpleSvgSelector.test(part))) {
         throw new Error(`unsupported SVG selector ${JSON.stringify(selector)}. Inline the styles on the affected SVG elements.`);
       }
       openSelector = true;

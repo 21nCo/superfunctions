@@ -151,12 +151,12 @@ describe("local SVG sets", () => {
     expect(existsSync(join(project, "svg"))).toBe(false);
   });
 
-  it.each(["path", ".mark", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"])(
+  it.each(["path", ".mark", ".İcon", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"])(
     "imports the plain SVG selector %s", async (selector) => {
       linkTools();
       const secondaryPath = selector.includes(",") ? '<rect id="other" width="4" height="4"/>' : "";
       source("Mark.svg", `<style>/* selector */ ${selector} { stroke: blue }</style>`
-        + `<g class="wrap"><path id="shape" class="mark" d="M1 1L10 1L10 10z"/>${secondaryPath}</g>`);
+        + `<g class="wrap"><path id="shape" class="mark İcon" d="M1 1L10 1L10 10z"/>${secondaryPath}</g>`);
       config();
       expect(await run()).toBe(0);
       expect(read("svg/BrandMark.svg")).toContain('stroke="blue"');
@@ -166,6 +166,7 @@ describe("local SVG sets", () => {
   it.each([
     ["attribute selector", ".mark[fill]"],
     ["attribute selector containing a brace", '.mark[data-placeholder="{"]'],
+    ["attribute selector with a comment and quoted brace", '.mark/* note */[data-placeholder="{"]'],
     ["pseudo-class", ".mark:hover"],
     ["functional pseudo-class", ":is(.mark, path)"],
     ["pseudo-element", ".mark::before"],
@@ -177,6 +178,7 @@ describe("local SVG sets", () => {
     ["universal selector", "*"],
     ["nesting selector", "&"],
     ["escaped selector", String.raw`.\6dark`],
+    ["escaped brace in a selector", String.raw`.mark\{other`],
     ["comment within a selector", ".ma/**/rk"],
     ["empty selector list entry", ".mark,"],
   ])("refuses an SVG stylesheet with %s syntax", async (_form, selector) => {
