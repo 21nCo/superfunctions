@@ -6,8 +6,9 @@ import ServerApp from "./server/App.mjs";
 const title = 'Example </title> & "details"';
 const props = { title, size: 24, className: "icon" };
 // A prior request must not affect the IDs that the next request hydrates.
-render(ServerApp, { props });
+const firstBody = render(ServerApp, { props }).body;
 const output = render(ServerApp, { props });
+assert.equal(output.body, firstBody);
 const { window } = new JSDOM('<div id="app"></div>');
 for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "Text", "Comment"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? window : window[key] });
