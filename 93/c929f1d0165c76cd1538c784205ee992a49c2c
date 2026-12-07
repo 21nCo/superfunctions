@@ -1,0 +1,25 @@
+uifn/bare/CHANGELOG.md
+  s_89dbcbe948583a::t_36ac7a7a92ee49 3-6
+uifn/bare/package.json
+  s_89dbcbe948583a::t_cd0d334b738eae 3
+uifn/storybook/CHANGELOG.md
+  s_89dbcbe948583a::t_6465f626698402 3-6
+uifn/storybook/package.json
+  s_89dbcbe948583a::t_3ed709e1221bce 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "93c929f1d0165c76cd1538c784205ee992a49c2c",
+  "prompts": {},
+  "sessions": {
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
