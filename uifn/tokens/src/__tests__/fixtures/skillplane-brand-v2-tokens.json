@@ -1,0 +1,204 @@
+{
+  "color": {
+    "$type": "color",
+    "ui": {
+      "light": {
+        "accent": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.4863,
+              0.1569,
+              0.8588
+            ],
+            "hex": "#7c28db"
+          }
+        },
+        "accent-soft": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9412,
+              0.8902,
+              1
+            ],
+            "hex": "#f0e3ff"
+          }
+        },
+        "accent-text": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3686,
+              0.0902,
+              0.6235
+            ],
+            "hex": "#5e179f"
+          }
+        },
+        "canvas": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9804,
+              0.9725,
+              0.9882
+            ],
+            "hex": "#faf8fc"
+          }
+        },
+        "text": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1059,
+              0.0784,
+              0.1255
+            ],
+            "hex": "#1b1420"
+          }
+        },
+        "text-muted": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3725,
+              0.3373,
+              0.4
+            ],
+            "hex": "#5f5666"
+          }
+        }
+      },
+      "dark": {
+        "accent": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6784,
+              0.3608,
+              0.9647
+            ],
+            "hex": "#ad5cf6"
+          }
+        },
+        "accent-soft": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2078,
+              0.0941,
+              0.3098
+            ],
+            "hex": "#35184f"
+          }
+        },
+        "accent-text": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9216,
+              0.8431,
+              1
+            ],
+            "hex": "#ebd7ff"
+          }
+        },
+        "canvas": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0431,
+              0.0314,
+              0.0627
+            ],
+            "hex": "#0b0810"
+          }
+        },
+        "text": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9843,
+              0.9765,
+              0.9882
+            ],
+            "hex": "#fbf9fc"
+          }
+        },
+        "text-muted": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7569,
+              0.7294,
+              0.7843
+            ],
+            "hex": "#c1bac8"
+          }
+        }
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "$description": "Twenty One Native ships in @21n/fonts (@21n/fonts/styles.css); load it before using these stacks.",
+      "sans": {
+        "$value": [
+          "Twenty One Native",
+          "ui-sans-serif",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "Segoe UI",
+          "sans-serif"
+        ],
+        "$extensions": {
+          "co.21n.package": {
+            "name": "@21n/fonts",
+            "version": "^1.0.1",
+            "stylesheet": "@21n/fonts/styles.css"
+          }
+        }
+      },
+      "mono": {
+        "$value": [
+          "SFMono-Regular",
+          "Consolas",
+          "Liberation Mono",
+          "Menlo",
+          "ui-monospace",
+          "monospace"
+        ]
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "sm": {
+      "$value": {
+        "value": 0.375,
+        "unit": "rem"
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 0.5,
+        "unit": "rem"
+      }
+    },
+    "lg": {
+      "$value": {
+        "value": 0.75,
+        "unit": "rem"
+      }
+    },
+    "xl": {
+      "$value": {
+        "value": 1,
+        "unit": "rem"
+      }
+    }
+  }
+}

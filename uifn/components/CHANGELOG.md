@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.7
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6, `@uifn/recipes` to 0.0.6.
+
+## 0.0.5
+
+- Read the modal scrim and focus ring from public theme tokens.
+
+## 0.0.4
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.3
 
 - Update the exact workspace dependencies to @uifn/recipes 0.0.3, @uifn/theme 0.0.3.

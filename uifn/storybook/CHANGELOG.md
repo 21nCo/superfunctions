@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/theme` to 0.0.6 and `@uifn/registry` to 0.0.9, and regenerate the story metadata for the new Registry catalog.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.7
 
 - Update the exact workspace dependencies to @uifn/registry 0.0.6, @uifn/theme 0.0.3.

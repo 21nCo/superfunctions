@@ -8,6 +8,7 @@ import {
   type OklchColor,
 } from '@uifn/tokens';
 import { createFoundationalTokens } from './foundations';
+import { colorToken, createBrandFoundationDefaults, cssColorToken, DEFAULT_SCRIM } from './theme-values';
 
 export interface CreateBrandThemeOptions {
   name: string;
@@ -17,38 +18,13 @@ export interface CreateBrandThemeOptions {
   danger?: string;
   warning?: string;
   success?: string;
+  info?: string;
+  focusRing?: string;
+  scrim?: string;
   minimumContrast?: number;
 }
 
-type ToneName = 'accent' | 'danger' | 'warning' | 'success';
-
-function colorToken(value: string, contrastAgainst?: string): DesignToken {
-  return {
-    $type: 'color',
-    $value: value,
-    ...(contrastAgainst
-      ? {
-          $extensions: {
-            uifn: {
-              contrastAgainst,
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-function dimensionToken(value: string): DesignToken {
-  return { $type: 'dimension', $value: value };
-}
-
-function durationToken(value: string): DesignToken {
-  return { $type: 'duration', $value: value, $extensions: { uifn: { reducedMotionValue: '0ms' } } };
-}
-
-function numberToken(value: number): DesignToken {
-  return { $type: 'number', $value: value };
-}
+type ToneName = 'accent' | 'danger' | 'warning' | 'success' | 'info';
 
 function shift(color: OklchColor, next: Partial<OklchColor>): string {
   return formatOklch({
@@ -175,31 +151,11 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         danger: createToneTokens('danger', options.danger ?? 'oklch(56% 0.19 25)', options.mode, minimumContrast),
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
+        info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
+        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? DEFAULT_SCRIM) },
+        focus: { ring: cssColorToken('color.focus.ring', options.focusRing ?? 'initial') },
       },
-      radius: {
-        sm: dimensionToken('4px'),
-        md: dimensionToken('6px'),
-        lg: dimensionToken('8px'),
-        xl: dimensionToken('12px'),
-        full: dimensionToken('9999px'),
-      },
-      density: {
-        compact: numberToken(0.875),
-        comfortable: numberToken(1),
-        spacious: numberToken(1.125),
-      },
-      motion: {
-        duration: {
-          fast: durationToken('120ms'),
-          normal: durationToken('180ms'),
-          slow: durationToken('260ms'),
-        },
-        easing: {
-          standard: { $type: 'cubicBezier', $value: 'cubic-bezier(0.2, 0, 0, 1)' } as DesignToken,
-          entrance: { $type: 'cubicBezier', $value: 'cubic-bezier(0, 0, 0.2, 1)' } as DesignToken,
-          exit: { $type: 'cubicBezier', $value: 'cubic-bezier(0.4, 0, 1, 1)' } as DesignToken,
-        },
-      },
+      ...createBrandFoundationDefaults(),
     },
   };
 

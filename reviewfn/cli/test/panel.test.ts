@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
 import { GitHubAdvisoryPublisher, GitHubApi } from "@superfunctions/reviewfn-github";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "@superfunctions/reviewfn-testing";
 
+import { added, trusted } from "../../core/test/fixtures/rev37-gates.mjs";
 import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../src/config.js";
 import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../src/panel.js";
 
@@ -487,6 +488,45 @@ describe("reviewfn panel exit codes", () => {
     const result = await invoke(["--base", base, "--head", weakened, "--trusted-config-from-base"], codex({ two: () => slotOutput({ terminal: "failed", inspectedPaths: [] }) }));
     expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
     expect(JSON.parse(result.stderr).error).toBe("REVIEWFN_PANEL_POLICY_WEAKENED");
+  });
+
+  it.each([
+    ["append", undefined],
+    ["remove", "REVIEWFN_PANEL_POLICY_WEAKENED"],
+    ["malformed", "REVIEWFN_CONFIG_INVALID"],
+    ["duplicate", "REVIEWFN_CONFIG_INVALID"],
+    ["extra field", "REVIEWFN_CONFIG_INVALID"],
+  ] as const)("handles the %s gate policy case before creating adapters", async (change, error) => {
+    const basePolicy = panel([slot("one", 1)], { gates: trusted });
+    await repository(basePolicy);
+    const gates = {
+      append: [...trusted, added],
+      remove: trusted.slice(1),
+      malformed: [...trusted, { ...added, argv: [] }],
+      duplicate: [...trusted, trusted[0]],
+      "extra field": [{ ...trusted[0], ["__proto__"]: {} }, ...trusted.slice(1)],
+    }[change];
+    const headPolicy = { ...basePolicy, gates };
+    await writeFile(path.join(root, ".reviewfn", "panel.json"), JSON.stringify(headPolicy));
+    git(root, "commit", "--quiet", "-am", "change gate policy");
+    const harness = codex({ one: input => slotOutput({ inspectedPaths: input.change.changedPaths }) });
+    const execution = new FakeExecutionAdapter();
+    const run = vi.spyOn(execution, "run");
+    const executionFactory = vi.fn(() => execution);
+    const result = await invoke(["--base", base, "--head", "HEAD", "--trusted-config-from-base"], harness, { execution: executionFactory });
+    if (error) {
+      expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
+      expect(JSON.parse(result.stderr).error).toBe(error);
+      expect(result.imported).toEqual([]);
+      expect(executionFactory).not.toHaveBeenCalled();
+      expect(harness.calls).toHaveLength(0);
+    } else {
+      const { report } = await stored();
+      expect([result.code, result.stderr], report.coverageReasons.join("\n")).toEqual([PANEL_EXIT_CODES.complete, ""]);
+      expect(harness.calls).toHaveLength(1);
+      expect(run.mock.calls.flatMap(call => call[2])).toEqual([]);
+      expect(report.panelPolicyDigest).toBe(panelPolicyDigest(headPolicy));
+    }
   });
 });
 

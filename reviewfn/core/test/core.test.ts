@@ -4,10 +4,13 @@ vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<t
 import * as safeFiles from "../src/safe-files.js";
 
 import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_REPORT_COPY_NAMES, RepositoryMarkdownContextAdapter, applyRepositoryPolicy, buildReviewPrompt, deriveVerdict, digestJson, findingFingerprint, validateConfig, validateReport, type ReviewReport } from "../src/index.js";
-import { readFile, mkdtemp, mkdir, symlink, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { generateKeySync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
+import { gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 function report(): ReviewReport {
   const requirement = { id: "R1", statement: "Return the value", sources: [{ sourceId: "issue:1", anchor: "L1" }], category: "behavior" as const, scope: "public API", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "p" } };
@@ -71,6 +74,29 @@ describe("report validation", () => {
 });
 
 describe("artifact safety", () => {
+  it("derives a display receipt and checks it against the file store until its logs expire", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "reviewfn-gate-proof-"));
+    try {
+      const store = new FileArtifactStore(root);
+      const value = ["fixture", "credential"].join("-");
+      const { expected, receipt } = await gateProofFixture(store.put.bind(store), ["fixture-lint", "--token", value]);
+      const context = {
+        ...expected,
+        policyDigest: digestJson("fixture panel policy"),
+        receiptBindingKey: generateKeySync("hmac", { length: 256 }),
+      };
+      const result = await verifyAndDeriveGateReceipt(context, receipt, store);
+      if (result.status !== "verified") throw new Error(result.reason);
+      expect(result.receipt.command).toEqual(["fixture-lint --token [REDACTED]"]);
+      const stored = JSON.parse(JSON.stringify(result.receipt));
+      await expect(checkDisplayGateReceipt(stored, context, receipt, store)).resolves.toBe(true);
+      await store.deleteExpired(new Date(Date.now() + 2 * 86_400_000));
+      await expect(checkDisplayGateReceipt(stored, context, receipt, store)).resolves.toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("stores content by digest and expires it", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "reviewfn-artifact-test-"));
     const store = new FileArtifactStore(root);

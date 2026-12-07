@@ -61,6 +61,7 @@ import type {
   BillFnImportSubscriptionResponse,
   BillFnPriceDefinition,
   BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnProviderAdapter,
   BillFnQueueAdapter,
   BillFnQueuedJob,
@@ -1594,7 +1595,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // A concurrent call with this key reserved it first: its refund is authorized for this caller before it answers.
         return replayKeyedRefund(reservation.stored, billingAccount, request, options.authorize);
       }
-      let operation: BillFnProviderOperationResult;
+      let operation: BillFnProviderRefundResult;
       try {
         // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
         await admitRefund(deps, ledgerKey, reservation.refund, provider.capabilities.refundMarker === true);
@@ -1629,6 +1630,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             currency,
             reason,
             recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total),
+            acceptsPendingResult: true,
             refundId: reservation.refund.id
           });
         } catch (error) {
@@ -3500,7 +3502,7 @@ async function findRefundSubscription(
   return chargeSubscription ?? findActiveSubscription(deps, billingAccountId);
 }
 
-/** The account's subscription that holds a charge, in any status; the most recently updated when several do. */
+/** The account's latest subscription holding a charge, in any status, when the charge identifies one provider. */
 async function findChargeSubscription(deps: ServiceDeps, billingAccountId: string, providerChargeId: string) {
   const candidates = await deps.db.findMany<BillFnSubscription>({
     model: TABLES.subscriptions,
@@ -3511,7 +3513,16 @@ async function findChargeSubscription(deps: ServiceDeps, billingAccountId: strin
     orderBy: [{ field: 'updatedAt', direction: 'desc' }],
     namespace: deps.namespace
   });
-  return candidates.find((candidate) => !isImportPending(candidate)) ?? null;
+  const subscriptions = candidates.filter((candidate) => !isImportPending(candidate));
+  const [subscription] = subscriptions;
+  if (subscription && subscriptions.some((candidate) => candidate.provider !== subscription.provider)) {
+    throw createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'More than one provider uses this refund charge ID. Specify a subscriptionId.',
+      details: { reason: 'refund_charge_ambiguous' }
+    });
+  }
+  return subscription ?? null;
 }
 
 async function findSubscriptionByProviderRef(
@@ -4744,6 +4755,8 @@ interface RefundLedgerEntry {
   amount?: number;
   status: BillFnRefund['status'];
   operationStatus: BillFnRefund['operationStatus'];
+  /** Dispatch status before settlement projection. Older entries may lack it. */
+  dispatchOperationStatus?: BillFnRefund['operationStatus'];
   /** When the refund was admitted for dispatch (or recorded as never sent). */
   sentAt: string;
   /** Whether the dispatch answered or failed. */
@@ -5246,6 +5259,7 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
+        dispatchOperationStatus: 'unknown',
         sentAt: toIsoString(deps.now()),
         ...(marked ? { marked: true } : {})
       };
@@ -5478,19 +5492,25 @@ function omitInactiveRefundAction(refund: BillFnRefund): BillFnRefund {
   return inactive;
 }
 
+const REFUND_STATUS_BY_OPERATION = {
+  applied: 'succeeded',
+  requires_action: 'requires_action',
+  unknown: 'pending'
+} as const;
+
 /**
  * Records what the provider answered in the ledger, then on the row. A settlement a provider event wrote first keeps
  * its status and the answer adds the details it carries, unless the settlement recorded another provider refund id:
  * it belonged to another refund, and the answer replaces it. The answer is returned even if these writes fail, since
- * the provider moved the money.
+ * the provider accepted the request.
  */
 async function recordRefundDispatchResult(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   refund: BillFnRefund,
-  operation: BillFnProviderOperationResult
+  operation: BillFnProviderRefundResult
 ): Promise<BillFnRefund> {
-  const status: BillFnRefund['status'] = operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action';
+  const status = REFUND_STATUS_BY_OPERATION[operation.operationStatus];
   let answer: BillFnRefund = {
     ...refund,
     status,
@@ -5514,10 +5534,8 @@ async function recordRefundDispatchResult(
         delete entry.settlement;
       }
       entry.answered = true;
-      // A successful settlement establishes that the operation applied, even if the answer was sent earlier.
-      if (entry.settlement?.outcome !== 'succeeded') {
-        entry.operationStatus = operation.operationStatus;
-      }
+      entry.dispatchOperationStatus = operation.operationStatus;
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.settlement) {
         entry.status = status;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
@@ -5544,6 +5562,11 @@ async function recordRefundDispatchResult(
   return answer;
 }
 
+/** A settlement takes precedence over the dispatch answer. Older entries may only have the stored projection. */
+function projectRefundOperationStatus(entry: RefundLedgerEntry): BillFnRefund['operationStatus'] {
+  return entry.settlement?.outcome === 'succeeded' ? 'applied' : entry.dispatchOperationStatus ?? entry.operationStatus;
+}
+
 /** The row fields a ledger entry decides, keeping the row's other metadata and adding `raw` from an answer. */
 function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: Record<string, unknown>): Partial<BillFnRefund> {
   const { [REFUND_SETTLEMENT_METADATA_KEY]: _settlement, dispatchError: _dispatchError, ...kept } = asRecord(row.metadata) ?? {};
@@ -5551,7 +5574,7 @@ function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: R
   const conflicting = readString(kept, 'providerRefundIdConflict');
   return {
     status: entry.status,
-    operationStatus: entry.operationStatus,
+    operationStatus: projectRefundOperationStatus(entry),
     ...(entry.providerRefundId && entry.providerRefundId !== conflicting ? { providerRefundId: entry.providerRefundId } : {}),
     ...(entry.status === 'requires_action' && entry.clientAction ? { clientAction: entry.clientAction } : {}),
     metadata: {
@@ -5680,14 +5703,16 @@ async function settleRefundFromEvent(
   // than leaving a terminal ambiguous or unmatched decision made without it.
   let chosen: { ledger: RefundLedger; result: ReturnType<typeof correlateRefundSettlement> } | undefined;
   let results: Array<NonNullable<typeof chosen>> = [];
+  let exactMatchOnly = false;
   for (let pass = 0; ; pass += 1) {
     const now = deps.now().getTime();
-    const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
+    const snapshot = await findSettlementLedgers(deps, provider, event, settlement);
+    exactMatchOnly = snapshot.exactMatchOnly;
     // Taken as read: a later read may fold legacy refunds into the same entries.
-    const readIdentity = settlementLedgerIdentities(ledgers);
-    results = ledgers.map((ledger) => ({
+    const readIdentity = settlementLedgerIdentities(snapshot);
+    results = snapshot.ledgers.map((ledger) => ({
       ledger,
-      result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
+      result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt, exactMatchOnly)
     }));
     // A ledger holding the event's refund id is the event's; otherwise the first that names refunds for it.
     chosen =
@@ -5726,7 +5751,7 @@ async function settleRefundFromEvent(
   // Each pass decides by the clock read before its own ledger read, as the first scan does: a terminal ambiguous or
   // unmatched result here writes nothing, so no revision check would catch an answer recorded during the read.
   await updateRefundLedger(deps, key, (ledger, decidedAt) => {
-    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt);
+    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt, exactMatchOnly);
     if (result === 'defer') {
       throw refundSettlementDeferred(settlement, receivedAt, decidedAt);
     }
@@ -5740,9 +5765,7 @@ async function settleRefundFromEvent(
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
       entry.status = settlement.outcome;
-      if (settlement.outcome === 'succeeded') {
-        entry.operationStatus = 'applied';
-      }
+      entry.operationStatus = projectRefundOperationStatus(entry);
       if (!entry.providerRefundId && settlement.providerRefundId) {
         entry.providerRefundId = settlement.providerRefundId;
       }
@@ -5759,8 +5782,8 @@ async function settleRefundFromEvent(
 }
 
 /** The ledgers a refund event decision read, by their read identity, to tell whether any changed since. */
-function settlementLedgerIdentities(ledgers: RefundLedger[]) {
-  return ledgers.map(refundLedgerReadIdentity).join(',');
+function settlementLedgerIdentities(snapshot: { ledgers: RefundLedger[]; exactMatchOnly: boolean }) {
+  return [snapshot.exactMatchOnly, ...snapshot.ledgers.map(refundLedgerReadIdentity)].join(',');
 }
 
 /**
@@ -5782,7 +5805,8 @@ async function namesOwnRefund(deps: ServiceDeps, provider: BillingProviderName, 
 /**
  * The ledgers a refund event may settle a refund in: that of the row holding its provider refund id, and that of the
  * charge it names. A refund lives only in the ledger of the provider transaction it was sent against
- * (`dispatchReference`), which is the transaction the provider's event for it names.
+ * (`dispatchReference`). Conflicting identities are unmatched. If the indexed row lags its ledger, the named charge
+ * can settle the event only by an exact provider refund id match.
  */
 async function findSettlementLedgers(
   deps: ServiceDeps,
@@ -5791,6 +5815,7 @@ async function findSettlementLedgers(
   settlement: BillFnParsedRefundSettlement
 ) {
   const keys = new Map<string, RefundLedgerKey>();
+  const chargeKey = event.providerChargeId ? buildRefundLedgerKey(provider, event.providerChargeId) : undefined;
   if (settlement.providerRefundId) {
     const byId = await deps.db.findOne<BillFnRefund>({
       model: TABLES.refunds,
@@ -5802,12 +5827,18 @@ async function findSettlementLedgers(
     });
     if (byId) {
       const key = await storedRefundLedgerKey(deps, byId);
+      if (chargeKey && chargeKey.reference !== key.reference) {
+        const indexedLedger = await readRefundLedgerOrLegacy(deps, key);
+        if (findLedgerRefundById(indexedLedger, settlement.providerRefundId)) {
+          return { ledgers: [], exactMatchOnly: true };
+        }
+        return { ledgers: [await readRefundLedgerOrLegacy(deps, chargeKey)], exactMatchOnly: true };
+      }
       keys.set(key.id, key);
     }
   }
-  if (event.providerChargeId) {
-    const key = buildRefundLedgerKey(provider, event.providerChargeId);
-    keys.set(key.id, key);
+  if (chargeKey) {
+    keys.set(chargeKey.id, chargeKey);
   }
   const ledgers: RefundLedger[] = [];
   for (const key of keys.values()) {
@@ -5816,7 +5847,7 @@ async function findSettlementLedgers(
       ledgers.push(ledger);
     }
   }
-  return ledgers;
+  return { ledgers, exactMatchOnly: false };
 }
 
 /**
@@ -6045,14 +6076,15 @@ function correlateRefundSettlement(
   event: ParsedProviderEvent,
   settlement: BillFnParsedRefundSettlement,
   now: number,
-  receivedAt: number
+  receivedAt: number,
+  exactMatchOnly: boolean
 ): string[] | 'defer' | 'unmatched' | 'ambiguous' {
   const byId = settlement.providerRefundId ? findLedgerRefundById(ledger, settlement.providerRefundId) : undefined;
   const named = settlement.billfnRefundId;
   if (byId) {
     return named && named !== byId ? 'unmatched' : [byId];
   }
-  if (named) {
+  if (named && !exactMatchOnly) {
     const entry = ledger.entries[named];
     return entry && (!entry.providerRefundId || !settlement.providerRefundId) ? [named] : 'unmatched';
   }
@@ -6073,11 +6105,16 @@ function correlateRefundSettlement(
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
   // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
-  const admitted = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound));
+  const admitted = entries.filter(
+    ([id, entry]) => (!named || id === named) && mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound)
+  );
   // An event naming a refund no entry holds may be the one an answer still on its way will name, a marked refund's
   // included: once the answer names it, the event settles that refund by its id.
   if (admitted.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';
+  }
+  if (exactMatchOnly) {
+    return 'unmatched';
   }
   // Never inferred onto a refund whose dispatch sent its BillFn refund id to an adapter that returns it (`marked`): its
   // own events name it, so an event without the id is another refund's, such as one an earlier release sent during a

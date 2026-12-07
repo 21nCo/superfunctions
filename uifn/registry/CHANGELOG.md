@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.10
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.9
+
+- Update the generated catalog and preset pins to `@uifn/theme` 0.0.6, `@uifn/recipes` 0.0.6, `@uifn/components` 0.0.6 and the 0.0.8 framework component packages.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.6
 
 - Update the signed registry catalog to match its UIfn dependency pins.

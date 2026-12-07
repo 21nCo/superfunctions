@@ -1,6 +1,7 @@
 import { Ajv, type ValidateFunction } from "ajv";
 
 import { harnessOutputSchema } from "../schema.js";
+import { panelGateSchema, panelGatesSchema } from "./gate-policy.js";
 
 /** Slot IDs: lowercase letters, digits and hyphens, starting with a letter or digit, at most 63 characters. */
 export const PANEL_SLOT_ID_PATTERN = "^[a-z0-9][a-z0-9-]{0,62}$";
@@ -89,6 +90,7 @@ export const panelSchemaDefs = {
       budget: { type: "object", additionalProperties: false, required: ["timeoutMs", "maxOutputBytes"], properties: { timeoutMs: positive, maxOutputBytes: positive } },
     },
   },
+  panelGate: panelGateSchema,
   panelPolicy: {
     type: "object", additionalProperties: false, required: ["version", "slots", "quorum", "requirementsSlot", "incremental"],
     properties: {
@@ -98,6 +100,7 @@ export const panelSchemaDefs = {
       profiles: { type: "object", propertyNames: profileName, additionalProperties: { $ref: "#/$defs/harnessProfile" } },
       contextPairs: { type: "array", items: { type: "object", additionalProperties: false, required: ["when", "include"], properties: { when: nonblank, include: { type: "array", minItems: 1, items: nonblank } } } },
       contextExcludeGlobs: { type: "array", items: nonblank },
+      gates: panelGatesSchema,
     },
   },
   harnessProfile: {

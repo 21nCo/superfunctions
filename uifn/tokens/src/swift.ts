@@ -1,8 +1,9 @@
 import { createFoundationalTokens } from './foundations';
-import { oklchToGamutMappedRgb, rgbRelativeLuminance, type RgbGamut, type RgbTriple } from './gamut';
+import { oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbGamut, type RgbTriple } from './gamut';
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
 import {
   PUBLIC_TOKEN_GROUPS,
+  REQUIRED_PUBLIC_TOKEN_PATHS,
   UIFnTokenError,
   flattenTokens,
   type DesignToken,
@@ -113,16 +114,11 @@ function swiftString(value: string): string {
   return JSON.stringify(value);
 }
 
-// Swift source carries six decimals; contrast is measured on the same values.
-function serializedNumber(value: number): number {
-  return Number(value.toFixed(6));
-}
-
 function swiftNumber(value: number, path: string): string {
   if (!Number.isFinite(value)) {
     throw unsupported('Swift numeric tokens must be finite.', { path, value: String(value) });
   }
-  const rounded = serializedNumber(value);
+  const rounded = roundSwiftNumber(value);
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
@@ -318,10 +314,8 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
   const highContrastDark = provided.get('highContrastDark') ?? (provided.has('dark') ? dark : highContrastLight);
   const colors = { light, dark, highContrastLight, highContrastDark };
 
-  // Every variant must define exactly the light theme's colors so none is
-  // dropped or guessed. The emitted non-color tokens are appearance-independent
-  // in Swift, so their normalized values must match; tokens Swift does not
-  // emit (font families, shadows, control, icon, border and density) may differ.
+  // Every variant must define the same colors that Swift emits. Its emitted
+  // non-color values are appearance-independent, so those must match as well.
   const lightColors = colorPaths(light);
   const values = emittedValues(light, 'light');
   for (const [appearance, tokens] of provided) {
@@ -331,8 +325,8 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
         throw invalid('Variant theme is missing a color the light theme defines.', { appearance, path });
       }
     }
-    for (const path of tokens.keys()) {
-      if (path.startsWith('color.') && !lightColors.includes(path)) {
+    for (const path of colorPaths(tokens)) {
+      if (!lightColors.includes(path)) {
         throw invalid('Variant theme defines a color the light theme does not.', { appearance, path });
       }
     }
@@ -349,21 +343,21 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
   return { colors, values };
 }
 
-// The color paths Swift emits: every required color, and the custom tone
-// members the light theme defines.
+const REQUIRED_SWIFT_COLORS = REQUIRED_PUBLIC_TOKEN_PATHS
+  .filter(([group]) => group === 'color')
+  .map((path) => path.join('.'));
+const SWIFT_CUSTOM_COLOR_NAMES = ['solid', 'subtle', 'contrast'] as const;
+
 function colorPaths(light: Map<string, DesignToken>): string[] {
-  return [...COLOR_GROUPS.map(([group]) => group), 'custom'].flatMap((group) =>
-    (PUBLIC_TOKEN_GROUPS.color[group as keyof typeof PUBLIC_TOKEN_GROUPS.color] as readonly string[])
-      .map((name) => `color.${group}.${name}`)
-      .filter((path) => group !== 'custom' || light.has(path))
-  );
+  const custom = SWIFT_CUSTOM_COLOR_NAMES.map((name) => `color.custom.${name}`).filter((path) => light.has(path));
+  return [...REQUIRED_SWIFT_COLORS, ...custom];
 }
 
 function colorValue(token: DesignToken, path: string): SwiftColorValue {
   try {
     return themeColorToSwiftValue(String(token.$value));
   } catch {
-    throw unsupported('Swift colors must be OKLCH or hex values.', { path, value: token.$value });
+    throw unsupported('Swift colors must use supported opaque OKLCH, hex, or sRGB values.', { path, value: token.$value });
   }
 }
 
@@ -373,7 +367,18 @@ const EMITTED_GAMUTS: ReadonlyArray<[keyof SwiftColorValue, RgbGamut]> = [
 ];
 
 function serializedLuminance(rgb: RgbTriple, gamut: RgbGamut): number {
-  return rgbRelativeLuminance(rgb.map(serializedNumber) as RgbTriple, gamut);
+  return rgbRelativeLuminance(rgb.map(roundSwiftNumber) as RgbTriple, gamut);
+}
+
+/** Contrast in both gamuts at the precision used by generated Swift colors. */
+export function swiftColorContrastRatios(
+  foreground: SwiftColorValue,
+  background: SwiftColorValue
+): Array<[RgbGamut, number]> {
+  return EMITTED_GAMUTS.map(([key, gamut]) => [gamut, luminanceContrastRatio(
+    serializedLuminance(foreground[key], gamut),
+    serializedLuminance(background[key], gamut)
+  )]);
 }
 
 // validateTokenTheme measures contrast on channel-clipped sRGB, while Swift
@@ -387,14 +392,11 @@ function validateEmittedContrast(appearances: Record<SwiftAppearance, Map<string
     const tokens = appearances[appearance];
     if (checked.has(tokens)) continue;
     checked.add(tokens);
-    for (const [foreground, background] of themeContrastPairs(tokens)) {
-      const foregroundValue = colorValue(tokens.get(foreground)!, foreground);
-      const backgroundValue = colorValue(tokens.get(background)!, background);
-      for (const [key, gamut] of EMITTED_GAMUTS) {
-        const ratio = luminanceContrastRatio(
-          serializedLuminance(foregroundValue[key], gamut),
-          serializedLuminance(backgroundValue[key], gamut)
-        );
+    const emitted = new Map(colorPaths(tokens).map((path) => [path, tokens.get(path)!]));
+    for (const [foreground, background] of themeContrastPairs(emitted)) {
+      const foregroundValue = colorValue(emitted.get(foreground)!, foreground);
+      const backgroundValue = colorValue(emitted.get(background)!, background);
+      for (const [gamut, ratio] of swiftColorContrastRatios(foregroundValue, backgroundValue)) {
         if (ratio < CONTRAST_MINIMUM) {
           throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Generated Swift color contrast is below the required minimum.', {
             appearance,
@@ -458,9 +460,12 @@ function writeColor(
 function writeColors(writer: SwiftWriter, appearances: Record<SwiftAppearance, Map<string, DesignToken>>): void {
   const paths = colorPaths(appearances.light);
   // The custom tone is optional and so is each of its members.
-  const customNames = PUBLIC_TOKEN_GROUPS.color.custom.filter((name) => paths.includes(`color.custom.${name}`));
+  const customNames = SWIFT_CUSTOM_COLOR_NAMES.filter((name) => paths.includes(`color.custom.${name}`));
   const groups: Array<readonly [string, string, readonly string[]]> = [
-    ...COLOR_GROUPS.map(([group, type]) => [group, type, PUBLIC_TOKEN_GROUPS.color[group]] as const),
+    ...COLOR_GROUPS.map(([group, type]) => {
+      const prefix = `color.${group}.`;
+      return [group, type, paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))] as const;
+    }),
     ...(customNames.length > 0 ? [['custom', 'UIFnCustomColors', customNames] as const] : []),
   ];
 

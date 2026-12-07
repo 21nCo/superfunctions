@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.7
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6.
+
+## 0.0.5
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.4
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.3
 
 - Update the exact workspace dependencies to @uifn/theme 0.0.3.
