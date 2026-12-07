@@ -29,7 +29,7 @@ export type PasswordWrappedKeyLegacyDecoder = (input: {
   payload: string;
 }) => Promise<{
   keyRef: string;
-  /** Transfer ownership of this 32-byte buffer. DataFn clears it after import. */
+  /** Transfer ownership of this 32-byte Uint8Array. DataFn clears it after use. */
   dataKey: Uint8Array;
 }>;
 
@@ -79,6 +79,10 @@ type ActiveKey = {
 };
 
 const encoder = new TextEncoder();
+// The intrinsic tag reads the typed array's brand across realms.
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag,
+)?.get;
 const dataKeyAlgorithm = { name: "AES-GCM", length: 256 };
 const dataKeyUsages: KeyUsage[] = ["encrypt", "decrypt"];
 const dataKeyBytes = 32;
@@ -282,13 +286,14 @@ export function createPasswordWrappedKeyProvider({ namespace, store, legacyDecod
     if (!legacyDecoder) throw new PasswordWrappedKeyError("legacy-unsupported");
     try {
       const { dataKey, keyRef } = await legacyDecoder({ namespace, password, payload });
-      if (!(dataKey instanceof Uint8Array)) throw new PasswordWrappedKeyError("unlock-failed");
+      if (!ArrayBuffer.isView(dataKey)) throw new PasswordWrappedKeyError("unlock-failed");
+      const view = new Uint8Array(dataKey.buffer, dataKey.byteOffset, dataKey.byteLength);
       try {
-        if (dataKey.length !== dataKeyBytes || !validName(keyRef)) {
+        if (typedArrayTag?.call(dataKey) !== "Uint8Array" || view.length !== dataKeyBytes || !validName(keyRef)) {
           throw new PasswordWrappedKeyError("unlock-failed");
         }
         assertLive();
-        const bytes = new Uint8Array(dataKey);
+        const bytes = new Uint8Array(view);
         try {
           const key = await subtle.importKey("raw", bytes, dataKeyAlgorithm, true, dataKeyUsages);
           return { key, keyRef };
@@ -296,7 +301,7 @@ export function createPasswordWrappedKeyProvider({ namespace, store, legacyDecod
           bytes.fill(0);
         }
       } finally {
-        dataKey.fill(0);
+        view.fill(0);
       }
     } catch {
       assertLive();

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createPasswordWrappedKeyProvider,
+  type PasswordWrappedKeyEnvelopeSnapshot,
   type PasswordWrappedKeyLegacyDecoder,
+  type PasswordWrappedKeyProvider,
 } from "../src/index.js";
 import { MemoryKeyEnvelopeStore } from "./helpers/password-wrapped-key-store.js";
 
@@ -22,7 +24,50 @@ function fixture() {
   const store = new MemoryKeyEnvelopeStore();
   const open = (options?: { namespace?: string; legacyDecoder?: PasswordWrappedKeyLegacyDecoder }) =>
     createPasswordWrappedKeyProvider({ namespace, store, ...options });
-  return { store, open };
+
+  async function provisioned(writer = open()) {
+    const metadata = await writer.create(password);
+    const snapshot = (await store.read(namespace))!;
+    return { store, open, writer, metadata, snapshot };
+  }
+
+  return { store, open, provisioned };
+}
+
+async function expectRejectedWithoutMutation(
+  provider: PasswordWrappedKeyProvider,
+  store: MemoryKeyEnvelopeStore,
+  namespace: string,
+  snapshot: PasswordWrappedKeyEnvelopeSnapshot | null,
+) {
+  expect(provider.getMetadata()).toBeNull();
+  expect(await store.read(namespace)).toEqual(snapshot);
+}
+
+async function expectRecoverable(
+  open: () => PasswordWrappedKeyProvider,
+  password: string,
+  envelope: Awaited<ReturnType<PasswordWrappedKeyProvider["encrypt"]>>,
+) {
+  const reader = open();
+  await reader.unlock(password);
+  await expect(reader.decrypt({ ...record, envelope })).resolves.toEqual(record.plaintext);
+}
+
+async function crossRealmKey() {
+  if (typeof document === "undefined") {
+    const { runInNewContext } = await import("node:vm");
+    return runInNewContext("new Uint8Array(32).fill(7)") as Uint8Array;
+  }
+
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  try {
+    const { Uint8Array: RealmUint8Array } = frame.contentWindow as Window & typeof globalThis;
+    return new RealmUint8Array(32).fill(7);
+  } finally {
+    frame.remove();
+  }
 }
 
 function alterBase64(value: string) {
@@ -35,20 +80,18 @@ function legacyEnvelope(payload: string) {
 
 describe("password-wrapped DataFn E2EE key provider", () => {
   it("can be opened by a new client with the password and authenticates record context", async () => {
-    const { store, open } = fixture();
+    const { store, open, provisioned } = fixture();
     const creator = open();
     await expect(creator.encrypt(record)).rejects.toMatchObject({ code: "locked" });
     await expect(creator.unlock(password)).rejects.toMatchObject({ code: "missing-envelope" });
-    const metadata = await creator.create(password);
-    const snapshot = await store.read(namespace);
+    const { metadata, snapshot } = await provisioned(creator);
     const cipher = await creator.encrypt(record);
     expect(await creator.encrypt(record)).not.toEqual(cipher);
     creator.dispose();
 
     const reader = open();
     await expect(reader.unlock("test-wrong-password")).rejects.toMatchObject({ code: "unlock-failed" });
-    expect(reader.getMetadata()).toBeNull();
-    expect(await store.read(namespace)).toEqual(snapshot);
+    await expectRejectedWithoutMutation(reader, store, namespace, snapshot);
     await expect(reader.unlock(password)).resolves.toEqual(metadata);
     expect(reader.keyRef).toBe(cipher.keyRef);
     const input = { ...record, envelope: cipher };
@@ -71,9 +114,7 @@ describe("password-wrapped DataFn E2EE key provider", () => {
     ["oversized legacy payload", "invalid-envelope", () => legacyEnvelope("x".repeat(16_384))],
     ["malformed JSON", "invalid-envelope", () => "{"],
   ] as const)("rejects %s without writing or dispatching to the legacy decoder", async (_, code, alter) => {
-    const { store, open } = fixture();
-    await open().create(password);
-    const original = (await store.read(namespace))!;
+    const { store, open, snapshot: original } = await fixture().provisioned();
     store.seed(namespace, alter(JSON.parse(original.envelope)));
     const snapshot = await store.read(namespace);
     const legacyDecoder = vi.fn<PasswordWrappedKeyLegacyDecoder>();
@@ -81,23 +122,21 @@ describe("password-wrapped DataFn E2EE key provider", () => {
 
     await expect(reader.unlock(password)).rejects.toMatchObject({ code });
     expect(legacyDecoder).not.toHaveBeenCalled();
-    expect(reader.getMetadata()).toBeNull();
-    expect(await store.read(namespace)).toEqual(snapshot);
+    await expectRejectedWithoutMutation(reader, store, namespace, snapshot);
   });
 
   it("rejects an envelope copied across namespaces, including when its header is rewritten", async () => {
-    const { store, open } = fixture();
-    await open().create(password);
-    const original = (await store.read(namespace))!;
+    const { store, open, snapshot: original } = await fixture().provisioned();
     store.seed(otherNamespace, original.envelope);
     const other = open({ namespace: otherNamespace });
+    const copied = await store.read(otherNamespace);
     await expect(other.unlock(password)).rejects.toMatchObject({ code: "namespace-mismatch" });
+    await expectRejectedWithoutMutation(other, store, otherNamespace, copied);
 
     store.seed(otherNamespace, JSON.stringify({ ...JSON.parse(original.envelope), namespace: otherNamespace }));
     const snapshot = await store.read(otherNamespace);
     await expect(other.unlock(password)).rejects.toMatchObject({ code: "unlock-failed" });
-    expect(other.getMetadata()).toBeNull();
-    expect(await store.read(otherNamespace)).toEqual(snapshot);
+    await expectRejectedWithoutMutation(other, store, otherNamespace, snapshot);
     expect(await store.read(namespace)).toEqual(original);
   });
 
@@ -117,15 +156,12 @@ describe("password-wrapped DataFn E2EE key provider", () => {
     const { store, open } = fixture();
     const provider = open();
     await expect(provider.create(invalid)).rejects.toMatchObject({ code: "invalid-password" });
-    expect(provider.getMetadata()).toBeNull();
-    expect(await store.read(namespace)).toBeNull();
+    await expectRejectedWithoutMutation(provider, store, namespace, null);
   });
 
   it("preserves the committed envelope when a client rewraps a stale revision", async () => {
-    const { store, open } = fixture();
-    const writer = open();
+    const { store, open, writer } = await fixture().provisioned();
     const stale = open();
-    await writer.create(password);
     const metadata = await stale.unlock(password);
     const updated = await writer.rewrap(nextPassword);
     const committed = await store.read(namespace);
@@ -137,19 +173,14 @@ describe("password-wrapped DataFn E2EE key provider", () => {
   });
 
   it("keeps the prior password and key usable after a storage failure and supports retry", async () => {
-    const { store, open } = fixture();
-    const writer = open();
-    const metadata = await writer.create(password);
-    const snapshot = await store.read(namespace);
+    const { store, open, writer, metadata, snapshot } = await fixture().provisioned();
     const envelope = await writer.encrypt(record);
     store.writeFailure = new Error("test write interrupted before commit");
 
     await expect(writer.rewrap(nextPassword)).rejects.toBe(store.writeFailure);
     expect(await store.read(namespace)).toEqual(snapshot);
     expect(writer.getMetadata()).toEqual(metadata);
-    const recovered = open();
-    await recovered.unlock(password);
-    await expect(recovered.decrypt({ ...record, envelope })).resolves.toEqual(record.plaintext);
+    await expectRecoverable(open, password, envelope);
 
     store.writeFailure = undefined;
     await expect(writer.rewrap(nextPassword)).resolves.toEqual(metadata);
@@ -157,9 +188,7 @@ describe("password-wrapped DataFn E2EE key provider", () => {
   });
 
   it("reports a committed rewrap without restoring a key after disposal", async () => {
-    const { store, open } = fixture();
-    const writer = open();
-    const metadata = await writer.create(password);
+    const { store, open, writer, metadata } = await fixture().provisioned();
     let finishWrite!: () => void;
     const entered = new Promise<void>((resolve) => {
       store.beforeWrite = () => new Promise<void>((finish) => {
@@ -178,10 +207,7 @@ describe("password-wrapped DataFn E2EE key provider", () => {
   });
 
   it("leaves the previous envelope intact when disposed before submitting a rewrap", async () => {
-    const { store, open } = fixture();
-    const writer = open();
-    await writer.create(password);
-    const snapshot = await store.read(namespace);
+    const { store, writer, snapshot } = await fixture().provisioned();
 
     const rewrapping = writer.rewrap(nextPassword);
     writer.dispose();
@@ -207,24 +233,29 @@ describe("password-wrapped DataFn E2EE key provider", () => {
     const payload = "test-legacy-envelope";
     store.seed(namespace, legacyEnvelope(payload));
     await expect(open().unlock(password)).rejects.toMatchObject({ code: "legacy-unsupported" });
-    const bytes = new Uint8Array(32).fill(7);
+    const bytes = await crossRealmKey();
+    expect(bytes).not.toBeInstanceOf(Uint8Array);
+    const shortKey = new Uint8Array(31).fill(7);
+    const wrongType = new Uint8ClampedArray(32).fill(7);
     const legacyDecoder = vi.fn<PasswordWrappedKeyLegacyDecoder>()
-      .mockResolvedValueOnce({ keyRef: "test-legacy-ref", dataKey: bytes.slice(1) })
+      .mockResolvedValueOnce({ keyRef: "test-legacy-ref", dataKey: shortKey })
+      .mockResolvedValueOnce({ keyRef: "test-legacy-ref", dataKey: wrongType as unknown as Uint8Array })
       .mockResolvedValueOnce({ keyRef: "test-legacy-ref", dataKey: bytes });
     const provider = open({ legacyDecoder });
     const legacy = await store.read(namespace);
 
-    await expect(provider.unlock(password)).rejects.toMatchObject({ code: "unlock-failed" });
-    expect(provider.getMetadata()).toBeNull();
+    for (const invalidKey of [shortKey, wrongType]) {
+      await expect(provider.unlock(password)).rejects.toMatchObject({ code: "unlock-failed" });
+      await expectRejectedWithoutMutation(provider, store, namespace, legacy);
+      expect([...invalidKey]).toEqual(Array<number>(invalidKey.length).fill(0));
+    }
     await expect(provider.unlock(password)).resolves.toMatchObject({ version: 0 });
     expect(legacyDecoder).toHaveBeenLastCalledWith({ namespace, password, payload });
-    expect(bytes).toEqual(new Uint8Array(32));
+    expect([...bytes]).toEqual(Array<number>(32).fill(0));
     expect(await store.read(namespace)).toEqual(legacy);
     const envelope = await provider.encrypt(record);
     await expect(provider.rewrap(nextPassword)).resolves.toMatchObject({ version: 1, keyRef: envelope.keyRef });
 
-    const recovered = open();
-    await recovered.unlock(nextPassword);
-    await expect(recovered.decrypt({ ...record, envelope })).resolves.toEqual(record.plaintext);
+    await expectRecoverable(open, nextPassword, envelope);
   });
 });
