@@ -119,6 +119,27 @@ describe('brand palettes', () => {
     expect(measureContrastRatio(vars['--uifn-color-text-secondary'], '#777')).toBeGreaterThanOrEqual(4.5);
   });
 
+  it('keeps derived surfaces readable when the canvas is near the threshold', () => {
+    const { dark: theme } = createThemeFromPalette({ ...options, dark: { ...dark, canvas: '#141414', text: '#7e7e7e' } });
+    const vars = mountTheme(theme).vars;
+    expect(vars['--uifn-color-surface-raised']).toBe('#141414');
+    expect(vars['--uifn-color-surface-overlay']).toBe('#141414');
+  });
+
+  it('preserves CSS variables while validating their surrounding declarations', () => {
+    const { light: theme } = createThemeFromPalette({
+      ...options,
+      light: { ...light, focus: 'var(--example-focus)', overlay: 'rgb(var(--example-channels, 0 0 0) / 48%)' },
+      foundations: { radius: 'calc(var(--example-radius) + 2px)', fontFamily: 'var(--example-family, serif)' },
+    });
+    expect(mountTheme(theme).vars).toMatchObject({
+      '--uifn-color-focus-ring': 'var(--example-focus)',
+      '--uifn-color-overlay-scrim': 'rgb(var(--example-channels, 0 0 0) / 48%)',
+      '--uifn-radius-md': 'calc(var(--example-radius) + 2px)',
+      '--uifn-typography-family-sans': 'var(--example-family, serif)',
+    });
+  });
+
   it.each([
     [{ accent: 'rebeccapurple' }, 'color.accent.solid'],
     [{ textSubtle: 'rgb(80 80 80)' }, 'color.text.subtle'],
@@ -126,6 +147,7 @@ describe('brand palettes', () => {
     [{ text: 'color(srgb 0. 0 0)' }, 'color.text.primary'],
     [{ focus: '16px' }, 'color.focus.ring'],
     [{ overlay: 'banana' }, 'color.overlay.scrim'],
+    [{ focus: 'banana(var(--brand, red))' }, 'color.focus.ring'],
   ])('reports the invalid role and appearance for %j', (roles, path) => {
     expect(() => createThemeFromPalette({ ...options, dark: { ...dark, ...roles } })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_TYPE_INVALID',
@@ -138,6 +160,7 @@ describe('brand palettes', () => {
     [{ radius: 'red' }, 'UIFN_TOKEN_TYPE_INVALID', 'radius.md'],
     [{ fontFamily: '16px' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
     [{ fontFamily: '-, serif' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+    [{ fontFamily: '-, var(--brand, serif)' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
   ])('rejects invalid foundations %j', (foundations, code, path) => {
     expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
       code,

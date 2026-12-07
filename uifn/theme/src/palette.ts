@@ -131,17 +131,21 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const depthTarget = appearance === 'light' ? DARKEST : LIGHTEST;
   const depth = (strength: number) => colorToken(tint(canvas, depthTarget, strength));
   const towardInk = (strength: number) => colorToken(tint(canvas, ink, strength));
+  const readableSurface = (target: OklchColor, strength: number) => {
+    const value = tint(canvas, target, strength);
+    return measureContrastRatio(textValue, value) >= CONTRAST_MINIMUM ? value : canvasValue;
+  };
   const muted = values.textMuted ?? tint(canvas, ink, 0.77);
   const mutedText = measureContrastRatio(muted, canvasValue) >= CONTRAST_MINIMUM ? muted : textValue;
-  const raisedValue = values.surfaceRaised ?? values.surface ?? tint(canvas, LIGHTEST, 0.07);
+  const raisedValue = values.surfaceRaised ?? values.surface ?? readableSurface(LIGHTEST, 0.07);
   const secondary = measureContrastRatio(mutedText, raisedValue) >= CONTRAST_MINIMUM ? mutedText : textValue;
 
   const colors: ColorGroups = {
     surface: {
       canvas: colorToken(canvasValue),
       raised: colorToken(raisedValue),
-      sunken: colorToken(tint(canvas, DARKEST, 0.07)),
-      overlay: colorToken(tint(canvas, LIGHTEST, 0.12)),
+      sunken: colorToken(readableSurface(DARKEST, 0.07)),
+      overlay: colorToken(readableSurface(LIGHTEST, 0.12)),
       'depth-0': colorToken(canvasValue),
       'depth-1': depth(0.04),
       'depth-2': depth(0.07),

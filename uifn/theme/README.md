@@ -36,6 +36,6 @@ const { light, dark } = createThemeFromPalette({
 
 The generator fills missing surface depths, tone fills, labels, and disabled text. Accent text pairs with the soft accent. The solid and hover fills get their own readable labels in `accent.contrast` and `accent.hover-contrast`. Optional subtle text supports body copy and must meet 4.5:1 against the canvas. Invalid contrast throws `UIFN_TOKEN_CONTRAST_FAILED` with the two token paths and the appearance.
 
-Shared `foundations.radius` accepts a CSS radius value for `radius.md` or a map of named radius values. `foundations.fontFamily` accepts a CSS sans-family list or a map with `sans` and `mono` entries. CSS variables in scrim, focus, and foundations resolve where the theme is mounted.
+Shared `foundations.radius` accepts a CSS radius value for `radius.md` or a map of named radius values. `foundations.fontFamily` accepts a CSS sans-family list or a map with `sans` and `mono` entries. CSS variables in scrim, focus, and foundations resolve where the theme is mounted. When a variable supplies part of a value, give it a CSS fallback that fits that part of the expression.
 
 Status: `ga-candidate`.
