@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
+import { isPortableOutputName } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
 
@@ -109,7 +110,7 @@ export function applyOutputs(targets: OutputTarget[], check: boolean): string[] 
   }
   for (const { directory, icons, notices } of targets) {
     for (const { path } of [...icons, ...notices]) {
-      if (Buffer.byteLength(path) > 255 || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(path)) {
+      if (!isPortableOutputName(path)) {
         throw new Error(`Generated filename ${path} is not portable across filesystems`);
       }
       const file = join(directory, path);

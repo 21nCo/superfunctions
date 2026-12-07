@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
-import { isWithinDirectory } from "./paths.js";
+import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 
 export interface IconFnConfig {
   $schema?: string;
@@ -67,6 +67,9 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
       }
       // Recursive creation must also keep every new parent inside the project.
       if (!isWithinDirectory(base, candidate)) throw new Error(escape);
+      if (segment !== ".." && !isPortableOutputName(segment)) {
+        throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
+      }
       current = candidate;
       continue;
     }

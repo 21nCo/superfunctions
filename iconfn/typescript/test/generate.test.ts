@@ -197,7 +197,6 @@ describe("iconfn generate", () => {
   it.each([
     ["output", "output/plainmark.svg", false],
     ["output", "output/PlainMark.ſvg", false],
-    ["output", "output/PlainMark.svg.", false],
     ["empty", "empty/plainmark.svg", true],
   ])("refuses ambiguous overlap between %s and %s on every filesystem", (outDir, nested, existing) => {
     const directory = join(project, outDir);
@@ -220,6 +219,27 @@ describe("iconfn generate", () => {
     expect(run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("is not portable across filesystems"));
     expect(existsSync(out)).toBe(false);
+  });
+
+  it.each([
+    ["overlong", "d".repeat(256)],
+    ["reserved", "Con"],
+    ["trailing dot", "PlainMark.svg."],
+  ])("refuses a %s missing directory before writing the first target", (_reason, component) => {
+    const missing = join(project, "missing");
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [
+        { framework: "svg", outDir: "output" },
+        { framework: "svg", outDir: `missing/${component}` },
+      ],
+    }));
+    for (const flags of [[], ["--check"]]) {
+      expect(run(...flags)).toBe(2);
+      expect(io.error).toHaveBeenCalledWith(expect.stringContaining("$/targets/1/outDir"));
+      expect(existsSync(out)).toBe(false);
+      expect(existsSync(missing)).toBe(false);
+    }
   });
 
   it("does not read an unrelated file with a potentially equivalent name", async () => {
