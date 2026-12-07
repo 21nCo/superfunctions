@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { prepareIconBody } from "../src/generate/body.js";
+
+const prepare = (body: string) => prepareIconBody(body, "fixture:icon", "FixtureIcon");
+
+describe("prepareIconBody", () => {
+  it.each([
+    "<g/>", "<path/>", "<circle/>", "<ellipse/>", "<line/>", "<polyline/>", "<polygon/>", "<rect/>",
+    "<defs/>", "<clipPath/>", "<mask/>", "<linearGradient/>", "<radialGradient/>", "<stop/>",
+    '<use href="#shape"/>', '<use xlink:href="#shape"/>', "<symbol/>", "<title/>", "<desc/>",
+    '<animate attributeName="opacity"/>', '<animateTransform attributeName="transform"/>', '<set attributeName="fill"/>',
+  ])("accepts %s", (body) => {
+    expect(prepare(body)).toBe(body);
+  });
+
+  it.each([
+    "<script/>", "<foreignObject/>", "<image/>", "<iframe/>", '<path onload="example"/>',
+    '<use href="https://example.com/icon"/>', '<use xlink:href="https://example.com/icon"/>',
+    '<path fill="url(https://example.com/icon)"/>', '<path style="fill:url(https://example.com/icon)"/>',
+    '<animate attributeName="href" to="#shape"/>', '<set attributeName="style" to="fill:red"/>',
+    '<g xmlns="https://example.com/namespace"/>', "<path><g></path>", "<?example unsupported?>", "<!DOCTYPE svg>",
+  ])("rejects %s and names the icon", (body) => {
+    expect(() => prepare(body)).toThrow("Unsafe SVG body for fixture:icon");
+  });
+
+  it("deterministically namespaces IDs and SVG fragment references", () => {
+    const body = '<defs><path id="shape"/></defs><use href="#shape" style="fill:url(#shape)"/>';
+    const expected = '<defs><path id="iconfn-FixtureIcon-1"/></defs>'
+      + '<use href="#iconfn-FixtureIcon-1" style="fill:url(#iconfn-FixtureIcon-1)"/>';
+    expect(prepare(body)).toBe(expected);
+    expect(prepare(body)).toBe(expected);
+  });
+});

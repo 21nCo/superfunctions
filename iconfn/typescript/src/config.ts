@@ -27,12 +27,16 @@ function errorLocation(error: ErrorObject): string {
   return `$${error.instancePath}${suffix}`;
 }
 
+export function componentName(item: IconFnConfig["icons"][number]): string {
+  return typeof item === "string"
+    ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
+    : item.name;
+}
+
 function validateComponentNames(icons: IconFnConfig["icons"], path: string): void {
   const used = new Map<string, number>();
   icons.forEach((item, index) => {
-    const name = typeof item === "string"
-      ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
-      : item.name;
+    const name = componentName(item);
     const location = `${path} $/icons/${index}`;
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
     // Component files share a namespace on case-insensitive filesystems.
