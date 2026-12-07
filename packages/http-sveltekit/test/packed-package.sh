@@ -25,7 +25,11 @@ for kit in 2.69.3 3.2.0; do
         assert.equal(typeof adapter[name], "function", `${name} must be a function`);
       }
     '
-    ./node_modules/.bin/tsc --noEmit --strict --exactOptionalPropertyTypes \
-      --module NodeNext --moduleResolution NodeNext --types node consumer.mts
+    tsc=(./node_modules/.bin/tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --types node)
+    # Check NodeNext resolution inside the packed declarations with lib checks enabled.
+    "${tsc[@]}" consumer.mts
+    # Skip dependency declaration checks in the exact-optional pass because Kit 2's
+    # Vite and Rollup typings disagree about optional properties.
+    "${tsc[@]}" --exactOptionalPropertyTypes --skipLibCheck consumer.mts
   )
 done
