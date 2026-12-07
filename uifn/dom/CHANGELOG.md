@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.8
+
+- Update `@uifn/core` to 0.0.9.
+
 ## 0.0.7
 
-- Update `@uifn/core` to 0.0.8.
+- Update exact UIfn package versions for the public color roles.
 
 ## 0.0.6
 

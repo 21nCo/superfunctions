@@ -44,7 +44,7 @@ export type AppearanceAxisRule<T> =
 export type AppearancePolicyInput = {
   readonly [Axis in Exclude<AppearanceAxis, 'typeface'>]?: AppearanceAxisRule<AppearanceAxisValues[Axis]>;
 } & {
-  /** `{ mode: 'fixed', value: undefined }` keeps the product's own typeface and hides the setting. */
+  /** `{ mode: 'fixed', value: undefined }` sets no typeface (createAppearance then uses `defaults.typeface`, or the product font) and hides the setting. */
   readonly typeface?: { readonly mode: 'fixed'; readonly value: string | undefined } | Extract<AppearanceAxisRule<string>, { mode: 'editable' }>;
 };
 
@@ -82,7 +82,7 @@ export interface AppearancePolicy {
   readonly axes: {
     readonly [Axis in Exclude<AppearanceAxis, 'typeface'>]: AppearancePolicyRule<AppearanceAxisValues[Axis]>;
   } & {
-    /** Fixed to undefined keeps the product's own typeface; editable options are always registered typeface ids. */
+    /** Fixed to undefined sets no typeface (createAppearance's default applies); editable options are registered typeface ids. */
     readonly typeface: { readonly mode: 'fixed'; readonly value: string | undefined } | Extract<AppearancePolicyRule<string>, { mode: 'editable' }>;
   };
 }
@@ -146,7 +146,7 @@ function registeredOptions(registry: AppearancePolicyRegistry | undefined): Reco
 }
 
 function defineRule(axis: AppearanceAxis, rule: unknown, registered: readonly unknown[]): AppearancePolicyRule<unknown> {
-  // With no typefaces registered there is nothing to pick, so the product's own typeface stays and the setting is hidden.
+  // With no typefaces registered there is nothing to pick, so no typeface is set and the setting is hidden.
   if (rule === undefined && axis === 'typeface' && registered.length === 0) return Object.freeze({ mode: 'fixed', value: undefined });
   if (rule === undefined) return Object.freeze({ mode: 'editable', options: Object.freeze([...registered]) });
   if (rule === null || typeof rule !== 'object') throw new AppearancePolicyError(axis, 'a rule must be an object');
@@ -207,7 +207,7 @@ export function editableAxes(policy: AppearancePolicy): readonly AppearanceAxis[
   return Object.freeze(APPEARANCE_AXES.filter((axis) => policy.axes[axis].mode === 'editable'));
 }
 
-// Reads an own data property only: getters and proxies in untrusted saved data never run or throw out of here.
+// Reads only own data properties: ordinary getters are skipped, and errors thrown by proxy traps are caught.
 function ownData(source: unknown, key: string): unknown {
   if (source === null || typeof source !== 'object') return undefined;
   try {
@@ -253,7 +253,7 @@ export function resolveAppearance(
       value = requested;
     } else {
       const current = systemValue(system, axis);
-      // An unset typeface is the product's own font, which every typeface policy allows.
+      // An unset typeface (createAppearance's default typeface) is allowed by every typeface policy.
       const keep = rule.options.includes(current) || (axis === 'typeface' && current === undefined);
       value = rule.default ?? (keep ? current : rule.options[0]);
       if (requested !== undefined) {

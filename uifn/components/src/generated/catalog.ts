@@ -346,6 +346,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-overlay-scrim",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
       }
@@ -3880,6 +3884,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-overlay-scrim",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
       }
@@ -4129,6 +4137,10 @@ const STYLED_COMPONENT_SEEDS = [
       }
     ],
     "cssVariables": [
+      {
+        "name": "--uifn-color-overlay-scrim",
+        "scope": "shared"
+      },
       {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
@@ -4614,7 +4626,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the forms-input profile specifically to Field; implementation vectors own exact behavior."
@@ -14319,6 +14336,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-command-item-block-size",
         "scope": "component"
       }
@@ -14572,7 +14593,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "InputGroup owns shared geometry and state styling; the nested native input or textarea owns the submitted form value.",
       "Render one primary control per group unless the application supplies an explicit multi-control accessible name.",

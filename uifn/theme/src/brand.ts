@@ -2,6 +2,7 @@ import {
   contrastRatio,
   formatOklch,
   parseColorToOklch,
+  UIFnTokenError,
   validateContrastPair,
   type DesignToken,
   type DesignTokenTheme,
@@ -17,10 +18,13 @@ export interface CreateBrandThemeOptions {
   danger?: string;
   warning?: string;
   success?: string;
+  info?: string;
+  focusRing?: string;
+  scrim?: string;
   minimumContrast?: number;
 }
 
-type ToneName = 'accent' | 'danger' | 'warning' | 'success';
+type ToneName = 'accent' | 'danger' | 'warning' | 'success' | 'info';
 
 function colorToken(value: string, contrastAgainst?: string): DesignToken {
   return {
@@ -36,6 +40,22 @@ function colorToken(value: string, contrastAgainst?: string): DesignToken {
         }
       : {}),
   };
+}
+
+function cssColorToken(path: string, value: string): DesignToken {
+  const invalidValue = () => new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a complete CSS color value.', { path });
+  if (typeof value !== 'string' || !value.trim() || /[[\]{};<>\\'"!]|\/\*/.test(value)) {
+    throw invalidValue();
+  }
+
+  let depth = 0;
+  for (const [parenthesis] of value.matchAll(/[()]/g)) {
+    depth += parenthesis === '(' ? 1 : -1;
+    if (depth < 0) throw invalidValue();
+  }
+  if (depth !== 0) throw invalidValue();
+
+  return colorToken(value);
 }
 
 function dimensionToken(value: string): DesignToken {
@@ -175,6 +195,9 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         danger: createToneTokens('danger', options.danger ?? 'oklch(56% 0.19 25)', options.mode, minimumContrast),
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
+        info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
+        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? 'color-mix(in srgb, #0f172a 56%, transparent)') },
+        focus: { ring: cssColorToken('color.focus.ring', options.focusRing ?? 'initial') },
       },
       radius: {
         sm: dimensionToken('4px'),

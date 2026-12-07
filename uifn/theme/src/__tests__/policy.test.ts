@@ -213,3 +213,27 @@ describe('appearance policy input types', () => {
     expect(derived.axes).toMatchObject({ typeface: { mode: 'fixed', value: undefined }, shape: { mode: 'fixed', value: 'square' } });
   });
 });
+
+describe('applying a resolved policy', () => {
+  it('fixes the requested contrast and reports when a palette cannot render it', () => {
+    const themes = { plain: { theme: { ...FIRST_PARTY_THEMES['uifn-light'], name: 'plain' } } };
+    const policy = definePolicy({
+      contrast: { mode: 'fixed', value: 'more' },
+      'scheme.mode': { mode: 'fixed', value: 'light' },
+      'scheme.light': { mode: 'fixed', value: 'plain' },
+    }, { themes });
+    const { value } = resolveAppearance(policy, { contrast: 'standard' }, createAppearance({ themes }).value);
+    const snapshot = createAppearance({ themes, ...value }).getSnapshot();
+    expect(value.contrast).toBe('more');
+    expect(snapshot.contrast).toBe('standard');
+    expect(snapshot.fallbacks).toContainEqual({ axis: 'contrast', requested: 'more', resolved: 'standard' });
+  });
+
+  it('treats an unset typeface as the default typeface of createAppearance', () => {
+    const typefaces = registry.typefaces;
+    const policy = definePolicy({ typeface: { mode: 'fixed', value: undefined } }, { typefaces });
+    const { value } = resolveAppearance(policy, { typeface: 'serif' }, createAppearance({ typefaces }).value);
+    expect(createAppearance({ typefaces, ...value }).getSnapshot().typeface).toBeUndefined();
+    expect(createAppearance({ typefaces, defaults: { typeface: 'inter' }, ...value }).getSnapshot().typeface).toBe('inter');
+  });
+});

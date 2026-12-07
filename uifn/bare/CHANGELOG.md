@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.8
+## 0.0.9
 
 - Keep the front-door package aligned with UIfn core and the registry CLI.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the public color roles.
 
 ## 0.0.7
 

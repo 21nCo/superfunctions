@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.8
+
+- Update `@uifn/theme` to 0.0.6, `@uifn/recipes` to 0.0.6.
+
 ## 0.0.7
 
-- Update `@uifn/theme` to 0.0.5, `@uifn/recipes` to 0.0.5.
+- Expose scrim, focus ring and info color utilities, with an accent fallback for the focus ring.
 
 ## 0.0.6
 

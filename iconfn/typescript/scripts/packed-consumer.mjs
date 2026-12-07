@@ -82,7 +82,10 @@ try {
     name: "iconfn-packed-consumer",
     private: true,
     dependencies: { [manifest.name]: `file:${pack.filename}` },
-    scripts: { "version:iconfn": "iconfn --version" },
+    scripts: {
+      "version:iconfn": "iconfn --version",
+      "generate:iconfn": "iconfn generate && iconfn generate --check",
+    },
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
   // A clean npm CI cache contains tarballs from the repository's lock.
@@ -107,6 +110,11 @@ try {
   ], temp);
   const cliVersion = runNpm(["run", "--silent", "version:iconfn"], temp);
   assert.equal(cliVersion, manifest.version);
+  writeFileSync(join(temp, "iconfn.config.json"), JSON.stringify({
+    icons: [], targets: [{ framework: "svg", outDir: "generated" }],
+  }));
+  runNpm(["run", "--silent", "generate:iconfn"], temp);
+  assert.match(readFileSync(join(temp, "generated", "index.ts"), "utf8"), /export type IconName = never/);
   console.log(`Checked ${pack.filename}: ESM, CommonJS, declarations, schema and CLI ${cliVersion}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
