@@ -14,6 +14,7 @@ import {
   diffTables,
   createMigrationPlan,
   resolvePhysicalTableName,
+  type MigrationPlan,
 } from '../utils/schema-diff.js';
 import {
   generateDrizzleMigration,
@@ -25,6 +26,7 @@ import {
   introspectPostgres,
   introspectPostgresMarker,
   introspectPostgresMigrationTables,
+  introspectPostgresSchemaObjects,
   introspectMySQL,
   mysqlConnectionDatabase,
   introspectSQLite,
@@ -35,8 +37,8 @@ import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../ut
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
 import {
-  assertPostgresAuthFnMarker, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
-  type PostgresMarkerCatalog, type PostgresPlanClaim,
+  assertPostgresAuthFnMarker, assertPostgresPlanClaims, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
+  type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
 } from '../utils/authfn-marker-schema.js';
 import type { TableSchema } from '@superfunctions/db';
 
@@ -46,7 +48,7 @@ interface LibrarySchema {
   version: number;
   tables: TableSchema[];
   unresolvedPlugins?: string[];
-  placementIndexId?: string | null;
+  placementIndexId?: PlacementIndexId;
   pluginDiscoveryError?: string;
 }
 
@@ -153,9 +155,9 @@ async function preflightPostgresAuthFnMarker(
   return required || marker.table ? marker : undefined;
 }
 
-function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>, schema: string): PostgresPlanClaim[] {
+function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
   return diffs.flatMap((diff): PostgresPlanClaim[] => {
-    const claim = { schema, namespace: library.namespace };
+    const claim = { table: diff.tableName, namespace: library.namespace };
     if (diff.action === 'create') {
       const table = findPhysicalTable(library, diff.tableName);
       return [
@@ -163,24 +165,26 @@ function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof dif
         ...(table?.indexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
       ];
     }
-    return [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? []].map(({ name }) => ({ ...claim, kind: 'index', name }));
+    return [
+      ...(diff.missingIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name })),
+      ...(diff.changedIndexes ?? []).map(({ name }) => ({ ...claim, kind: 'index' as const, name, replaces: true })),
+    ];
   });
 }
 
-export function createPendingMigration(input: {
-  adapterType: 'drizzle' | 'prisma' | 'kysely';
+type MigrationAdapter = 'drizzle' | 'prisma' | 'kysely';
+
+interface PendingMigrationInput {
   dialect: Dialect;
   library: LibrarySchema;
   currentVersion: number;
   currentTables: DatabaseTable[];
   postgresSchema?: string;
   postgresMarker?: PostgresMarkerCatalog;
-  earlierClaims?: readonly PostgresPlanClaim[];
-}): {
-  tableDiffs: ReturnType<typeof diffTables>;
-  migrationFile: { filename: string; content: string };
-} | null {
-  const { adapterType, dialect, library, currentVersion, currentTables } = input;
+}
+
+function planPendingMigration(input: PendingMigrationInput): MigrationPlan | null {
+  const { dialect, library, currentVersion, currentTables } = input;
   if (currentVersion >= library.version) return null;
 
   const preserveAuthFnV1MySqlText =
@@ -202,27 +206,29 @@ export function createPendingMigration(input: {
     if (required || currentTables.some((table) => table.name === name)) {
       const diff = tableDiffs.find((candidate) => candidate.tableName === name);
       if (!input.postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
-      const siblingClaims = postgresPlanClaims(library, tableDiffs.filter((candidate) => candidate !== diff), input.postgresMarker.schema);
-      assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff,
-        [...input.earlierClaims ?? [], ...siblingClaims], library.placementIndexId);
+      assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff, library.placementIndexId);
       if (diff) {
         diff.columnChanges = diff.columnChanges?.filter((change) => change.column !== OAUTH_MARKER_COLUMN);
       }
     }
   }
-  const plan = createMigrationPlan(
-    library.namespace,
-    currentVersion,
-    library.version,
-    tableDiffs,
-  );
-  const migrationFile = adapterType === 'drizzle'
-    ? generateDrizzleMigration(plan, library.tables, dialect)
-    : adapterType === 'prisma'
-      ? generatePrismaMigration(plan, library.tables, dialect)
-      : generateKyselyMigration(plan, library.tables, dialect);
+  return createMigrationPlan(library.namespace, currentVersion, library.version, tableDiffs);
+}
 
-  return { tableDiffs, migrationFile };
+function renderMigration(adapterType: MigrationAdapter, plan: MigrationPlan, tables: TableSchema[], dialect: Dialect) {
+  return adapterType === 'drizzle'
+    ? generateDrizzleMigration(plan, tables, dialect)
+    : adapterType === 'prisma'
+      ? generatePrismaMigration(plan, tables, dialect)
+      : generateKyselyMigration(plan, tables, dialect);
+}
+
+export function createPendingMigration(input: PendingMigrationInput & { adapterType: MigrationAdapter }) {
+  const plan = planPendingMigration(input);
+  return plan && {
+    tableDiffs: plan.changes,
+    migrationFile: renderMigration(input.adapterType, plan, input.library.tables, input.dialect),
+  };
 }
 
 /** Introspect the connection's tables; MySQL reads the connection's own database. */
@@ -460,7 +466,7 @@ export async function generateMigrations(
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
     const plannableLibraries: LibrarySchema[] = [];
-    let postgresSchema: string | undefined;
+    let batchMarker: PostgresMarkerCatalog | undefined;
     for (const lib of librarySchemas) {
       const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
         connection.dialect,
@@ -474,10 +480,10 @@ export async function generateMigrations(
         preflightVersions.set(lib, version);
         const marker = await preflightPostgresAuthFnMarker(connection, lib, version); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
         if (marker) {
-          if (postgresSchema && postgresSchema !== marker.schema) {
-            throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${postgresSchema}. Generate each namespace separately.`);
+          if (batchMarker && batchMarker.schema !== marker.schema) {
+            throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${batchMarker.schema}. Generate each namespace separately.`);
           }
-          postgresSchema = marker.schema;
+          batchMarker = marker;
           markers.set(lib, marker);
         }
       }
@@ -491,6 +497,7 @@ export async function generateMigrations(
 
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
+    const postgresSchema = batchMarker?.schema;
     const plannedTables = new Set<string>();
     if (postgresSchema) {
       for (const lib of plannableLibraries) {
@@ -507,9 +514,9 @@ export async function generateMigrations(
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
 
-    // Generate migrations for each library
-    const generatedFiles: Array<{ namespace: string; filename: string; content: string }> = [];
-    const earlierClaims: PostgresPlanClaim[] = [];
+    // Plan each library before rendering anything so the batch can be validated together.
+    const pendingMigrations: Array<{ plan: MigrationPlan; tables: TableSchema[]; adapterType: MigrationAdapter }> = [];
+    const claims: PostgresPlanClaim[] = [];
 
     for (const lib of plannableLibraries) {
       console.log(`📝 Analyzing ${lib.namespace}...`);
@@ -525,24 +532,22 @@ export async function generateMigrations(
         continue;
       }
 
-      const pending = createPendingMigration({
-        adapterType,
+      const plan = planPendingMigration({
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
         currentTables,
         postgresSchema,
         postgresMarker: markers.get(lib),
-        earlierClaims,
       });
-      if (pending === null) {
+      if (plan === null) {
         console.log(`   ✅ Already up-to-date\n`);
         continue;
       }
 
-      const { tableDiffs, migrationFile } = pending;
+      const tableDiffs = plan.changes;
       if (postgresSchema) {
-        earlierClaims.push(...postgresPlanClaims(lib, tableDiffs, postgresSchema));
+        claims.push(...postgresPlanClaims(lib, tableDiffs));
       }
 
       if (tableDiffs.length === 0) {
@@ -568,13 +573,18 @@ export async function generateMigrations(
         }
       }
 
-      generatedFiles.push({
-        namespace: lib.namespace,
-        filename: migrationFile.filename,
-        content: migrationFile.content,
-      });
+      pendingMigrations.push({ plan, tables: lib.tables, adapterType });
     }
 
+    if (batchMarker) {
+      const { schema, identifierLimit } = batchMarker;
+      const names = [...new Set(claims.map(({ name }) => name))];
+      const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
+      assertPostgresPlanClaims(schema, identifierLimit, claims, objects);
+    }
+
+    const generatedFiles = pendingMigrations.map(({ plan, tables, adapterType: adapter }) =>
+      renderMigration(adapter, plan, tables, connection.dialect as Dialect));
     for (const file of generatedFiles) console.log(`   ✅ Generated: ${file.filename}\n`);
     if (generatedFiles.length === 0) {
       console.log('✨ No migrations needed - all schemas are up-to-date!');

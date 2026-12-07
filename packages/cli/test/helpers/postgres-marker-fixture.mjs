@@ -26,7 +26,7 @@ const textColumn = (column_name, overrides = {}) => ({
 export const incomingForeignKey = {
   name: tokenIndex,
   kind: 'index',
-  owner_oid: '42',
+  owner_table: tokenTable,
   constraint_name: 'test_token_parent_fk',
   constraint_type: 'f',
   constraint_table: 'test_child',
@@ -40,7 +40,7 @@ export function postgresMarkerFixture({ relation = {}, marker, dependencies = []
   const tables = [...siblings, ...(target.oid ? [{ schema: target.schema, name: tokenTable }] : [])];
   return async (sql, params) => {
     if (sql.includes('AS target(name)')) {
-      return { rows: tables.filter((table) => params[0].includes(table.name)) };
+      return { rows: tables.filter((table) => params[0].includes(table.name)).map((table) => ({ kind: 'table', ...table })) };
     }
     if (sql.includes('pg_catalog.to_regclass')) {
       return { rows: [target] };

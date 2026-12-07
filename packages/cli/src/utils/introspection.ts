@@ -72,6 +72,11 @@ function postgresQuery(db: any, sql: string, params: unknown[] = []): Promise<{ 
   return db.$queryRawUnsafe(sql, ...params).then((rows: any[]) => ({ rows }));
 }
 
+const postgresRelationKind = `CASE c.relkind
+  WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table' WHEN 'v' THEN 'view'
+  WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index'
+  WHEN 'I' THEN 'partitioned index' WHEN 'f' THEN 'foreign table' ELSE 'relation' END`;
+
 /**
  * Introspect PostgreSQL database schema
  */
@@ -107,16 +112,15 @@ export async function introspectPostgres(
 export async function introspectPostgresMigrationTables(db: any, schema: string, names: string[]): Promise<DatabaseTable[]> {
   const tables = await introspectPostgres(db, schema);
   const { rows } = await postgresQuery(db, `
-    SELECT target.name, n.nspname::text AS schema
+    SELECT target.name, n.nspname::text AS schema, ${postgresRelationKind} AS kind
     FROM pg_catalog.unnest($1::text[]) AS target(name)
     JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   `, [names]);
-  const inspected = new Set(tables.map((table) => table.name));
   for (const relation of rows) {
-    if (relation.schema !== schema || !inspected.has(relation.name)) {
+    if (relation.schema !== schema) {
       throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
-        `${relation.schema}.${relation.name} resolves outside the introspected tables. ` +
+        `${relation.kind} ${relation.schema}.${relation.name} resolves outside the introspected schema. ` +
         'Set search_path to the application schema and check table visibility, or generate other libraries separately.');
     }
   }
@@ -274,32 +278,38 @@ export async function introspectPostgresMarker(
   `, [oid, attnum ?? null])).rows : [];
   if (relation.row_security) dependencies.push({ kind: 'row-level security on', name: target });
 
-  const objects = indexNames.length ? (await postgresQuery(db, `
-    SELECT c.relname::text AS name,
-      CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table' WHEN 'v' THEN 'view'
-        WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index'
-        WHEN 'I' THEN 'partitioned index' WHEN 'f' THEN 'foreign table' ELSE 'relation' END AS kind,
-      i.indrelid::text AS owner_oid, con.conname::text AS constraint_name,
+  const objects = await introspectPostgresSchemaObjects(db, schema, indexNames);
+  return { schema, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
+}
+
+/** PostgreSQL tables and indexes share a relation namespace within a schema. */
+export async function introspectPostgresSchemaObjects(db: any, schema: string, names: string[]): Promise<PostgresSchemaObject[]> {
+  if (!names.length) return [];
+  const { rows } = await postgresQuery(db, `
+    SELECT c.relname::text AS name, ${postgresRelationKind} AS kind,
+      owner.relname::text AS owner_table, con.conname::text AS constraint_name,
       con.contype::text AS constraint_type, con.conrelid::regclass::text AS constraint_table,
-      i.indpred IS NOT NULL OR i.indnkeyatts <> i.indnatts OR am.amname <> 'btree' OR EXISTS (
+      i.indexprs IS NOT NULL OR i.indpred IS NOT NULL OR NOT i.indisvalid
+        OR i.indnkeyatts <> i.indnatts OR am.amname <> 'btree' OR EXISTS (
         SELECT FROM pg_catalog.generate_subscripts(i.indkey, 1) AS k
         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k]
         LEFT JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k]
         WHERE i.indoption[k] <> 0 OR a.attcollation IS DISTINCT FROM i.indcollation[k] OR NOT op.opcdefault
-      ) AS complex_index, i.indisreplident AS replica_identity
+      ) AS complex_index, i.indisreplident AS replica_identity,
+      COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
+    LEFT JOIN pg_catalog.pg_class owner ON owner.oid = i.indrelid
     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
     LEFT JOIN pg_catalog.pg_constraint con ON con.conindid = c.oid
     WHERE n.nspname = $1 AND c.relname::text = ANY($2::text[])
     UNION ALL
-    SELECT t.tgname::text, 'trigger', NULL, NULL, NULL, NULL, NULL, NULL
+    SELECT t.tgname::text, 'trigger', c.relname::text, NULL, NULL, NULL, NULL, NULL, NULL
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND t.tgname::text = ANY($2::text[]) AND NOT t.tgisinternal
-  `, [schema, indexNames])).rows as PostgresSchemaObject[] : [];
-
-  return { schema, oid, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
+  `, [schema, names]);
+  return rows;
 }
 
 type MySqlQuery = (sql: string, params: unknown[]) => Promise<[any[], unknown?]>;

@@ -206,16 +206,18 @@ before writing or previewing a v4 upgrade. The `placement_retired_index_id`
 column must accept nullable text of at least 255 characters, default to NULL,
 and use a UTF-8 database. When the migration configuration declares
 `credentialPlacement`, provide `credentialPlacement.indexId` as a statically
-resolvable nonempty string without NUL characters that fits the marker.
+resolvable nonempty string without NUL characters that fits the marker. Use
+stable declarations for this value and for plugins in the migration config.
 The command preserves unrelated validated checks.
 
 The CLI refuses restrictive markers, marker-dependent or unresolved catalog
 objects, expression indexes, unvalidated constraints, enabled write rules or
 triggers, and row security or policies on the token table. It also refuses
-index name collisions and replacements of replica identity indexes or indexes
-that support constraints, including incoming foreign keys. Correct the named
-object in the resolved schema, then
-generate again. Coordinate any index or constraint changes with the owning
+table and index name collisions across the selected migration plans and in the
+resolved schema. It refuses to replace replica identity indexes, unique
+indexes with `NULLS NOT DISTINCT`, and indexes that support constraints,
+including incoming foreign keys. Correct the named object or conflicting plan,
+then generate again. Coordinate any index or constraint changes with the owning
 application and apply the reviewed migration in a transaction without concurrent
 schema changes. Use the same schema version tracker for generation and apply.
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { introspectPostgresMarker } from '../src/utils/introspection.ts';
-import { assertPostgresAuthFnMarker } from '../src/utils/authfn-marker-schema.ts';
+import { introspectPostgresMarker, introspectPostgresSchemaObjects } from '../src/utils/introspection.ts';
+import { assertPostgresAuthFnMarker, assertPostgresPlanClaims } from '../src/utils/authfn-marker-schema.ts';
 import { incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
 const addIndex = { name: tokenIndex, columns: ['grant_id'], unique: false };
@@ -12,9 +12,15 @@ const replaceIndex = {
   changedIndexes: [{ name: tokenIndex, current: { columns: ['legacy_id'], unique: true }, required: addIndex }],
 };
 
-async function verify(options, diff = addMarker, earlier = [], schema = tokenSchema) {
-  const catalog = await introspectPostgresMarker({ query: postgresMarkerFixture(options) }, tokenTable, markerColumn, [tokenIndex]);
-  assertPostgresAuthFnMarker(tokenTable, catalog, schema, diff, earlier);
+async function verify(options, diff = addMarker, schema = tokenSchema) {
+  const db = { query: postgresMarkerFixture(options) };
+  const catalog = await introspectPostgresMarker(db, tokenTable, markerColumn, [tokenIndex]);
+  assertPostgresAuthFnMarker(tokenTable, catalog, schema, diff);
+  const { schema: name, identifierLimit } = catalog;
+  const objects = await introspectPostgresSchemaObjects(db, name, [tokenIndex]);
+  assertPostgresPlanClaims(name, identifierLimit, [{
+    kind: 'index', name: tokenIndex, table: tokenTable, namespace: 'tenant_auth', replaces: Boolean(diff.changedIndexes?.length),
+  }], objects);
   return catalog;
 }
 
@@ -67,25 +73,34 @@ for (const kind of ['table', 'view', 'materialized view', 'index', 'sequence', '
   });
 }
 
-test('refuses an earlier plan claiming the index name in its creation schema', async () => {
-  const claim = { kind: 'table', name: tokenIndex, namespace: 'sibling', schema: 'Tenant.OAuth' };
-  await assert.rejects(verify({}, addMarker, [claim]), /claimed by table test_token_lookup in the sibling migration plan/);
-  await verify({}, addMarker, [{ ...claim, schema: 'other_schema' }]);
+test('names both claims when a planned table and index share a name', () => {
+  const claims = [
+    { kind: 'table', name: tokenIndex, table: tokenIndex, namespace: 'sibling' },
+    { kind: 'index', name: tokenIndex, table: tokenTable, namespace: 'tenant_auth' },
+  ];
+  assert.throws(() => assertPostgresPlanClaims('Tenant.OAuth', 63, claims, []),
+    /index Tenant\.OAuth\.test_token_lookup.*tenant_auth migration plan.*table Tenant\.OAuth\.test_token_lookup.*sibling migration plan/);
 });
 
 test('refuses replacement of a unique index supporting an incoming foreign key on another column', async () => {
   await assert.rejects(verify({ objects: [incomingForeignKey] }, replaceIndex),
     /cannot replace index Tenant\.OAuth\.test_token_lookup because foreign key test_token_parent_fk on test_child depends on it/);
-  const correctedIndex = { kind: 'index', name: tokenIndex, owner_oid: '42' };
+  const correctedIndex = { kind: 'index', name: tokenIndex, owner_table: tokenTable };
   await verify({ objects: [correctedIndex] }, replaceIndex);
 });
 
-test('refuses replacement of an index selected as replica identity', async () => {
-  const index = { kind: 'index', name: tokenIndex, owner_oid: '42', replica_identity: true };
-  await assert.rejects(verify({ objects: [index] }, replaceIndex), /cannot replace replica identity index Tenant\.OAuth\.test_token_lookup/);
-});
+for (const [metadata, description] of [
+  ['replica_identity', 'replica identity'],
+  ['nulls_not_distinct', 'NULLS NOT DISTINCT'],
+]) {
+  test(`refuses replacement of a ${description} index`, async () => {
+    const index = { kind: 'index', name: tokenIndex, owner_table: tokenTable, [metadata]: true };
+    await assert.rejects(verify({ objects: [index] }, replaceIndex),
+      new RegExp(`cannot replace ${description} index Tenant\\.OAuth\\.test_token_lookup`));
+  });
+}
 
 test('refuses an index planned on the retirement marker itself', async () => {
   const index = { name: tokenIndex, fields: [markerColumn] };
-  await assert.rejects(verify({}, addMarker, [], { ...tokenSchema, indexes: [index] }), /planned index.*would depend on the marker/);
+  await assert.rejects(verify({}, addMarker, { ...tokenSchema, indexes: [index] }), /planned index.*would depend on the marker/);
 });
