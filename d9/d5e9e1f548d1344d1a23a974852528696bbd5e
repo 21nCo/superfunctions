@@ -1,0 +1,16 @@
+probefn/packages/core/src/auth-profiles.ts
+  h_2d4740d904158b 12-14,88,171-175,186,234,321,328-331
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  h_2d4740d904158b 198-215,243-247,261-263,266-271,275
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9d5e9e1f548d1344d1a23a974852528696bbd5e",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
