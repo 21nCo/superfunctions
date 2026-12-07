@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
-import { fixtureSet } from "./fixtures/icon-set.js";
+import { aggregateFixtureSet, fixtureSet } from "./fixtures/icon-set.js";
 
 const require = createRequire(import.meta.url);
 const definition = { dir: "./icons", license: "LicenseRef-example", author: "Example Brand" };
@@ -94,11 +94,24 @@ describe("local SVG sets", () => {
     expect(read("svg/BrandMark.svg")).not.toContain("currentColor");
   });
 
+  it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
+    linkTools();
+    source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');
+    source("Gradient.svg", '<defs><linearGradient id="paint"><stop offset="0"/><stop offset="1" stop-color="#5368ff"/></linearGradient></defs>'
+      + '<path fill="url(#paint)" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    config({ icons: ["brand:mark", "brand:gradient"], custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="currentColor" stroke="currentColor"');
+    expect(read("svg/BrandGradient.svg")).not.toContain("currentColor");
+    expect(read("svg/BrandGradient.svg")).toContain('stop-color="#5368ff"');
+  });
+
   it.each([
     ["script", '<script type="application/json">{}</script>', "", "unsupported element"],
     ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],
     ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
     ["image", '<image href="#shape"/>', "", "unsupported element"],
+    ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
@@ -132,6 +145,22 @@ describe("local SVG sets", () => {
     config({ custom: { lucide: definition } });
     expect(await run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify-json/lucide"));
+  });
+
+  it("refuses a custom set shadowing a set inside the aggregate Iconify package", async () => {
+    aggregateFixtureSet(project, "brand", { icons: { mark: { body: "<circle/>" } } });
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify/json"));
+  });
+
+  it("refuses to write SVG output back into a custom set’s input folder", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    config({ targets: [{ framework: "svg", outDir: "./icons" }] });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("shares its source directory with an SVG output target"));
+    expect(existsSync(join(icons, "BrandMark.svg"))).toBe(false);
   });
 
   it("requires the optional tooling only for custom sets", async () => {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import lucideManifest from "@iconify-json/lucide/package.json";
 import { buildManifest, resolveIcon } from "../src/index.js";
+import { aggregateFixtureSet } from "./fixtures/icon-set.js";
 
 const cwd = process.cwd();
 const tempDirs: string[] = [];
@@ -13,23 +14,11 @@ const tempDirs: string[] = [];
 function aggregateFixture(changes: Record<string, unknown> = {}): { cwd: string; icons: string } {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "iconfn-icon-sets-")));
   tempDirs.push(root);
-  const directory = join(root, "node_modules", "@iconify", "json");
-  mkdirSync(join(directory, "json"), { recursive: true });
-  const icons = join(directory, "json", "fixture.json");
-  writeFileSync(join(directory, "package.json"), JSON.stringify({
-    name: "@iconify/json", version: "1.0.0", license: "MIT", exports: { "./*": "./*" },
-  }));
-  writeFileSync(join(directory, "collections.json"), JSON.stringify({
-    fixture: { name: "Fixture icons", license: { title: "CC BY", spdx: "CC-BY-4.0" }, author: { name: "Example" } },
-  }));
-  writeFileSync(icons, JSON.stringify({
-    prefix: "fixture",
-    width: 16,
-    height: 24,
+  const icons = aggregateFixtureSet(root, "fixture", {
     icons: { base: { body: '<path d="M0 0H16V24Z"/>' } },
     aliases: { flipped: { parent: "base", hFlip: true }, "turned-left": { parent: "flipped", rotate: 1 } },
     ...changes,
-  }));
+  });
   return { cwd: root, icons };
 }
 

@@ -76,12 +76,9 @@ function locateData(require: NodeRequire, name: string, iconsPath: string, infoP
   return info && isWithinDirectory(root, info) ? { package: name, manifest, icons, info } : undefined;
 }
 
-function locatePackage(require: NodeRequire, prefix: string): PackageFiles {
-  const name = `@iconify-json/${prefix}`;
-  const files = locateData(require, name, "icons.json", "info.json")
+export function findInstalledSet(require: NodeRequire, prefix: string): PackageFiles | undefined {
+  return locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json")
     ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json");
-  if (files) return files;
-  throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json and check that it exposes its JSON data.`);
 }
 
 function readJson<T>(path: string): T {
@@ -217,7 +214,10 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
   if (!match) throw new Error(`Invalid icon reference "${ref}". Use lower-case prefix:name.`);
   const [, prefix, name] = match;
   const require = createRequire(resolve(realpathSync.native(cwd), "iconfn.config.json"));
-  const files = locatePackage(require, prefix);
+  const files = findInstalledSet(require, prefix);
+  if (!files) {
+    throw new Error(`Icon set "${prefix}" was not found. Install @iconify-json/${prefix} or @iconify/json and check that it exposes its JSON data.`);
+  }
   const set = loadSet(files, prefix);
   const parents = aliasParents(set.data, name);
   if (!parents) {

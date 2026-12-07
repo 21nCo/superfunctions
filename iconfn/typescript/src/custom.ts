@@ -1,13 +1,13 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareColors } from "@iconify/utils/lib/colors";
 import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
-import { toResolvedIcon, type ResolvedIcon } from "./resolve.js";
+import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type Tools = typeof import("@iconify/tools");
@@ -47,13 +47,12 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   const entries = readdirSync(directory, { withFileTypes: true })
     .sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
   for (const entry of entries) {
-    const ext = extname(entry.name);
-    if (!entry.isFile() || ext.toLowerCase() !== ".svg") {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".svg")) {
       const kind = entry.isSymbolicLink() ? "symbolic link" : entry.isDirectory() ? "subdirectory" : "non-SVG file";
       report(`Skipping ${kind} ${JSON.stringify(join(directory, entry.name))}.`);
       continue;
     }
-    const name = entry.name.slice(0, -ext.length).toLowerCase();
+    const name = entry.name.slice(0, -4).toLowerCase();
     if (!iconName.test(name)) {
       const suggestion = name.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       throw new Error(`Invalid custom icon filename ${JSON.stringify(entry.name)}. Rename it to ${JSON.stringify(`${suggestion || "icon-name"}.svg`)}.`);
@@ -77,6 +76,7 @@ function checkSource(file: string): void {
       throw new Error("expected an SVG document");
     }
     atRoot = false;
+    if (tag.prefix && tag.uri === svgNamespace) throw new Error(`unsupported prefixed SVG element ${tag.name}`);
     if (blockedElements.has(tag.local.toLowerCase())) throw new Error(`unsupported element ${tag.name}`);
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
@@ -95,6 +95,8 @@ function invalidFile(file: string, error: unknown): Error {
 }
 
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
+  // Preserve gradients, including SVG’s implicit black stops.
+  if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
   const { colors, hasUnsetColor } = tools.parseColors(svg);
   const solid = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
   if (solid.length > 1) return;
@@ -103,16 +105,13 @@ function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   if (typeof color === "string" || (color && hasUnsetColor && !compareColors(color, defaultFill))) return;
   tools.parseColors(svg, {
     defaultColor: "currentColor",
-    callback: (attribute, original, parsed) => {
-      return attribute === "fill" && parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original;
-    },
+    callback: (_attribute, original, parsed) => parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original,
   });
 }
 
 async function importSet(
-  tools: Tools, configDir: string, prefix: string, config: CustomConfig[string], report: (message: string) => void,
+  tools: Tools, directory: string, prefix: string, config: CustomConfig[string], report: (message: string) => void,
 ): Promise<Map<string, ResolvedIcon>> {
-  const directory = customDirectory(configDir, config.dir);
   const files = svgFiles(directory, report);
   for (const file of files.values()) {
     const path = join(directory, file);
@@ -157,20 +156,27 @@ async function importSet(
   return icons;
 }
 
-export async function loadCustomSets(configDir: string, custom: CustomConfig, report: (message: string) => void) {
+export async function loadCustomSets(
+  configDir: string, custom: CustomConfig, report: (message: string) => void, svgOutputs: ReadonlySet<string> = new Set(),
+) {
   const sets = new Map<string, Map<string, ResolvedIcon>>();
   const entries = Object.entries(custom);
   if (!entries.length) return sets;
   const require = createRequire(join(configDir, "iconfn.config.json"));
-  for (const [prefix] of entries) {
+  const sources = entries.map(([prefix, definition]) => {
     const pkg = `@iconify-json/${prefix}`;
-    if (require.resolve.paths(pkg)?.some((directory) => existsSync(join(directory, pkg, "package.json")))) {
-      throw new Error(`Custom icon set ${JSON.stringify(prefix)} would shadow installed package ${pkg}.`);
+    const hasDedicatedPackage = require.resolve.paths(pkg)?.some((directory) => existsSync(join(directory, pkg, "package.json")));
+    const installed = hasDedicatedPackage ? pkg : findInstalledSet(require, prefix)?.package;
+    if (installed) throw new Error(`Custom icon set ${JSON.stringify(prefix)} would shadow installed package ${installed}.`);
+    const directory = customDirectory(configDir, definition.dir);
+    if (svgOutputs.has(directory)) {
+      throw new Error(`Custom icon set ${JSON.stringify(prefix)} shares its source directory with an SVG output target.`);
     }
-  }
+    return { prefix, definition, directory };
+  });
   const tools = await loadTools(require);
-  for (const [prefix, definition] of entries) {
-    sets.set(prefix, await importSet(tools, configDir, prefix, definition, report));
+  for (const { prefix, definition, directory } of sources) {
+    sets.set(prefix, await importSet(tools, directory, prefix, definition, report));
   }
   return sets;
 }

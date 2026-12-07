@@ -46,13 +46,14 @@ local folder. IconFn loads it when the configuration defines a custom set.
 }
 ```
 
-Use a prefix that does not match an installed `@iconify-json` package. Keep
-regular SVG files directly in a folder inside the config directory. Icon names
-come from filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases
-names and reports filenames that need renaming. It reports and skips symlinks,
-subdirectories and other file types.
+Choose a prefix that is unused by your installed `@iconify-json` sets and
+`@iconify/json`. Keep regular SVG files directly in a folder inside the config
+directory. Use a separate folder for SVG output. Icon names come from filenames
+such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names and reports
+filenames that need renaming. It reports and skips symlinks, subdirectories and
+other file types.
 
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set
-`"monochrome": true` to use `currentColor` for a single opaque fill colour. Multi-colour
-icons retain their colours.
+`"monochrome": true` to use `currentColor` for a single opaque paint colour.
+Multi-colour icons and gradients retain their colours.
