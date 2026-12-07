@@ -1,0 +1,37 @@
+searchfn/adapter-contracts/src/index.ts
+  s_d64a464c67eb60::t_f1c169f9f80036 61
+searchfn/adapter-contracts/src/testing.ts
+  s_d64a464c67eb60::t_499d6af450c757 258-267
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_d64a464c67eb60::t_eb0b388da7ad58 24,400-401,423-426
+searchfn/adapter-elasticsearch/src/versioned-writes.ts
+  s_d64a464c67eb60::t_032ab842e93d9f 15,17-19,24-27,29,55-58,61-65,81-83,85,90-92
+searchfn/adapter-memory/src/index.ts
+  s_d64a464c67eb60::t_d4bf8ad5e9f295 454-455
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_d64a464c67eb60::t_86ff1a7b34cf33 10-11,50-54,58-61,91-95,155
+searchfn/adapter-opensearch/__tests__/opensearch.test.ts
+  s_d64a464c67eb60::t_b6896ab72615e4 90-102
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_d64a464c67eb60::t_cc44f0c382fe3a 8-11,55,84-86,91-94,96-121
+searchfn/docs/content/docs/documentation/advanced/writing-an-adapter.mdx
+  s_d64a464c67eb60::t_db0a3ae1570900 123
+searchfn/docs/public/llms-full.txt
+  s_d64a464c67eb60::t_b1808b7213577a 1544
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "032dc0f3cbe8cb72bd961addf7b907c294518a3f",
+  "prompts": {},
+  "sessions": {
+    "s_d64a464c67eb60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2335ea11-1127-4b1d-a140-919d62f04beb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
