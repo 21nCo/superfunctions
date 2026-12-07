@@ -375,6 +375,17 @@ function serializedLuminance(rgb: RgbTriple, gamut: RgbGamut): number {
   return rgbRelativeLuminance(rgb.map(serializedNumber) as RgbTriple, gamut);
 }
 
+/** Contrast in both gamuts at the precision used by generated Swift colors. */
+export function swiftColorContrastRatios(
+  foreground: SwiftColorValue,
+  background: SwiftColorValue
+): Array<[RgbGamut, number]> {
+  return EMITTED_GAMUTS.map(([key, gamut]) => [gamut, luminanceContrastRatio(
+    serializedLuminance(foreground[key], gamut),
+    serializedLuminance(background[key], gamut)
+  )]);
+}
+
 // validateTokenTheme measures contrast on channel-clipped sRGB, while Swift
 // emits chroma-reduced colors, so an out-of-gamut color can pass there yet be
 // unreadable as emitted. Check each contrast pair again on the serialized
@@ -390,11 +401,7 @@ function validateEmittedContrast(appearances: Record<SwiftAppearance, Map<string
     for (const [foreground, background] of themeContrastPairs(emitted)) {
       const foregroundValue = colorValue(emitted.get(foreground)!, foreground);
       const backgroundValue = colorValue(emitted.get(background)!, background);
-      for (const [key, gamut] of EMITTED_GAMUTS) {
-        const ratio = luminanceContrastRatio(
-          serializedLuminance(foregroundValue[key], gamut),
-          serializedLuminance(backgroundValue[key], gamut)
-        );
+      for (const [gamut, ratio] of swiftColorContrastRatios(foregroundValue, backgroundValue)) {
         if (ratio < CONTRAST_MINIMUM) {
           throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Generated Swift color contrast is below the required minimum.', {
             appearance,

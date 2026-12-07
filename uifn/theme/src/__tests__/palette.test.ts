@@ -1,4 +1,4 @@
-import { contrastRatio, validateTokenTheme } from '@uifn/tokens';
+import { generateSwiftTokens, measureContrastRatio, parseColorToOklch, validateTokenTheme } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
 import { createThemeFromPalette, mountTheme, type ThemePalette } from '../index';
 import fixture from '../../../tokens/src/__tests__/fixtures/skillplane-brand-v2-tokens.json';
@@ -32,8 +32,9 @@ describe('brand palettes', () => {
       expect(vars['--uifn-color-accent-subtle']).toBe(palettes[appearance].accentSoft);
       expect(vars['--uifn-color-accent-text']).toBe(palettes[appearance].accentText);
       expect(vars['--uifn-color-text-muted']).toBe(palettes[appearance].textMuted);
-      expect(contrastRatio(vars['--uifn-color-accent-text'], vars['--uifn-color-accent-subtle'])).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(vars['--uifn-color-accent-contrast'], vars['--uifn-color-accent-solid'])).toBeGreaterThanOrEqual(4.5);
+      expect(vars['--uifn-color-text-secondary']).toBe(palettes[appearance].textMuted);
+      expect(measureContrastRatio(vars['--uifn-color-accent-text'], vars['--uifn-color-accent-subtle'])).toBeGreaterThanOrEqual(4.5);
+      expect(measureContrastRatio(vars['--uifn-color-accent-contrast'], vars['--uifn-color-accent-solid'])).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -57,7 +58,7 @@ describe('brand palettes', () => {
       '--uifn-color-info-solid': '#174091', '--uifn-color-info-subtle': '#e4ecff',
       '--uifn-color-overlay-scrim': 'rgb(0 0 0 / 48%)', '--uifn-color-focus-ring': 'color-mix(in srgb, gold 90%, white)',
     });
-    expect(contrastRatio(vars['--uifn-color-accent-hover-contrast'], vars['--uifn-color-accent-hover'])).toBeGreaterThanOrEqual(4.5);
+    expect(measureContrastRatio(vars['--uifn-color-accent-hover-contrast'], vars['--uifn-color-accent-hover'])).toBeGreaterThanOrEqual(4.5);
     expect(validateTokenTheme(themes.light).ok).toBe(true);
   });
 
@@ -67,7 +68,10 @@ describe('brand palettes', () => {
     for (const appearance of ['light', 'dark'] as const) {
       const vars = mountTheme(themes[appearance]).vars;
       expect(vars['--uifn-color-surface-depth-0']).toBe(options[appearance].canvas);
-      expect(vars['--uifn-color-surface-depth-3']).not.toBe(vars['--uifn-color-surface-depth-0']);
+      const canvas = parseColorToOklch(vars['--uifn-color-surface-canvas']).l;
+      const depth = parseColorToOklch(vars['--uifn-color-surface-depth-3']).l;
+      expect(appearance === 'light' ? depth < canvas : depth > canvas).toBe(true);
+      expect(parseColorToOklch(vars['--uifn-color-surface-sunken']).l).toBeLessThan(canvas);
       expect(vars['--uifn-color-text-disabled']).not.toBe(vars['--uifn-color-text-muted']);
       expect(vars['--uifn-color-danger-subtle']).not.toBe(vars['--uifn-color-danger-solid']);
       expect(vars['--uifn-color-accent-hover']).toBeUndefined();
@@ -82,6 +86,7 @@ describe('brand palettes', () => {
     [{ accentText: '#eee', accentSoft: '#fff' }, 'color.accent.text', 'color.accent.subtle'],
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
     [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
+    [{ surfaceRaised: light.text }, 'color.text.primary', 'color.surface.raised'],
   ])('rejects a failing supplied color pair for %j', (roles, foreground, background) => {
     expect(() => createThemeFromPalette({ ...options, light: { ...light, ...roles } })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_CONTRAST_FAILED',
@@ -93,7 +98,40 @@ describe('brand palettes', () => {
     const unknown = { ...dark, background: '#222' };
     expect(() => createThemeFromPalette({ ...options, dark: unknown })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_PUBLIC_NAME_INVALID',
-      details: { path: 'dark.background' },
+      details: { path: 'dark.background', appearance: 'dark' },
     }));
+  });
+
+  it.each([
+    [{ accent: 'rebeccapurple' }, 'color.accent.solid'],
+    [{ textSubtle: 'rgb(80 80 80)' }, 'color.text.subtle'],
+    [{ surfaceRaised: 'red blue' }, 'color.surface.raised'],
+  ])('reports the invalid opaque role and appearance for %j', (roles, path) => {
+    expect(() => createThemeFromPalette({ ...options, dark: { ...dark, ...roles } })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: { path, appearance: 'dark' },
+    }));
+  });
+
+  it.each([
+    [{ raduis: '8px' }, 'UIFN_TOKEN_PUBLIC_NAME_INVALID', 'foundations.raduis'],
+    [{ radius: 'red' }, 'UIFN_TOKEN_TYPE_INVALID', 'radius.md'],
+    [{ fontFamily: '16px' }, 'UIFN_TOKEN_TYPE_INVALID', 'typography.family.sans'],
+  ])('rejects invalid foundations %j', (foundations, code, path) => {
+    expect(() => createThemeFromPalette({ ...options, foundations })).toThrowError(expect.objectContaining({
+      code,
+      details: { path, appearance: 'light' },
+    }));
+  });
+
+  it('selects a label that works for a fill whose gamut mapping changes contrast', () => {
+    const accent = 'oklch(48% 0.28 190)';
+    const themes = createThemeFromPalette({ ...options, light: { ...light, accent } });
+    const vars = mountTheme(themes.light).vars;
+
+    expect(vars['--uifn-color-accent-solid']).toBe(accent);
+    expect(vars['--uifn-color-accent-contrast']).toBe('#fff');
+    expect(measureContrastRatio(vars['--uifn-color-accent-contrast'], accent)).toBeGreaterThanOrEqual(4.5);
+    expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
   });
 });

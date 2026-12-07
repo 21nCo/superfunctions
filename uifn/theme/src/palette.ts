@@ -1,9 +1,11 @@
 import {
   CONTRAST_MINIMUM,
-  contrastRatio,
   formatOklch,
+  measureContrastRatio,
   parseColorToOklch,
   PUBLIC_TOKEN_GROUPS,
+  swiftColorContrastRatios,
+  themeColorToSwiftValue,
   UIFnTokenError,
   validateTokenTheme,
   type DesignTokenTheme,
@@ -41,6 +43,12 @@ const ROLE_PATHS = {
 
 const REQUIRED_ROLES = ['canvas', 'text', 'accent'] as const;
 const TONES = ['accent', 'danger', 'warning', 'success', 'info'] as const;
+const DARKEST: OklchColor = { l: 0, c: 0, h: 0 };
+const LIGHTEST: OklchColor = { l: 1, c: 0, h: 0 };
+const RADIUS_VALUE = /^(?:0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|%))$/i;
+const FONT_WORD = '[-_\\p{L}][-_\\p{L}\\p{N}]*';
+const FONT_NAME = '(?:' + FONT_WORD + '(?:\\s+' + FONT_WORD + ')*|"[^"]+"|\'[^\']+\')';
+const FONT_FAMILIES = new RegExp('^' + FONT_NAME + '(?:\\s*,\\s*' + FONT_NAME + ')*$', 'u');
 type PaletteRole = keyof typeof ROLE_PATHS;
 type ColorGroup = (typeof ROLE_PATHS)[PaletteRole][0];
 type ColorGroups = Record<ColorGroup, Record<string, ReturnType<typeof colorToken>>>;
@@ -78,8 +86,16 @@ function readPalette(palette: ThemePalette, appearance: Appearance): ThemePalett
     const [group, name] = ROLE_PATHS[role as PaletteRole];
     const path = `color.${group}.${name}`;
     assertSingleCssValue(path, value);
-    if (/^(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(value.trim())) {
-      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a leading # on the hex color.', { path });
+    if (group !== 'overlay' && group !== 'focus') {
+      try {
+        if (/^(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(value.trim())) {
+          throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a leading # on the hex color.');
+        }
+        parseColorToOklch(value);
+      } catch (error) {
+        if (!(error instanceof UIFnTokenError)) throw error;
+        throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a supported opaque palette color.', { path });
+      }
     }
     values[role as PaletteRole] = value;
   }
@@ -100,7 +116,17 @@ function tint(background: OklchColor, ink: OklchColor, strength: number): string
 }
 
 function labelOn(background: string): ReturnType<typeof colorToken> {
-  return colorToken(contrastRatio('#fff', background) >= contrastRatio('#000', background) ? '#fff' : '#000');
+  const mappedBackground = themeColorToSwiftValue(background);
+  const [light, dark] = ['#fff', '#000'].map((label) => {
+    const web = measureContrastRatio(label, background);
+    const swift = swiftColorContrastRatios(themeColorToSwiftValue(label), mappedBackground);
+    return { label, web, minimum: Math.min(web, ...swift.map(([, ratio]) => ratio)) };
+  });
+  const best = light.minimum >= dark.minimum ? light : dark;
+  // Some fills straddle the threshold across gamuts. Keep a readable web label
+  // when no single black or white label meets the budget in every output gamut.
+  if (best.minimum >= CONTRAST_MINIMUM) return colorToken(best.label);
+  return colorToken(light.web >= dark.web ? light.label : dark.label);
 }
 
 function paletteColorGroups(palette: ThemePalette, appearance: Appearance): ColorGroups {
@@ -108,18 +134,18 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const { canvas: canvasValue, text: textValue, accent: accentValue } = values;
   const canvas = parseColorToOklch(canvasValue);
   const ink = parseColorToOklch(textValue);
-  const lift = appearance === 'light' ? parseColorToOklch('#fff') : ink;
-  const depth = (strength: number) => colorToken(tint(canvas, lift, strength));
-  const darken = (strength: number) => colorToken(tint(canvas, ink, strength));
-  const muted = tint(canvas, ink, 0.77);
-  const mutedText = contrastRatio(muted, canvasValue) > CONTRAST_MINIMUM ? muted : textValue;
+  const depthTarget = appearance === 'light' ? DARKEST : LIGHTEST;
+  const depth = (strength: number) => colorToken(tint(canvas, depthTarget, strength));
+  const towardInk = (strength: number) => colorToken(tint(canvas, ink, strength));
+  const muted = values.textMuted ?? tint(canvas, ink, 0.77);
+  const mutedText = measureContrastRatio(muted, canvasValue) >= CONTRAST_MINIMUM ? muted : textValue;
 
   const colors: ColorGroups = {
     surface: {
       canvas: colorToken(canvasValue),
-      raised: values.surface ? colorToken(values.surface) : depth(0.07),
-      sunken: darken(0.03),
-      overlay: depth(0.12),
+      raised: colorToken(values.surface ?? tint(canvas, LIGHTEST, 0.07)),
+      sunken: colorToken(tint(canvas, DARKEST, 0.07)),
+      overlay: colorToken(tint(canvas, LIGHTEST, 0.12)),
       'depth-0': colorToken(canvasValue),
       'depth-1': depth(0.04),
       'depth-2': depth(0.07),
@@ -127,12 +153,12 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
       'depth-4': depth(0.13),
     },
     text: {
-      primary: colorToken(textValue),
-      secondary: colorToken(values.textMuted === undefined ? mutedText : textValue),
+      primary: colorToken(textValue, 'color.surface.raised'),
+      secondary: colorToken(mutedText),
       muted: colorToken(mutedText, 'color.surface.canvas'),
-      disabled: darken(0.44),
+      disabled: towardInk(0.44),
     },
-    border: { subtle: darken(0.11), default: darken(0.22), strong: darken(0.39) },
+    border: { subtle: towardInk(0.11), default: towardInk(0.22), strong: towardInk(0.39) },
     accent: { solid: colorToken(accentValue) },
     danger: { solid: colorToken('oklch(56% 0.19 25)') },
     warning: { solid: colorToken('oklch(66% 0.16 80)') },
@@ -167,6 +193,14 @@ function foundationEntries(value: unknown, defaultRole: string, path: string): A
 }
 
 function foundationOverrides(foundations: PaletteFoundations): TokenTree {
+  if (!foundations || typeof foundations !== 'object' || Array.isArray(foundations)) {
+    throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a foundations object.', { path: 'foundations' });
+  }
+  for (const name of Object.keys(foundations)) {
+    if (name !== 'radius' && name !== 'fontFamily') {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Unknown foundation option.', { path: 'foundations.' + name });
+    }
+  }
   const base = createFoundationalTokens();
   const defaults = createBrandFoundationDefaults();
   const typography = base.typography as TokenTree;
@@ -178,6 +212,9 @@ function foundationOverrides(foundations: PaletteFoundations): TokenTree {
     if (!Object.hasOwn(radius, name)) throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Unknown radius name.', { path });
     if (value === undefined) continue;
     assertSingleCssValue(path, value);
+    if (!RADIUS_VALUE.test(value.trim())) {
+      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected zero or a non-negative radius in px, rem, em, or percent.', { path });
+    }
     radius[name] = { $type: 'dimension', $value: value };
   }
   for (const [name, value] of foundationEntries(foundations.fontFamily, 'sans', 'foundations.fontFamily')) {
@@ -185,6 +222,9 @@ function foundationOverrides(foundations: PaletteFoundations): TokenTree {
     if (!Object.hasOwn(family, name)) throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Unknown font family name.', { path });
     if (value === undefined) continue;
     assertSingleCssValue(path, value, true);
+    if (!FONT_FAMILIES.test(value.trim())) {
+      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Expected a list of CSS font families.', { path });
+    }
     family[name] = { $type: 'fontFamily', $value: value };
   }
   return { ...base, ...defaults, radius, typography: { ...typography, family } };
@@ -210,8 +250,10 @@ export function createThemeFromPalette({ name, light, dark, foundations = {} }: 
       validateTokenTheme(theme, { exactContrast: true });
       return theme;
     } catch (error) {
-      if (!(error instanceof UIFnTokenError) || error.code !== 'UIFN_CONTRAST_BUDGET') throw error;
-      throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Palette colors do not meet the contrast budget.', {
+      if (!(error instanceof UIFnTokenError)) throw error;
+      const budgetFailure = error.code === 'UIFN_CONTRAST_BUDGET';
+      throw new UIFnTokenError(budgetFailure ? 'UIFN_TOKEN_CONTRAST_FAILED' : error.code,
+        budgetFailure ? 'Palette colors do not meet the contrast budget.' : error.message, {
         ...error.details,
         appearance,
       });

@@ -184,7 +184,8 @@ export function luminanceContrastRatio(first: number, second: number): number {
   return ratio;
 }
 
-function measureContrastRatio(foreground: string, background: string): number {
+/** The unrounded contrast ratio of two theme colors. */
+export function measureContrastRatio(foreground: string, background: string): number {
   return luminanceContrastRatio(
     relativeLuminance(parseColorToOklch(foreground)),
     relativeLuminance(parseColorToOklch(background))
