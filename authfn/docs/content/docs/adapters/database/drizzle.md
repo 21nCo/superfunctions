@@ -206,7 +206,8 @@ The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` th
 255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
 unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
 used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
-Use a nonempty, NUL-free ID that fits the marker. Keep the current schema for unresolved plugins until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
+unresolved plugin, including one declared with `authFnPlugins(...)`, until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
 
 Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
 triggers, row security or policies. Resolve duplicate physical models, column additions, marker

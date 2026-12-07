@@ -352,10 +352,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
     };
 
     async function expectPostgresRefusal(diagnostic: RegExp, {
-      dryRun = false, ...options
-    }: Omit<Parameters<typeof runCli>[0], 'mixed' | 'args'> & { dryRun?: boolean } = {}) {
+      dryRun = false, omittedValue, ...options
+    }: Omit<Parameters<typeof runCli>[0], 'mixed' | 'args'> & { dryRun?: boolean; omittedValue?: string } = {}) {
       const { stdout, stderr } = await runCli({ mixed: true, args: dryRun ? ['--dry-run'] : [], ...options });
       expect(stderr).toMatch(diagnostic);
+      if (omittedValue) expect(stderr).not.toContain(omittedValue);
       expect(process.exitCode).toBe(1);
       expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration/);
       expect(fs.existsSync(migrationsDir)).toBe(false);
@@ -378,6 +379,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
     }
 
     const configEscapes = [
+      {
+        scenario: 'wrapped password, API-key and OAuth provider plugins',
+        extraAuthConfig: ['plugins: authFnPlugins(authFnPasswordPlugin(), ...[authFnApiKeyPlugin(), oauth.provider()])'],
+        diagnostic: /plugin declarations \(authFnPasswordPlugin, authFnApiKeyPlugin, oauth\.provider\).*Keep the current schema.*AUTH-68/,
+      },
       pluginListEscape('a plugin list passed to a helper',
         'const plugins = []; function append(list) { list.push(passwordPlugin()); } append(plugins);'),
       placementEscape('a placement object passed to a helper',
@@ -416,6 +422,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
       { scenario: 'a config namespace changed through an alias', setup: 'const config = { namespace: "tenant_auth" }; const alias = config; alias.namespace = "test_actual";', authCall: 'authfn(config);', name: 'config' },
       { scenario: 'an environment namespace', authCall: 'authfn({ namespace: process.env.TEST_NAMESPACE });', name: 'process\\.env\\.TEST_NAMESPACE' },
       { scenario: 'an empty namespace', authCall: 'authfn({ namespace: "" });', name: 'empty string' },
+      ...['__proto__', '["__proto__"]: __proto__', '"__proto__": __proto__'].map((entry) => ({
+        scenario: `a prototype-shaped namespace via ${entry}`,
+        setup: 'const __proto__ = { namespace: "test-other" };',
+        authCall: `authfn({ ${entry}, plugins: [] });`,
+        name: '__proto__',
+      })),
     ].map(({ name, ...testCase }) => ({ ...testCase, beforeVersionRead: true,
       diagnostic: new RegExp(`Cannot verify AuthFn namespace \\(${name}\\)`),
     }));
@@ -424,11 +436,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
       {
         scenario: 'an imported config', setup: 'import { importedConfig } from "./runtime-config.js";',
         authCall: 'authfn(importedConfig);', beforeVersionRead: true,
-        diagnostic: /libraries\.ts:3: "importedConfig".*Declare the config inline or with local constants/,
+        diagnostic: /libraries\.ts:3: importedConfig.*Declare the config inline or with local constants/,
       },
       {
         scenario: 'a config factory', authCall: 'authfn(makeConfig(passwordPlugin()));', dryRun: true, beforeVersionRead: true,
-        diagnostic: /libraries\.ts:3: "makeConfig\(passwordPlugin\(\)\)".*Declare the config inline or with local constants/,
+        diagnostic: /libraries\.ts:3: makeConfig.*Declare the config inline or with local constants/,
+      },
+      {
+        scenario: 'a config factory with a literal value',
+        authCall: 'authfn(makeConfig({ clientSecret: "test-config-value" }));',
+        omittedValue: 'test-config-value', beforeVersionRead: true,
+        diagnostic: /libraries\.ts:3: .*makeConfig/,
       },
     ];
 
@@ -452,7 +470,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         adapter: { type: 'drizzle' }, autoDiscover: { patterns: [authPath, librariesPath] }, migrationsDir,
       }));
       connectPostgres(postgresMarkerFixture());
-      await expectPostgresRefusal(/auth\.ts:1: "runtimeConfig"/, { authCall: '' });
+      await expectPostgresRefusal(/auth\.ts:1: runtimeConfig/, { authCall: '' });
     });
 
     it('keeps the unresolved-config warning on PostgreSQL with AuthFn v3', async () => {

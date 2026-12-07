@@ -31,6 +31,17 @@ describe('parseLibraryInitializations', () => {
     expect(parsed).toEqual(parseLibraryInitializations(filePath, registry));
   });
 
+  it.each(['__proto__', '...{ __proto__ }'])(
+    'evaluates %s as own data without changing the config prototype', (entry) => {
+      const filePath = path.join(testDir, 'plug.ts');
+      fs.writeFileSync(filePath, `const __proto__ = { namespace: 'test-namespace' }; plugFn({ ${entry} });`);
+      const [{ config }] = parseLibraryInitializations(filePath, { plugFn: 'plugfn' });
+      expect(Object.getPrototypeOf(config)).toBe(Object.prototype);
+      expect(Object.hasOwn(config, '__proto__')).toBe(true);
+      expect(config.namespace).toBeUndefined();
+    },
+  );
+
   it('preserves function-call descriptors and evaluated arguments for authfn plugins', () => {
     const filePath = path.join(testDir, 'auth.ts');
     fs.writeFileSync(

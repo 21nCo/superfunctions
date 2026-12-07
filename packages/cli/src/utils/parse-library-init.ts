@@ -84,7 +84,7 @@ export function parseLibraryInitializations(
         } catch (e: any) {
           console.warn(`⚠️  Could not extract config from ${functionName} call: ${e.message}`);
           if (includeUnresolvedAuthFn && libraryName === 'authfn') {
-            const expression = configArg ? JSON.stringify(configArg.getText(sourceFile)) : '(missing config argument)';
+            const expression = configArg ? describe(configArg).slice(0, 120) : '(missing config argument)';
             results.push({
               ...init, config: null, unresolvedConfig: `${filePath}:${line + 1}: ${expression}`,
             });
@@ -129,7 +129,17 @@ function bindingDeclaration(node: ts.Identifier, checker: ts.TypeChecker): ts.Va
 }
 
 function isPrototypeEntry(entry: ts.Node): boolean {
-  return ts.isPropertyAssignment(entry) && getPropertyName(entry.name) === '__proto__';
+  return ts.isObjectLiteralElementLike(entry) && !!entry.name && getPropertyName(entry.name) === '__proto__';
+}
+
+// Describe a declaration without including argument values or other source literals.
+function describe(node: ts.Node): string {
+  node = unwrapExpression(node);
+  if (ts.isCallExpression(node) || ts.isSpreadElement(node)) return describe(node.expression);
+  if (ts.isIdentifier(node)) return node.text;
+  if (isPrototypeEntry(node)) return '__proto__';
+  if (ts.isPropertyAccessExpression(node)) return `${describe(node.expression)}.${node.name.text}`;
+  return ts.SyntaxKind[node.kind];
 }
 
 function collectBindingReferences(sourceFile: ts.SourceFile, checker: ts.TypeChecker) {
@@ -229,20 +239,14 @@ function authFnConfigFacts(
     const value = node && dereference(node);
     return value && ts.isStringLiteralLike(value) ? value.text : undefined;
   }
-  // Keep declaration names even when static config evaluation dropped their values.
-  const describe = (node: ts.Node): string => {
-    node = unwrapExpression(node);
-    if (ts.isCallExpression(node) || ts.isSpreadElement(node)) return describe(node.expression);
-    if (ts.isIdentifier(node)) return node.text;
-    if (isPrototypeEntry(node)) return '__proto__';
-    if (ts.isPropertyAccessExpression(node)) return `${describe(node.expression)}.${node.name.text}`;
-    return ts.SyntaxKind[node.kind];
-  };
   function unresolvedPlugins(list: ts.Node, seen = new Set<ts.Node>()): string[] {
     const entries = dereference(list);
-    if (!ts.isArrayLiteralExpression(entries) || seen.has(entries)) return [describe(entries)];
+    const wrapped = ts.isCallExpression(entries) && ts.isIdentifier(entries.expression) &&
+      entries.expression.text === 'authFnPlugins';
+    const elements = ts.isArrayLiteralExpression(entries) ? entries.elements : wrapped ? entries.arguments : undefined;
+    if (!elements || seen.has(entries)) return [describe(entries)];
     seen.add(entries);
-    const unresolved = entries.elements.flatMap((entry) => {
+    const unresolved = elements.flatMap((entry) => {
       if (ts.isSpreadElement(entry)) return unresolvedPlugins(entry.expression, seen);
       const plugin = dereference(entry);
       if (ts.isObjectLiteralExpression(plugin)) {
@@ -258,7 +262,8 @@ function authFnConfigFacts(
       return [describe(plugin)];
     });
     seen.delete(entries);
-    return unresolved;
+    // A call with no unresolved arguments still has an unverifiable return value.
+    return wrapped && !unresolved.length ? [describe(entries)] : unresolved;
   }
   const plugins = property(config, 'plugins');
   const namespace = property(config, 'namespace');
@@ -303,7 +308,7 @@ function extractConfigObject(node: ts.Node, resolve: ResolveInitializer): any {
 }
 
 function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveInitializer): any {
-  const obj: any = {};
+  const obj = Object.create(null);
   
   for (const prop of node.properties) {
     if (ts.isPropertyAssignment(prop)) {
@@ -322,7 +327,7 @@ function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveIn
     }
   }
   
-  return obj;
+  return { ...obj };
 }
 
 function getPropertyName(name: ts.PropertyName): string | null {
