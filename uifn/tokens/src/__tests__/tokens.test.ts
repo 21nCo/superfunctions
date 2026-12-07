@@ -3,81 +3,7 @@ import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, vali
 import { flattenTokens, UIFnTokenError, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
 import { assertSemanticStylesUseTokens, resolveTokenReferences, validateTokenTheme } from '../validate';
 
-function completeTheme(): DesignTokenTheme {
-  return {
-    name: 'uifn-light',
-    tokens: {
-      color: {
-        surface: {
-          canvas: { $type: 'color', $value: 'oklch(98% 0.01 250)' },
-          raised: { $type: 'color', $value: 'oklch(100% 0.005 250)' },
-          sunken: { $type: 'color', $value: 'oklch(94% 0.012 250)' },
-          overlay: { $type: 'color', $value: 'oklch(99% 0.006 250)' },
-          'depth-0': { $type: 'color', $value: 'oklch(98% 0.01 250)' },
-          'depth-1': { $type: 'color', $value: 'oklch(96% 0.012 250)' },
-          'depth-2': { $type: 'color', $value: 'oklch(94% 0.014 250)' },
-          'depth-3': { $type: 'color', $value: 'oklch(92% 0.016 250)' },
-          'depth-4': { $type: 'color', $value: 'oklch(90% 0.018 250)' },
-        },
-        text: {
-          primary: { $type: 'color', $value: 'oklch(20% 0.02 250)' },
-          secondary: { $type: 'color', $value: 'oklch(35% 0.02 250)' },
-          muted: { $type: 'color', $value: 'oklch(50% 0.015 250)' },
-          disabled: { $type: 'color', $value: 'oklch(64% 0.01 250)' },
-        },
-        border: {
-          subtle: { $type: 'color', $value: 'oklch(88% 0.01 250)' },
-          default: { $type: 'color', $value: 'oklch(78% 0.012 250)' },
-          strong: { $type: 'color', $value: 'oklch(58% 0.014 250)' },
-        },
-        accent: {
-          solid: { $type: 'color', $value: 'oklch(55% 0.18 250)' },
-          subtle: { $type: 'color', $value: 'oklch(92% 0.05 250)' },
-          contrast: { $type: 'color', $value: 'oklch(100% 0 0)' },
-        },
-        danger: {
-          solid: { $type: 'color', $value: 'oklch(50% 0.19 25)' },
-          subtle: { $type: 'color', $value: 'oklch(94% 0.04 25)' },
-          contrast: { $type: 'color', $value: 'oklch(100% 0 0)' },
-        },
-        warning: {
-          solid: { $type: 'color', $value: 'oklch(64% 0.16 80)' },
-          subtle: { $type: 'color', $value: 'oklch(94% 0.05 80)' },
-          contrast: { $type: 'color', $value: 'oklch(18% 0.02 80)' },
-        },
-        success: {
-          solid: { $type: 'color', $value: 'oklch(48% 0.14 145)' },
-          subtle: { $type: 'color', $value: 'oklch(93% 0.04 145)' },
-          contrast: { $type: 'color', $value: 'oklch(100% 0 0)' },
-        },
-      },
-      radius: {
-        sm: { $type: 'dimension', $value: '4px' },
-        md: { $type: 'dimension', $value: '6px' },
-        lg: { $type: 'dimension', $value: '8px' },
-        xl: { $type: 'dimension', $value: '12px' },
-        full: { $type: 'dimension', $value: '9999px' },
-      },
-      density: {
-        compact: { $type: 'number', $value: 0.875 },
-        comfortable: { $type: 'number', $value: 1 },
-        spacious: { $type: 'number', $value: 1.125 },
-      },
-      motion: {
-        duration: {
-          fast: { $type: 'duration', $value: '120ms', $extensions: { uifn: { reducedMotionValue: '0ms' } } },
-          normal: { $type: 'duration', $value: '180ms', $extensions: { uifn: { reducedMotionValue: '0ms' } } },
-          slow: { $type: 'duration', $value: '260ms', $extensions: { uifn: { reducedMotionValue: '0ms' } } },
-        },
-        easing: {
-          standard: { $type: 'cubicBezier', $value: 'cubic-bezier(0.2, 0, 0, 1)' },
-          entrance: { $type: 'cubicBezier', $value: 'cubic-bezier(0, 0, 0.2, 1)' },
-          exit: { $type: 'cubicBezier', $value: 'cubic-bezier(0.4, 0, 1, 1)' },
-        },
-      },
-    },
-  };
-}
+import { completeTheme } from './helpers';
 
 function cloneTheme(theme: DesignTokenTheme): DesignTokenTheme {
   return JSON.parse(JSON.stringify(theme)) as DesignTokenTheme;
@@ -221,11 +147,17 @@ describe('semantic token validation', () => {
     expect(color.c).toBeGreaterThan(0);
     expect(color.h).toBeGreaterThanOrEqual(0);
     expect(color.h).toBeLessThan(360);
+    expect(() => parseColorToOklch('color(srgb 1e200 0 0)')).toThrowError(UIFnTokenError);
   });
 
   it('TV-STYLE-003 preserves unitless OKLCH lightness', () => {
     expect(parseOklch('oklch(0.5 0.1 240)')).toMatchObject({ l: 0.5, c: 0.1, h: 240 });
     expect(parseOklch('oklch(50% 0.1 240)')).toMatchObject({ l: 0.5, c: 0.1, h: 240 });
+    expect(parseOklch('oklch(0.5 none none)')).toEqual({ l: 0.5, c: 0, h: 0 });
+    expect(parseOklch('oklch(0.4 none 0.5turn / 100%)')).toEqual({ l: 0.4, c: 0, h: 180 });
+    expect(parseOklch('oklch(0.4 25% 100grad / 1)')).toEqual({ l: 0.4, c: 0.1, h: 90 });
+    expect(parseOklch('oklch(+50% +0.1 240 / 1.5)')).toEqual({ l: 0.5, c: 0.1, h: 240 });
+    expect(parseOklch('oklch(110% -0.1 240)')).toEqual({ l: 1, c: 0, h: 240 });
   });
 
   it('TV-STYLE-003 rejects malformed and non-finite OKLCH components', () => {
@@ -233,6 +165,7 @@ describe('semantic token validation', () => {
       'oklch(. . .)',
       'oklch(50% 0.1 .)',
       'oklch(1e999 0.1 240)',
+      'oklch(0.4 none none / 50%)',
     ]) {
       expect(() => parseOklch(value), value).toThrowError(UIFnTokenError);
     }
@@ -242,6 +175,8 @@ describe('semantic token validation', () => {
     expect(() => validateContrastPair('oklch(50% 0.01 250)', 'oklch(52% 0.01 250)')).toThrowError(
       UIFnTokenError
     );
+    expect(contrastRatio('oklch(+110% 0.8 255 / 100%)', '#fff')).toBe(1);
+    expect(() => validateContrastPair('oklch(0.5 1e200 240)', '#fff')).toThrowError(UIFnTokenError);
   });
 
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {

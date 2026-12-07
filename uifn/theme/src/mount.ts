@@ -1,4 +1,4 @@
-import { cssVariableName, flattenTokens, type DesignTokenTheme } from '@uifn/tokens';
+import { cssVariableName, flattenTokens, resolveTokenReferences, type DesignTokenTheme } from '@uifn/tokens';
 import { getTheme, type FirstPartyThemeName } from './provider';
 
 export type ThemeErrorCode = 'UIFN_THEME_SCOPE_INVALID';
@@ -63,22 +63,29 @@ export function assertSafeThemeScope(scope: string): void {
 }
 
 export function themeToVars(theme: DesignTokenTheme): Record<`--uifn-${string}`, string> {
+  const tokens = flattenTokens(theme.tokens);
+  const resolved = tokens.some(({ token }) => typeof token.$value === 'string' && /^\{[^}]+\}$/.test(token.$value))
+    ? flattenTokens(resolveTokenReferences(theme).theme.tokens)
+    : tokens;
   return Object.fromEntries(
-    flattenTokens(theme.tokens).map(({ path, token }) => [
+    resolved.map(({ path, token }) => [
       cssVariableName(path),
       String(token.$value),
     ])
   ) as Record<`--uifn-${string}`, string>;
 }
 
-export function themeToCSS(theme: FirstPartyThemeName | DesignTokenTheme, scope = ':root'): string {
-  assertSafeThemeScope(scope);
-  const resolvedTheme = getTheme(theme);
-  const declarations = Object.entries(themeToVars(resolvedTheme))
+function scopedCss(vars: ReturnType<typeof themeToVars>, scope: string): string {
+  const declarations = Object.entries(vars)
     .map(([name, value]) => `${name}:${value};`)
     .join('');
 
   return `${scope}{${declarations}}`;
+}
+
+export function themeToCSS(theme: FirstPartyThemeName | DesignTokenTheme, scope = ':root'): string {
+  assertSafeThemeScope(scope);
+  return scopedCss(themeToVars(getTheme(theme)), scope);
 }
 
 export function createThemeStyleSheet(css: string): ThemeStyleSheet {
@@ -106,8 +113,9 @@ export function mountTheme(
 ): MountedTheme {
   const resolvedTheme = getTheme(theme);
   const scope = options.scope ?? ':root';
+  assertSafeThemeScope(scope);
   const vars = themeToVars(resolvedTheme);
-  const css = themeToCSS(resolvedTheme, scope);
+  const css = scopedCss(vars, scope);
   const previousSheets = options.shadowRoot?.adoptedStyleSheets;
   const mountedSheet = options.shadowRoot ? createThemeStyleSheet(css) : undefined;
   const previousThemeName = options.root?.getAttribute?.('data-uifn-theme') ?? null;
@@ -117,7 +125,6 @@ export function mountTheme(
     options.root?.style.getPropertyValue?.(name) ?? null,
   ]));
 
-  assertSafeThemeScope(scope);
   options.root?.setAttribute?.('data-uifn-theme', resolvedTheme.name);
   Object.entries(vars).forEach(([name, value]) => options.root?.style.setProperty(name, value));
   if (mountedSheet && previousSheets) {

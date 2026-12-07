@@ -1,6 +1,6 @@
 {
   "name": "@uifn/sf",
-  "version": "0.1.0-experimental.0",
+  "version": "0.1.0-experimental.1",
   "description": "Superfunction-backed pattern variants for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -21,7 +21,7 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/patterns": "0.2.0-experimental.1"
+    "@uifn/patterns": "0.2.0-experimental.2"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
