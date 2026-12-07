@@ -1,4 +1,9 @@
 const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
+const credentialMarker = /\b(?:Bearer|token)/;
+const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
+const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
+const argvCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
+const skCredentialPattern = /\b(sk-[A-Za-z0-9_-]{8,})\b/g;
 
 export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
   const values = Object.entries(environment).filter(([key, value]) => keyPattern.test(key) && Boolean(value)).map(([, value]) => value as string);
@@ -8,15 +13,29 @@ export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonl
 export function redactText(input: string, secrets: readonly string[]): string {
   let output = input;
   for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length)) output = output.split(secret).join("[REDACTED]");
-  output = output.replace(/\b(Bearer|token)\s+[A-Za-z0-9._~+\/-]{8,}/gi, "$1 [REDACTED]");
-  output = output.replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]");
+  output = output.replace(textCredentialPattern, "$1 [REDACTED]");
+  output = output.replace(skCredentialPattern, "[REDACTED]");
   return output;
+}
+
+function redactArgvLine(input: string): string {
+  let output = "";
+  let cursor = 0;
+  // A value can end with another credential marker. Match each marker in the original text
+  // without consuming its value so it can still hide the value that follows it.
+  for (const match of input.matchAll(argvCredentialPattern)) {
+    const [marker, value] = match;
+    const valueStart = match.index + marker.length;
+    output += input.slice(cursor, valueStart) + " [REDACTED]";
+    cursor = valueStart + value.length;
+  }
+  return (output + input.slice(cursor)).replace(skCredentialPattern, "[REDACTED]");
 }
 
 /** Display literal argv with the same credential patterns as text, including across argument boundaries. */
 export function redactArgv(argv: readonly string[]): string[] {
-  const line = redactText(argv.join(" "), []);
-  const argumentsForDisplay = argv.map(argument => redactText(argument, []));
+  const line = redactArgvLine(argv.join(" "));
+  const argumentsForDisplay = argv.map(redactArgvLine);
   return argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];
 }
 

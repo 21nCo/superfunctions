@@ -13,6 +13,15 @@ async function fixture(argv) {
   return { expected: { ...expected, policyDigest: sha256("trusted fixture policy") }, ...execution };
 }
 
+async function verifiedDisplay(argv, exitCode = 0) {
+  const execution = await fixture(argv);
+  const { expected, receipt, store } = execution;
+  receipt.terminal.exitCode = exitCode;
+  const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
+  assert.equal(result.status, "verified");
+  return { ...execution, result, display: result.receipt };
+}
+
 const value = ["fixture", "credential"].join("-");
 const skValue = ["sk", value].join("-");
 const credentialCases = [
@@ -22,18 +31,21 @@ const credentialCases = [
   { argv: ["token", value], hidden: value, shown: "token [REDACTED]" },
   { argv: ["--token", value], hidden: value, shown: "--token [REDACTED]" },
   { argv: [skValue], hidden: skValue, shown: "[REDACTED]" },
+  { argv: ["--token", `./Bearer ${value}`], hidden: value, shown: "--token [REDACTED] [REDACTED]" },
+  { argv: ["token", `xx-Bearer\t${value}`], hidden: value, shown: "token [REDACTED] [REDACTED]" },
+  { argv: ["Bearer", `abc/token ${value}`], hidden: value, shown: "Bearer [REDACTED] [REDACTED]" },
+  { argv: ["--use-token", "--auth-token", value], hidden: value, shown: "--use-token [REDACTED] [REDACTED]" },
+  { argv: [`--token ./Bearer ${value}`], hidden: value, shown: "--token [REDACTED] [REDACTED]" },
 ];
 
 test("only the redacted command is published, including credentials across argv boundaries", async () => {
   for (const { argv, hidden, shown } of credentialCases) {
     const command = ["fixture-lint", ...argv, "path with spaces"];
-    const { expected, receipt, store } = await fixture(command);
-    const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
-    assert.equal(result.status, "verified");
-    assert.equal(result.receipt.command.join(" "), `fixture-lint ${shown} path with spaces`);
+    const { expected, receipt, store, result, display } = await verifiedDisplay(command);
     assert.equal(JSON.stringify(result).includes(hidden), false);
+    assert.equal(display.command.join(" "), `fixture-lint ${shown} path with spaces`);
     assert.deepEqual(receipt.argv, command);
-    if (argv.length === 1) assert.equal(result.receipt.command.at(-1), "path with spaces");
+    if (argv.length === 1) assert.equal(display.command.at(-1), "path with spaces");
 
     const malformed = { ...receipt, terminal: { status: "completed", exitCode: argv.join(" ") } };
     assert.deepEqual(await verifyAndDeriveGateReceipt(expected, malformed, store), {
@@ -43,11 +55,8 @@ test("only the redacted command is published, including credentials across argv 
 });
 
 test("a JSON round trip keeps exact bindings and the completed exit code", async () => {
-  const { expected, receipt, store } = await fixture(["fixture-lint", "--token", value]);
-  receipt.terminal.exitCode = 7;
-  const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
-  assert.equal(result.status, "verified");
-  const stored = JSON.parse(JSON.stringify(result.receipt));
+  const { expected, receipt, store, display } = await verifiedDisplay(["fixture-lint", "--token", value], 7);
+  const stored = JSON.parse(JSON.stringify(display));
   const { gateId, runId, attemptId, commit, terminal, stdout, stderr } = receipt;
   const { command, recordDigest, ...bindings } = stored;
   assert.deepEqual(bindings, {
@@ -73,33 +82,41 @@ test("a JSON round trip keeps exact bindings and the completed exit code", async
 });
 
 test("distinct literal argv can look identical but cannot corroborate the same stored receipt", async () => {
-  const first = await fixture(["fixture-lint", "--token", value]);
-  const firstDisplay = (await verifyAndDeriveGateReceipt(first.expected, first.receipt, first.store)).receipt;
+  const { display: firstDisplay } = await verifiedDisplay(["fixture-lint", "--token", value]);
   for (const argv of [
     ["fixture-lint", "--token", ["fixture", "alternate"].join("-")],
     ["fixture-lint", `--token ${value}`],
   ]) {
-    const other = await fixture(argv);
-    const result = await verifyAndDeriveGateReceipt(other.expected, other.receipt, other.store);
-    assert.equal(result.status, "verified");
-    assert.equal(result.receipt.command.join(" "), firstDisplay.command.join(" "));
-    assert.notEqual(result.receipt.recordDigest, firstDisplay.recordDigest);
-    const copied = { ...firstDisplay, command: result.receipt.command };
-    assert.equal(await checkDisplayGateReceipt(copied, other.expected, other.receipt, other.store), false);
+    const { expected, receipt, store, display } = await verifiedDisplay(argv);
+    assert.equal(display.command.join(" "), firstDisplay.command.join(" "));
+    assert.notEqual(display.recordDigest, firstDisplay.recordDigest);
+    const copied = { ...firstDisplay, command: display.command };
+    assert.equal(await checkDisplayGateReceipt(copied, expected, receipt, store), false);
   }
 });
 
 test("a copied receipt supplies no proof for an interrupted, retried or expired execution", async () => {
-  const { expected, receipt, store, retained } = await fixture();
-  const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
-  assert.equal(result.status, "verified");
-  const copy = JSON.parse(JSON.stringify(result.receipt));
+  const { expected, receipt, store, retained, display } = await verifiedDisplay();
+  const copy = JSON.parse(JSON.stringify(display));
   const interrupted = { ...receipt, terminal: { status: "canceled", exitCode: 0 } };
   assert.equal(await checkDisplayGateReceipt(copy, expected, interrupted, store), false);
   assert.equal(await checkDisplayGateReceipt(copy, expected, copy, store), false);
   assert.equal(await checkDisplayGateReceipt(copy, { ...expected, attemptId: "later-attempt" }, receipt, store), false);
   retained.delete(receipt.stderr.id);
   assert.equal(await checkDisplayGateReceipt(copy, expected, receipt, store), false);
+});
+
+test("a matching but malformed commit cannot bind a receipt", async () => {
+  const { expected, receipt, store, reads } = await fixture();
+  for (const commit of [undefined, 7, "", "abc123"]) {
+    const context = { ...expected, commit };
+    const live = { ...receipt, commit };
+    assert.deepEqual(await verifyAndDeriveGateReceipt(context, live, store), {
+      status: "failed", reason: "invalid-context",
+    });
+    assert.equal(await checkDisplayGateReceipt({}, context, live, store), false);
+  }
+  assert.deepEqual(reads, []);
 });
 
 test("oversized approved argv fails before reading logs", async () => {

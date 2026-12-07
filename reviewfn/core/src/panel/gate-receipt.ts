@@ -36,8 +36,10 @@ export async function verifyAndDeriveGateReceipt(
   liveReceipt: unknown,
   artifacts: Pick<ArtifactStore, "get">,
 ) {
-  const { gate, policyDigest } = expected;
-  if (typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) || panelGateStructureIssues([gate]).length > 0) {
+  const { gate, policyDigest, commit } = expected;
+  if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
+      typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) ||
+      panelGateStructureIssues([gate]).length > 0) {
     return { status: "failed", reason: "invalid-context" } as const;
   }
   const verified = await verifyLiveGateReceipt(expected, liveReceipt, artifacts);
@@ -50,7 +52,7 @@ export async function verifyAndDeriveGateReceipt(
     runId: redactText(live.runId, []),
     attemptId: redactText(live.attemptId, []),
     policyDigest,
-    commit: redactText(live.commit, []),
+    commit: live.commit,
     command: redactArgv(live.argv),
     // Match the representation JSON uses for a negative zero exit code.
     terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
