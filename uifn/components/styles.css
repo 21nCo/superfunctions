@@ -97,7 +97,7 @@
   }
 
   :where([data-uifn-component][data-uifn-part]:focus-visible) {
-    outline: max(2px, .125rem) solid var(--uifn-component-accent);
+    outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: max(2px, .125rem);
   }
 
@@ -228,7 +228,7 @@
      * order then lets nested dialogs paint above their parent as a unit. */
     z-index: 50;
     inset: 0;
-    background: color-mix(in srgb, #0f172a 56%, transparent);
+    background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent));
     -webkit-backdrop-filter: blur(4px);
     backdrop-filter: blur(4px);
   }
@@ -2165,7 +2165,7 @@
 
   :where([data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea, select):focus-visible) {
     border-color: var(--uifn-component-accent);
-    outline: max(2px, .125rem) solid color-mix(in srgb, var(--uifn-component-accent) 28%, transparent);
+    outline: max(2px, .125rem) solid color-mix(in srgb, var(--uifn-color-focus-ring, var(--uifn-component-accent)) 28%, transparent);
     outline-offset: 1px;
   }
 
@@ -2677,7 +2677,7 @@
 
   :where([data-uifn-component="command"][data-uifn-part="input"]:focus-visible) {
     outline: 0;
-    box-shadow: inset .1875rem 0 var(--uifn-component-accent);
+    box-shadow: inset .1875rem 0 var(--uifn-color-focus-ring, var(--uifn-component-accent));
   }
 
   :where([data-uifn-component="command"][data-uifn-part="list"]) {

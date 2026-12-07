@@ -256,6 +256,7 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
     ['color.danger.contrast', 'color.danger.solid'],
     ['color.warning.contrast', 'color.warning.solid'],
     ['color.success.contrast', 'color.success.solid'],
+    ['color.info.contrast', 'color.info.solid'],
   ];
 
   tokens.forEach((token, path) => {

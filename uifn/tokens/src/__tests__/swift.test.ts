@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createFoundationalTokens } from '../foundations';
 import { isOklchInGamut, oklchToGamutMappedRgb } from '../gamut';
 import { parseOklch } from '../oklch';
-import { UIFnTokenError, type DesignToken, type DesignTokenTheme, type TokenTree } from '../schema';
+import { flattenTokens, UIFnTokenError, type DesignToken, type DesignTokenTheme, type TokenTree } from '../schema';
 import { runSwiftTokensCli, type SwiftCliIo } from '../swift-cli';
 import { generateSwiftTokens, swiftTextStyleForPoints, themeColorToSwiftValue } from '../swift';
 import { validateTokenTheme } from '../validate';
@@ -25,12 +25,6 @@ const EXTRA_VECTORS = [
   'oklch(70% 0.3 145)',
   'oklch(90% 0.4 200)',
 ];
-
-function colorValues(tree: TokenTree): string[] {
-  return Object.values(tree).flatMap((value) =>
-    '$type' in value ? [String(value.$value)] : colorValues(value as TokenTree)
-  );
-}
 
 function to8Bit(channels: number[]): number[] {
   return channels.map((channel) => Math.round(channel * 255));
@@ -143,9 +137,12 @@ function colorBlock(swift: string, member: string): string {
 }
 
 describe('OKLCH to Display P3 and sRGB', () => {
-  it('covers exactly the default theme colors plus black, white and three out-of-gamut values', () => {
+  it('covers the default theme OKLCH colors plus black, white and three out-of-gamut values', () => {
     const themeColors = DEFAULT_THEME_FILES.flatMap((file) =>
-      colorValues((JSON.parse(readFileSync(file, 'utf8')) as DesignTokenTheme).tokens.color as TokenTree)
+      flattenTokens((JSON.parse(readFileSync(file, 'utf8')) as DesignTokenTheme).tokens.color as TokenTree)
+        // The web scrim uses CSS color-mix and has no generated Swift color.
+        .filter(({ path }) => path.join('.') !== 'overlay.scrim')
+        .map(({ token }) => String(token.$value))
     );
     expect(new Set(vectors.vectors.map((vector) => vector.oklch))).toEqual(new Set([...themeColors, ...EXTRA_VECTORS]));
     const outOfGamut = EXTRA_VECTORS.slice(2).map((value) => vectors.vectors.find((vector) => vector.oklch === value)!);

@@ -18,6 +18,9 @@ describe('runtime theme mounting', () => {
         danger: expect.any(Object),
         warning: expect.any(Object),
         success: expect.any(Object),
+        info: { solid: { $type: 'color' }, subtle: { $type: 'color' }, contrast: { $type: 'color' } },
+        overlay: { scrim: { $type: 'color' } },
+        focus: { ring: { $type: 'color' } },
       });
       expect(theme.tokens).toMatchObject({
         typography: expect.any(Object),
@@ -28,6 +31,21 @@ describe('runtime theme mounting', () => {
         icon: expect.any(Object),
       });
     });
+  });
+
+  it('defaults brand focus and info to the accent and accepts explicit colors', () => {
+    const options = { name: 'example', mode: 'dark', accent: '#2563eb' } as const;
+    const defaults = mountTheme(createBrandTheme(options)).vars;
+    expect(defaults['--uifn-color-focus-ring']).toBe(defaults['--uifn-color-accent-solid']);
+    expect(defaults['--uifn-color-info-solid']).toBe(defaults['--uifn-color-accent-solid']);
+    expect(defaults['--uifn-color-overlay-scrim']).toBe('color-mix(in srgb, #0f172a 56%, transparent)');
+
+    const custom = mountTheme(createBrandTheme({
+      ...options, info: '#0284c7', focusRing: '#fde047', scrim: 'rgb(0 0 0 / 40%)',
+    })).vars;
+    expect(custom['--uifn-color-info-solid']).not.toBe(defaults['--uifn-color-info-solid']);
+    expect(custom['--uifn-color-focus-ring']).toBe('#fde047');
+    expect(custom['--uifn-color-overlay-scrim']).toBe('rgb(0 0 0 / 40%)');
   });
 
   it('TV-STYLE-003 creates contrast-checked brand themes from OKLCH and hex inputs', () => {

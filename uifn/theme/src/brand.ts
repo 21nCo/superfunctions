@@ -17,12 +17,15 @@ export interface CreateBrandThemeOptions {
   danger?: string;
   warning?: string;
   success?: string;
+  info?: string;
+  focusRing?: string;
+  scrim?: string;
   minimumContrast?: number;
 }
 
-type ToneName = 'accent' | 'danger' | 'warning' | 'success';
+type ToneName = 'accent' | 'danger' | 'warning' | 'success' | 'info';
 
-function colorToken(value: string, contrastAgainst?: string): DesignToken {
+function colorToken(value: string, contrastAgainst?: string) {
   return {
     $type: 'color',
     $value: value,
@@ -35,7 +38,7 @@ function colorToken(value: string, contrastAgainst?: string): DesignToken {
           },
         }
       : {}),
-  };
+  } satisfies DesignToken;
 }
 
 function dimensionToken(value: string): DesignToken {
@@ -74,7 +77,7 @@ function createToneTokens(
   input: string,
   mode: 'light' | 'dark',
   minimumContrast: number
-): Record<'solid' | 'subtle' | 'contrast', DesignToken> {
+) {
   const color = parseColorToOklch(input);
   const solid = shift(color, {
     l: mode === 'light'
@@ -160,6 +163,7 @@ function createBorderTokens(neutral: OklchColor, mode: 'light' | 'dark') {
 export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenTheme {
   const minimumContrast = options.minimumContrast ?? 4.5;
   const neutral = parseColorToOklch(options.neutral ?? 'oklch(70% 0.02 250)');
+  const accent = createToneTokens('accent', options.accent, options.mode, minimumContrast);
   const theme: DesignTokenTheme = {
     $schema: 'https://uifn.dev/schemas/tokens.schema.json',
     schemaVersion: 1,
@@ -171,10 +175,13 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         surface: createSurfaceTokens(neutral, options.mode),
         text: createTextTokens(neutral, options.mode),
         border: createBorderTokens(neutral, options.mode),
-        accent: createToneTokens('accent', options.accent, options.mode, minimumContrast),
+        accent,
         danger: createToneTokens('danger', options.danger ?? 'oklch(56% 0.19 25)', options.mode, minimumContrast),
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
+        info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
+        overlay: { scrim: colorToken(options.scrim ?? 'color-mix(in srgb, #0f172a 56%, transparent)') },
+        focus: { ring: colorToken(options.focusRing ?? accent.solid.$value) },
       },
       radius: {
         sm: dimensionToken('4px'),
