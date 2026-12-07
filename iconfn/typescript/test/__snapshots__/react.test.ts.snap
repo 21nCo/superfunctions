@@ -10,7 +10,7 @@ import type { IconProps } from "./types.js";
 const bodyParts = ["<defs><path id=\\"","1\\"/></defs><use href=\\"#","1\\" fill=\\"url(#","1)\\"/>"];
 
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, ...props },
+  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
   ref,
 ) {
   const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");
@@ -27,6 +27,7 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
+      tabIndex={title ? tabIndex : undefined}
       dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + body }}
     />
   );
@@ -42,7 +43,7 @@ import type { IconProps } from "./types.js";
 const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0\\"/></g>";
 
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, ...props },
+  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
   ref,
 ) {
   const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -57,6 +58,7 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
+      tabIndex={title ? tabIndex : undefined}
       dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + body }}
     />
   );
@@ -72,7 +74,7 @@ import type { IconProps } from "./types.js";
 const body = "<circle/>";
 
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, ...props },
+  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
   ref,
 ) {
   const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -87,6 +89,7 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
+      tabIndex={title ? tabIndex : undefined}
       dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + body }}
     />
   );
@@ -106,6 +109,8 @@ import type { SVGProps } from "react";
 export type IconProps = Omit<SVGProps<SVGSVGElement>, "children" | "dangerouslySetInnerHTML" | "ref"> & {
   size?: string | number;
   title?: string;
+  children?: never;
+  dangerouslySetInnerHTML?: never;
 };
 ",
 }

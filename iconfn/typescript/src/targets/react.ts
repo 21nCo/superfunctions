@@ -9,6 +9,8 @@ const types = [
   'export type IconProps = Omit<SVGProps<SVGSVGElement>, "children" | "dangerouslySetInnerHTML" | "ref"> & {',
   "  size?: string | number;",
   "  title?: string;",
+  "  children?: never;",
+  "  dangerouslySetInnerHTML?: never;",
   "};",
   "",
 ].join("\n");
@@ -26,7 +28,7 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
       : `const body = ${JSON.stringify(icon.body)};`,
     "",
     "const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(",
-    '  { size = "1em", width = size, height = size, title, ...props },',
+    '  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },',
     "  ref,",
     ") {",
     ...(withIds ? [
@@ -46,6 +48,7 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',
     '      focusable={title ? props.focusable : "false"}',
+    "      tabIndex={title ? tabIndex : undefined}",
     '      dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + body }}',
     "    />",
     "  );",

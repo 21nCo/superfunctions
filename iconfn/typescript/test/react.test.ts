@@ -85,10 +85,13 @@ describe("React target", () => {
       'const name: IconName = "PlainMark";',
       'const props: IconProps = { size: 24, title: "Example" };',
       'export const element = <PlainMark {...props} data-icon={name} ref={createRef<SVGSVGElement>()} />;',
+      'const withChildren = { ...props, children: <span /> };',
+      '// @ts-expect-error An icon owns its SVG body.',
+      'export const invalid = <PlainMark {...withChildren} />;',
     ].join("\n"));
     execFileSync(process.execPath, [
       require.resolve("typescript/bin/tsc"),
-      "--strict", "--skipLibCheck", "--target", "es2022", "--module", "node16", "--jsx", "react-jsx",
+      "--strict", "--skipLibCheck", "--noUnusedLocals", "--noUnusedParameters", "--target", "es2022", "--module", "node16", "--jsx", "react-jsx",
       "--outDir", "compiled", "example.tsx",
     ], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
     cpSync(new URL("./fixtures/render-react.cjs", import.meta.url), join(project, "render.cjs"));
