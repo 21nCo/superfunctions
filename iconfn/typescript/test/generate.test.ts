@@ -212,6 +212,16 @@ describe("iconfn generate", () => {
     else expect(existsSync(directory)).toBe(false);
   });
 
+  it.each([
+    ["too long", `A${"x".repeat(251)}`],
+    ["reserved", "Con"],
+  ])("refuses a %s generated filename before writing any output", (_reason, name) => {
+    config(["fixture:shape", { icon: "plain:mark", name }]);
+    expect(run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("is not portable across filesystems"));
+    expect(existsSync(out)).toBe(false);
+  });
+
   it("does not read an unrelated file with a potentially equivalent name", async () => {
     mkdirSync(out);
     const unrelated = join(realpathSync.native(out), process.platform === "win32" ? "PlainMark．svg" : "PlainMark.svg.");
