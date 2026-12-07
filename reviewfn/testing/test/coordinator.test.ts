@@ -13,23 +13,31 @@ const output: HarnessOutput = {
 const config = { ...DEFAULT_CONFIG, review: { ...DEFAULT_CONFIG.review, categories: ["behavior" as const] }, harness: { adapter: "fake", version: "1" }, inference: { provider: "fake", model: "fixture", auth: "none" }, context: [{ adapter: "fixture", issue: "ISS-1" }], execution: { ...DEFAULT_CONFIG.execution, adapter: "fake-execution" } };
 
 describe("ReviewCoordinator", () => {
-  it("publishes a validated exact-head report", async () => {
+  it.each(["complete", "explicit gap", "missing path"])("publishes an exact-head report with %s coverage", async coverage => {
     const publisher = new FakePublisher();
     const payload = structuredClone(output);
     const [source] = manifest.sources;
     payload.requirements[0].sources[0].excerpt = source.content;
     const symbol = "valueSymbol";
     payload.evidence[0].code!.symbol = symbol;
+    const [inspectedPath] = payload.inspectedPaths;
+    const missingPath = "src/value-missing.ts";
+    if (coverage !== "complete") payload.uninspected = [{ scope: inspectedPath, reason: "More checks are needed." }];
     const context = { ...manifest, sources: [{ ...source, content: `Fixture heading\n${source.content}` }] };
-    const sourceControl = new FakeSourceControlAdapter();
+    const sourceControl = new FakeSourceControlAdapter({
+      changedPaths: coverage === "missing path" ? [inspectedPath, missingPath] : [inspectedPath],
+    });
     const artifacts = new MemoryArtifactStore();
-    const coordinator = new ReviewCoordinator({ sourceControl, contexts: [new FakeContextAdapter("fixture", context)], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts, publishers: [publisher] });
+    const adapter = new FakeContextAdapter("fixture", context, {
+      ok: true, diagnostics: [{ code: "FIXTURE_WARNING", level: "warning", message: `More checks for ${inspectedPath} are available.` }],
+    });
+    const coordinator = new ReviewCoordinator({ sourceControl, contexts: [adapter], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts, publishers: [publisher] });
     vi.stubEnv("REVIEWFN_FIXTURE_CREDENTIAL", "value");
     try {
       const inference = { ...config.inference, credentialEnv: "REVIEWFN_FIXTURE_CREDENTIAL" };
       const policy = { ...DEFAULT_POLICY, requiredCategories: ["behavior" as const] };
       const result = await coordinator.run({ root: ".", base: "base", head: "head", config: { ...config, inference }, policy, issue: "ISS-1" });
-      expect(result.report.verdict).toBe("ready");
+      expect(result.report.verdict).toBe(coverage === "complete" ? "ready" : "needs_verification");
       expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
       expect(result.report.evidence[0]).toMatchObject({ code: output.evidence[0].code, description: "[REDACTED]" });
       expect(result.report.requirements[0].sources).toEqual([{ sourceId: source.id, anchor: "L2" }]);
@@ -40,8 +48,24 @@ describe("ReviewCoordinator", () => {
       expect(published.report.evidence[0].code).toEqual(output.evidence[0].code);
       expect(published.rendered).not.toContain(symbol);
       expect(published.rendered).not.toContain(source.content);
+      const reportKey = [...artifacts.values.keys()].find(key => key.startsWith("review-report-"))!;
+      const stored = JSON.parse(Buffer.from((await artifacts.get(reportKey))!).toString("utf8")) as typeof result.report;
+      expect(stored.uninspected).toEqual(payload.uninspected);
+      const reasons = coverage === "complete" ? [] : ["Uninspected src/[REDACTED].ts: More checks are needed."];
+      if (coverage === "missing path") reasons.push("Changed path src/[REDACTED]-missing.ts has no inspected or explicitly uninspected scope.");
+      expect(stored.coverageReasons).toEqual(reasons);
+      expect(published.report.coverageReasons).toEqual(reasons);
+      expect(stored.limitations).toContain("fixture: More checks for src/[REDACTED].ts are available.");
+      if (reasons.length) {
+        const markdownReasons = published.rendered.split("## Coverage limits")[1]?.split("## Requirements")[0];
+        expect(markdownReasons).toContain("Uninspected");
+        expect(markdownReasons).not.toContain("value");
+      }
       const frozenContext = JSON.parse(Buffer.from((await artifacts.get(published.report.contextManifestArtifact))!).toString("utf8"));
-      expect(await validateReport(published.report, policy, sourceControl, ".", frozenContext, artifacts)).toMatchObject({ valid: true });
+      const validation = await validateReport(stored, policy, sourceControl, ".", frozenContext, artifacts);
+      expect(validation.errors).toEqual(coverage === "missing path"
+        ? [`Changed path ${missingPath} has no inspected or explicitly uninspected scope.`]
+        : []);
     } finally {
       vi.unstubAllEnvs();
     }

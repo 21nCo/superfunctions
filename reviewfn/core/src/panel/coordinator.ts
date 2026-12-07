@@ -897,10 +897,11 @@ export class PanelCoordinator {
     if (uninspected.length) coverageReasons.push(`No completed slot inspected ${uninspected.slice(0, MAX_LISTED_PATHS).join(", ")}${uninspected.length > MAX_LISTED_PATHS ? ` and ${uninspected.length - MAX_LISTED_PATHS} more path(s)` : ""}.`);
     coverageReasons.push(...input.cleanupErrors);
     const report: PanelReport = { ...base, evidence: [...evidence.values()].filter(item => cited.has(item.id)), findings, coverage: "complete", coverageReasons: [] };
-    // Cleanup and requirements-report errors carry raw error messages: redact every reason before it is returned or stored.
+    // Coverage reasons can include verified paths or raw error messages.
     // The cancellation marker is fixed text that consumers match exactly (panelReportCanceled), never a secret, so it is
     // kept verbatim: a collected secret it happens to contain must not hide the cancellation from publication.
-    const validation = await settleReport(report, coverageReasons.map(reason => canceled && reason === PANEL_CANCELED_REASON ? reason : redactText(reason, context.secrets)), request.policy, options);
+    const redactReason = (reason: string) => canceled && reason === PANEL_CANCELED_REASON ? reason : redactText(reason, context.secrets);
+    const validation = await settleReport(report, coverageReasons, request.policy, options, redactReason);
     // Cancellation is observed until the report is stored: one during validation restarts in canceled mode.
     if (!input.canceled && context.runSignal.aborted) return undefined;
     const stored = await this.dependencies.artifacts.put(PANEL_REPORT_ARTIFACT_KIND, JSON.stringify(report, null, 2), prepared.retention.reportDays);
@@ -943,8 +944,8 @@ function slotCandidates(record: SlotRecord): { findings: PanelFinding[]; evidenc
  * Set the report's coverage from `reasons`, derive its verdict and validate it. A report that fails validation keeps
  * its issues as coverage reasons, with coverage incomplete and the verdict re-derived.
  */
-async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2]): Promise<PanelReportValidationResult> {
-  report.coverageReasons = [...new Set(reasons)];
+async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2], redactReason: (reason: string) => string): Promise<PanelReportValidationResult> {
+  report.coverageReasons = [...new Set(reasons.map(redactReason))];
   report.coverage = report.coverageReasons.length ? "incomplete" : "complete";
   const derive = () => {
     const verdict = derivePanelVerdict(report, policy);
@@ -954,7 +955,8 @@ async function settleReport(report: PanelReport, reasons: string[], policy: Revi
   let validation = await validatePanelReport(report, policy, options);
   if (!validation.valid) {
     report.coverage = "incomplete";
-    report.coverageReasons = [...new Set([...report.coverageReasons, ...validation.issues.map(issue => `${issue.code} ${issue.path || "/"}: ${issue.message}`)])];
+    const validationReasons = validation.issues.map(issue => redactReason(`${issue.code} ${issue.path || "/"}: ${issue.message}`));
+    report.coverageReasons = [...new Set([...report.coverageReasons, ...validationReasons])];
     derive();
     validation = await validatePanelReport(report, policy, options);
   }

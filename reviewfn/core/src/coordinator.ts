@@ -284,6 +284,7 @@ export interface ReviewReportInput {
  */
 export async function assembleReviewReport(dependencies: SharedRunDependencies, input: ReviewReportInput): Promise<{ report: ReviewReport; reportArtifact: string; validation: { warnings: string[] } }> {
   const { request, prepared, output, secrets } = input;
+  const redactReason = (reason: string) => redactText(reason, secrets);
   const stored: string[] = [];
   const store = async (kind: string, content: string, days: number) => {
     if (input.signal?.aborted) throw new ReviewFnError("REVIEWFN_CANCELED", "The review was canceled before its report was stored.", { storedArtifacts: [...stored] });
@@ -299,7 +300,10 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
     ...output.requirements.flatMap((requirement) => requirement.sources.map((source) => source.sourceId)),
     ...output.evidence.flatMap((evidence) => evidence.source ? [evidence.source.sourceId] : []),
   ].filter((sourceId) => !sourceIds.has(sourceId));
-  if (unknownSources.length) output.uninspected.push({ scope: "context references", reason: `Unknown sources: ${[...new Set(unknownSources)].join(", ")}` });
+  if (unknownSources.length) output.uninspected.push({
+    scope: redactReason("context references"),
+    reason: redactReason(`Unknown sources: ${[...new Set(unknownSources)].join(", ")}`),
+  });
 
   const eventArtifact = await store("normalized-events", JSON.stringify(redactHarnessEvents(output.events, secrets), null, 2), retention.reportDays);
   const transcriptArtifact = request.config.retainTranscript && output.transcript ? await store("redacted-transcript", redactText(output.transcript, secrets), retention.transcriptDays) : undefined;
@@ -310,7 +314,7 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
     ...(output.terminal === "completed" ? [] : [`Harness terminal outcome: ${output.terminal}${output.error ? ` (${output.error})` : ""}.`]),
     ...output.uninspected.map((item) => `Uninspected ${item.scope}: ${item.reason}`),
     ...tests.filter((receipt) => receipt.exitCode !== 0 || receipt.timedOut || receipt.canceled).map((receipt) => `Test ${receipt.id} did not pass (exit ${String(receipt.exitCode)}).`),
-  ];
+  ].map(redactReason);
   const report: ReviewReport = {
     schemaVersion: 1,
     runId: input.runId,
@@ -342,14 +346,14 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
     uninspected: output.uninspected,
     normalizedEventArtifact: eventArtifact.id,
     redactedTranscriptArtifact: transcriptArtifact?.id,
-    limitations: [...input.diagnostics.filter((diagnostic) => diagnostic.level === "warning").map((diagnostic) => diagnostic.message), ...changeDetail.limitations],
+    limitations: [...input.diagnostics.filter((diagnostic) => diagnostic.level === "warning").map((diagnostic) => diagnostic.message), ...changeDetail.limitations].map(redactReason),
   };
   if (changeDetail.detail) report.changeDetail = changeDetail.detail;
   report.verdict = deriveVerdict(report, request.policy);
   const validation = await validateReport(report, request.policy, dependencies.sourceControl, request.root, context, dependencies.artifacts);
   if (!validation.valid) {
     report.coverage = "incomplete";
-    report.coverageReasons.push(...validation.errors);
+    report.coverageReasons.push(...validation.errors.map(redactReason));
     report.verdict = deriveVerdict(report, request.policy);
   }
   const reportArtifact = await store("review-report", JSON.stringify(report, null, 2), retention.reportDays);
