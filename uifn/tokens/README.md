@@ -26,8 +26,11 @@ const tokens = parseDtcgTokens(brandJson, {
 
 Use `mode` to pick a group. Without a map, the returned paths are relative to
 that group. A map imports only the named tokens and uses their full source paths.
-Aliases pointing to imported tokens follow the new paths. UIfn's theme validator
-still requires a complete set of public roles, an explicit `$extensions.uifn.fallbackValue`
+Aliases follow the new paths and must target another token in the same import.
+An alias without an explicit type takes its target's type. The importer reports
+unsupported constructs such as `$extends`, `$root` and `$ref` at their source paths.
+
+UIfn's theme validator requires a complete set of public roles, an explicit `$extensions.uifn.fallbackValue`
 on each alias and a reduced-motion value for each motion duration. Contrast-checked
 roles should use opaque hex or OKLCH, the formats the contrast checker understands.
 

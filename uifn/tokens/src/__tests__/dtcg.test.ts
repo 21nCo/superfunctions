@@ -10,12 +10,15 @@ describe('parseDtcgTokens', () => {
     ['color', '#123abc', '#123abc'],
     ['color', '#123abc80', '#123abc80'],
     ['color', 'rgb(1 2 3 / 40%)', 'rgb(1 2 3 / 40%)'],
+    ['color', 'rgb(10%, 20%, 30%)', 'rgb(10%, 20%, 30%)'],
     ['color', 'hsl(260, 80%, 55%)', 'hsl(260, 80%, 55%)'],
     ['color', 'oklch(65% 0.2 290)', 'oklch(65% 0.2 290)'],
     ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050' }, '#304050'],
+    ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4], hex: '#304050', alpha: 0.5 }, '#30405080'],
     ['color', { colorSpace: 'srgb', components: [0.2, 0.3, 0.4] }, 'color(srgb 0.2 0.3 0.4)'],
     ['color', { colorSpace: 'srgb-linear', components: [0.1, 0.2, 0.3] }, 'color(srgb-linear 0.1 0.2 0.3)'],
     ['color', { colorSpace: 'display-p3', components: [1, 0.2, 0.3], alpha: 0.5 }, 'color(display-p3 1 0.2 0.3 / 0.5)'],
+    ['color', { colorSpace: 'oklch', components: [0.6, 0, 'none'] }, 'oklch(0.6 0 none)'],
     ['color', { colorSpace: 'oklch', components: [0.6, 0.2, 280] }, 'oklch(0.6 0.2 280)'],
     ['dimension', '-2px', '-2px'],
     ['dimension', { value: 0.5, unit: 'rem' }, '0.5rem'],
@@ -71,8 +74,10 @@ describe('parseDtcgTokens', () => {
   it.each([
     ['typography', {}],
     ['color', 'rgb(bad)'],
+    ['color', 'rgb(100%, 0, 0)'],
     ['color', { colorSpace: 'srgb', components: [0, 0] }],
     ['color', { colorSpace: 'srgb', components: [0, 0, 0], alpha: -1 }],
+    ['color', { colorSpace: 'srgb', components: [0, 0, 0], hex: '#30405040', alpha: 0.5 }],
     ['color', { colorSpace: 'lab', components: [0, 0, 0] }],
     ['dimension', { value: 0.5, unit: 'em' }],
     ['duration', { value: '120', unit: 'ms' }],
@@ -83,6 +88,57 @@ describe('parseDtcgTokens', () => {
   ])('reports the source path of malformed %s tokens', (type, value) => {
     expect(() => parseDtcgTokens({ nested: { broken: { $type: type, $value: value } } })).toThrowError(
       expect.objectContaining({ code: 'UIFN_TOKEN_TYPE_INVALID', details: { path: 'nested.broken' } }),
+    );
+  });
+
+  it('uses alias target types before inherited group types and validates numeric aliases', () => {
+    const tokens = parseDtcgTokens({
+      density: {
+        $type: 'dimension',
+        compact: { $value: '{density.comfortable}', $extensions: { uifn: { fallbackValue: 1 } } },
+        comfortable: { $value: '{density.spacious}', $extensions: { uifn: { fallbackValue: 1 } } },
+        spacious: { $type: 'number', $value: 1.125 },
+      },
+    });
+    expect(tokens.density).toMatchObject({ compact: { $type: 'number', $value: '{density.comfortable}' } });
+    const defaults = completeTheme();
+    const theme = { ...defaults, tokens: { ...defaults.tokens, ...tokens } };
+    expect(validateTokenTheme(theme).resolvedReferences).toBe(2);
+    expect(resolveTokenReferences(theme).theme.tokens.density).toMatchObject({ compact: { $value: 1.125 } });
+  });
+
+  it('imports explicitly typed leaves beneath unsupported group defaults', () => {
+    const json = { group: { $type: 'shadow', number: { $type: 'number', $value: 1 } } };
+    expect(parseDtcgTokens(json, { map: { 'group.number': 'density.comfortable' } })).toEqual({
+      density: { comfortable: { $type: 'number', $value: 1 } },
+    });
+  });
+
+  it.each([
+    { mode: 'selected' },
+    { map: { 'selected.value': 'value', 'selected.alias': 'alias' } },
+  ])('rejects an omitted alias target that would bind to another output token with %j', (options) => {
+    const json = {
+      $type: 'number',
+      value: { $value: 1 },
+      selected: { value: { $value: 2 }, alias: { $value: '{value}' } },
+    };
+    expect(() => parseDtcgTokens(json, options)).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID', details: { path: 'selected.alias' },
+    }));
+  });
+
+  it.each([
+    [{ $extends: '{base}' }, 'group'],
+    [{ $root: { $value: 1 } }, 'group'],
+    [{ broken: { $ref: '#/base' } }, 'group.broken'],
+    [{ broken: { $value: 1, child: { $value: 2 } } }, 'group.broken'],
+    [{ broken: { $value: 1, $extensions: { uifn: { decorativeOnly: 'false' } } } }, 'group.broken'],
+    [{ broken: { $value: '{group.broken}' } }, 'group.broken'],
+    [{ broken: { $type: 'color', $value: '{base}' } }, 'group.broken'],
+  ])('rejects unsupported structure or malformed values in %j', (group, path) => {
+    expect(() => parseDtcgTokens({ $type: 'number', base: { $value: 1 }, group })).toThrowError(
+      expect.objectContaining({ code: 'UIFN_TOKEN_TYPE_INVALID', details: { path } }),
     );
   });
 

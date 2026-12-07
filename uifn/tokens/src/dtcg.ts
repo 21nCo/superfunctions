@@ -14,11 +14,14 @@ type Metadata = Pick<DesignToken, '$description' | '$extensions'>;
 const CSS_NUMBER = String.raw`[+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?`;
 const CSS_CHANNEL = `(${CSS_NUMBER})`;
 const HEX = /^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i;
+const HEX_FALLBACK = /^#[\da-f]{6}$/i;
 const ANGLE = '(?:deg|grad|rad|turn)?';
 const ALPHA = `${CSS_CHANNEL}%?`;
 const RGB_CHANNEL = `${CSS_CHANNEL}%?`;
+const commaRgb = (channel: string) => `${channel}\\s*,\\s*${channel}\\s*,\\s*${channel}`;
 const CSS_COLORS = [
-  new RegExp(`^rgb\\(\\s*${RGB_CHANNEL}(?:\\s*,\\s*${RGB_CHANNEL}\\s*,\\s*${RGB_CHANNEL}(?:\\s*,\\s*${ALPHA})?|\\s+${RGB_CHANNEL}\\s+${RGB_CHANNEL}(?:\\s*/\\s*${ALPHA})?)\\s*\\)$`, 'i'),
+  new RegExp(`^rgb\\(\\s*(?:${commaRgb(CSS_CHANNEL)}|${commaRgb(`${CSS_CHANNEL}%`)})(?:\\s*,\\s*${ALPHA})?\\s*\\)$`, 'i'),
+  new RegExp(`^rgb\\(\\s*${RGB_CHANNEL}\\s+${RGB_CHANNEL}\\s+${RGB_CHANNEL}(?:\\s*/\\s*${ALPHA})?\\s*\\)$`, 'i'),
   new RegExp(`^hsl\\(\\s*${CSS_CHANNEL}${ANGLE}(?:\\s*,\\s*${CSS_CHANNEL}%\\s*,\\s*${CSS_CHANNEL}%(?:\\s*,\\s*${ALPHA})?|\\s+${CSS_CHANNEL}%\\s+${CSS_CHANNEL}%(?:\\s*/\\s*${ALPHA})?)\\s*\\)$`, 'i'),
   new RegExp(`^oklch\\(\\s*${CSS_CHANNEL}%?\\s+${CSS_CHANNEL}%?\\s+${CSS_CHANNEL}${ANGLE}(?:\\s*/\\s*${ALPHA})?\\s*\\)$`, 'i'),
 ];
@@ -52,17 +55,17 @@ function color(value: unknown, path: string): string {
   }
   if (isObject(value)) {
     const { colorSpace, components, hex, alpha = 1 } = value;
-    if (!Array.isArray(components) || components.length !== 3 || !Array.from(components).every(finite)
+    if (!Array.isArray(components) || components.length !== 3
+      || !Array.from(components).every((component) => finite(component) || component === 'none')
       || !finite(alpha) || alpha < 0 || alpha > 1
-      || (hex !== undefined && (typeof hex !== 'string' || !HEX.test(hex)))) {
+      || (hex !== undefined && (typeof hex !== 'string' || !HEX_FALLBACK.test(hex)))) {
       return invalid(path, 'Invalid DTCG color object.');
     }
     const opacity = alpha === 1 ? '' : ` / ${alpha}`;
     if (colorSpace === 'srgb' && typeof hex === 'string') {
-      if (alpha === 1 || hex.length === 5 || hex.length === 9) return hex;
-      const rgb = hex.length === 4 ? [...hex.slice(1)].map((digit) => digit + digit).join('') : hex.slice(1);
+      if (alpha === 1) return hex;
       const byte = Math.round(alpha * 255).toString(16).padStart(2, '0');
-      return `#${rgb}${byte}`;
+      return `${hex}${byte}`;
     }
     if (colorSpace === 'oklch') return `oklch(${components.join(' ')}${opacity})`;
     if (colorSpace === 'srgb' || colorSpace === 'srgb-linear' || colorSpace === 'display-p3') {
@@ -117,17 +120,40 @@ function readMetadata(node: JsonObject, path: string): Metadata {
   }
   if (Object.hasOwn(node, '$extensions')) {
     if (!isObject(node.$extensions)) return invalid(path, 'Expected an object for $extensions.');
+    if (Object.hasOwn(node.$extensions, 'uifn')) {
+      const extension = node.$extensions.uifn;
+      if (!isObject(extension)
+        || ('decorativeOnly' in extension && typeof extension.decorativeOnly !== 'boolean')
+        || ('minimumContrast' in extension && !finite(extension.minimumContrast))
+        || ('contrastAgainst' in extension && typeof extension.contrastAgainst !== 'string')
+        || ('fallbackValue' in extension && !isExtensionValue(extension.fallbackValue))
+        || ('reducedMotionValue' in extension && !isExtensionValue(extension.reducedMotionValue))) {
+        return invalid(path, 'Invalid DTCG $extensions.uifn metadata.');
+      }
+    }
     metadata.$extensions = node.$extensions;
   }
   return metadata;
 }
 
-function readType(node: JsonObject, inherited: ImportedType | undefined, path: string): ImportedType | undefined {
-  if (!Object.hasOwn(node, '$type')) return inherited;
-  const type = node.$type;
+function isExtensionValue(value: unknown): value is string | number {
+  return typeof value === 'string' || finite(value);
+}
+
+function declaredType(node: JsonObject, inherited: unknown): unknown {
+  return Object.hasOwn(node, '$type') ? node.$type : inherited;
+}
+
+function supportedType(type: unknown, path: string): ImportedType {
   if (type === 'color' || type === 'dimension' || type === 'fontFamily' || type === 'duration'
     || type === 'number' || type === 'cubicBezier') return type;
-  return invalid(path, 'Unsupported DTCG $type.');
+  return invalid(path, 'Expected a supported DTCG $type on the token or an ancestor.');
+}
+
+function checkDirectives(node: JsonObject, path: string): void {
+  for (const key of ['$root', '$extends', '$ref']) {
+    if (Object.hasOwn(node, key)) invalid(path, `Unsupported DTCG property ${key}.`);
+  }
 }
 
 function checkSegment(segment: string, path: string): void {
@@ -138,13 +164,14 @@ function childPath(parent: string, key: string): string {
   return parent ? `${parent}.${key}` : key;
 }
 
-function locate(root: JsonObject, path: string): { node: JsonObject; inherited?: ImportedType } {
+function locate(root: JsonObject, path: string): { node: JsonObject; inherited?: unknown } {
   let node = root;
-  let inherited: ImportedType | undefined;
+  let inherited: unknown;
   let parent = '';
   for (const key of path.split('.')) {
     checkSegment(key, path);
-    inherited = readType(node, inherited, parent);
+    checkDirectives(node, parent);
+    inherited = declaredType(node, inherited);
     const child = Object.hasOwn(node, key) ? node[key] : undefined;
     if (Object.hasOwn(node, '$value') || !isObject(child)) return invalid(path, 'DTCG path does not exist.');
     node = child;
@@ -172,16 +199,52 @@ function insert(tree: TokenTree, destination: string, token: DesignToken): void 
   setChild(tree, leaf, token);
 }
 
-function readToken(node: JsonObject, type: ImportedType | undefined, path: string, mapReference: (target: string) => string): DesignToken {
-  if (!type) return invalid(path, 'Expected a DTCG token $type on the token or an ancestor.');
+interface SourceToken {
+  node: JsonObject;
+  inherited: unknown;
+  destination: string;
+  alias?: string;
+  write: (token: DesignToken) => void;
+}
+
+function tokenSource(
+  node: JsonObject, inherited: unknown, path: string, destination: string, write: SourceToken['write'],
+): SourceToken {
+  checkDirectives(node, path);
+  if (Object.keys(node).some((key) => !key.startsWith('$'))) {
+    return invalid(path, 'DTCG tokens cannot contain child tokens or groups.');
+  }
   const value = node.$value;
-  const alias = typeof value === 'string' ? REFERENCE.exec(value) : null;
-  if (alias) alias[1].split('.').forEach((segment) => checkSegment(segment, path));
-  return {
-    $type: type,
-    $value: alias ? `{${mapReference(alias[1])}}` : normaliseValue(type, value, path),
-    ...readMetadata(node, path),
-  };
+  const alias = typeof value === 'string' ? REFERENCE.exec(value)?.[1] : undefined;
+  if (alias) alias.split('.').forEach((segment) => checkSegment(segment, path));
+  return { node, inherited, destination, alias, write };
+}
+
+function resolveType(
+  path: string, sources: ReadonlyMap<string, SourceToken>, types: Map<string, ImportedType>,
+): ImportedType {
+  const pending = new Set<string>();
+  let current = path;
+  while (!types.has(current)) {
+    const { node, inherited, alias } = sources.get(current)!;
+    if (alias === undefined) {
+      types.set(current, supportedType(declaredType(node, inherited), current));
+      break;
+    }
+    if (pending.has(current)) return invalid(current, 'DTCG token references cannot form a cycle.');
+    if (!sources.has(alias)) return invalid(current, `DTCG alias target ${alias} is outside the import.`);
+    pending.add(current);
+    current = alias;
+  }
+  const type = types.get(current)!;
+  for (const alias of pending) {
+    const { node } = sources.get(alias)!;
+    if (Object.hasOwn(node, '$type') && node.$type !== type) {
+      return invalid(alias, 'DTCG alias $type does not match its target.');
+    }
+    types.set(alias, type);
+  }
+  return type;
 }
 
 /** Import the supported DTCG primitives from JSON text or a decoded JSON object. */
@@ -199,25 +262,43 @@ export function parseDtcgTokens(json: unknown, options: DtcgTokenOptions = {}): 
   const { mode, map } = options;
   const selected = mode === undefined ? { node: root } : locate(root, mode);
   if (Object.hasOwn(selected.node, '$value')) return invalid(mode ?? '', 'Expected a DTCG token group.');
-  const prefix = mode === undefined ? '' : `${mode}.`;
-  const destination = (path: string): string => map && Object.hasOwn(map, path)
-    ? map[path]
-    : !map && prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+  checkDirectives(selected.node, mode ?? '');
   const tree: TokenTree = {};
-
+  const sources = new Map<string, SourceToken>();
   if (map) {
+    const prefix = mode === undefined ? '' : `${mode}.`;
     for (const [source, target] of Object.entries(map)) {
       if (!source.startsWith(prefix)) return invalid(source, 'DTCG source is outside the selected group.');
+      if (typeof target !== 'string') return invalid(source, 'Expected a DTCG destination path.');
       const { node, inherited } = locate(root, source);
+      checkDirectives(node, source);
       if (!Object.hasOwn(node, '$value')) return invalid(source, 'Expected a DTCG token.');
-      insert(tree, target, readToken(node, readType(node, inherited, source), source, destination));
+      sources.set(source, tokenSource(node, inherited, source, target, (token) => insert(tree, target, token)));
     }
-    return tree;
+  } else {
+    collectGroupTokens(selected, mode ?? '', tree, sources);
   }
 
+  const types = new Map<string, ImportedType>();
+  for (const [path, { node, alias, write }] of sources) {
+    const type = resolveType(path, sources, types);
+    write({
+      $type: type,
+      $value: alias ? `{${sources.get(alias)!.destination}}` : normaliseValue(type, node.$value, path),
+      ...readMetadata(node, path),
+    });
+  }
+  return tree;
+}
+
+function collectGroupTokens(
+  selected: { node: JsonObject; inherited?: unknown }, mode: string,
+  tree: TokenTree, sources: Map<string, SourceToken>,
+): void {
   type Group = typeof selected & { path: string; result: TokenTree; exit?: true };
-  const pending: Group[] = [{ ...selected, path: mode ?? '', result: tree }];
+  const pending: Group[] = [{ ...selected, path: mode, result: tree }];
   const active = new WeakSet<JsonObject>();
+  const prefixLength = mode ? mode.length + 1 : 0;
   while (pending.length) {
     const group = pending.pop()!;
     const { node, inherited, path, result } = group;
@@ -226,23 +307,23 @@ export function parseDtcgTokens(json: unknown, options: DtcgTokenOptions = {}): 
       continue;
     }
     if (active.has(node)) return invalid(path, 'DTCG groups cannot be circular.');
+    checkDirectives(node, path);
     active.add(node);
     pending.push({ ...group, exit: true });
-    const type = readType(node, inherited, path);
+    const type = declaredType(node, inherited);
     Object.assign(result, readMetadata(node, path));
     for (const [key, child] of Object.entries(node)) {
       if (key.startsWith('$')) continue;
       const source = childPath(path, key);
       checkSegment(key, source);
       if (!isObject(child)) return invalid(source, 'Expected a DTCG token or group.');
+      const childResult: TokenTree = {};
+      setChild(result, key, childResult);
       if (Object.hasOwn(child, '$value')) {
-        setChild(result, key, readToken(child, readType(child, type, source), source, destination));
+        sources.set(source, tokenSource(child, type, source, source.slice(prefixLength), (token) => setChild(result, key, token)));
       } else {
-        const childResult: TokenTree = {};
-        setChild(result, key, childResult);
         pending.push({ node: child, inherited: type, path: source, result: childResult });
       }
     }
   }
-  return tree;
 }
