@@ -39,7 +39,7 @@ function spriteImports(configDir: string, configPath: string, targets: IconFnCon
   return targets.flatMap(({ framework, outDir, importPath }, index) => {
     if (framework !== "sprite") return [];
     const directory = resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`);
-    const alias = importPath?.replace(/\/index(?:\.[cm]?[jt]s)?$/, "").replace(/\/$/, "");
+    const alias = importPath?.replace(/\/index\.[cm]?[jt]s$/, "").replace(/\/$/, "");
     return [{ directory, alias }];
   });
 }

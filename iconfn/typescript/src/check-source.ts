@@ -81,17 +81,66 @@ function scanBindings(node: SyntaxNode, spritePaths: ReadonlySet<string>, bindin
     if (!specifier || specifier.importKind === "type") continue;
     const local = identifier(specifier.local);
     if (!local) continue;
-    const sprite = generated && (specifier.type === "ImportDefaultSpecifier" ||
-      (identifier(specifier.imported) ?? stringLiteral(specifier.imported)) === "Icon");
+    const imported = specifier.type === "ImportDefaultSpecifier" ? "default"
+      : identifier(specifier.imported) ?? stringLiteral(specifier.imported);
+    const sprite = generated && (imported === "Icon" ? !source.endsWith(".svelte")
+      : imported === "default" && !/\.(?:tsx|jsx|js)$/.test(source));
     bindings.set(local, sprite);
   }
 }
 
+function collectNames(value: unknown, names: Set<string>): void {
+  const pending = [value];
+  while (pending.length) {
+    const node = syntax(pending.pop());
+    if (!node) continue;
+    const name = identifier(node);
+    if (name !== undefined) names.add(name);
+    else if (node.type === "ObjectPattern" || node.type === "ArrayPattern") {
+      for (const child of items(node.type === "ObjectPattern" ? node.properties : node.elements)) pending.push(child);
+    }
+    else if (node.type === "RestElement") pending.push(node.argument);
+    else if (node.type === "AssignmentPattern") pending.push(node.left);
+    else if (node.type === "TSParameterProperty") pending.push(node.parameter);
+    else if (node.type === "Property" || node.type === "ObjectProperty") pending.push(node.value);
+  }
+}
+
+const localDeclarations = new Set([
+  "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ClassDeclaration", "ClassExpression", "TSEnumDeclaration",
+]);
+
+function scanLocalNames(node: SyntaxNode, names: Set<string>): void {
+  if (localDeclarations.has(node.type)) collectNames(node.id, names);
+  if (node.type === "CatchClause") collectNames(node.param, names);
+  if (node.type === "EachBlock") {
+    collectNames(node.context, names);
+    if (typeof node.index === "string") names.add(node.index);
+  }
+  if (node.type === "AwaitBlock") {
+    collectNames(node.value, names);
+    collectNames(node.error, names);
+  }
+  if (node.type === "LetDirective") {
+    if (node.expression) collectNames(node.expression, names);
+    else if (typeof node.name === "string") names.add(node.name);
+  }
+  if (node.type === "SnippetBlock") {
+    collectNames(node.expression, names);
+    for (const parameter of items(node.parameters)) collectNames(parameter, names);
+  }
+  for (const parameter of items(node.params)) collectNames(parameter, names);
+}
+
 function scanAttributes(
-  node: SyntaxNode, settings: ScanSettings, bindings: ReadonlyMap<string, boolean>, emit: (use: SourceUse) => void,
+  node: SyntaxNode, settings: ScanSettings, bindings: ReadonlyMap<string, boolean>,
+  localNames: ReadonlySet<string>, emit: (use: SourceUse) => void,
 ): void {
-  const component = typeof node.name === "string" ? node.name : identifier(node.name);
-  const sprite = settings.sprite && component !== undefined && (bindings.get(component) ?? (component === "Icon"));
+  const component = node.type === "Component" && typeof node.name === "string" ? node.name
+    : node.type === "JSXOpeningElement" ? identifier(node.name) : undefined;
+  const sprite = settings.sprite && component !== undefined && !/^[a-z]/.test(component) &&
+    (bindings.get(component) ?? (component === "Icon"));
+  const uncertain = component !== undefined && localNames.has(component);
   let spriteUse: SourceUse | undefined;
   const propUses = new Map<string, SourceUse>();
   let lastSpread = -1;
@@ -109,7 +158,9 @@ function scanAttributes(
     if (sprite && key === "name") {
       const name = attributeText(attribute.value);
       const kind = name !== undefined && settings.stringProps.has(key) && referencePattern.test(name) ? "prop" : "sprite";
-      spriteUse = { kind, offset: offset(attribute), name };
+      // A local binding could shadow the import. Leave the sprite name
+      // unresolved instead of guessing which binding this tag uses.
+      spriteUse = { kind, offset: offset(attribute), name: kind === "sprite" && uncertain ? undefined : name };
     } else if (settings.stringProps.has(key)) {
       propUses.set(key, { kind: "prop", offset: offset(attribute), name: attributeText(attribute.value) });
     }
@@ -129,11 +180,15 @@ export function scanIconSource(
   const pending = [tree];
   const tags: SyntaxNode[] = [];
   const bindings = new Map<string, boolean>();
+  const localNames = new Set<string>();
   while (pending.length) {
     const node = syntax(pending.pop());
     if (!node) continue;
     if (node.type === "ImportDeclaration" || node.type === "ImportExpression") scanImport(node, settings.imports, emit);
-    if (settings.sprite && node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
+    if (settings.sprite) {
+      if (node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
+      else scanLocalNames(node, localNames);
+    }
     if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
       node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf" ||
       node.type === "SlotElement") {
@@ -149,7 +204,7 @@ export function scanIconSource(
       }
     }
   }
-  for (const tag of tags) scanAttributes(tag, settings, bindings, emit);
+  for (const tag of tags) scanAttributes(tag, settings, bindings, localNames, emit);
 }
 
 export function parseJavaScript(source: string, file: string): unknown {

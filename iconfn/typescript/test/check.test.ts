@@ -120,6 +120,43 @@ const card = <>${elements}</>;`);
     });
   });
 
+  it.each(["tsx", "svelte"])("keeps native tags and shadowed wrapper aliases separate in %s", async (extension) => {
+    const path = `src/shadow.${extension}`;
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, [
+        "<script>import { default as input } from '$lib/sprite/Icon.svelte';",
+        "import Mark from '$lib/sprite/Icon.svelte';</script>",
+        '<input name="email"/>',
+        '{#snippet preview(Mark)}<Mark name="label"/>{/snippet}',
+      ].join("\n"));
+    } else {
+      file(path, [
+        "import { Icon as input, Icon as Mark } from '$lib/sprite/Icon';",
+        'const form = <input name="email"/>;',
+        'function preview(Mark) { return <Mark name="label"/>; }',
+      ].join("\n"));
+    }
+    expect(await run("--json", "--unused-fail")).toBe(0);
+    expect(output()).toEqual({
+      missing: [],
+      unused: [],
+      unknown: [{ file: path, line: extension === "svelte" ? 4 : 3, kind: "sprite" }],
+    });
+  });
+
+  it.each([
+    ["$lib/sprite/index", "$lib/sprite/index/Icon.svelte"],
+    ["$lib/sprite/index.js", "$lib/sprite/Icon.svelte"],
+  ])("recognises Svelte default-as imports with the index alias %s", async (importPath, wrapper) => {
+    linkFixturePackage(project, "svelte");
+    configure({ targets: [{ framework: "sprite", outDir: "src/sprite", importPath }] });
+    file("src/output.svelte", `<script>import { default as Mark } from '${wrapper}';</script>
+<Mark name="missing-symbol"/>`);
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: "src/output.svelte", line: 2, kind: "sprite", name: "missing-symbol" }]);
+  });
+
   it("recognises a relative sprite wrapper when no index alias is configured", async () => {
     configure({ targets: [{ framework: "sprite", outDir: "src/sprite" }] });
     file("src/pages/app.tsx", [
