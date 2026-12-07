@@ -236,9 +236,9 @@ claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
 instead. Only a well-formed OAuth error from the token endpoint (status 400,
-or 401 with `invalid_client`, with a non-empty `error` code and any
-`error_description` and `error_uri` of RFC 6749's characters; a 400
-`invalid_grant` included) releases a sent request's claim, so
+or 401 with `invalid_client`, with a non-empty `error` code of RFC 6749's
+characters, an `error_description` without control characters and an
+`error_uri` without whitespace; a 400 `invalid_grant` included) releases a sent request's claim, so
 another worker may present that refresh token again. On a compare-and-set
 store a token endpoint redirect is never followed: a refresh is sent with
 `redirect: "manual"`, and one answered with any 3xx, or with an answer
@@ -248,9 +248,9 @@ rejects with `MCPFN_OAUTH_REFRESH_REDIRECTED`, which is not an OAuth error,
 so the SDK clears nothing. A rotation such a fetch delivers is stored. (Binding a redirect's follow to its
 original claim is not supported; on a last-writer-wins store redirects are
 left to the SDK.) `coordinateFetch()` classifies and sends a copy of each
-request taken when it is called (with the fetch options it inherits): a
-change the caller makes afterwards to its init, form, headers or URL object
-is not sent. On a compare-and-set store, a
+request taken when it is called (with the fetch options it inherits, read
+once): a change the caller makes afterwards to its init, form, headers or
+URL object is not sent. On a compare-and-set store, a
 refresh whose form is serialized (a string, bytes or a `Blob` declared as a
 URL-encoded form) is refused unsent with `MCPFN_OAUTH_REFRESH_SUPERSEDED`; a
 stream body is not inspected. While a claim is kept, an `invalid_client`,
@@ -367,9 +367,8 @@ presents another client than the registration its flow bound (the SDK's
 `finishAuth()` on the provider itself after the session's registration
 changed, say) is never sent: it fails with `MCPFN_OAUTH_FLOW_CLIENT_MISMATCH`.
 An HTTP Basic `client_id` is read as the SDK sends it, unencoded; with an
-`addClientAuthentication` hook it is form-url-decoded first, as RFC 6749
-section 2.3.1 has the hook send it. A Basic header that cannot be decoded
-never matches.
+`addClientAuthentication` hook it matches as sent or form-url-decoded (RFC
+6749 section 2.3.1). A Basic header that cannot be decoded never matches.
 Outside such a callback, `clientInformation()` answers the session's
 registration: starts and refreshes present it, and tokens are stored without
 a registration. Tokens obtained under a registration the session no longer

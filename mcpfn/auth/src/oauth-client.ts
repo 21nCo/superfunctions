@@ -378,14 +378,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            const named = presentedClientId(init!, this.addClientAuthentication !== undefined);
+            const named = presentedClientIds(init!, this.addClientAuthentication !== undefined);
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
             // authorizationProvider(state) fails instead. (A request that
             // names no client, authenticated by an addClientAuthentication
             // hook, is the flow's own.)
-            if (bound && named !== undefined && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
+            if (bound && named !== undefined && !named?.includes(bound.client_id)) {
+              throw flowClientMismatch(named && named[named.length - 1], bound.client_id);
+            }
             // A response that arrives after the abort is cancelled unread.
             return snapshotOf(await untilAborted(cancelLate(send(target, init), signal), signal), signal);
           },
@@ -429,7 +431,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
-      const request: RequestInit = Object.assign(Object.create(Object.getPrototypeOf(init)), init, { body, signal });
+      const request = { ...init, body, signal };
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
@@ -1678,11 +1680,12 @@ function positiveInteger(value: number, name: string): number {
 /**
  * The client_id a token request authenticates as (HTTP Basic or the body),
  * if any. An HTTP Basic user is read in the convention of what built the
- * header: the SDK's own sends it as is, and an `addClientAuthentication`
- * hook form-url-encodes it (RFC 6749 section 2.3.1), so it is decoded; one
- * that cannot be decoded names no registration (`null`), which never matches.
+ * header: the SDK's own sends it as is; an `addClientAuthentication` hook
+ * may send it as is or form-url-encoded (RFC 6749 section 2.3.1), so it
+ * names the client either way. A header that cannot be decoded names no
+ * registration (`null`), which never matches.
  */
-function presentedClientId(init: RequestInit, hooked: boolean): string | null | undefined {
+function presentedClientIds(init: RequestInit, hooked: boolean): string[] | null | undefined {
   const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
   if (basic) {
     let user: string;
@@ -1691,14 +1694,15 @@ function presentedClientId(init: RequestInit, hooked: boolean): string | null | 
     } catch {
       return null;
     }
-    if (!hooked) return user;
+    if (!hooked) return [user];
     try {
-      return decodeURIComponent(user.replace(/\+/g, " "));
+      return [user, decodeURIComponent(user.replace(/\+/g, " "))];
     } catch {
-      return null;
+      return [user];
     }
   }
-  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
+  const named = init.body instanceof URLSearchParams ? init.body.get("client_id") : null;
+  return named === null ? undefined : [named];
 }
 
 function usableClientInformation(
@@ -1762,7 +1766,7 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
 
 const REQUEST_INIT_OPTIONS = [
   "body", "cache", "credentials", "duplex", "headers", "integrity", "keepalive", "method",
-  "mode", "priority", "redirect", "referrer", "referrerPolicy", "signal", "window",
+  "mode", "priority", "redirect", "referrer", "referrerPolicy", "signal", "window", "dispatcher", "cf",
 ] as const;
 
 /**
@@ -1772,10 +1776,13 @@ const REQUEST_INIT_OPTIONS = [
  * them (streams) are kept as they are, as are other fetch options.
  */
 function frozenInit(init: RequestInit): RequestInit {
-  // The init's prototype is kept, so inherited fetch extensions (a Node dispatcher, say) still apply.
-  const copy: Record<PropertyKey, unknown> = Object.create(Object.getPrototypeOf(init));
-  for (const key of Reflect.ownKeys(init)) copy[key] = (init as Record<PropertyKey, unknown>)[key];
-  // Fetch reads these by property access: inherited or getter-backed ones count too.
+  // Each option is read once, into a plain object: own and inherited ones,
+  // and the fetch options (with a Node dispatcher and Cloudflare's cf) a
+  // getter provides, so later changes to the caller's objects never reach it.
+  const copy: Record<PropertyKey, unknown> = {};
+  const source = init as Record<PropertyKey, unknown>;
+  for (const key in init) copy[key] = source[key];
+  for (const key of Reflect.ownKeys(init)) copy[key] = source[key];
   for (const option of REQUEST_INIT_OPTIONS) {
     const value = (init as Record<string, unknown>)[option];
     if (value !== undefined) copy[option] = value;
@@ -2000,10 +2007,15 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** RFC 6749 section 5.2: the characters of an error code, description and URI. */
+/** RFC 6749 section 5.2: the characters of an error code. */
 const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
-const OAUTH_ERROR_DESCRIPTION = /^[\x20\x21\x23-\x5B\x5D-\x7E]*$/;
-const OAUTH_ERROR_URI = /^[\x21\x23-\x5B\x5D-\x7E]*$/;
+/**
+ * Servers do send quotes, backslashes and other languages in a description,
+ * so only what cannot be in one is refused: control characters, and in a URI
+ * also whitespace.
+ */
+const OAUTH_ERROR_DESCRIPTION = /^[^\x00-\x1F\x7F]*$/;
+const OAUTH_ERROR_URI = /^[^\x00-\x20\x7F]*$/;
 
 /**
  * A well-formed OAuth error response from the token endpoint (RFC 6749

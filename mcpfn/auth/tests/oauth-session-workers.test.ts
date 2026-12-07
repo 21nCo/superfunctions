@@ -396,11 +396,8 @@ describe("pending authorization lifecycle", () => {
       });
       const provider = worker(slow);
       const flow = async (name: string) => {
-        const state = await provider.state();
         const verifier = `test-code-verifier-${name}`;
-        await provider.saveCodeVerifier(verifier);
-        await provider.redirectToAuthorization(authorizationUrl(state, verifier));
-        return { state, verifier };
+        return { state: await startPendingAuthorization(provider, verifier), verifier };
       };
       const flows = await Promise.all([flow("first"), flow("second"), flow("third")]);
       for (const { state, verifier } of flows) {
@@ -1143,10 +1140,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
     /** The SDK's own `finishAuth()`: the provider that started the flow exchanges its code. */
     async function startedFlow(session: () => McpFnOAuthSessionStore, verifier: string) {
       const provider = worker(session());
-      const state = await provider.state();
-      await provider.saveCodeVerifier(verifier);
-      await provider.redirectToAuthorization(authorizationUrl(state, verifier));
-      return { provider, state };
+      return { provider, state: await startPendingAuthorization(provider, verifier) };
     }
 
     it("completes the flow whose verifier it presents after the same provider starts another one", async () => {
@@ -2480,8 +2474,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["a 401 invalid_grant", 401, { error: "invalid_grant" }],
     ["an error without an error code", 400, { error: "" }],
     ["an error code outside OAuth's characters", 400, { error: "invalid_grant\n" }],
-    ["an error description outside OAuth's characters", 400, { error: "invalid_grant", error_description: "test\nline" }],
-    ["an error URI outside OAuth's characters", 401, { error: "invalid_client", error_uri: "https://example.test/a b" }],
+    ["an error description with a control character", 400, { error: "invalid_grant", error_description: "test\nline" }],
+    ["an error URI with a space", 401, { error: "invalid_client", error_uri: "https://example.test/a b" }],
   ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2578,6 +2572,27 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect((send.mock.calls[0]![1] as { dispatcher?: unknown }).dispatcher).toBe(dispatcher);
   });
 
+  it("sends a refresh whose options are getters once, as read, with the fetch kept from following redirects", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const seen: (RequestRedirect | undefined)[] = [];
+    const capture: FetchLike = async (url, init) => {
+      seen.push(init?.redirect);
+      return server.fetchFn(url, init);
+    };
+    class GetterInit {
+      body = refreshRequest("test-refresh-one").body;
+      get method() { return "POST"; }
+      get redirect(): RequestRedirect { return "follow"; }
+    }
+    const provider = worker(session());
+    await provider.tokens();
+    const response = await provider.coordinateFetch(capture)(TOKEN_URL, new GetterInit() as unknown as RequestInit);
+    expect(response.status).toBe(200);
+    expect(seen).toEqual(["manual"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
   it("presents the refresh token the request named when the caller edits its form while the claim is taken", async () => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2672,12 +2687,13 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
   });
 
   it.each([
-    [400, "invalid_grant"],
-    [401, "invalid_client"],
-  ] as const)("releases the claim after a well-formed %i %s, so a later worker's claim is not refused as dispatched", async (status, error) => {
+    [400, "invalid_grant", undefined],
+    [401, "invalid_client", undefined],
+    [400, "invalid_grant", 'Invalid "refresh_token" für test'],
+  ] as const)("releases the claim after a well-formed %i %s (description %s), so a later worker's claim is not refused as dispatched", async (status, error, description) => {
     const session = await authorized();
     const store = session();
-    const rejecting: FetchLike = async () => json(status, { error });
+    const rejecting: FetchLike = async () => json(status, { error, ...(description ? { error_description: description } : {}) });
     const first = await worker(store).coordinateFetch(rejecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(first.status).toBe(status);
     const { version } = await store.getTokenRecord!();
@@ -3999,6 +4015,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       ["form-encoded by an authentication hook, for the flow's own client", true, "own", true],
       ["unencoded, as the SDK sends it, for the flow's own client", false, "raw", true],
       ["unencoded, as the SDK sends it, for another client whose id decodes to the flow's", false, "alias", false],
+      ["unencoded by an authentication hook, for the flow's own client", true, "raw", true],
       ["form-encoded by an authentication hook, for another client", true, "other", false],
       ["that an authentication hook sent undecodable", true, "undecodable", false],
       ["in a header that is not Base64", false, "not-base64", false],
@@ -4018,7 +4035,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         undecodable: "test-client%zz",
         "not-base64": "",
       }[presents];
-      const credentials = presents === "not-base64" ? "Basic test-not-base64!" : `${user}:${hooked ? formEncoded(secret) : secret}`;
+      const credentials = presents === "not-base64" ? "Basic test-not-base64!" : `${user}:${presents === "raw" ? secret : formEncoded(secret)}`;
       let sent = false;
       // With a hook, the SDK sends the header the hook builds instead of its own.
       const callback = sdkCallback(worker(session(), hooked ? { addClientAuthentication: async () => undefined } : {}), state, {
