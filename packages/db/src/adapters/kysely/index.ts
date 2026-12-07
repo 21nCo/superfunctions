@@ -158,25 +158,32 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
 
     return {
       inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
-        // Inspect the same selection Kysely builds for CRUD, after identifier plugins.
-        const query = applySelect(db.selectFrom(resolveTable(model)), [...fields]);
-        const node: SelectQueryNode = query.toOperationNode();
-        const from = node.from?.froms;
-        const table = from?.[0] as TableNode | undefined;
-        if (from?.length !== 1 || table?.kind !== 'TableNode') {
-          throw new Error('SQLite inspection requires a single Kysely table');
-        }
-        if (fields.length > 0 && node.selections?.length !== fields.length) {
+        const query = db.selectFrom(resolveTable(model));
+        const readProjection = (select: string[]) => {
+          const node: SelectQueryNode = applySelect(query, select).toOperationNode();
+          const from = node.from?.froms;
+          const table = from?.[0] as TableNode | undefined;
+          if (from?.length !== 1 || table?.kind !== 'TableNode') {
+            throw new Error('SQLite inspection requires a single Kysely table');
+          }
+          return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
+        };
+        const { table, schema, selections } = readProjection([...fields]);
+        if (fields.length > 0 && selections?.length !== fields.length) {
           throw new Error('SQLite inspection requires one Kysely column per field');
         }
-        const columns = Object.fromEntries(fields.map((field, index) => {
-          const selection = node.selections?.[index]?.selection;
-          if (selection?.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+        // Plugins can reorder selections. Resolve each field on its own to
+        // associate the transformed column with the original field name.
+        const columns = Object.fromEntries(fields.map((field) => {
+          const projection = readProjection([field]);
+          const selection = projection.selections?.[0]?.selection;
+          if (projection.table !== table || projection.schema !== schema || projection.selections?.length !== 1 ||
+            selection?.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
             throw new Error(`No simple Kysely column for field "${field}"`);
           }
           return [field, selection.column.column.name];
         }));
-        return { table: table.table.identifier.name, schema: table.table.schema?.name, columns };
+        return { table, schema, columns };
       }) : undefined,
 
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {

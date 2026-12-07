@@ -95,7 +95,15 @@ async function openKysely(): Promise<Driver> {
   const statements: Statement[] = [];
   const db = new Kysely({
     dialect: new SqliteDialect({ database }),
-    plugins: [new CamelCasePlugin(), new ParseJSONResultsPlugin()],
+    plugins: [new CamelCasePlugin(), new ParseJSONResultsPlugin(), {
+      transformQuery({ node }) {
+        if (node.kind === 'SelectQueryNode' && node.selections) {
+          return { ...node, selections: [...node.selections].reverse() };
+        }
+        return node;
+      },
+      async transformResult({ result }) { return result; },
+    }],
     log(event) {
       if (event.level === 'query') statements.push({ sql: event.query.sql, params: event.query.parameters });
     },
@@ -130,7 +138,7 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   const data = { [idField]: 2, [parentField]: 1 };
   await adapter.create({ model, data });
   const where = [{ field: idField, operator: 'eq' as const, value: 2 }];
-  expect(await adapter.findOne({ model, where })).toMatchObject(data);
+  expect(await adapter.findOne({ model, where, select: Object.keys(data) })).toEqual(data);
   const before = await readStoredRows(query);
   expect(before[0][0]).toMatchObject({ entry_id: 1, restrict_parent: null });
   expect(before[0][1]).toMatchObject({ entry_id: 2, restrict_parent: 1 });

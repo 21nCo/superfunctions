@@ -4,12 +4,23 @@ import { test } from 'node:test';
 import { readSqliteModel } from '../adapters/sqlite-metadata.ts';
 import { expectedKeys, fieldColumns, readStoredRows, seedStatements, table } from './sqlite-inspection-fixture.mjs';
 
-test('reads mapped SQLite columns and constraints without changing rows', async (t) => {
+function openNodeSqlite(t, seed = seedStatements) {
   const db = new DatabaseSync(':memory:');
   let open = true;
-  t.after(() => { if (open) db.close(); });
-  for (const sql of seedStatements) db.exec(sql);
+  const close = () => {
+    if (open) {
+      db.close();
+      open = false;
+    }
+  };
+  t.after(close);
+  for (const sql of seed) db.exec(sql);
   const query = async (sql, params = []) => db.prepare(sql).all(...params);
+  return { query, close };
+}
+
+test('reads mapped SQLite columns and constraints without changing rows', async (t) => {
+  const { query, close } = openNodeSqlite(t);
   const before = await readStoredRows(query);
   const statements = [];
   const result = await readSqliteModel(async (sql, params) => {
@@ -38,20 +49,16 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   });
 
   // A closed SQLite connection cannot supply a confirmed empty result.
-  db.close();
-  open = false;
+  close();
   await assert.rejects(readSqliteModel(query, { table: 'no_references', columns: {} }), /closed|not open/i);
 });
 
 test('uses SQLite lookup order and binds names with SQL punctuation', async (t) => {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
   const name = "Odd' name?";
-  db.exec(`
+  const { query } = openNodeSqlite(t, [`
     CREATE TABLE "${name}" (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES "${name}"(id));
     CREATE TEMP TABLE "${name}" (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES "${name}"(id) ON DELETE RESTRICT);
-  `);
-  const query = async (sql, params) => db.prepare(sql).all(...params);
+  `]);
   const temp = await readSqliteModel(query, { table: name.toUpperCase(), columns: { id: 'ID' } });
   assert.equal(temp.status, 'ok');
   assert.equal(temp.inspection.table, name);
@@ -65,21 +72,39 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
 });
 
 test('rejects unavailable metadata when SQLite supplies no rows from a metadata source', async (t) => {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  for (const sql of seedStatements) db.exec(sql);
+  const bomTable = 'bom_reference';
+  const { query } = openNodeSqlite(t, [...seedStatements, `
+    CREATE TABLE ${bomTable} (id INTEGER PRIMARY KEY, parent INTEGER,
+      FOREIGN KEY (parent) \uFEFFREFERENCES ${bomTable}(id) ON DELETE RESTRICT);
+    CREATE INDEX missing ON ${bomTable}(parent);
+    ATTACH ':memory:' AS "aux?";
+    CREATE TABLE "aux?".attached_only (id INTEGER PRIMARY KEY);
+  `]);
+  const restrict = await readSqliteModel(query, { table: bomTable, columns: {} });
+  assert.equal(restrict.inspection.foreignKeys[0].onDelete, 'RESTRICT');
+  assert.deepEqual(await readSqliteModel(query, { table: 'missing', columns: {} }), { status: 'missing-table' });
+
+  const hideTableListForName = [/pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"];
+  const hideTableXinfo = [/pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"];
+  const hideForeignKeys = [/pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"];
 
   const cases = [
-    ['table_list', /pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"],
-    ['table_list for the mapped table', /pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"],
-    ['table_xinfo', /pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"],
-    ['foreign_key_list', /pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"],
-    ['schema DDL', /SELECT sql FROM/g, 'SELECT NULL FROM'],
+    ['table_list', table, [/pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"]],
+    ['table_list for the mapped table', table, hideTableListForName],
+    ['table_list and table_xinfo for the mapped table', table, hideTableListForName, hideTableXinfo],
+    ['table_list and table_xinfo for an attached table', 'attached_only', hideTableListForName, hideTableXinfo],
+    ['table_xinfo', table, hideTableXinfo],
+    ['foreign_key_list', table, hideForeignKeys],
+    ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, hideForeignKeys],
+    ['schema DDL', 'no_references', [/SELECT sql FROM/g, 'SELECT NULL FROM']],
+    ['schema names', 'missing', [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
+      'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema) WHERE name IS NULL']],
+    ['database_list', 'attached_only', [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
   ];
-  for (const [source, expression, replacement] of cases) {
-    const query = async (sql, params) => db.prepare(sql.replace(expression, replacement)).all(...params);
-    const name = source === 'schema DDL' ? 'no_references' : table;
-    await assert.rejects(readSqliteModel(query, { table: name, columns: {} }), source);
+  for (const [source, name, ...replacements] of cases) {
+    const suppressed = (sql, params) => query(replacements.reduce((statement, [pattern, replacement]) =>
+      statement.replace(pattern, replacement), sql), params);
+    await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), source);
   }
   await assert.rejects(readSqliteModel(async () => [], { table, columns: {} }), /Invalid SQLite metadata result/);
 });

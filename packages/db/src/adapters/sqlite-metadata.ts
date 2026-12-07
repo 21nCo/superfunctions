@@ -9,20 +9,29 @@ export interface SqliteModelMapping {
 // Resolve unqualified names in SQLite's lookup order (temp, main, then attached
 // databases in attachment order). Read columns and outgoing keys in the same
 // statement so a concurrent DDL change cannot mix two versions of the table.
-function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchema?: string): string {
+function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchemas: readonly string[]): string {
   // D1 supports temp and main and denies PRAGMA database_list.
   const join = platform === 'sqlite' ? 'JOIN pragma_database_list() AS d ON d.name = t.schema' : '';
   const databaseOrder = platform === 'sqlite' ? 'd.seq' : '0';
-  const catalog = (schema: string) => {
-    const identifier = '"' + schema.replace(/"/g, '""') + '"';
-    return `(SELECT sql FROM ${identifier}.sqlite_schema WHERE name = t.name AND type = 'table')`;
-  };
-  const attachedCatalog = attachedSchema === undefined ? '' : `WHEN ? THEN ${catalog(attachedSchema)}`;
-  // A usable catalog PRAGMA and no columns for the requested table together
-  // distinguish a missing table from a suppressed table-list result.
+  const catalog = (schema: string) => `"${schema.replace(/"/g, '""')}".sqlite_schema`;
+  const ddl = (schema: string) => `(SELECT sql FROM ${catalog(schema)} WHERE name = t.name AND type = 'table')`;
+  const attachedDdl = attachedSchemas.map((schema) => `WHEN ? THEN ${ddl(schema)}`).join('\n');
+  // Check the catalogs independently of the table PRAGMAs. A NULL name can
+  // mean that SQLite's authorizer hid a catalog entry, so it prevents a match
+  // from being ruled out. SQLite's own catalog aliases have no catalog entry.
+  const noCatalogMatch = (schema: string) => `NOT EXISTS (
+    SELECT 1 FROM ${catalog(schema)}
+    WHERE name IS NULL OR (name = r.name COLLATE NOCASE AND COALESCE(type, 'table') IN ('table', 'view'))
+  )`;
+  const attachedCatalogChecks = attachedSchemas.map((schema) => `AND ${noCatalogMatch(schema)}`).join('\n');
   const databaseListAvailable = platform === 'sqlite'
-    ? "AND EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')"
+    ? `AND EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')
+       AND NOT EXISTS (SELECT 1 FROM pragma_database_list() WHERE name IS NULL)`
     : '';
+  const attachments = platform === 'sqlite'
+    ? `json((SELECT json_group_array(d.name) FROM pragma_database_list() AS d
+        WHERE d.name NOT IN ('main', 'temp') AND (r.schema IS NULL OR d.name = r.schema COLLATE NOCASE)))`
+    : "json('[]')";
   return `
   WITH requested AS (SELECT ? AS name, ? AS schema),
   resolved AS (
@@ -39,14 +48,17 @@ function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchema?: string)
     'type', t.type,
     'columnCount', t.ncol,
     'ddl', CASE t.schema
-      WHEN 'main' THEN ${catalog('main')}
-      WHEN 'temp' THEN ${catalog('temp')}
-      ${attachedCatalog}
+      WHEN 'main' THEN ${ddl('main')}
+      WHEN 'temp' THEN ${ddl('temp')}
+      ${attachedDdl}
     END,
-    'confirmedMissing', CASE WHEN t.name IS NULL THEN
-      EXISTS (SELECT 1 FROM pragma_table_list('sqlite_master') WHERE schema = 'main')
+    'attachedSchemas', CASE WHEN t.name IS NULL THEN ${attachments} END,
+    'noCatalogMatch', CASE WHEN t.name IS NULL THEN
+      r.name COLLATE NOCASE NOT IN ('sqlite_schema', 'sqlite_master', 'sqlite_temp_schema', 'sqlite_temp_master')
+      AND (COALESCE(r.schema <> 'main' COLLATE NOCASE, 0) OR ${noCatalogMatch('main')})
+      AND (COALESCE(r.schema <> 'temp' COLLATE NOCASE, 0) OR ${noCatalogMatch('temp')})
       ${databaseListAvailable}
-      AND NOT EXISTS (SELECT 1 FROM pragma_table_xinfo(r.name, r.schema))
+      ${attachedCatalogChecks}
     END,
     'columns', CASE WHEN t.name IS NOT NULL THEN
       json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c))
@@ -71,14 +83,28 @@ export async function readSqliteModel(
   platform: 'sqlite' | 'd1' = 'sqlite',
 ): Promise<InspectionResult> {
   const initial = await readMetadata(query, mapping, platform);
-  if (initial.name === null && initial.confirmedMissing === 1) return { status: 'missing-table' };
+  if (initial.name === null) {
+    const { attachedSchemas } = initial;
+    if (initial.noCatalogMatch !== 1 || !Array.isArray(attachedSchemas) || !attachedSchemas.every(isName)) {
+      throw new Error('Could not confirm absence in the SQLite catalogs');
+    }
+    if (attachedSchemas.length > 0) {
+      const verified = await readMetadata(query, mapping, platform, attachedSchemas);
+      const checkedSchemas = verified.attachedSchemas;
+      if (verified.name !== null || verified.noCatalogMatch !== 1 || !Array.isArray(checkedSchemas) ||
+        checkedSchemas.length !== attachedSchemas.length || attachedSchemas.some((schema) => !checkedSchemas.includes(schema))) {
+        throw new Error('Could not confirm absence in the attached SQLite catalogs');
+      }
+    }
+    return { status: 'missing-table' };
+  }
 
   // Qualifying an attached catalog requires its name up front. Read the full
   // result again so the DDL and PRAGMAs describe the same schema snapshot.
   let metadata = initial;
   if (platform === 'sqlite' && isName(initial.schema) && initial.schema !== 'main' && initial.schema !== 'temp' &&
     Array.isArray(initial.foreignKeys) && initial.foreignKeys.length === 0) {
-    metadata = await readMetadata(query, mapping, platform, initial.schema);
+    metadata = await readMetadata(query, mapping, platform, [initial.schema]);
     if (metadata.schema !== initial.schema) throw new Error('SQLite table resolution changed during inspection');
   }
   const { name, schema: schemaName, type, columnCount, ddl, columns: storedColumns, foreignKeys: storedKeys } = metadata;
@@ -118,11 +144,10 @@ async function readMetadata(
   query: RawSqlExecutor['query'],
   mapping: SqliteModelMapping,
   platform: 'sqlite' | 'd1',
-  attachedSchema?: string,
+  attachedSchemas: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
-  const params = [mapping.table, mapping.schema ?? null];
-  if (attachedSchema !== undefined) params.push(attachedSchema);
-  const [row] = await query(inspectionStatement(platform, attachedSchema), params);
+  const params = [mapping.table, mapping.schema ?? null, ...attachedSchemas];
+  const [row] = await query(inspectionStatement(platform, attachedSchemas), params);
   // The leading JSON whitespace keeps Kysely's eager JSON result plugin from
   // decoding identifiers that themselves look like JSON arrays or objects.
   const metadata: unknown = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
@@ -135,9 +160,11 @@ async function readMetadata(
 function hasReferencesKeyword(ddl: string): boolean {
   // SQLite can suppress PRAGMA rows through its authorizer. To verify an
   // empty list, check for REFERENCES outside comments and quoted SQL tokens.
-  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$\u0080-\uFFFF]+/g;
+  // Split at non-ASCII characters conservatively. In particular, SQLite can
+  // treat U+FEFF immediately before REFERENCES as whitespace.
+  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$]+/g;
   for (const [token] of ddl.matchAll(tokens)) {
-    if (token.toUpperCase() === 'REFERENCES') return true;
+    if (foldIdentifier(token) === 'references') return true;
   }
   return false;
 }
