@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.10
+
+- Update `@uifn/theme` to 0.0.6 and `@uifn/registry` to 0.0.9, and regenerate the story metadata for the new Registry catalog.
+
 ## 0.0.9
 
 - Update exact UIfn package versions for the public color roles.
