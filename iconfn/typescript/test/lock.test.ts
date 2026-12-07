@@ -200,6 +200,20 @@ describe("IconFn lock", () => {
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(data));
   });
 
+  it("distinguishes an aggregate with a missing manifest from an absent set", async () => {
+    rmSync(setFiles(project, "example"), { recursive: true });
+    const data = aggregateFixtureSet(project, "example", { icons: initialIcons });
+    const manifest = join(project, "node_modules", "@iconify", "json", "package.json");
+    expect(await run("generate")).toBe(0);
+    rmSync(manifest);
+    expect(await run("diff", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("Incomplete Iconify installation"));
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(manifest));
+    rmSync(data);
+    expect(await run("diff", "--json")).toBe(0);
+    expect(JSON.parse(io.log.mock.lastCall![0]).removed).toEqual([...refs].sort());
+  });
+
   it("distinguishes a removed set from malformed data", async () => {
     expect(await run("generate")).toBe(0);
     const set = setFiles(project, "example");

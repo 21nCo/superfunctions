@@ -68,15 +68,19 @@ function resolveOptional(require: NodeRequire, specifier: string, subpath?: stri
 function locateData(
   require: NodeRequire, name: string, iconsPath: string, infoPath: string, reportIncomplete?: (path: string) => void,
 ): PackageFiles | undefined {
-  const manifest = resolveOptional(require, `${name}/package.json`);
+  const manifest = resolveOptional(require, `${name}/package.json`, "package.json");
   // require.resolve can remember a path across commands in the same process.
   if (!manifest || !existsSync(manifest)) {
-    if (reportIncomplete && name !== "@iconify/json") {
-      for (const path of [iconsPath, infoPath]) {
+    if (reportIncomplete) {
+      // An aggregate index alone is not evidence that this set is installed.
+      const aggregate = name === "@iconify/json";
+      const candidates = aggregate ? [iconsPath] : [iconsPath, infoPath];
+      for (const path of candidates) {
         try {
           const present = resolveOptional(require, `${name}/${path}`, path);
           if (!present || !existsSync(present)) continue;
-          reportIncomplete(join(dirname(present), "package.json"));
+          const root = aggregate ? dirname(dirname(present)) : dirname(present);
+          reportIncomplete(join(root, "package.json"));
           break;
         } catch (error) {
           // This probe supplies diagnostics only after ordinary fallback fails.
