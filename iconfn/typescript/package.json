@@ -66,6 +66,14 @@
     "ajv": "8.20.0",
     "saxes": "6.0.0"
   },
+  "peerDependencies": {
+    "svelte": ">=5.20.0"
+  },
+  "peerDependenciesMeta": {
+    "svelte": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@iconfn/react-19-test": "0.0.0",
     "@iconify-json/lucide": "1.2.154",
@@ -75,6 +83,8 @@
     "jsdom": "26.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "svelte": "5.46.4",
+    "svelte-check": "4.7.5",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
