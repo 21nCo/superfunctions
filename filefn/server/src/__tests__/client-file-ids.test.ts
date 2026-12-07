@@ -2668,7 +2668,7 @@ describe('upload completion fencing (FILE-19)', () => {
         // Any completion call finishes the recorded publication at once.
         const done = await within(staged.complete(), 1_000);
         expect(done.status).toBe(200);
-        expect(done.json.data).toEqual({ fileId: CLIENT_ID, versionId });
+        expect(done.json.data).toEqual({ uploadSessionId: staged.uploadSessionId, fileId: CLIENT_ID, versionId });
         expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('replacement');
         expect(uploaded).toHaveLength(replace ? 2 : 1);
         expect(uploaded.at(-1)).toBe(versionId);
@@ -2771,7 +2771,7 @@ describe('upload completion fencing (FILE-19)', () => {
 
     const done = await staged.complete();
     expect(done.status).toBe(200);
-    expect(done.json.data).toEqual({ fileId: CLIENT_ID, versionId: published });
+    expect(done.json.data).toEqual({ uploadSessionId: staged.uploadSessionId, fileId: CLIENT_ID, versionId: published });
     expect((await versionRows(database, CLIENT_ID)).map((version) => version.versionId)).toEqual([published]);
     expect(uploaded).toEqual([published]);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('legacy bytes');
@@ -2795,7 +2795,7 @@ describe('upload completion fencing (FILE-19)', () => {
       expect((await rawSession(database, staged.uploadSessionId))!.status).toBe('completed');
       expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('kept past expiry');
       expect(uploaded).toEqual([versionId]);
-      expect((await staged.complete()).json.data).toEqual({ fileId: CLIENT_ID, versionId });
+      expect((await staged.complete()).json.data).toEqual({ uploadSessionId: staged.uploadSessionId, fileId: CLIENT_ID, versionId });
       expect((await app.call('DELETE', `/${CLIENT_ID}`, { user: 'user_a' })).status).toBe(200);
     }
   });
