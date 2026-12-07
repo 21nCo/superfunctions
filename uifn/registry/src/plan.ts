@@ -323,10 +323,9 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   const advanced = dependencies.filter(dependency => dependency.operation === 'update');
   if (advanced.length) {
     const effective = npmDirectDependencies(packageJson);
-    const previousPins = packageResult.value.dependencies as Record<string, string>;
     const shadowed = advanced.find(({ name, resolvedVersion }) => {
       const spec = effective[name];
-      return typeof spec !== 'string' || !semver.satisfies(resolvedVersion, spec) || semver.satisfies(previousPins[name], spec);
+      return typeof spec !== 'string' || !semver.validRange(spec) || semver.minVersion(spec)?.version !== resolvedVersion;
     });
     if (shadowed) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Another dependency section pins ${shadowed.name} to ${String(effective[shadowed.name])}.`);
     const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);

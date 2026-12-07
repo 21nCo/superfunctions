@@ -285,6 +285,24 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
+  it('rejects a disjoint optional dependency range that permits an earlier release', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      const { current, previous } = previousPin(rootDir, '@uifn/recipes');
+      const [major, minor, patch] = previous.split('.').map(Number);
+      const earlier = `${major}.${minor}.${patch - 1}`;
+      const packagePath = path.join(rootDir, 'package.json');
+      const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+      manifest.optionalDependencies = { '@uifn/recipes': `${earlier} || ^${current}` };
+      writeFileSync(packagePath, JSON.stringify(manifest));
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('@uifn/recipes') }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
   it('refuses to recreate missing tracked source during a catalog upgrade', () => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
