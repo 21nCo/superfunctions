@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Validate optional scrim, focus ring and info color roles.
+
 ## 0.0.3
 
 - Import DTCG primitive tokens, with mode selection and semantic path mapping.

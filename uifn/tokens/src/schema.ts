@@ -83,6 +83,9 @@ export const PUBLIC_TOKEN_GROUPS = {
     danger: ['solid', 'subtle', 'contrast'],
     warning: ['solid', 'subtle', 'contrast'],
     success: ['solid', 'subtle', 'contrast'],
+    info: ['solid', 'subtle', 'contrast'],
+    overlay: ['scrim'],
+    focus: ['ring'],
     custom: ['solid', 'subtle', 'contrast'],
   },
   radius: {
