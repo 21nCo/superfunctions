@@ -175,6 +175,16 @@ describe("resolveIcon", () => {
     }
   });
 
+  it("looks for icon data before loading the set metadata", () => {
+    const fixture = aggregateFixture();
+    const manifest = join(fixture.cwd, "node_modules", "@iconify", "json", "package.json");
+    writeFileSync(manifest, JSON.stringify({
+      exports: { "./*": "./*", "./collections.json": "./missing-metadata.json" },
+    }));
+    expect(() => resolveIcon("uninstalled:house", fixture)).toThrow('Icon set "uninstalled" was not found');
+    expect(() => resolveIcon("fixture:base", fixture)).toThrow(/Cannot find module .*missing-metadata\.json/);
+  });
+
   it("names up to five nearby matches for an unknown icon", () => {
     const { cwd } = aggregateFixture();
     expect(() => resolveIcon("fixture:baze", { cwd })).toThrow(/Unknown icon .*Closest names: base, [^.]+\./);

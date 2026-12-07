@@ -65,18 +65,18 @@ function locateData(
 ): PackageFiles | undefined {
   const manifest = resolveOptional(require, `${name}/package.json`);
   if (!manifest) return undefined;
-  const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
-  const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
-  if (!icons || !info) return undefined;
 
   // A package without exports can fall through to an ancestor installation
   // for a missing subpath. All three files must come from the selected copy.
   const root = dirname(manifest);
-  const local = [icons, info].every((path) => {
+  const local = (path: string) => {
     const pathFromRoot = relative(root, path);
     return !isAbsolute(pathFromRoot) && pathFromRoot !== ".." && !pathFromRoot.startsWith(`..${sep}`);
-  });
-  return local ? { manifest, icons, info, aggregate } : undefined;
+  };
+  const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
+  if (!icons || !local(icons)) return undefined;
+  const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
+  return info && local(info) ? { manifest, icons, info, aggregate } : undefined;
 }
 
 function locatePackage(require: NodeRequire, prefix: string): PackageFiles {
