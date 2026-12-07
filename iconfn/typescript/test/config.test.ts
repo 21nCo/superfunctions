@@ -87,6 +87,18 @@ describe("loadConfig", () => {
     }
   });
 
+  it("checks the canonical directory even when sibling paths differ only in case", () => {
+    const sibling = join(root, "Project");
+    mkdirSync(sibling, { recursive: true });
+    const outDir = "../Project/icons";
+    write({ ...valid, targets: [{ framework: "svg", outDir }] });
+    if (realpathSync.native(project) === realpathSync.native(sibling)) {
+      expect(loadConfig(configPath).config.targets[0].outDir).toBe(outDir);
+    } else {
+      expect(() => loadConfig(configPath)).toThrow("$/targets/0/outDir");
+    }
+  });
+
   it("uses the same resolved config for reading and resolving paths", () => {
     const outside = join(root, "outside");
     const nested = join(outside, "nested");

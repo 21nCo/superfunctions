@@ -1,10 +1,11 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { IconifyJSON } from "@iconify/types";
 import { internalGetIconData } from "@iconify/utils/lib/icon-set/get-icon";
 import { quicklyValidateIconSet } from "@iconify/utils/lib/icon-set/validate-basic";
 import { iconToSVG } from "@iconify/utils/lib/svg/build";
+import { isWithinDirectory } from "./paths.js";
 
 export interface ResolveIconOptions {
   /** Directory containing the project's IconFn configuration (use configDir from loadConfig). */
@@ -69,14 +70,10 @@ function locateData(
   // A package without exports can fall through to an ancestor installation
   // for a missing subpath. All three files must come from the selected copy.
   const root = dirname(manifest);
-  const local = (path: string) => {
-    const pathFromRoot = relative(root, path);
-    return !isAbsolute(pathFromRoot) && pathFromRoot !== ".." && !pathFromRoot.startsWith(`..${sep}`);
-  };
   const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
-  if (!icons || !local(icons)) return undefined;
+  if (!icons || !isWithinDirectory(root, icons)) return undefined;
   const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
-  return info && local(info) ? { manifest, icons, info, aggregate } : undefined;
+  return info && isWithinDirectory(root, info) ? { manifest, icons, info, aggregate } : undefined;
 }
 
 function locatePackage(require: NodeRequire, prefix: string): PackageFiles {

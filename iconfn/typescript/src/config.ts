@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
+import { isWithinDirectory } from "./paths.js";
 
 export interface IconFnConfig {
   $schema?: string;
@@ -26,11 +27,6 @@ function errorLocation(error: ErrorObject): string {
   return `$${error.instancePath}${suffix}`;
 }
 
-function inside(base: string, path: string): boolean {
-  const difference = relative(base, path);
-  return !isAbsolute(difference) && difference !== ".." && !difference.startsWith(`..${sep}`);
-}
-
 function validateComponentNames(icons: IconFnConfig["icons"], path: string): void {
   const used = new Map<string, number>();
   icons.forEach((item, index) => {
@@ -50,7 +46,12 @@ function validateComponentNames(icons: IconFnConfig["icons"], path: string): voi
 function canonicalOutput(base: string, path: string, location: string, escape: string): string {
   const { root } = parse(path);
   const separators = sep === "\\" ? /[\\/]/ : "/";
-  let current = root;
+  let current: string;
+  try {
+    current = realpathSync.native(root);
+  } catch (error) {
+    throw new Error(`${location}: cannot resolve output directory`, { cause: error });
+  }
   for (const segment of path.slice(root.length).split(separators)) {
     if (!segment || segment === ".") continue;
     const candidate = join(current, segment);
@@ -61,7 +62,7 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
         throw new Error(`${location}: cannot inspect output directory`, { cause: error });
       }
       // Recursive creation must also keep every new parent inside the project.
-      if (!inside(base, candidate)) throw new Error(escape);
+      if (!isWithinDirectory(base, candidate)) throw new Error(escape);
       current = candidate;
       continue;
     }
@@ -83,7 +84,7 @@ function validateOutDir(base: string, outDir: string, location: string): void {
   // Resolve components as the filesystem would if missing directories were
   // created. Check path.resolve semantics too, since callers may normalize.
   for (const candidate of new Set([rawPath, normalizedPath])) {
-    if (!inside(base, canonicalOutput(base, candidate, location, escape))) throw new Error(escape);
+    if (!isWithinDirectory(base, canonicalOutput(base, candidate, location, escape))) throw new Error(escape);
   }
 }
 
