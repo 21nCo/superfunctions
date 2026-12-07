@@ -6,7 +6,7 @@ import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
-import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
+import { closestIconNames, findInstalledSet, resolveIcon, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
@@ -266,4 +266,17 @@ export async function loadCustomSets(
     sets.set(prefix, await importSet(tools, directory, prefix, definition, report));
   }
   return sets;
+}
+
+export function resolveProjectIcon(ref: string, configDir: string, custom?: Map<string, Map<string, ResolvedIcon>>): ResolvedIcon {
+  const [prefix, name] = ref.split(":");
+  const set = custom?.get(prefix);
+  if (!set) return resolveIcon(ref, { cwd: configDir });
+  const icon = set.get(name);
+  if (!icon) {
+    const suggestions = closestIconNames(name, set.keys());
+    const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
+    throw new Error(`Unknown icon "${ref}" in custom set "${prefix}".${hint}`);
+  }
+  return icon;
 }
