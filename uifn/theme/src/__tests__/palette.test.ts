@@ -32,7 +32,7 @@ describe('brand palettes', () => {
       expect(vars['--uifn-color-accent-subtle']).toBe(palettes[appearance].accentSoft);
       expect(vars['--uifn-color-accent-text']).toBe(palettes[appearance].accentText);
       expect(vars['--uifn-color-text-muted']).toBe(palettes[appearance].textMuted);
-      expect(vars['--uifn-color-text-secondary']).toBe(palettes[appearance].textMuted);
+      expect(measureContrastRatio(vars['--uifn-color-text-secondary'], vars['--uifn-color-surface-depth-4'])).toBeGreaterThanOrEqual(4.5);
       expect(measureContrastRatio(vars['--uifn-color-accent-text'], vars['--uifn-color-accent-subtle'])).toBeGreaterThanOrEqual(4.5);
       expect(measureContrastRatio(vars['--uifn-color-accent-contrast'], vars['--uifn-color-accent-solid'])).toBeGreaterThanOrEqual(4.5);
     }
@@ -106,6 +106,7 @@ describe('brand palettes', () => {
     [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
     [{ surfaceRaised: light.text }, 'color.text.primary', 'color.surface.raised'],
     [{ surfaceMuted: light.text }, 'color.text.primary', 'color.surface.sunken'],
+    [{ surface: light.text, surfaceRaised: light.canvas }, 'color.text.primary', 'color.surface.depth-1'],
   ])('rejects a failing supplied color pair for %j', (roles, foreground, background) => {
     expect(() => createThemeFromPalette({ ...options, light: { ...light, ...roles } })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_CONTRAST_FAILED',
@@ -121,9 +122,9 @@ describe('brand palettes', () => {
     }));
   });
 
-  it.each(['surfaceRaised', 'surfaceMuted'])('uses primary text for secondary labels when muted text fails against %s', (surface) => {
+  it.each(['surfaceRaised', 'surfaceMuted', 'surface'])('uses primary text for secondary labels when muted text fails against %s', (surface) => {
     const themes = createThemeFromPalette({ ...options, light: {
-      ...light, text: '#000', [surface]: '#777', textMuted: '#767676',
+      ...light, text: '#000', surfaceRaised: '#fff', [surface]: '#777', textMuted: '#767676',
     } });
     const vars = mountTheme(themes.light).vars;
     expect(vars['--uifn-color-text-muted']).toBe('#767676');
@@ -132,10 +133,13 @@ describe('brand palettes', () => {
   });
 
   it('keeps derived surfaces readable when the canvas is near the threshold', () => {
-    const { dark: theme } = createThemeFromPalette({ ...options, dark: { ...dark, canvas: '#141414', text: '#7e7e7e' } });
-    const vars = mountTheme(theme).vars;
-    expect(vars['--uifn-color-surface-raised']).toBe('#141414');
-    expect(vars['--uifn-color-surface-overlay']).toBe('#141414');
+    const themes = createThemeFromPalette({ ...options, dark: { ...dark, canvas: '#141414', text: '#7e7e7e' } });
+    const vars = mountTheme(themes.dark).vars;
+    for (const role of ['raised', 'overlay', 'depth-1', 'depth-2', 'depth-3', 'depth-4']) {
+      expect(vars[`--uifn-color-surface-${role}`]).toBe('#141414');
+      expect(measureContrastRatio(vars['--uifn-color-text-primary'], vars[`--uifn-color-surface-${role}`])).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
   });
 
   it('preserves CSS variables while validating their surrounding declarations', () => {

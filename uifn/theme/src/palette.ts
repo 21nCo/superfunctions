@@ -129,7 +129,6 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const canvas = parseColorToOklch(canvasValue);
   const ink = parseColorToOklch(textValue);
   const depthTarget = appearance === 'light' ? DARKEST : LIGHTEST;
-  const depth = (strength: number) => colorToken(tint(canvas, depthTarget, strength));
   const towardInk = (strength: number) => colorToken(tint(canvas, ink, strength));
   const readableSurface = (target: OklchColor, strength: number) => {
     const value = tint(canvas, target, strength);
@@ -140,7 +139,13 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const raisedValue = values.surfaceRaised ?? values.surface ?? readableSurface(LIGHTEST, 0.07);
   const sunkenValue = values.surfaceMuted ?? readableSurface(DARKEST, 0.07);
   const overlayValue = readableSurface(LIGHTEST, 0.12);
-  const secondary = [raisedValue, sunkenValue, overlayValue].every((surface) =>
+  const depths = {
+    'depth-1': values.surface ?? readableSurface(depthTarget, 0.04),
+    'depth-2': readableSurface(depthTarget, 0.07),
+    'depth-3': readableSurface(depthTarget, 0.10),
+    'depth-4': readableSurface(depthTarget, 0.13),
+  };
+  const secondary = [raisedValue, sunkenValue, overlayValue, ...Object.values(depths)].every((surface) =>
     measureContrastRatio(mutedText, surface) >= CONTRAST_MINIMUM
   ) ? mutedText : textValue;
 
@@ -151,10 +156,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
       sunken: colorToken(sunkenValue),
       overlay: colorToken(overlayValue),
       'depth-0': colorToken(canvasValue),
-      'depth-1': depth(0.04),
-      'depth-2': depth(0.07),
-      'depth-3': depth(0.10),
-      'depth-4': depth(0.13),
+      ...Object.fromEntries(Object.entries(depths).map(([role, value]) => [role, colorToken(value)])),
     },
     text: {
       primary: colorToken(textValue, 'color.surface.raised'),
@@ -180,7 +182,11 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     const token = colors.text[role];
     token.$extensions = { uifn: {
       ...token.$extensions?.uifn,
-      additionalContrastAgainst: ['color.surface.sunken', 'color.surface.overlay'],
+      additionalContrastAgainst: [
+        'color.surface.sunken',
+        'color.surface.overlay',
+        ...Object.keys(depths).map((role) => `color.surface.${role}`),
+      ],
     } };
   }
   for (const tone of TONES) {
