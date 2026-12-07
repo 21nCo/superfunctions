@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.7
 
 - Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.

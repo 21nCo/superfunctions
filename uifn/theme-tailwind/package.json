@@ -1,6 +1,6 @@
 {
   "name": "@uifn/theme-tailwind",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Tailwind preset and plugin generation for uifn themes and recipes",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -21,9 +21,9 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/recipes": "0.0.3",
-    "@uifn/theme": "0.0.3",
-    "@uifn/tokens": "0.0.2",
+    "@uifn/recipes": "0.0.4",
+    "@uifn/theme": "0.0.4",
+    "@uifn/tokens": "0.0.3",
     "postcss-selector-parser": "^6.1.4"
   },
   "peerDependencies": {

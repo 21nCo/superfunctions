@@ -12,7 +12,7 @@
   "dependencies": {
     "@mdfn/components": "0.1.1",
     "@mdfn/components-react": "0.1.1",
-    "@uifn/components": "0.0.3",
+    "@uifn/components": "0.0.4",
     "@mdfn/facade": "0.1.1",
     "react": "18.3.1",
     "react-dom": "18.3.1"
