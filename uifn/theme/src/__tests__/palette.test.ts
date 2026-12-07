@@ -45,6 +45,17 @@ describe('brand palettes', () => {
     expect(mountTheme(theme).vars['--uifn-color-accent-solid']).toBe(accent);
   });
 
+  it.each(['#123f', '#112233ff'])('preserves opaque CSS alpha hex %s from DTCG', (accent) => {
+    const parsed = parseDtcgTokens({
+      accent: { $type: 'color', $value: accent },
+    });
+    const value = String((parsed.accent as DesignToken).$value);
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, accent: value } });
+    const vars = mountTheme(theme).vars;
+    expect(vars['--uifn-color-accent-solid']).toBe(accent);
+    expect(measureContrastRatio(vars['--uifn-color-accent-contrast'], accent)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('maps supplied roles exactly and picks an independent hover label', () => {
     const themes = createThemeFromPalette({ ...options, light: {
       ...light,
@@ -94,6 +105,7 @@ describe('brand palettes', () => {
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
     [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
     [{ surfaceRaised: light.text }, 'color.text.primary', 'color.surface.raised'],
+    [{ surfaceMuted: light.text }, 'color.text.primary', 'color.surface.sunken'],
   ])('rejects a failing supplied color pair for %j', (roles, foreground, background) => {
     expect(() => createThemeFromPalette({ ...options, light: { ...light, ...roles } })).toThrowError(expect.objectContaining({
       code: 'UIFN_TOKEN_CONTRAST_FAILED',
@@ -109,9 +121,9 @@ describe('brand palettes', () => {
     }));
   });
 
-  it('uses primary text for secondary labels when the muted color only reads on canvas', () => {
+  it.each(['surfaceRaised', 'surfaceMuted'])('uses primary text for secondary labels when muted text fails against %s', (surface) => {
     const themes = createThemeFromPalette({ ...options, light: {
-      ...light, text: '#000', surfaceRaised: '#777', textMuted: '#767676',
+      ...light, text: '#000', [surface]: '#777', textMuted: '#767676',
     } });
     const vars = mountTheme(themes.light).vars;
     expect(vars['--uifn-color-text-muted']).toBe('#767676');
@@ -140,8 +152,14 @@ describe('brand palettes', () => {
     });
   });
 
+  it.each(['rgb(255 0 0 var(--alpha,))', 'rgb(255 0 0 var(--alpha, ))'])('preserves the empty variable fallback in %s', (focus) => {
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, focus } });
+    expect(mountTheme(theme).vars['--uifn-color-focus-ring']).toBe(focus);
+  });
+
   it.each([
     [{ accent: 'rebeccapurple' }, 'color.accent.solid'],
+    [{ accent: '#123e' }, 'color.accent.solid'],
     [{ textSubtle: 'rgb(80 80 80)' }, 'color.text.subtle'],
     [{ surfaceRaised: 'red blue' }, 'color.surface.raised'],
     [{ text: 'color(srgb 0. 0 0)' }, 'color.text.primary'],

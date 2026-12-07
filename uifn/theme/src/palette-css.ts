@@ -29,8 +29,7 @@ export function assertPaletteCssValue(
         throw invalid();
       }
       const fallback = node.children?.last;
-      const replacement = fallback?.type === 'Value' && fallback.children?.first &&
-        fallback.children.first.type !== 'WhiteSpace'
+      const replacement = fallback?.type === 'Value' && fallback.children
         ? fallback.children
         : parse(PROPERTY_EXAMPLES[property], PARSE_VALUE).children!;
       list.replace(item, replacement);

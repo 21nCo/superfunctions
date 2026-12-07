@@ -138,14 +138,18 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   const muted = values.textMuted ?? tint(canvas, ink, 0.77);
   const mutedText = measureContrastRatio(muted, canvasValue) >= CONTRAST_MINIMUM ? muted : textValue;
   const raisedValue = values.surfaceRaised ?? values.surface ?? readableSurface(LIGHTEST, 0.07);
-  const secondary = measureContrastRatio(mutedText, raisedValue) >= CONTRAST_MINIMUM ? mutedText : textValue;
+  const sunkenValue = values.surfaceMuted ?? readableSurface(DARKEST, 0.07);
+  const overlayValue = readableSurface(LIGHTEST, 0.12);
+  const secondary = [raisedValue, sunkenValue, overlayValue].every((surface) =>
+    measureContrastRatio(mutedText, surface) >= CONTRAST_MINIMUM
+  ) ? mutedText : textValue;
 
   const colors: ColorGroups = {
     surface: {
       canvas: colorToken(canvasValue),
       raised: colorToken(raisedValue),
-      sunken: colorToken(readableSurface(DARKEST, 0.07)),
-      overlay: colorToken(readableSurface(LIGHTEST, 0.12)),
+      sunken: colorToken(sunkenValue),
+      overlay: colorToken(overlayValue),
       'depth-0': colorToken(canvasValue),
       'depth-1': depth(0.04),
       'depth-2': depth(0.07),
@@ -181,6 +185,22 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   colors.accent.text ??= labelOn(colors.accent.subtle.$value);
   if (colors.accent.hover) colors.accent['hover-contrast'] = labelOn(colors.accent.hover.$value);
   return colors;
+}
+
+function validateInsetAndOverlayText(colors: ColorGroups): void {
+  for (const role of ['primary', 'secondary'] as const) {
+    for (const surface of ['sunken', 'overlay'] as const) {
+      const ratio = measureContrastRatio(colors.text[role].$value, colors.surface[surface].$value);
+      if (ratio < CONTRAST_MINIMUM) {
+        throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Token contrast is below the required minimum.', {
+          foreground: `color.text.${role}`,
+          background: `color.surface.${surface}`,
+          contrastRatio: ratio,
+          minimum: CONTRAST_MINIMUM,
+        });
+      }
+    }
+  }
 }
 
 function foundationEntries(value: unknown, defaultRole: string, path: string): Array<[string, unknown]> {
@@ -234,14 +254,16 @@ export function createThemeFromPalette({ name, light, dark, foundations = {} }: 
 
   function createAppearance(appearance: Appearance, palette: ThemePalette): DesignTokenTheme {
     try {
+      const color = paletteColorGroups(palette, appearance);
       const theme: DesignTokenTheme = {
         $schema: 'https://uifn.dev/schemas/tokens.schema.json',
         schemaVersion: 1,
         name: `${name}-${appearance}`,
         mode: appearance,
-        tokens: { ...foundationOverrides(foundations), color: paletteColorGroups(palette, appearance) },
+        tokens: { ...foundationOverrides(foundations), color },
       };
       validateTokenTheme(theme, { exactContrast: true });
+      validateInsetAndOverlayText(color);
       return theme;
     } catch (error) {
       if (!(error instanceof UIFnTokenError)) throw error;

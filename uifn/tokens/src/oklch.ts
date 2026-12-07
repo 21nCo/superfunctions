@@ -22,7 +22,7 @@ const OKLCH_PATTERN = new RegExp(
     + String.raw`(?:\s*/\s*(?<alpha>${SIGNED_NUMBER})(?<alphaPercent>%)?)?\s*\)$`,
   'i',
 );
-const HEX_COLOR_PATTERN = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const HEX_COLOR_PATTERN = /^(?:#?([0-9a-f]{3}|[0-9a-f]{6})|#([0-9a-f]{3})f|#([0-9a-f]{6})ff)$/i;
 const SRGB_COMPONENT = String.raw`(${SIGNED_NUMBER}|none)`;
 const SRGB_COLOR_PATTERN = new RegExp(
   String.raw`^color\(\s*(srgb|srgb-linear)\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s+${SRGB_COMPONENT}\s*\)$`,
@@ -67,12 +67,12 @@ export function parseOklch(input: string): OklchColor {
 function parseHexColor(input: string): [number, number, number] {
   const match = input.trim().match(HEX_COLOR_PATTERN);
   if (!match) {
-    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an OKLCH or hex color string.', {
+    throw new UIFnTokenError('UIFN_TOKEN_CONTRAST_FAILED', 'Expected an opaque OKLCH or hex color string.', {
       input,
     });
   }
 
-  const raw = match[1];
+  const raw = match[1] ?? match[2] ?? match[3];
   const hex = raw.length === 3
     ? raw.split('').map((char) => `${char}${char}`).join('')
     : raw;
