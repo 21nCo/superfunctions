@@ -51,7 +51,6 @@ interface LibrarySchema {
   version: number;
   tables: TableSchema[];
   unresolvedPlugins?: string[];
-  unresolvedNamespace?: string;
   placementIndexId?: PlacementIndexId;
   pluginDiscoveryError?: string;
 }
@@ -321,7 +320,8 @@ export async function generateMigrations(
     const discoveredFiles = await autoDiscoverLibraryFiles(
       process.cwd(),
       registry,
-      config.autoDiscover
+      config.autoDiscover,
+      true,
     );
 
     if (discoveredFiles.length === 0) {
@@ -362,7 +362,7 @@ export async function generateMigrations(
     }
 
     try {
-      const inits = parseLibraryInitializations(filePath, registry);
+      const inits = parseLibraryInitializations(filePath, registry, true);
       if (inits.length > 0) {
         const displayPath = path.relative(process.cwd(), filePath);
         console.log(`   ✅ ${displayPath}: Found ${inits.length} initialization(s)`);
@@ -412,6 +412,7 @@ export async function generateMigrations(
   try {
     // Load library configs and generate schemas
     const librarySchemas: LibrarySchema[] = [];
+    let authFnConfigError: string | undefined;
 
     for (const init of libraryInitsToProcess) {
       try {
@@ -419,6 +420,14 @@ export async function generateMigrations(
 
         // Import library's schema generator
         const libraryPackage = await import(init.packageName);
+        if (connection.dialect === 'postgres' && (init.unresolvedConfig || init.unresolvedNamespace) &&
+            libraryPackage.AUTHFN_SCHEMA_VERSION >= 4) {
+          authFnConfigError = init.unresolvedConfig
+            ? `Cannot resolve AuthFn config at ${init.unresolvedConfig}. Declare the config inline or with local constants.`
+            : `Cannot verify AuthFn namespace (${init.unresolvedNamespace}). Use a nonempty string literal or a local constant used only to build the AuthFn config.`;
+          break;
+        }
+        if (init.unresolvedConfig) continue;
 
         if (!libraryPackage.getSchema) {
           console.log(`   ⚠️  ${init.libraryName} doesn't export getSchema function`);
@@ -446,7 +455,6 @@ export async function generateMigrations(
           version: schema.version,
           tables: schema.schemas,
           unresolvedPlugins: init.unresolvedPlugins,
-          unresolvedNamespace: init.unresolvedNamespace,
           placementIndexId: init.placementIndexId,
           pluginDiscoveryError,
         });
@@ -460,6 +468,7 @@ export async function generateMigrations(
       }
     }
 
+    if (authFnConfigError) throw new Error(authFnConfigError);
     if (librarySchemas.length === 0) {
       console.log('❌ No valid schemas generated');
       process.exitCode = 1;
@@ -472,7 +481,6 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
-    const plannableLibraries: LibrarySchema[] = [];
     let batchMarker: PostgresMarkerCatalog | undefined;
     for (const lib of librarySchemas) {
       const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
@@ -483,9 +491,6 @@ export async function generateMigrations(
       if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
 
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-        if (lib.unresolvedNamespace) {
-          throw new Error(`Cannot verify AuthFn namespace (${lib.unresolvedNamespace}). Declare it as a literal or a local constant used only to build the AuthFn config.`);
-        }
         const version = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         preflightVersions.set(lib, version);
         const marker = await preflightPostgresAuthFnMarker(connection, lib, version); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
@@ -499,10 +504,9 @@ export async function generateMigrations(
       }
       if (lib.pluginDiscoveryError !== undefined) {
         console.error(`   ❌ Error processing ${lib.libraryName}:`, lib.pluginDiscoveryError);
-        continue;
       }
-      plannableLibraries.push(lib);
     }
+    const plannableLibraries = librarySchemas.filter((lib) => lib.pluginDiscoveryError === undefined);
     if (plannableLibraries.length === 0) throw new Error('No valid schemas generated');
 
     // Introspect current database schema
@@ -523,7 +527,7 @@ export async function generateMigrations(
       }
     }
     const currentTables = postgresSchema
-      ? await introspectPostgresMigrationTables(getRawConnection(connection), postgresSchema, [...plannedTables])
+      ? await introspectPostgresMigrationTables(db, postgresSchema, [...plannedTables])
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);

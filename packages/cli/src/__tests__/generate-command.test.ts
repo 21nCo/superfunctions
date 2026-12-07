@@ -80,6 +80,7 @@ let authFnCliTables: TableSchema[];
 let plugFnCliTables: TableSchema[];
 let authFnTargetVersion: number;
 vi.mock('authfn', () => ({
+  get AUTHFN_SCHEMA_VERSION() { return authFnTargetVersion; },
   getSchema: ({ plugins }: { plugins?: unknown[] }) => {
     if (plugins?.some((plugin) => plugin == null)) throw new Error('Cannot read plugin schema');
     return { version: authFnTargetVersion, schemas: authFnCliTables };
@@ -414,11 +415,54 @@ describe('generate-migration AuthFn v4 preflight', () => {
       { scenario: 'a mutated config namespace', setup: 'const config = { namespace: "tenant_auth" }; config.namespace = "test_actual";', authCall: 'authfn(config);', name: 'config' },
       { scenario: 'a config namespace changed through an alias', setup: 'const config = { namespace: "tenant_auth" }; const alias = config; alias.namespace = "test_actual";', authCall: 'authfn(config);', name: 'config' },
       { scenario: 'an environment namespace', authCall: 'authfn({ namespace: process.env.TEST_NAMESPACE });', name: 'process\\.env\\.TEST_NAMESPACE' },
-    ].map(({ name, ...testCase }) => ({ ...testCase, diagnostic: new RegExp(`Cannot verify AuthFn namespace \\(${name}\\)`) }));
+      { scenario: 'an empty namespace', authCall: 'authfn({ namespace: "" });', name: 'empty string' },
+    ].map(({ name, ...testCase }) => ({ ...testCase, beforeVersionRead: true,
+      diagnostic: new RegExp(`Cannot verify AuthFn namespace \\(${name}\\)`),
+    }));
 
-    it.each([...configEscapes, ...namespaceEscapes])('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
-      connectPostgres(postgresMarkerFixture());
+    const unresolvedConfigs = [
+      {
+        scenario: 'an imported config', setup: 'import { importedConfig } from "./runtime-config.js";',
+        authCall: 'authfn(importedConfig);', beforeVersionRead: true,
+        diagnostic: /libraries\.ts:3: "importedConfig".*Declare the config inline or with local constants/,
+      },
+      {
+        scenario: 'a config factory', authCall: 'authfn(makeConfig(passwordPlugin()));', dryRun: true, beforeVersionRead: true,
+        diagnostic: /libraries\.ts:3: "makeConfig\(passwordPlugin\(\)\)".*Declare the config inline or with local constants/,
+      },
+    ];
+
+    const invalidConfigs = [...configEscapes.map((fixture) => ({ ...fixture, beforeVersionRead: false })),
+      ...namespaceEscapes, ...unresolvedConfigs];
+    it.each(invalidConfigs)('refuses $scenario before emitting a migration', async ({ diagnostic, beforeVersionRead, ...options }) => {
+      const raw = vi.fn(postgresMarkerFixture());
+      connectPostgres(raw);
       await expectPostgresRefusal(diagnostic, options);
+      if (beforeVersionRead) {
+        expect(getSchemaVersion).not.toHaveBeenCalled();
+        expect(raw).not.toHaveBeenCalled();
+      }
+      expect(authVersion).toBe(3);
+    });
+
+    it('includes an unresolved AuthFn declaration during auto-discovery', async () => {
+      const authPath = path.join(testDir, 'auth.ts');
+      fs.writeFileSync(authPath, 'authfn(runtimeConfig);');
+      fs.writeFileSync(configPath, JSON.stringify({
+        adapter: { type: 'drizzle' }, autoDiscover: { patterns: [authPath, librariesPath] }, migrationsDir,
+      }));
+      connectPostgres(postgresMarkerFixture());
+      await expectPostgresRefusal(/auth\.ts:1: "runtimeConfig"/, { authCall: '' });
+    });
+
+    it('keeps the unresolved-config warning on PostgreSQL with AuthFn v3', async () => {
+      connectPostgres(postgresMarkerFixture());
+      authFnTargetVersion = 3;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { stdout, stderr } = await runCli({ mixed: true, authCall: unresolvedConfigs[1].authCall, args: ['--dry-run'] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not extract config from authfn call'));
+      expect(stderr).toBe('');
+      expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
     });
 
     it.each([
@@ -757,7 +801,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const leafIndex = 'test_partition_leaf_idx';
         const parentIndex = 'test_partition_parent_idx';
         plugFnCliTables = [siblingWithIndex(leafIndex)];
-        for (const { diagnostic, ...options } of [...configEscapes, ...namespaceEscapes]) {
+        for (const { diagnostic, ...options } of invalidConfigs) {
           await refuseAtVersionThree(diagnostic, options);
         }
         const validModels = authFnCliTables;
@@ -855,7 +899,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           await client.end();
         }
       }
-    }, 60_000);
+    }, 240_000);
   });
 });
 

@@ -20,6 +20,17 @@ describe('parseLibraryInitializations', () => {
     }
   });
 
+  it('resolves local config and namespace bindings through a non-canonical absolute path', () => {
+    const registry = { authfn: 'authfn' };
+    const config = { namespace: 'test_namespace' };
+    const filePath = path.join(testDir, 'auth.ts');
+    fs.writeFileSync(filePath, `const namespace = '${config.namespace}'; const config = { namespace }; authfn(config);`);
+    const nonCanonical = [testDir, '..', path.basename(testDir), 'auth.ts'].join(path.sep);
+    const parsed = parseLibraryInitializations(nonCanonical, registry);
+    expect(parsed[0]?.config).toEqual(config);
+    expect(parsed).toEqual(parseLibraryInitializations(filePath, registry));
+  });
+
   it('preserves function-call descriptors and evaluated arguments for authfn plugins', () => {
     const filePath = path.join(testDir, 'auth.ts');
     fs.writeFileSync(

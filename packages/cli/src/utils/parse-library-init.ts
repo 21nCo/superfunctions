@@ -16,6 +16,7 @@ export interface ParsedLibraryInit {
   packageName: string;
   functionName: string;
   config: any;
+  unresolvedConfig?: string;
   unresolvedPlugins?: string[];
   unresolvedNamespace?: string;
   placementIndexId?: PlacementIndexId;
@@ -27,11 +28,14 @@ export interface ParsedLibraryInit {
  */
 export function parseLibraryInitializations(
   filePath: string,
-  registry: PackageRegistry
+  registry: PackageRegistry,
+  includeUnresolvedAuthFn = false,
 ): ParsedLibraryInit[] {
   const content = fs.readFileSync(filePath, 'utf-8');
+  const normalizePath = (name: string) => ts.sys.resolvePath(name).replaceAll('\\', '/');
+  const canonicalPath = normalizePath(filePath);
   const sourceFile = ts.createSourceFile(
-    filePath,
+    canonicalPath,
     content,
     ts.ScriptTarget.Latest,
     true
@@ -44,8 +48,10 @@ export function parseLibraryInitializations(
     if (!checker) {
       const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
       const host = ts.createCompilerHost(options);
-      host.getSourceFile = (name) => name === filePath ? sourceFile : undefined;
-      checker = ts.createProgram([filePath], options, host).getTypeChecker();
+      const canonicalFileName = host.getCanonicalFileName(canonicalPath);
+      host.getSourceFile = (name) => host.getCanonicalFileName(normalizePath(name)) === canonicalFileName
+        ? sourceFile : undefined;
+      checker = ts.createProgram([canonicalPath], options, host).getTypeChecker();
     }
     return checker;
   }
@@ -56,35 +62,32 @@ export function parseLibraryInitializations(
       
       if (functionName in registry) {
         const configArg = node.arguments[0];
-        if (configArg) {
-          try {
-            const registryEntry = registry[functionName];
-            const packageName =
-              typeof registryEntry === 'string' ? registryEntry : registryEntry.packageName;
-            const libraryName =
-              typeof registryEntry === 'string'
-                ? packageName.split('/').pop()!.replace('@superfunctions/', '')
-                : registryEntry.libraryName;
-            const authFnChecker = libraryName === 'authfn' ? getChecker() : undefined;
-            const config = extractConfigObject(configArg, (identifier) =>
-              authFnChecker
-                ? bindingDeclaration(identifier, authFnChecker)?.initializer ?? null
-                : resolveVariable(identifier.text, sourceFile));
-            
-            const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
-            
+        const registryEntry = registry[functionName];
+        const packageName = typeof registryEntry === 'string' ? registryEntry : registryEntry.packageName;
+        const libraryName = typeof registryEntry === 'string' ? packageName.split('/').pop()! : registryEntry.libraryName;
+        const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
+        const init = { libraryName, packageName, functionName, location: { line: line + 1, column: character + 1 } };
+        if (!configArg && !(includeUnresolvedAuthFn && libraryName === 'authfn')) return;
+        try {
+          if (!configArg) throw new Error('Missing config argument');
+          const authFnChecker = libraryName === 'authfn' ? getChecker() : undefined;
+          const config = extractConfigObject(configArg, (identifier) =>
+            authFnChecker
+              ? bindingDeclaration(identifier, authFnChecker)?.initializer ?? null
+              : resolveVariable(identifier.text, sourceFile));
+          results.push({
+            ...init, config,
+            ...(authFnChecker && authFnConfigFacts(
+              configArg, authFnChecker, bindingReferences ??= collectBindingReferences(sourceFile, authFnChecker),
+            )),
+          });
+        } catch (e: any) {
+          console.warn(`⚠️  Could not extract config from ${functionName} call: ${e.message}`);
+          if (includeUnresolvedAuthFn && libraryName === 'authfn') {
+            const expression = configArg ? JSON.stringify(configArg.getText(sourceFile)) : '(missing config argument)';
             results.push({
-              libraryName,
-              packageName,
-              functionName,
-              config,
-              ...(authFnChecker && authFnConfigFacts(
-                configArg, authFnChecker, bindingReferences ??= collectBindingReferences(sourceFile, authFnChecker),
-              )),
-              location: { line: line + 1, column: character + 1 },
+              ...init, config: null, unresolvedConfig: `${filePath}:${line + 1}: ${expression}`,
             });
-          } catch (e: any) {
-            console.warn(`⚠️  Could not extract config from ${functionName} call: ${e.message}`);
           }
         }
       }
@@ -259,10 +262,12 @@ function authFnConfigFacts(
   }
   const plugins = property(config, 'plugins');
   const namespace = property(config, 'namespace');
+  const namespaceValue = literalString(namespace);
   const placement = property(config, 'credentialPlacement');
   const indexId = placement && property(placement, 'indexId');
   return {
-    unresolvedNamespace: namespace && literalString(namespace) === undefined ? describe(dereference(namespace)) : undefined,
+    unresolvedNamespace: namespaceValue === '' ? 'empty string'
+      : namespace && namespaceValue === undefined ? describe(dereference(namespace)) : undefined,
     unresolvedPlugins: plugins ? [...new Set(unresolvedPlugins(plugins))] : [],
     placementIndexId: placement ? literalString(indexId) ??
       { unresolved: indexId ? describe(dereference(indexId)) : 'missing indexId' } : undefined,
