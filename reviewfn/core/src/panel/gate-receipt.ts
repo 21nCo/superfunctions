@@ -1,6 +1,7 @@
+import { createHmac, KeyObject } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { digestJson } from "../canonical.js";
+import { stableStringify } from "../canonical.js";
 import { redactArgv, redactDisplayText } from "../redaction.js";
 import type { ArtifactStore } from "../types.js";
 import { panelGateStructureIssues } from "./gate-policy.js";
@@ -13,6 +14,8 @@ interface GateReceiptContext {
   readonly attemptId: string;
   readonly policyDigest: string;
   readonly commit: string;
+  /** A private key with at least 32 random bytes, retained by the trusted verifier for later checks. */
+  readonly receiptBindingKey: KeyObject;
 }
 
 export interface DisplayGateReceipt {
@@ -20,6 +23,7 @@ export interface DisplayGateReceipt {
   readonly gateId: string;
   readonly runId: string;
   readonly attemptId: string;
+  /** Keyed binding of the selected policy digest. */
   readonly policyDigest: string;
   readonly commit: string;
   readonly command: readonly string[];
@@ -30,15 +34,20 @@ export interface DisplayGateReceipt {
   readonly recordDigest: string;
 }
 
+function receiptBinding(key: KeyObject, domain: "policy" | "record", value: unknown): string {
+  return createHmac("sha256", key).update(stableStringify(["reviewfn-gate-receipt-v1", domain, value])).digest("hex");
+}
+
 /** The expected context comes from the selected policy and current attempt. Only live proof can produce a display receipt. */
 export async function verifyAndDeriveGateReceipt(
   expected: GateReceiptContext,
   liveReceipt: unknown,
   artifacts: Pick<ArtifactStore, "get">,
 ) {
-  const { gate, policyDigest, commit } = expected;
+  const { gate, policyDigest, commit, receiptBindingKey } = expected;
   if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
       typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) ||
+      !(receiptBindingKey instanceof KeyObject) || receiptBindingKey.type !== "secret" || (receiptBindingKey.symmetricKeySize ?? 0) < 32 ||
       panelGateStructureIssues([gate]).length > 0) {
     return { status: "failed", reason: "invalid-context" } as const;
   }
@@ -51,14 +60,14 @@ export async function verifyAndDeriveGateReceipt(
     gateId: redactDisplayText(live.gateId),
     runId: redactDisplayText(live.runId),
     attemptId: redactDisplayText(live.attemptId),
-    policyDigest,
+    policyDigest: receiptBinding(receiptBindingKey, "policy", policyDigest),
     commit: live.commit,
     command: redactArgv(live.argv),
     // Match the representation JSON uses for a negative zero exit code.
     terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
     stdout: live.stdout,
     stderr: live.stderr,
-    recordDigest: digestJson({ live, policyDigest }),
+    recordDigest: receiptBinding(receiptBindingKey, "record", { live, policyDigest }),
   };
   return { status: "verified", receipt } as const;
 }

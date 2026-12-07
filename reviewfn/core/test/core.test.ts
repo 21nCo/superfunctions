@@ -5,6 +5,7 @@ import * as safeFiles from "../src/safe-files.js";
 
 import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_REPORT_COPY_NAMES, RepositoryMarkdownContextAdapter, applyRepositoryPolicy, buildReviewPrompt, deriveVerdict, digestJson, findingFingerprint, validateConfig, validateReport, type ReviewReport } from "../src/index.js";
 import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { generateKeySync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
@@ -79,7 +80,11 @@ describe("artifact safety", () => {
       const store = new FileArtifactStore(root);
       const value = ["fixture", "credential"].join("-");
       const { expected, receipt } = await gateProofFixture(store.put.bind(store), ["fixture-lint", "--token", value]);
-      const context = { ...expected, policyDigest: digestJson("fixture panel policy") };
+      const context = {
+        ...expected,
+        policyDigest: digestJson("fixture panel policy"),
+        receiptBindingKey: generateKeySync("hmac", { length: 256 }),
+      };
       const result = await verifyAndDeriveGateReceipt(context, receipt, store);
       if (result.status !== "verified") throw new Error(result.reason);
       expect(result.receipt.command).toEqual(["fixture-lint --token [REDACTED]"]);

@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
+import { generateKeySync } from "node:crypto";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { sha256 } from "../src/canonical.ts";
+import { digestJson, sha256 } from "../src/canonical.ts";
 import { memoryGateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
 const { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } = await import("../src/panel/gate-receipt.ts");
 
+const receiptBindingKey = generateKeySync("hmac", { length: 256 });
+
 async function fixture(argv) {
   const { expected, ...execution } = await memoryGateProofFixture(argv);
-  return { expected: { ...expected, policyDigest: sha256("trusted fixture policy") }, ...execution };
+  return { expected: { ...expected, policyDigest: sha256("trusted fixture policy"), receiptBindingKey }, ...execution };
 }
 
 async function deriveVerified(expected, receipt, store) {
@@ -89,10 +92,11 @@ test("a JSON round trip keeps exact bindings and the completed exit code", async
   const { expected, receipt, store, display } = await verifiedDisplay(["fixture-lint", "--token", value], 7);
   const stored = JSON.parse(JSON.stringify(display));
   const { gateId, runId, attemptId, commit, terminal, stdout, stderr } = receipt;
-  const { command, recordDigest, ...bindings } = stored;
+  const { command, policyDigest, recordDigest, ...bindings } = stored;
   assert.deepEqual(bindings, {
-    kind: "display-gate-receipt", gateId, runId, attemptId, policyDigest: expected.policyDigest, commit, terminal, stdout, stderr,
+    kind: "display-gate-receipt", gateId, runId, attemptId, commit, terminal, stdout, stderr,
   });
+  assert.match(policyDigest, /^[a-f0-9]{64}$/);
   assert.match(recordDigest, /^[a-f0-9]{64}$/);
   assert.equal(await checkDisplayGateReceipt(stored, expected, receipt, store), true);
   for (const change of [
@@ -109,7 +113,26 @@ test("a JSON round trip keeps exact bindings and the completed exit code", async
     assert.equal(await checkDisplayGateReceipt({ ...stored, ...change }, expected, receipt, store), false);
   }
   const otherPolicy = { ...expected, policyDigest: sha256("other fixture policy") };
+  const { receipt: otherDisplay } = await deriveVerified(otherPolicy, receipt, store);
+  assert.notEqual(otherDisplay.policyDigest, policyDigest);
+  assert.notEqual(otherDisplay.recordDigest, recordDigest);
   assert.equal(await checkDisplayGateReceipt(stored, otherPolicy, receipt, store), false);
+});
+
+test("public receipt bindings require the verifier's private key", async () => {
+  const { expected, receipt, store } = await fixture(["fixture-lint", "--token", value]);
+  const policyDigest = digestJson({ gates: [expected.gate] });
+  const context = { ...expected, policyDigest };
+  const { receipt: display } = await deriveVerified(context, receipt, store);
+  assert.notEqual(display.policyDigest, policyDigest);
+  assert.notEqual(display.recordDigest, digestJson({ live: receipt, policyDigest }));
+  assert.notEqual(display.recordDigest, digestJson({ live: receipt, policyDigest: display.policyDigest }));
+
+  const differentVerifier = { ...context, receiptBindingKey: generateKeySync("hmac", { length: 256 }) };
+  const { receipt: otherDisplay } = await deriveVerified(differentVerifier, receipt, store);
+  assert.notEqual(otherDisplay.policyDigest, display.policyDigest);
+  assert.notEqual(otherDisplay.recordDigest, display.recordDigest);
+  assert.equal(await checkDisplayGateReceipt(display, differentVerifier, receipt, store), false);
 });
 
 test("distinct literal argv can look identical but cannot corroborate the same stored receipt", async () => {
@@ -131,10 +154,19 @@ test("a copied receipt supplies no proof for an interrupted, retried or expired 
   const copy = JSON.parse(JSON.stringify(display));
   const interrupted = { ...receipt, terminal: { status: "canceled", exitCode: 0 } };
   assert.equal(await checkDisplayGateReceipt(copy, expected, interrupted, store), false);
+  const failed = { ...receipt, terminal: { status: "completed", exitCode: 1 } };
+  assert.equal(await checkDisplayGateReceipt(copy, expected, failed, store), false);
   assert.equal(await checkDisplayGateReceipt(copy, expected, copy, store), false);
   assert.equal(await checkDisplayGateReceipt(copy, { ...expected, attemptId: "later-attempt" }, receipt, store), false);
   retained.delete(receipt.stderr.id);
   assert.equal(await checkDisplayGateReceipt(copy, expected, receipt, store), false);
+});
+
+test("a missing or inadequate private binding key fails before reading logs", async () => {
+  const { expected, receipt, store, reads } = await fixture();
+  for (const receiptBindingKey of [undefined, "fixture-key", generateKeySync("hmac", { length: 128 })]) {
+    await assertInvalidContextWithoutReads({ ...expected, receiptBindingKey }, receipt, store, reads);
+  }
 });
 
 test("a matching but malformed commit cannot bind a receipt", async () => {
