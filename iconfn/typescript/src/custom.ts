@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareColors } from "@iconify/utils/lib/colors";
 import { SaxesParser } from "saxes";
@@ -10,7 +10,8 @@ import { isWithinDirectory } from "./paths.js";
 import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
-type Tools = typeof import("@iconify/tools");
+type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
+type Tools = typeof import("@iconify/tools") & { getCssTokens: CssTokens };
 const iconName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const svgNamespace = "http://www.w3.org/2000/svg";
 const xmlnsNamespace = "http://www.w3.org/2000/xmlns/";
@@ -25,7 +26,9 @@ async function loadTools(require: NodeRequire): Promise<Tools> {
   } catch (error) {
     throw new Error("Custom icon sets need @iconify/tools 5.0.14 or later in the 5.x series. Install it in the project containing the IconFn config.", { cause: error });
   }
-  return import(pathToFileURL(entry).href) as Promise<Tools>;
+  const tools = await import(pathToFileURL(entry).href);
+  const css = await import(pathToFileURL(join(dirname(entry), "css/parser/tokens.js")).href);
+  return { ...tools, getCssTokens: css.getTokens } as Tools;
 }
 
 function customDirectory(configDir: string, dir: string): string {
@@ -66,18 +69,21 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
 
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
-function checkSource(file: string): void {
+function checkSource(file: string, getCssTokens: CssTokens): void {
   const parser = new SaxesParser({ xmlns: true });
   let atRoot = true;
+  let stylesheet: string | undefined;
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
   parser.on("processinginstruction", () => { throw new Error("processing instructions are unsupported"); });
   parser.on("opentag", (tag) => {
+    if (stylesheet !== undefined) throw new Error("expected text inside the SVG stylesheet");
     if (atRoot && (tag.local !== "svg" || (tag.uri && tag.uri !== svgNamespace))) {
       throw new Error("expected an SVG document");
     }
     atRoot = false;
     if (tag.prefix && tag.uri === svgNamespace) throw new Error(`unsupported prefixed SVG element ${tag.name}`);
     if (blockedElements.has(tag.local.toLowerCase())) throw new Error(`unsupported element ${tag.name}`);
+    if (tag.local === "style" && (!tag.uri || tag.uri === svgNamespace)) stylesheet = "";
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
@@ -85,6 +91,19 @@ function checkSource(file: string): void {
         throw new Error(`${name} must be a local fragment`);
       }
     }
+  });
+  function addStylesheetText(text: string): void {
+    if (stylesheet !== undefined) stylesheet += text;
+  }
+  parser.on("text", addStylesheetText);
+  parser.on("cdata", addStylesheetText);
+  parser.on("closetag", (tag) => {
+    if (tag.local !== "style" || stylesheet === undefined) return;
+    const tokens = getCssTokens(stylesheet);
+    if (!Array.isArray(tokens)) throw new Error("invalid SVG stylesheet");
+    const rule = tokens.find((token) => token.type === "at-rule");
+    if (rule) throw new Error(`unsupported CSS at-rule @${rule.rule}`);
+    stylesheet = undefined;
   });
   parser.write(readFileSync(file, "utf8")).close();
 }
@@ -98,13 +117,20 @@ function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   // Preserve gradients, including SVG’s implicit black stops.
   if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
   const { colors, hasUnsetColor } = tools.parseColors(svg);
-  const solid = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
-  if (solid.length > 1) return;
-  const [color] = solid;
-  // An unset SVG fill is black. Keep it distinct from any other explicit paint.
-  if (typeof color === "string" || (color && hasUnsetColor && !compareColors(color, defaultFill))) return;
+  const visibleColors = (palette: typeof colors) => palette.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
+  const visible = visibleColors(colors);
+  const [color] = visible;
+  if (visible.length > 1 || typeof color === "string") return;
+  if (color && hasUnsetColor && !compareColors(color, defaultFill)) {
+    // Count a missing fill as black only on shapes that can render that fill.
+    const copy = new tools.SVG(svg.toString());
+    const filled = tools.parseColors(copy, {
+      defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
+    });
+    if (visibleColors(filled.colors).length > 1) return;
+  }
   tools.parseColors(svg, {
-    defaultColor: "currentColor",
+    defaultColor: (_property, element) => ({ type: element.tag === "line" ? "none" : "current" }),
     callback: (_attribute, original, parsed) => parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original,
   });
 }
@@ -116,7 +142,7 @@ async function importSet(
   for (const file of files.values()) {
     const path = join(directory, file);
     try {
-      checkSource(path);
+      checkSource(path, tools.getCssTokens);
     } catch (error) {
       throw invalidFile(path, error);
     }
@@ -157,7 +183,7 @@ async function importSet(
 }
 
 export async function loadCustomSets(
-  configDir: string, custom: CustomConfig, report: (message: string) => void, svgOutputs: ReadonlySet<string> = new Set(),
+  configDir: string, custom: CustomConfig, report: (message: string) => void, outputDirectories: ReadonlySet<string> = new Set(),
 ) {
   const sets = new Map<string, Map<string, ResolvedIcon>>();
   const entries = Object.entries(custom);
@@ -169,8 +195,8 @@ export async function loadCustomSets(
     const installed = hasDedicatedPackage ? pkg : findInstalledSet(require, prefix)?.package;
     if (installed) throw new Error(`Custom icon set ${JSON.stringify(prefix)} would shadow installed package ${installed}.`);
     const directory = customDirectory(configDir, definition.dir);
-    if (svgOutputs.has(directory)) {
-      throw new Error(`Custom icon set ${JSON.stringify(prefix)} shares its source directory with an SVG output target.`);
+    if (outputDirectories.has(directory)) {
+      throw new Error(`Custom icon set ${JSON.stringify(prefix)} shares its source directory with an output target.`);
     }
     return { prefix, definition, directory };
   });

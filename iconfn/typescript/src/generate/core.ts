@@ -17,10 +17,10 @@ export async function generate(configPath: string, { check = false, report = () 
   const targets = config.targets.map(({ framework, outDir }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
-    return { framework, emit, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
+    return { emit, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
   });
-  const svgOutputs = new Set(targets.filter(({ framework }) => framework === "svg").map(({ directory }) => directory));
-  const custom = config.custom && await loadCustomSets(configDir, config.custom, report, svgOutputs);
+  const outputDirectories = new Set(targets.map(({ directory }) => directory));
+  const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolved = config.icons.map((item) => {
     const ref = typeof item === "string" ? item : item.icon;
     const [prefix, name] = ref.split(":");

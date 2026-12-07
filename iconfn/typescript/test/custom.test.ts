@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
+import { generatedBy } from "../src/generate/headers.js";
 import { aggregateFixtureSet, fixtureSet } from "./fixtures/icon-set.js";
 
 const require = createRequire(import.meta.url);
@@ -97,11 +98,13 @@ describe("local SVG sets", () => {
   it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
     linkTools();
     source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');
+    source("Line.svg", '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>');
     source("Gradient.svg", '<defs><linearGradient id="paint"><stop offset="0"/><stop offset="1" stop-color="#5368ff"/></linearGradient></defs>'
       + '<path fill="url(#paint)" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
-    config({ icons: ["brand:mark", "brand:gradient"], custom: { brand: { ...definition, monochrome: true } } });
+    config({ icons: ["brand:mark", "brand:line", "brand:gradient"], custom: { brand: { ...definition, monochrome: true } } });
     expect(await run()).toBe(0);
     expect(read("svg/BrandMark.svg")).toContain('fill="currentColor" stroke="currentColor"');
+    expect(read("svg/BrandLine.svg")).toContain('stroke="currentColor"');
     expect(read("svg/BrandGradient.svg")).not.toContain("currentColor");
     expect(read("svg/BrandGradient.svg")).toContain('stop-color="#5368ff"');
   });
@@ -111,6 +114,7 @@ describe("local SVG sets", () => {
     ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],
     ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
     ["image", '<image href="#shape"/>', "", "unsupported element"],
+    ["CSS at-rule", '<style><![CDATA[@media (prefers-color-scheme: dark) { .mark { fill: white } }]]></style><circle class="mark"/>', "", "unsupported CSS at-rule @media"],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();
@@ -154,13 +158,24 @@ describe("local SVG sets", () => {
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify/json"));
   });
 
-  it("refuses to write SVG output back into a custom set’s input folder", async () => {
+  it.each(["svg", "react", "svelte"] as const)("protects custom inputs from the %s output target", async (framework) => {
+    linkTools();
+    const sourceName = join(icons, "Mark.svg");
+    const original = `<!-- ${generatedBy}\n-->\n<svg viewBox="0 0 12 16"><path d="M0 0h10v10z"/></svg>`;
+    writeFileSync(sourceName, original);
+    config({ targets: [{ framework, outDir: "./icons" }] });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("shares its source directory with an output target"));
+    expect(readFileSync(sourceName, "utf8")).toBe(original);
+  });
+
+  it("records an opaque local LicenseRef containing NC without interpreting the identifier", async () => {
     linkTools();
     source("Mark.svg", '<path d="M0 0h10v10z"/>');
-    config({ targets: [{ framework: "svg", outDir: "./icons" }] });
-    expect(await run()).toBe(2);
-    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("shares its source directory with an SVG output target"));
-    expect(existsSync(join(icons, "BrandMark.svg"))).toBe(false);
+    const license = "LicenseRef-NC-ExampleBrand";
+    config({ custom: { brand: { ...definition, license } } });
+    expect(await run()).toBe(0);
+    expect(JSON.parse(read("svg/iconfn-licenses.json")).icons[0]).toMatchObject({ spdx: license, attributionRequired: true });
   });
 
   it("requires the optional tooling only for custom sets", async () => {
