@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IconifyJSON } from "@iconify/types";
 import { internalGetIconData } from "@iconify/utils/lib/icon-set/get-icon";
 import { quicklyValidateIconSet } from "@iconify/utils/lib/icon-set/validate-basic";
@@ -60,23 +60,31 @@ function resolveOptional(require: NodeRequire, specifier: string, subpath?: stri
   }
 }
 
+function locateData(
+  require: NodeRequire, name: string, iconsPath: string, infoPath: string, aggregate: boolean,
+): PackageFiles | undefined {
+  const manifest = resolveOptional(require, `${name}/package.json`);
+  if (!manifest) return undefined;
+  const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
+  const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
+  if (!icons || !info) return undefined;
+
+  // A package without exports can fall through to an ancestor installation
+  // for a missing subpath. All three files must come from the selected copy.
+  const root = dirname(manifest);
+  const local = [icons, info].every((path) => {
+    const pathFromRoot = relative(root, path);
+    return !isAbsolute(pathFromRoot) && pathFromRoot !== ".." && !pathFromRoot.startsWith(`..${sep}`);
+  });
+  return local ? { manifest, icons, info, aggregate } : undefined;
+}
+
 function locatePackage(require: NodeRequire, prefix: string): PackageFiles {
   const name = `@iconify-json/${prefix}`;
-  const manifest = resolveOptional(require, `${name}/package.json`);
-  if (manifest) {
-    const icons = resolveOptional(require, `${name}/icons.json`, "icons.json");
-    const info = resolveOptional(require, `${name}/info.json`, "info.json");
-    if (icons && info) return { manifest, icons, info, aggregate: false };
-  }
-
-  const aggregate = resolveOptional(require, "@iconify/json/package.json");
-  const setPath = `json/${prefix}.json`;
-  const icons = aggregate && resolveOptional(require, `@iconify/json/${setPath}`, setPath);
-  const info = icons && resolveOptional(require, "@iconify/json/collections.json", "collections.json");
-  if (!aggregate || !icons || !info) {
-    throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json and check that it exposes its JSON data.`);
-  }
-  return { manifest: aggregate, icons, info, aggregate: true };
+  const files = locateData(require, name, "icons.json", "info.json", false)
+    ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json", true);
+  if (files) return files;
+  throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json and check that it exposes its JSON data.`);
 }
 
 function readJson<T>(path: string): T {
@@ -137,9 +145,14 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
   } catch {
     // Iconify's basic validator can throw for invalid nested icon data.
   }
-  if (!data || [raw, ...Object.values(data.icons), ...Object.values(data.aliases ?? {})]
-    .some(({ rotate }) => rotate !== undefined && !Number.isSafeInteger(rotate))) {
-    throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
+  const invalid = () => new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
+  if (!data) throw invalid();
+  for (const entry of [data as IconifyJSON & { rotate?: unknown }, ...Object.values(data.icons), ...Object.values(data.aliases ?? {})]) {
+    const { rotate } = entry;
+    if (rotate === undefined) continue;
+    if (typeof rotate !== "number" || !Number.isSafeInteger(rotate)) throw invalid();
+    // Reduce before Iconify adds rotations so the sum stays exact.
+    entry.rotate = rotate % 4;
   }
 
   const info = readInfo(files, prefix);

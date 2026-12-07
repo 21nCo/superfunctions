@@ -33,6 +33,13 @@ function aggregateFixture(changes: Record<string, unknown> = {}): { cwd: string;
   return { cwd: root, icons };
 }
 
+function dedicatedFixture(root: string, manifest: Record<string, unknown>): string {
+  const directory = join(root, "node_modules", "@iconify-json", "fixture");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "package.json"), JSON.stringify(manifest));
+  return directory;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -88,17 +95,28 @@ describe("resolveIcon", () => {
     ["./icons.json", "./missing.json"],
   ])("distinguishes unexported data from a broken export (%s)", (subpath, target) => {
     const fixture = aggregateFixture();
-    const dedicated = join(fixture.cwd, "node_modules", "@iconify-json", "fixture");
-    mkdirSync(dedicated, { recursive: true });
-    writeFileSync(join(dedicated, "package.json"), JSON.stringify({
+    dedicatedFixture(fixture.cwd, {
       exports: { "./package.json": "./package.json", [subpath]: target },
-    }));
+    });
     const lookup = () => resolveIcon("fixture:base", fixture);
     if (target) {
       expect(lookup).toThrow(/Cannot find module .*missing\.json/);
     } else {
       expect(lookup().set.name).toBe("Fixture icons");
     }
+  });
+
+  it("keeps package metadata and icons from the same installation", () => {
+    const { cwd } = aggregateFixture();
+    const ancestor = dedicatedFixture(cwd, { version: "1.0.0" });
+    writeFileSync(join(ancestor, "icons.json"), JSON.stringify({
+      prefix: "fixture", icons: { base: { body: "<circle/>" } },
+    }));
+    writeFileSync(join(ancestor, "info.json"), JSON.stringify({ name: "Dedicated icons" }));
+    const local = join(cwd, "app");
+    dedicatedFixture(local, { version: "2.0.0" });
+    expect(resolveIcon("fixture:base", { cwd })).toMatchObject({ body: "<circle/>", set: { name: "Dedicated icons" } });
+    expect(resolveIcon("fixture:base", { cwd: local }).set).toMatchObject({ name: "Fixture icons", version: "1.0.0" });
   });
 
   it("caches each resolved set and keeps returned metadata independent", () => {
@@ -132,6 +150,16 @@ describe("resolveIcon", () => {
     const fixture = aggregateFixture({ aliases });
     const base = resolveIcon("fixture:base", fixture);
     expect(resolveIcon("fixture:alias-11999", fixture)).toEqual({ ...base, name: "alias-11999" });
+  });
+
+  it("composes valid quarter turns without losing precision", () => {
+    const fixture = aggregateFixture({
+      icons: { base: { body: "<path/>", rotate: Number.MAX_SAFE_INTEGER } },
+      aliases: { turned: { parent: "base", rotate: 2 } },
+    });
+    const icon = resolveIcon("fixture:turned", fixture);
+    expect(icon).toMatchObject({ width: 24, height: 16 });
+    expect(icon.body).toContain("rotate(90");
   });
 
   it("reports the metadata file when a provided author or license has the wrong shape", () => {

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
@@ -15,9 +15,18 @@ function run(command, args, cwd) {
   return execFileSync(command, args, {
     cwd,
     encoding: "utf8",
-    shell: process.platform === "win32" && command === "npm",
     timeout: 60_000,
   }).trim();
+}
+
+function runNpm(args, cwd) {
+  const npm = process.env.npm_execpath;
+  if (npm && basename(npm) === "npm-cli.js") return run(process.execPath, [npm, ...args], cwd);
+  if (process.platform === "win32") {
+    const bundledNpm = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    return run(process.execPath, [bundledNpm, ...args], cwd);
+  }
+  return run("npm", args, cwd);
 }
 
 function dependencyPath(packages, parent, name) {
@@ -63,8 +72,8 @@ try {
   for (const path of ["package.json", "README.md", "schema"]) {
     cpSync(join(packageDir, path), join(staging, path), { recursive: true });
   }
-  run("npm", ["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
-  const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
+  runNpm(["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
+  const [pack] = JSON.parse(runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
   const files = pack.files.map(({ path }) => path);
   assert.ok(files.includes("schema/iconfn.config.schema.json"));
   assert.ok(files.includes("dist/index.d.ts"));
@@ -79,7 +88,7 @@ try {
   // A clean npm CI cache contains tarballs from the repository's lock.
   // Reuse that runtime graph so the isolated consumer needs no registry index.
   writeFileSync(join(temp, "package-lock.json"), JSON.stringify(consumerLock(consumer, pack)));
-  run("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
+  runNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
   for (const [mode, source] of [
     ["module", 'import { loadConfig, resolveIcon } from "@iconfn/core";'],
     ["commonjs", 'const { loadConfig, resolveIcon } = require("@iconfn/core");'],
@@ -96,7 +105,7 @@ try {
   run(process.execPath, [
     require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", "consumer.mts", "consumer.cts",
   ], temp);
-  const cliVersion = run("npm", ["run", "--silent", "version:iconfn"], temp);
+  const cliVersion = runNpm(["run", "--silent", "version:iconfn"], temp);
   assert.equal(cliVersion, manifest.version);
   console.log(`Checked ${pack.filename}: ESM, CommonJS, declarations, schema and CLI ${cliVersion}`);
 } finally {
