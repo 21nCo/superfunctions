@@ -29,14 +29,6 @@ const canSync = await billfn.subscriptionProvider.hasFeature(
 );
 ```
 
-## Account Snapshot
-
-BillFn stores one paid snapshot per billing account. Among subscriptions, sources with active, trialing, or grace entitlements come first, then lifetime purchases before recurring subscriptions. Remaining ties go to the earlier plan in the catalog, then the later period end, then the subscription ID in ascending order. Reads use active grants when the paid snapshot provides no access. The winning plan supplies all features and limits.
-
-BillFn records the price kind when it applies verified provider state. Keep sold prices in the catalog while subscriptions reference them, and use [price eligibility](/docs/server/setup#discounted-prices) to stop new sales. If a purchase has neither a recorded kind nor a matching price in the catalog, it has the same precedence as a lifetime purchase.
-
-BillFn recomputes the paid snapshot when it writes provider entitlements. To refresh an older snapshot on demand, call `await billfn.recomputeEntitlements(billingAccountId)` from server code. The method returns the account's effective entitlements, or `null` if it has no sources or snapshot. With lifecycle events enabled, BillFn compares the previous and next effective entitlements using the same grant state on each write attempt. It records `entitlement.changed` when the effective source, plan, status, features, limits, or expiry changes.
-
 ## Trials and Comps
 
 `billfn.services.grants` grants a plan's entitlements without payment until an expiry. It is an operator service, not a public route; `@billfn/admin` exposes it as the `grant-entitlement` and `revoke-grant` actions.
@@ -53,10 +45,10 @@ await billfn.services.grants.create({
 ```
 
 - A trial makes the entitlements `trialing`, a comp `active`, for the grant's plan until `expiresAt`. The snapshot carries `grant: { id, kind, expiresAt }`.
-- A billing account gets one trial ever: a second fails with `BILLFN_CONFLICT` and `details.reason` `trial_already_granted`, also after the first expired. A comp is refused (`active_comp_exists`) while another comp of the account is active, also when two comps are created at once. Active grants are ordered by catalog plan, then later expiry, then grant ID in ascending order.
-- A paid source supersedes a grant while its entitlement status is `active`, `trialing`, or `grace`. Once no paid source entitles the account, an unexpired grant can apply again.
-- Reads evaluate grants against the current time. When the last grant ends, the inactive paid snapshot is served if present. Otherwise the newest ended grant is served as inactive with empty features and limits.
-- Concurrent, reordered, and duplicate provider events converge on the stored paid snapshot. A grant change that races a provider write is reflected on the next read. Grant lifecycle notifications and provider projection events are ordered independently.
+- A billing account gets one trial ever: a second fails with `BILLFN_CONFLICT` and `details.reason` `trial_already_granted`, also after the first expired. A comp is refused (`active_comp_exists`) while another comp of the account is active, also when two comps are created at once; a comp applies before a trial.
+- A paid subscription supersedes a grant while its entitlements are not `inactive`. Once it stops entitling the account, an unexpired grant applies again.
+- BillFn stores the paid snapshot and applies the current grant state on each entitlement read. The paid snapshot can commit even when the grant store returns a read error.
+- An expired or revoked grant falls back to the account's paid state, or to `inactive` (no features or limits) without one. Expiry is evaluated on every read; nothing needs to run at expiry.
 - `billfn.services.grants.revoke({ billingAccountId, grantId })` revokes a comp; a trial cannot be revoked (`BILLFN_VALIDATION_ERROR`, `grant_not_revocable`).
 - `GET /entitlements` and `getEntitlements` return the account's `grants`, newest first, as `{ id, kind, planKey, status, startsAt, expiresAt, revokedAt }` with the derived `status` (`active`, `expired` or `revoked`). The operator and reasons are not part of this subject-facing view; they stay on the `billfn.services.grants` results and the billing events.
 - Creating and revoking record `billfn.grant.created` and `billfn.grant.revoked` billing events with the operator and reason. Where the database adapter supports transactions, the grant change and its event commit together, so a failed event write leaves no grant change. Without transactions (Drizzle SQLite) the change commits first and is the outcome: the grant stores its operator and reasons, a failed event write is retried once, and the request succeeds. An event still unrecorded is derived from the stored grant and recorded once by the account's next entitlements read (`getEntitlements`, `getUsage`, and the subscription and quota providers' reads) or grant create or revoke, whatever its outcome (also a refused or not-found request, and after the grant has expired or been revoked). Each missing event is written on its own, so one that still fails defers only itself to a later request, and grant statuses are derived after that repair. A read or grant request never fails because a missing event cannot be recorded yet.

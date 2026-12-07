@@ -9,7 +9,6 @@ import type {
   BillFnProviderAdapter,
   SubscriptionStatus
 } from '../types.js';
-import { findEntitlementSnapshot } from './helpers.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -150,7 +149,6 @@ function setup(db: Adapter = memoryAdapter({ debug: false })) {
       if (!response.ok) throw new Error('expected entitlements');
       return response.data;
     },
-    snapshot: () => findEntitlementSnapshot(db, ACCOUNT),
     async subscribe(status: SubscriptionStatus = 'active') {
       providerState.status = status;
       const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval: 'month' });
@@ -246,17 +244,6 @@ describe('entitlement grants', () => {
     if (!canceled.ok) throw new Error('expected cancellation');
     expect(canceled.data.subscription.status).toBe('canceled');
     expect(canceled.data.entitlements).toMatchObject({ planKey: 'memotron', status: 'trialing' });
-    expect(await env.snapshot()).toMatchObject({
-      planKey: 'nucleus',
-      status: 'inactive',
-      limits: { storage: 5000 }
-    });
-
-    env.advance(14);
-    const expired = (await env.entitlements()).entitlements;
-    expect(expired).toMatchObject({ planKey: 'nucleus', status: 'inactive', limits: { storage: 5000 } });
-    await env.billfn.recomputeEntitlements(ACCOUNT);
-    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
   });
 
   it('falls back to inactive or to the paid state once a grant expires', async () => {
@@ -289,39 +276,12 @@ describe('entitlement grants', () => {
     expect(fallback.entitlements?.sourceEventId).not.toMatch(/^grant:/);
   });
 
-  it('keeps the newest ended grant as the inactive fallback in reads and recompute', async () => {
-    const env = setup();
-    await env.grant({ expiresAt: env.days(1) });
-    env.advance(1);
-    const newest = await env.grant({ kind: 'comp', planKey: 'memotron', expiresAt: env.days(1) });
-    if (!newest.ok) throw new Error('expected comp');
-    env.advance(1);
-
-    const fallback = {
-      planKey: 'memotron', status: 'inactive', features: {}, limits: {}, sourceEventId: `grant:${newest.data.grant.id}`
-    };
-    expect((await env.entitlements()).entitlements).toMatchObject(fallback);
-    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(fallback);
-    expect(await env.snapshot()).toBeNull();
-  });
-
-  it('serves a trial on an earlier catalog plan over a comp that expires later', async () => {
-    const env = setup();
-    const trial = await env.grant();
-    const comp = await env.grant({ kind: 'comp', planKey: 'memotron', expiresAt: env.days(365) });
-    if (!trial.ok || !comp.ok) throw new Error('expected both grants');
-
-    const winner = { planKey: 'nucleus', status: 'trialing', grant: { kind: 'trial', id: trial.data.grant.id } };
-    expect((await env.entitlements()).entitlements).toMatchObject(winner);
-    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(winner);
-  });
-
   it('revokes a comp, refuses to revoke a trial, and keeps one active comp at a time', async () => {
     const env = setup();
     const trial = await env.grant({ planKey: 'memotron' });
     const comp = await env.grant({ kind: 'comp', planKey: 'nucleus', expiresAt: env.days(365) });
     if (!trial.ok || !comp.ok) throw new Error('expected grants');
-    // Nucleus precedes Memotron in the catalog.
+    // A comp is preferred over a concurrent trial.
     expect(comp.data.entitlements).toMatchObject({ planKey: 'nucleus', status: 'active', grant: { kind: 'comp' } });
     await expect(env.grant({ kind: 'comp', planKey: 'memotron' })).rejects.toMatchObject({
       code: 'BILLFN_CONFLICT',

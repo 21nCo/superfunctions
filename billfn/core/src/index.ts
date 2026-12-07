@@ -40,7 +40,6 @@ export function createBillFn(config: BillFnConfig): BillFnInstance {
     syncSubscription: service.syncSubscription,
     restorePurchases: service.restorePurchases,
     getEntitlements: service.getEntitlements,
-    recomputeEntitlements: service.recomputeEntitlements,
     getUsage: service.getUsage,
     handleWebhook: service.handleWebhook,
     enqueueReconciliationJob: service.enqueueReconciliationJob,

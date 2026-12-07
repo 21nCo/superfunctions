@@ -2808,47 +2808,7 @@ describe('a failed settlement after a succeeded one', () => {
   });
 });
 
-describe('keyed refund dispatch', () => {
-  it.each(['authorization', 'admission'] as const)('dispatches a refund after entitlement recompute during %s', async (phase) => {
-    const recompute = vi.fn(async (billingAccountId: string) => {
-      await env.billfn.recomputeEntitlements(billingAccountId);
-    });
-    const env = await setup([SUBJECT], {
-      auth: { resolveSubject: () => SUBJECT },
-      refunds: {
-        async authorize({ billingAccountId }) {
-          if (phase === 'authorization') await recompute(billingAccountId);
-          return true;
-        }
-      }
-    });
-    const [subscription] = await env.rows<BillFnSubscription>('subscriptions');
-    if (!subscription) throw new Error('expected a subscription');
-    const { billfnPriceKind: _kind, ...metadata } = subscription.metadata ?? {};
-    await env.db.updateMany({
-      model: 'subscriptions',
-      where: [{ field: 'id', operator: 'eq', value: subscription.id }],
-      data: { metadata },
-      namespace: 'billfn'
-    });
-    if (phase === 'admission') {
-      env.hooks.afterCreate = async ({ model }) => {
-        if (model === 'refundLedgers') await recompute(subscription.billingAccountId);
-      };
-    }
-
-    const response = await env.billfn.router.handle(new Request('https://billfn.example.test/billfn/subscriptions/refund', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ idempotencyKey: 'projection-refund' })
-    }));
-
-    expect(recompute).toHaveBeenCalledExactlyOnceWith(subscription.billingAccountId);
-    expect(response.status).toBe(200);
-    expect(env.refundCharge).toHaveBeenCalledTimes(1);
-    expect(await env.rows<BillFnSubscription>('subscriptions')).toEqual([{ ...subscription, metadata }]);
-  });
-
+describe('keyed refunds recorded as not sent', () => {
   it.each([
     [
       'the subscription changed after the admission',

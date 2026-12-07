@@ -180,7 +180,9 @@ export interface BillFnEntitlementSnapshot {
   /** As on `BillFnSubscription`. Internal. */
   lifecycleEventIds?: string | null;
   /**
-   * Identifies the active grant supplying the served snapshot. Derived on read.
+   * Set when an active entitlement grant, not the account's paid subscription,
+   * supplies this snapshot (`trialing` for a trial, `active` for a comp) until
+   * `expiresAt`. Never stored: every read derives it from the grant.
    */
   grant?: BillFnEntitlementSnapshotGrant;
   createdAt: string;
@@ -903,9 +905,8 @@ export type BillFnEntitlementChangeCause = 'subscription' | 'projection' | 'gran
 
 export interface BillFnLifecycleEventDataMap {
   /**
-   * The account's snapshot changed (`subscription` or `projection`), or a grant
-   * started or ended. For a grant lifecycle notification, read `getEntitlements`
-   * for the account's effective entitlements.
+   * A subscription write changed effective entitlements, or a grant started or ended.
+   * Read `getEntitlements` for the account's current effective entitlements.
    */
   'entitlement.changed': {
     cause: BillFnEntitlementChangeCause;
@@ -913,7 +914,7 @@ export interface BillFnLifecycleEventDataMap {
     status: EntitlementStatus;
     subscriptionId?: string;
     grantId?: string;
-    /** The projected snapshot's features and limits for a snapshot change. */
+    /** The features and limits after a subscription write (cause `subscription` or `projection`). */
     features?: Record<string, boolean>;
     limits?: Record<string, number>;
     previousPlanKey?: string | null;
@@ -1390,8 +1391,6 @@ export interface BillFnInstance {
   syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse>;
   restorePurchases(input: BillFnRestorePurchasesRequest): Promise<BillFnRestorePurchasesResponse>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
-  /** Recomputes an existing account's paid snapshot and returns its effective entitlements. Server-only. */
-  recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
