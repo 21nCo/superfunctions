@@ -1,6 +1,7 @@
 import { generateSwiftTokens, measureContrastRatio, parseColorToOklch, parseDtcgTokens, validateTokenTheme, type DesignToken } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
-import { createThemeFromPalette, mountTheme, type ThemePalette } from '../index';
+import { mountTheme } from '../index';
+import { createThemeFromPalette, type ThemePalette } from '../palette';
 import fixture from '../../../tokens/src/__tests__/fixtures/skillplane-brand-v2-tokens.json';
 
 const light = { canvas: '#fff', text: '#111', accent: '#252080' };
@@ -114,6 +115,7 @@ describe('brand palettes', () => {
     [{ textMuted: '#bbb' }, 'color.text.muted', 'color.surface.canvas'],
     [{ textSubtle: 'oklch(0.568246372676221 0 0)' }, 'color.text.subtle', 'color.surface.canvas'],
     [{ surfaceRaised: light.text }, 'color.text.primary', 'color.surface.raised'],
+    [{ text: '#767676', surfaceRaised: 'oklch(100% 0.15 0)' }, 'color.text.primary', 'color.surface.raised'],
     [{ surfaceMuted: light.text }, 'color.text.primary', 'color.surface.sunken'],
     [{ surface: light.text, surfaceRaised: light.canvas }, 'color.text.primary', 'color.surface.depth-1'],
   ])('rejects a failing supplied color pair for %j', (roles, foreground, background) => {
@@ -225,13 +227,11 @@ describe('brand palettes', () => {
     expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
   });
 
-  it('reports a sunken surface that only passes contrast in the web gamut', () => {
+  it('reports a sunken surface that loses contrast after gamut mapping', () => {
     const surfaceMuted = 'oklch(73% 0.4 275)';
-    const themes = createThemeFromPalette({ ...options, dark: { ...dark, text: '#fff', surfaceMuted } });
     expect(measureContrastRatio('#fff', surfaceMuted)).toBeGreaterThanOrEqual(4.5);
-    expect(mountTheme(themes.dark).vars['--uifn-color-surface-sunken']).toBe(surfaceMuted);
-    expect(() => generateSwiftTokens(themes, { name: 'example' })).toThrowError(expect.objectContaining({
-      code: 'UIFN_CONTRAST_BUDGET',
+    expect(() => createThemeFromPalette({ ...options, dark: { ...dark, text: '#fff', surfaceMuted } })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_CONTRAST_FAILED',
       details: expect.objectContaining({
         appearance: 'dark', foreground: 'color.text.primary', background: 'color.surface.sunken', minimum: 4.5,
       }),

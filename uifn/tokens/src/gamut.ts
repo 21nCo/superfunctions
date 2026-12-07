@@ -112,6 +112,11 @@ function clip(rgb: RgbTriple): RgbTriple {
   return rgb.map((channel) => Math.min(Math.max(channel, 0), 1)) as RgbTriple;
 }
 
+/** Converts to an RGB gamut by clipping encoded channels. */
+export function oklchToClippedRgb(color: OklchColor, gamut: RgbGamut): RgbTriple {
+  return clip(toEncodedRgb(color, gamut));
+}
+
 function deltaEOK(rgb: RgbTriple, gamut: RgbGamut, reference: OklchColor): number {
   const [l1, a1, b1] = linearToOklab(rgb.map(decode) as RgbTriple, gamut);
   const [l2, a2, b2] = oklchToOklab(reference);

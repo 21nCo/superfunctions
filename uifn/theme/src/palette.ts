@@ -1,7 +1,7 @@
 import {
   CONTRAST_MINIMUM,
   formatOklch,
-  measureContrastRatio,
+  measureDisplayContrastRatio,
   parseColorToOklch,
   PUBLIC_TOKEN_GROUPS,
   swiftColorContrastRatios,
@@ -110,21 +110,13 @@ function tint(background: OklchColor, ink: OklchColor, strength: number): string
 }
 
 function labelOn(background: string): ReturnType<typeof colorToken> {
-  const mappedBackground = themeColorToSwiftValue(background);
-  const [light, dark] = ['#fff', '#000'].map((label) => {
-    const web = measureContrastRatio(label, background);
-    const swift = swiftColorContrastRatios(themeColorToSwiftValue(label), mappedBackground);
-    return { label, web, minimum: Math.min(web, ...swift.map(([, ratio]) => ratio)) };
-  });
-  const best = light.minimum >= dark.minimum ? light : dark;
-  // Some fills straddle the threshold across gamuts. Keep a readable web label
-  // when no single black or white label meets the budget in every output gamut.
-  if (best.minimum >= CONTRAST_MINIMUM) return colorToken(best.label);
-  return colorToken(light.web >= dark.web ? light.label : dark.label);
+  const light = measureDisplayContrastRatio('#fff', background);
+  const dark = measureDisplayContrastRatio('#000', background);
+  return colorToken(light >= dark ? '#fff' : '#000');
 }
 
 function readsOn(text: string, surface: string): boolean {
-  return measureContrastRatio(text, surface) >= CONTRAST_MINIMUM &&
+  return measureDisplayContrastRatio(text, surface) >= CONTRAST_MINIMUM &&
     swiftColorContrastRatios(themeColorToSwiftValue(text), themeColorToSwiftValue(surface))
       .every(([, ratio]) => ratio >= CONTRAST_MINIMUM);
 }

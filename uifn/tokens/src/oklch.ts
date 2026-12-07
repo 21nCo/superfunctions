@@ -1,4 +1,5 @@
 import { UIFnTokenError, type DesignToken, type DesignTokenThemeInput, flattenTokens } from './schema';
+import { oklchToClippedRgb, oklchToGamutMappedRgb, rgbRelativeLuminance } from './gamut';
 
 export interface OklchColor {
   l: number;
@@ -192,6 +193,22 @@ export function measureContrastRatio(foreground: string, background: string): nu
   );
 }
 
+/** The lowest unrounded ratio across clipped and gamut-mapped sRGB and Display P3. */
+export function measureDisplayContrastRatio(foreground: string, background: string): number {
+  const text = parseColorToOklch(foreground);
+  const surface = parseColorToOklch(background);
+  // A theme also needs to pass the contrast check used by existing consumers.
+  let ratio = luminanceContrastRatio(relativeLuminance(text), relativeLuminance(surface));
+  for (const gamut of ['srgb', 'display-p3'] as const) {
+    for (const convert of [oklchToClippedRgb, oklchToGamutMappedRgb]) {
+      const first = rgbRelativeLuminance(convert(text, gamut), gamut);
+      const second = rgbRelativeLuminance(convert(surface, gamut), gamut);
+      ratio = Math.min(ratio, luminanceContrastRatio(first, second));
+    }
+  }
+  return ratio;
+}
+
 /** The contrast ratio of two theme colors, rounded to two decimals. */
 export function contrastRatio(foreground: string, background: string): number {
   return Math.round(measureContrastRatio(foreground, background) * 100) / 100;
@@ -325,7 +342,7 @@ export function validateThemeContrast(
     const paths = { foreground: foregroundPath, background: backgroundPath };
     let ratio: number;
     try {
-      ratio = measureContrastRatio(foreground, background);
+      ratio = measureDisplayContrastRatio(foreground, background);
     } catch (error) {
       if (!(error instanceof UIFnTokenError)) throw error;
       throw new UIFnTokenError(error.code, error.message, { ...error.details, ...paths });
