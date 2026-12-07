@@ -39,9 +39,14 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   assert.ok(!statements[0].sql.includes(table));
   assert.deepEqual(await readStoredRows(query), before);
 
-  const empty = await readSqliteModel(query, { table: 'no_references', columns: { id: 'entry_id' } });
-  assert.equal(empty.status, 'ok');
-  assert.deepEqual(empty.inspection.foreignKeys, []);
+  for (const mapping of [
+    { table: 'no_references', columns: { id: 'entry_id' } },
+    { table: 'entry_search', columns: { content: 'body' } },
+  ]) {
+    const empty = await readSqliteModel(query, mapping);
+    assert.equal(empty.status, 'ok');
+    assert.deepEqual(empty.inspection, { ...mapping, schema: 'main', foreignKeys: [] });
+  }
   assert.deepEqual(await readSqliteModel(query, { table: 'missing', columns: {} }), { status: 'missing-table' });
   assert.deepEqual(await readSqliteModel(query, { table, columns: { wrong: 'missing' } }), {
     status: 'missing-column',
@@ -87,6 +92,7 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
   const hideTableListForName = [/pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"];
   const hideTableXinfo = [/pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"];
   const hideForeignKeys = [/pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"];
+  const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
 
   const cases = [
     ['table_list', table, [/pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"]],
@@ -96,7 +102,8 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     ['table_xinfo', table, hideTableXinfo],
     ['foreign_key_list', table, hideForeignKeys],
     ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, hideForeignKeys],
-    ['schema DDL', 'no_references', [/SELECT sql FROM/g, 'SELECT NULL FROM']],
+    ['schema DDL', 'no_references', hideDdl],
+    ['virtual table DDL', 'entry_search', hideDdl],
     ['schema names', 'missing', [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
       'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema) WHERE name IS NULL']],
     ['database_list', 'attached_only', [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],

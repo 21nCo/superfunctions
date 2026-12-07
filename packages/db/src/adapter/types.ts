@@ -56,7 +56,11 @@ export interface Adapter {
    */
   readonly rawSql?: RawSqlExecutor;
 
-  /** Resolve CRUD identifiers and read foreign-key metadata on the same SQLite connection. */
+  /**
+   * Resolve CRUD identifiers and read foreign-key metadata on the same SQLite connection.
+   * Kysely inspection requires plugins to rewrite table and column names independently
+   * of other query clauses. Clause-dependent rewrites fall outside the guarantee.
+   */
   inspectSqliteModel?(params: InspectSqliteModelParams): Promise<SqliteModelInspection>;
 }
 

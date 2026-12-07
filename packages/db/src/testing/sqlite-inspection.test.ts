@@ -2,7 +2,10 @@ import Database from 'better-sqlite3';
 import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
-import { CamelCasePlugin, ColumnNode, Kysely, ParseJSONResultsPlugin, ReferenceNode, SqliteDialect, type KyselyPlugin } from 'kysely';
+import {
+  CamelCasePlugin, ColumnNode, CommonTableExpressionNameNode, CommonTableExpressionNode, Kysely,
+  ParseJSONResultsPlugin, ReferenceNode, SqliteDialect, WithNode, sql, type KyselyPlugin,
+} from 'kysely';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
 import { AdapterErrorCode, wrapWithRowLevelNamespace, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
@@ -21,6 +24,7 @@ const drizzleSchema = {
     implicitParent: integer(),
   }),
   default_empty: sqliteTable('no_references', { id: integer('entry_id').primaryKey() }),
+  default_search: sqliteTable('entry_search', {}),
   default_missing: sqliteTable('missing_table', { id: integer('entry_id').primaryKey() }),
 };
 const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as const;
@@ -114,6 +118,7 @@ async function openKysely(plugins: KyselyPlugin[] = []): Promise<Driver> {
     schema: {
       entry: 'storedEntries',
       empty: 'main.noReferences',
+      search: 'entrySearch',
       missing: 'missingTable',
       invalid: 'storedEntries\0other',
       attached: 'attached"?.noReferences',
@@ -160,16 +165,23 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   expect(statements[firstStatement].sql).not.toContain(table);
   expect(await readStoredRows(query)).toEqual(before);
 
-  await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: [] })).resolves.toMatchObject({
-    table: 'no_references', columns: {}, foreignKeys: [],
-  });
+  for (const [emptyModel, emptyTable] of [['empty', 'no_references'], ['search', 'entry_search']]) {
+    await expect(adapter.inspectSqliteModel!({ model: emptyModel, fields: [] })).resolves.toMatchObject({
+      table: emptyTable, columns: {}, foreignKeys: [],
+    });
+  }
   await expectInspectionRejects(adapter, { model, fields: ['itemDoesNotExist'] }, AdapterErrorCode.SCHEMA_INVALID);
   await expectInspectionRejects(adapter, { model: 'unknown', fields: [] }, AdapterErrorCode.SCHEMA_INVALID);
   await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
 
-it('rejects field mappings when a Kysely plugin rewrites the combined CRUD projection', async () => {
-  const { adapter, statements } = await openKysely([{
+it.each<{
+  scenario: string;
+  transformQuery: KyselyPlugin['transformQuery'];
+  expectedRow: Record<string, unknown>;
+}>([
+  {
+    scenario: 'rewrites the combined CRUD projection',
     transformQuery({ node }) {
       if (node.kind !== 'SelectQueryNode' || node.selections?.length !== 2) return node;
       return {
@@ -182,11 +194,26 @@ it('rejects field mappings when a Kysely plugin rewrites the combined CRUD proje
         }),
       };
     },
+    expectedRow: { entryId: 1, passiveParent: null },
+  },
+  {
+    scenario: 'shadows the table with a CTE',
+    transformQuery({ node }) {
+      if (node.kind !== 'SelectQueryNode') return node;
+      const selection = sql`(SELECT 1 AS entry_id, entry_id AS restrict_parent FROM ${sql.table(model)})`;
+      const cte = CommonTableExpressionNode.create(CommonTableExpressionNameNode.create(table), selection.toOperationNode());
+      return { ...node, with: WithNode.create(cte) };
+    },
+    expectedRow: { entryId: 1, restrictParent: 50 },
+  },
+])('rejects inspection when a Kysely plugin $scenario', async ({ transformQuery, expectedRow }) => {
+  const { adapter, statements } = await openKysely([{
+    transformQuery,
     async transformResult({ result }) { return result; },
   }]);
   const fields = ['entryId', 'restrictParent'];
   expect(await adapter.findOne({ model, where: [{ field: 'entryId', operator: 'eq', value: 1 }], select: fields }))
-    .toEqual({ entryId: 1, passiveParent: null });
+    .toEqual(expectedRow);
 
   const statementCount = statements.length;
   await expectInspectionRejects(adapter, { model, fields }, AdapterErrorCode.SCHEMA_INVALID);

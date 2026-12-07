@@ -122,7 +122,10 @@ export async function readSqliteModel(
   if (physicalColumns.size === 0 || physicalColumns.size !== columnCount) {
     throw new Error('SQLite returned incomplete column metadata for the table');
   }
-  if (storedKeys.length === 0 && (typeof ddl !== 'string' || !ddl.trim() || hasReferencesKeyword(ddl))) {
+  // Virtual tables cannot declare foreign keys. Their module arguments can
+  // still contain the word REFERENCES, for example as an FTS column name.
+  if (storedKeys.length === 0 &&
+    (typeof ddl !== 'string' || !ddl.trim() || (type !== 'virtual' && hasReferencesKeyword(ddl)))) {
     throw new Error('Could not confirm that the SQLite table has no foreign keys');
   }
 

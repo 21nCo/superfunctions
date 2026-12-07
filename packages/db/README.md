@@ -279,8 +279,10 @@ async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> 
 Pass the model and column property names used by CRUD. Drizzle resolves the
 model from its registered schema, including any configured namespace and column
 casing. Kysely uses its model mapping and identifier plugins for unqualified
-field names. Inspection requires simple column projections and a consistent
-column mapping when fields are selected together. Pass an empty field list to
+field names. Kysely inspection supports a single table and simple column
+projections. Plugins must rewrite identifiers independently of other query
+clauses, as `CamelCasePlugin` and `WithSchemaPlugin` do. Clause-dependent
+rewrites fall outside the inspection guarantee. Pass an empty field list to
 inspect the table and its foreign keys without requesting column mappings.
 Row-level namespace wrappers preserve the method when the underlying adapter
 supports it. Inspection reads schema metadata shared by all rows in the table.
@@ -295,8 +297,9 @@ the inspected table use the names from the declaration. The method reports
 the declared actions without checking whether enforcement is enabled.
 
 An empty `foreignKeys` array confirms that the table has no outgoing keys.
-Inspection verifies an empty result against the table definition so suppressed
-foreign-key rows cannot be mistaken for an empty list.
+For ordinary and shadow tables, inspection checks the table definition for
+foreign-key declarations before returning an empty result. SQLite virtual
+tables cannot declare foreign keys.
 It verifies a missing table against the relevant SQLite catalogs before
 reporting `NOT_FOUND`.
 Check for the method before calling it. An invalid request, unresolved mapping,
