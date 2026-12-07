@@ -325,13 +325,15 @@ export function createFileService(config: FileServiceConfig) {
         return;
       }
     }
-    await db.delete({
-      model: 'fileArtifacts',
-      where: [{ field: 'artifactId', operator: 'eq', value: recordId }],
-      namespace,
-    }).catch(() => {
+    try {
+      await db.delete({
+        model: 'fileArtifacts',
+        where: [{ field: 'artifactId', operator: 'eq', value: recordId }],
+        namespace,
+      });
+    } catch {
       // The object is gone; a record left behind names nothing stored.
-    });
+    }
   }
 
   /** Deletes one stored object best effort; the object a client artifact row named stays recorded either way. */
