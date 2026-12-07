@@ -294,13 +294,12 @@ function mysqlCurrentColumnDefinition(
 }
 
 /**
- * An identifier for generated DDL. PostgreSQL folds an unquoted identifier
- * to lowercase, so a name that folding would change (camelCase, as ORMs
- * create it) is double-quoted there; every other name, and every name on
- * MySQL and SQLite (case-insensitive identifiers), is emitted as is.
+ * Quote all identifiers in scoped PostgreSQL migrations, including keywords.
+ * For unscoped PostgreSQL DDL, preserve the existing quoting for names that
+ * PostgreSQL would fold or cannot parse as bare identifiers.
  */
-function sqlIdentifier(name: string, dialect: Dialect): string {
-  if (dialect !== 'postgres' || /^[a-z_][a-z0-9_$]*$/.test(name)) return name;
+function sqlIdentifier(name: string, dialect: Dialect, scoped = false): string {
+  if (dialect !== 'postgres' || (!scoped && /^[a-z_][a-z0-9_$]*$/.test(name))) return name;
   return quotePostgresIdentifier(name);
 }
 
@@ -373,16 +372,16 @@ function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | unde
 function generateCreateTableSQL(
   schema: TableSchema,
   dialect: Dialect,
-  ifNotExists: boolean = true,
-  tableName: string = schema.modelName
+  diff: TableDiff,
 ): string {
   const columns: string[] = [];
+  const scoped = diff.tableSchema !== undefined;
 
   // Add columns
   for (const [fieldName, field] of Object.entries(schema.fields)) {
     const colName = field.fieldName ?? fieldName;
     const sqlType = fieldTypeToSQL(field, dialect);
-    const parts = [sqlIdentifier(colName, dialect), sqlType];
+    const parts = [sqlIdentifier(colName, dialect, scoped), sqlType];
 
     if (field.required) {
       parts.push('NOT NULL');
@@ -406,11 +405,11 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect)})`);
+    columns.push(`  PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
   }
 
-  const ifNotExistsClause = ifNotExists ? 'IF NOT EXISTS ' : '';
-  return `CREATE TABLE ${ifNotExistsClause}${tableName} (\n${columns.join(',\n')}\n);`;
+  const ifNotExistsClause = scoped ? '' : 'IF NOT EXISTS ';
+  return `CREATE TABLE ${ifNotExistsClause}${sqlTableName(diff)} (\n${columns.join(',\n')}\n);`;
 }
 
 function findSchemaForTable(
@@ -436,6 +435,7 @@ function generateAlterTableSQL(
 ): string[] {
   const statements: string[] = [];
   const table = sqlTableName(diff);
+  const scoped = diff.tableSchema !== undefined;
 
   if (dialect === 'mysql') {
     for (const index of diff.changedIndexes ?? []) {
@@ -461,7 +461,7 @@ function generateAlterTableSQL(
       if (field.required) parts.push('NOT NULL');
       if (field.unique) parts.push('UNIQUE');
 
-      statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect)} ${parts.join(' ')};`);
+      statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect, scoped)} ${parts.join(' ')};`);
     }
   }
 
@@ -471,7 +471,7 @@ function generateAlterTableSQL(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
     for (const colName of diff.extraColumns) {
-      statements.push(`-- ALTER TABLE ${table} DROP COLUMN ${sqlIdentifier(colName, dialect)};`);
+      statements.push(`-- ALTER TABLE ${table} DROP COLUMN ${sqlIdentifier(colName, dialect, scoped)};`);
     }
   }
 
@@ -647,7 +647,7 @@ function generateCreateIndexSQL(
     }
   }
   const columns = index.columns.map((column) => {
-    if (dialect !== 'mysql') return sqlIdentifier(column, dialect);
+    if (dialect !== 'mysql') return sqlIdentifier(column, dialect, scoped);
     const preservedPrefixLength = mysqlPrefixLengths.get(column);
     if (preservedPrefixLength) return `${column}(${preservedPrefixLength})`;
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;
@@ -708,7 +708,7 @@ function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[]
     if (diff.action === 'create') {
       const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
       if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, !diff.tableSchema, sqlTableName(diff)));
+        statements.push(generateCreateTableSQL(schema, dialect, diff));
         statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)));
         statements.push('');
       }
@@ -824,7 +824,7 @@ function scopedPostgresKyselyStatements(diff: TableDiff, schema: TableSchema): {
   const table = sqlTableName(diff);
   if (diff.action === 'create') {
     return {
-      up: [generateCreateTableSQL(schema, 'postgres', false, table),
+      up: [generateCreateTableSQL(schema, 'postgres', diff),
         ...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, 'postgres', schema))],
       down: [`DROP TABLE ${table};`],
     };

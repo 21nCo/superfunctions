@@ -337,39 +337,30 @@ describe('generate-migration AuthFn v4 preflight', () => {
       process.exitCode = undefined;
     }
 
-    const placementDeclaration = 'const placement = { indexId: "test-id" };';
-    const unresolvedPlacement = /credentialPlacement\.indexId is not statically known \(placement\)/;
+    function pluginListEscape(scenario: string, setup: string) {
+      return {
+        scenario, setup, extraAuthConfig: ['plugins'],
+        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
+      };
+    }
+
+    function placementEscape(scenario: string, use: string) {
+      return {
+        scenario, setup: `const placement = { indexId: "test-id" }; ${use}`,
+        extraAuthConfig: ['credentialPlacement: placement'],
+        diagnostic: /credentialPlacement\.indexId is not statically known \(placement\)/,
+      };
+    }
+
     const configEscapes = [
-      {
-        scenario: 'a plugin list passed to a helper',
-        setup: 'const plugins = []; function append(list) { list.push(passwordPlugin()); } append(plugins);',
-        extraAuthConfig: ['plugins'],
-        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
-      },
-      {
-        scenario: 'a placement object passed to a helper',
-        setup: `${placementDeclaration} function change(value) { value.indexId = process.env.TEST_INDEX_ID; } change(placement);`,
-        extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: unresolvedPlacement,
-      },
-      {
-        scenario: 'a placement object passed to a computed call',
-        setup: `${placementDeclaration} Object["assign"](placement, { indexId: process.env.TEST_INDEX_ID });`,
-        extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: unresolvedPlacement,
-      },
-      {
-        scenario: 'an exported plugin list',
-        setup: 'export const plugins = [];',
-        extraAuthConfig: ['plugins'],
-        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
-      },
-      {
-        scenario: 'a placement object exported under another name',
-        setup: `${placementDeclaration} export { placement as sharedPlacement };`,
-        extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: unresolvedPlacement,
-      },
+      pluginListEscape('a plugin list passed to a helper',
+        'const plugins = []; function append(list) { list.push(passwordPlugin()); } append(plugins);'),
+      placementEscape('a placement object passed to a helper',
+        'function change(value) { value.indexId = process.env.TEST_INDEX_ID; } change(placement);'),
+      placementEscape('a placement object passed to a computed call',
+        'Object["assign"](placement, { indexId: process.env.TEST_INDEX_ID });'),
+      pluginListEscape('an exported plugin list', 'export const plugins = [];'),
+      placementEscape('a placement object exported under another name', 'export { placement as sharedPlacement };'),
     ];
 
     it.each(configEscapes)('refuses $scenario before emitting a migration', async ({ diagnostic, ...options }) => {
@@ -394,11 +385,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
         extraAuthConfig: ['["plugins"]: [passwordPlugin(), apiKeyPlugin, oauth.provider()]'],
         diagnostic: /passwordPlugin, apiKeyPlugin, oauth\.provider.*Keep the current schema.*AUTH-68/,
       },
-      {
-        setup: 'const plugins = [{ name: "test-inline" }]; plugins.push(passwordPlugin());',
-        extraAuthConfig: ['plugins'],
-        diagnostic: /plugin declarations \(plugins\).*Keep the current schema.*AUTH-68/,
-      },
+      pluginListEscape('a mutated plugin list',
+        'const plugins = [{ name: "test-inline" }]; plugins.push(passwordPlugin());'),
     ])('names unresolved plugin declarations before introspecting', async ({ diagnostic, ...options }) => {
       const raw = vi.fn(postgresMarkerFixture());
       connectPostgres(raw);
@@ -444,18 +432,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
         extraAuthConfig: ['credentialPlacement: { indexId: process.env.TEST_INDEX_ID }'],
         diagnostic: /credentialPlacement\.indexId.*statically known/,
       },
-      {
-        scenario: 'an ID assigned through a property alias',
-        setup: `${placementDeclaration} const alias = placement; alias["indexId"] = process.env.TEST_INDEX_ID;`,
-        extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: unresolvedPlacement,
-      },
-      {
-        scenario: 'an ID changed with Object.assign',
-        setup: `${placementDeclaration} Object.assign(placement, { indexId: process.env.TEST_INDEX_ID });`,
-        extraAuthConfig: ['credentialPlacement: placement'],
-        diagnostic: unresolvedPlacement,
-      },
+      placementEscape('an ID assigned through a property alias',
+        'const alias = placement; alias["indexId"] = process.env.TEST_INDEX_ID;'),
+      placementEscape('an ID changed with Object.assign',
+        'Object.assign(placement, { indexId: process.env.TEST_INDEX_ID });'),
     ])('refuses $scenario before emitting a migration', async ({ diagnostic, scenario: _scenario, ...options }) => {
       connectPostgres(postgresMarkerFixture({ marker: { data_type: 'character varying', character_maximum_length: 255 } }));
       await expectPostgresRefusal(diagnostic, options);
@@ -464,6 +444,20 @@ describe('generate-migration AuthFn v4 preflight', () => {
     const plugTable = 'plugfn_test_plug_table';
     const siblingSchema: TableSchema = { modelName: plugTable, fields: { id: { type: 'string', required: true } } };
     const siblingIndex = 'test_sibling_lookup';
+    const newPlugTable = `${plugTable}_created`;
+    const reservedColumns: TableSchema['fields'] = { order: { type: 'number' }, user: { type: 'string' } };
+    const reservedNameTables: TableSchema[] = [
+      {
+        ...siblingSchema,
+        fields: { ...siblingSchema.fields, ...reservedColumns },
+        indexes: [{ name: 'test_plug_order_idx', fields: ['order'] }],
+      },
+      {
+        modelName: newPlugTable,
+        fields: { id: { type: 'number', fieldName: 'order' }, user: reservedColumns.user },
+        indexes: [{ name: 'test_new_plug_order_idx', fields: ['id'] }],
+      },
+    ];
 
     it.each([false, true])('finds conflicting public index claims with AuthFn first = %s', async (authFirst) => {
       plugFnCliTables = [{ ...siblingSchema, indexes: [{ name: tokenIndex, fields: ['id'] }] }];
@@ -493,17 +487,36 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it.each(['drizzle', 'prisma', 'kysely'] as const)('qualifies table and index DDL for %s', async (adapterType) => {
-      const raw = postgresMarkerFixture({ indexes: [unsafeExistingIndex], objects: [{ ...incomingForeignKey, constraint_name: null }] });
+      plugFnCliTables = reservedNameTables;
+      const raw = postgresMarkerFixture({
+        indexes: [unsafeExistingIndex],
+        objects: [{ ...incomingForeignKey, constraint_name: null }],
+        siblings: [{ name: plugTable, schema: 'Tenant.OAuth' }],
+      });
       connectPostgres(raw);
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       fs.writeFileSync(configPath, JSON.stringify({ ...config, adapter: { type: adapterType } }));
 
-      const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+      const { stdout, stderr } = await runCli({ mixed: true, args: ['--dry-run'] });
       expect(stderr).toBe('');
-      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN ${markerColumn} TEXT`);
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" TEXT`);
       expect(stdout).toContain(`DROP INDEX "Tenant.OAuth"."${tokenIndex}"`);
-      expect(stdout).toContain(`CREATE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" (grant_id)`);
-      expect(stdout.indexOf(`CREATE INDEX "${tokenIndex}"`)).toBeLessThan(stdout.indexOf('Update schema version'));
+      expect(stdout).toContain(`CREATE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" ("grant_id")`);
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" ADD COLUMN "order" INTEGER`);
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" ADD COLUMN "user" TEXT`);
+      expect(stdout).toContain(`CREATE INDEX "test_plug_order_idx" ON "Tenant.OAuth"."${plugTable}" ("order")`);
+      expect(stdout).toContain(`CREATE TABLE "Tenant.OAuth"."${newPlugTable}" (\n  "order" INTEGER,\n  "user" TEXT,\n  PRIMARY KEY ("order")`);
+      expect(stdout).toContain(`CREATE INDEX "test_new_plug_order_idx" ON "Tenant.OAuth"."${newPlugTable}" ("order")`);
+      const authMigration = stdout.slice(stdout.search(new RegExp(`^File: \\d+_${authNamespace}_v4`, 'm')));
+      const createIndex = authMigration.indexOf(`CREATE INDEX "${tokenIndex}"`);
+      expect(createIndex).toBeGreaterThanOrEqual(0);
+      expect(createIndex).toBeLessThan(authMigration.indexOf('Update schema version'));
+      if (adapterType === 'kysely') {
+        const down = stdout.slice(stdout.indexOf('export async function down'));
+        expect(down).toContain(`ALTER TABLE "Tenant.OAuth"."${plugTable}" DROP COLUMN "order"`);
+        expect(down).toContain(`DROP TABLE "Tenant.OAuth"."${newPlugTable}"`);
+        expect(down).toContain(`CREATE UNIQUE INDEX "${tokenIndex}" ON "Tenant.OAuth"."${tokenTable}" ("legacy_id")`);
+      }
       expect(fs.existsSync(migrationsDir)).toBe(false);
     });
 
@@ -585,14 +598,23 @@ describe('generate-migration AuthFn v4 preflight', () => {
         }
 
         const indexId = 'é'.repeat(255);
-        const result = await runCli({ mixed: false, indexId });
+        await client.query(`CREATE TABLE ${plugTable} (id text PRIMARY KEY)`);
+        plugFnCliTables = reservedNameTables;
+        const result = await runCli({ mixed: true, indexId });
         expect(result.stderr).toBe('');
         expect(result.stdout).not.toContain(`CREATE table ${otherAuthTable}`);
         const files = fs.readdirSync(migrationsDir);
-        expect(files).toHaveLength(1);
+        expect(files).toHaveLength(2);
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
-        await client.query(fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8'));
+        for (const file of files) {
+          await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+        }
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
+        const { rows: reservedRows } = await client.query(`
+          INSERT INTO ${newPlugTable} ("order", "user") VALUES (1, 'test-user') RETURNING "order", "user"
+        `);
+        expect(reservedRows).toEqual([{ order: 1, user: 'test-user' }]);
+        await client.query(`INSERT INTO ${plugTable} (id, "order", "user") VALUES ('test-id', 1, 'test-user')`);
         await client.query(`UPDATE ${tokenTable} SET ${markerColumn} = $1 WHERE id = 'test-existing-id'`, [indexId]);
         await client.query(`INSERT INTO ${tokenTable} (id) VALUES ('test-default-id')`);
         const { rows } = await client.query(`SELECT ${markerColumn} FROM ${tokenTable} ORDER BY id`);
@@ -602,8 +624,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const { rows: indexes } = await client.query('SELECT indexname FROM pg_indexes WHERE tablename = $1', [otherAuthTable]);
         expect(indexes.map(({ indexname }) => indexname)).toContain(siblingIndex);
         expect(await version(authNamespace)).toBe(4);
+        expect(await version('plugfn')).toBe(2);
 
-        const retry = await runCli({ mixed: false, indexId });
+        const retry = await runCli({ mixed: true, indexId });
         expect(retry.stderr).toBe('');
         expect(retry.stdout).toContain('No migrations needed');
         expect(fs.readdirSync(migrationsDir)).toEqual(files);
