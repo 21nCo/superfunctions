@@ -1,0 +1,44 @@
+{
+  "terminal": "completed",
+  "requirements": [{
+    "id": "R1",
+    "statement": "Return the current value",
+    "sources": [{ "sourceId": "issue:1", "anchor": "L1" }],
+    "category": "behavior",
+    "scope": "api",
+    "classification": "mandatory",
+    "dependencies": [],
+    "extraction": { "harness": "fixture", "promptDigest": "fixture-prompt" }
+  }],
+  "assessments": [{
+    "requirementId": "R1",
+    "status": "implemented",
+    "evidenceIds": ["E1"],
+    "reasoning": "The value is returned",
+    "gaps": [],
+    "confidence": 1
+  }],
+  "evidence": [
+    { "id": "E1", "kind": "code", "description": "Read the value", "code": { "commit": "fixture-head", "path": "src/value.ts", "startLine": 1 } },
+    { "id": "E2", "kind": "diff", "description": "Changed value", "code": { "commit": "fixture-head", "path": "src/value.ts", "startLine": 1 } },
+    { "id": "E3", "kind": "source", "description": "Expected value", "source": { "sourceId": "issue:1", "anchor": "L1" } },
+    { "id": "E4", "kind": "test", "description": "Checked value", "receiptId": "fixture-receipt" },
+    { "id": "E5", "kind": "artifact", "description": "Recorded value", "artifactDigest": "fixture-digest" }
+  ],
+  "findings": [{
+    "fingerprint": "fixture-fingerprint",
+    "severity": "high",
+    "category": "correctness",
+    "title": "Stale value",
+    "trigger": "Read after an update",
+    "impact": "Callers see the old value",
+    "direction": "Return the current value",
+    "evidenceIds": ["E1", "E2", "E3", "E4", "E5"],
+    "basis": "inferred",
+    "requirementIds": ["R1"],
+    "lifecycle": "new"
+  }],
+  "inspectedPaths": ["src/value.ts"],
+  "uninspected": [],
+  "events": [{ "sequence": 1, "at": "2026-01-01T00:00:00.000Z", "type": "completed", "data": {} }]
+}

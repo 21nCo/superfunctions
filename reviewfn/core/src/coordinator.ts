@@ -3,7 +3,7 @@ import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommi
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
 import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
-import { collectSecrets, redactText, redactJson } from "./redaction.js";
+import { collectSecrets, redactHarnessOutput, redactText } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
 import type {
@@ -199,13 +199,15 @@ const PAYLOAD_KEYS = ["requirements", "assessments", "evidence", "findings", "in
  */
 export function normalizeHarnessOutput(raw: HarnessOutput, options: { secrets: readonly string[]; aborted: boolean; payloadErrors?: (payload: Record<string, unknown>) => string[] }): HarnessOutput {
   const payloadErrors = options.payloadErrors ?? validateHarnessPayload;
-  let output = raw;
   const payload = (value: HarnessOutput) => Object.fromEntries(PAYLOAD_KEYS.map(key => [key, value?.[key]]));
-  const rawErrors = payloadErrors(payload(output));
-  const rawFingerprints = rawErrors.length ? [] : output.findings.map(findingFingerprint);
-  if (output) output = redactJson(output, options.secrets);
-  const errors = [...new Set([...rawErrors, ...payloadErrors(payload(output))])];
-  if (errors.length) output = { terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "structured output", reason: errors.join("; ") }], events: output?.events ?? [] };
+  const malformed = (errors: string[], events: HarnessOutput["events"]): HarnessOutput => ({ terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "structured output", reason: [...new Set(errors)].join("; ") }], events });
+  const rawErrors = payloadErrors(payload(raw));
+  const rawFingerprints = rawErrors.length ? [] : raw.findings.map(findingFingerprint);
+  let output = redactHarnessOutput(rawErrors.length ? malformed(rawErrors, raw?.events ?? []) : raw, options.secrets);
+  if (!rawErrors.length) {
+    const errors = payloadErrors(payload(output));
+    if (errors.length) output = malformed(errors.map(error => redactText(error, options.secrets)), output.events);
+  }
   if (options.aborted) output.terminal = "canceled";
   output.findings = output.findings.map((finding, index) => ({ ...finding, fingerprint: rawFingerprints[index] }));
   return output;
@@ -254,7 +256,7 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
   ].filter((sourceId) => !sourceIds.has(sourceId));
   if (unknownSources.length) output.uninspected.push({ scope: "context references", reason: `Unknown sources: ${[...new Set(unknownSources)].join(", ")}` });
 
-  const eventArtifact = await store("normalized-events", JSON.stringify(redactJson(output.events, secrets), null, 2), retention.reportDays);
+  const eventArtifact = await store("normalized-events", JSON.stringify(output.events, null, 2), retention.reportDays);
   const transcriptArtifact = request.config.retainTranscript && output.transcript ? await store("redacted-transcript", redactText(output.transcript, secrets), retention.transcriptDays) : undefined;
   const coverageReasons = [
     ...changeDetail.coverageReasons,

@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, slotConfiguration, validatePanelReport,
+  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, sha256, slotConfiguration, validatePanelReport,
   type ChangeHunks, type Evidence, type Finding, type HarnessOutput, type PanelCoordinatorDependencies, type PanelHarnessAdapter, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput, type SlotWorkspace, type WorkspaceCheck,
 } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../src/index.js";
@@ -994,6 +994,40 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 });
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
+  it.each([null, "a"])("redacts slot text and events while retaining revalidatable findings (requirements slot %s)", async requirementsSlot => {
+    const credentials = ["output", "findings", "title", "code", "completed", "data"];
+    const environment = Object.fromEntries(credentials.map((value, index) => [`FIXTURE_TOKEN_${index}`, value]));
+    const original = credentials.map(value => `echo ${value}`).join(" / ");
+    const redacted = credentials.map(() => "echo [REDACTED]").join(" / ");
+    const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
+    const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
+    const harness = new FakePanelHarness({ behaviors: { a: () => ({
+      ...requirementsHarnessOutput([finding(original)]),
+      evidence: [{ ...evidence(), description: original }],
+      events: [event],
+    }) } });
+    const panelPolicy = panel([slot("a", 1)], { requirementsSlot });
+    const setup = coordinator(harness, { environment });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    const run = result.report.slotRuns[0];
+    expect(run.terminal).toBe("completed");
+    expect(result.report.findings.map(({ title, evidenceIds }) => [title, evidenceIds])).toEqual([[redacted, ["a/E1"]]]);
+    expect(result.report.evidence).toMatchObject([{ id: "a/E1", kind: "code", description: redacted, code: evidence().code }]);
+    const document = await slotDocument(setup, run.outputArtifact);
+    expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
+      findings: [{ title: redacted, fingerprint: result.report.findings[0].fingerprint, evidenceIds: ["E1"] }],
+      evidence: [{ id: "E1", kind: "code", description: redacted, code: evidence().code }],
+      events,
+    } });
+    expect(run.outputDigest).toBe(sha256((await setup.artifacts.get(run.outputArtifact!))!));
+    if (requirementsSlot) {
+      const eventArtifact = result.report.requirementsReport!.normalizedEventArtifact!;
+      expect(JSON.parse(Buffer.from((await setup.artifacts.get(eventArtifact))!).toString("utf8"))).toEqual(events);
+    }
+    const persisted = await slotDocument(setup, result.reportArtifact);
+    await expectValid({ ...result, report: persisted as unknown as typeof result.report }, setup, panelPolicy);
+  });
+
   it("stores an output artifact with the final terminal and reasons for every slot run, however it ended", async () => {
     const controller = new AbortController();
     const harness = new FakePanelHarness({ behaviors: { first: clean, twin: async input => { controller.abort(); await abortableDelay(60_000, input.signal); return clean(); } } });

@@ -8,7 +8,7 @@ import {
   preflightContexts, preflightExecution, preflightSince, prepareReview, type PreparedReview, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
-import { redactJson, redactText } from "../redaction.js";
+import { isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText } from "../redaction.js";
 import type { Evidence, Finding, HarnessCapabilities, HarnessInput, HarnessOutput, PreflightDiagnostic, PreflightResult, ReviewFnConfig, ReviewPolicy, ReviewReport, ReviewRunRequest } from "../types.js";
 import { defaultLensRegistry, type LensRegistry } from "./lenses.js";
 import { effectiveMaxConcurrentSlots } from "./policy.js";
@@ -25,8 +25,6 @@ export const PANEL_SLOT_OUTPUT_ARTIFACT_KIND = "panel-slot-output";
 export const PANEL_REPORT_ARTIFACT_KIND = "panel-report";
 const DEFAULT_ABORT_GRACE_MS = 10_000;
 const DEFAULT_COMPARISON_TIMEOUT_MS = 60_000;
-/** The terminal outcomes a harness may report; `void` and `collapsed` are decided by the panel, never by a harness. */
-const HARNESS_TERMINALS: ReadonlySet<string> = new Set<HarnessOutput["terminal"]>(["completed", "failed", "canceled", "quota_exhausted", "timed_out", "malformed"]);
 const MAX_LISTED_PATHS = 20;
 /** The harness version recorded when neither preflight nor the adapter reported one; it never matches a pin. */
 const UNOBSERVED_VERSION = "unobserved";
@@ -526,15 +524,17 @@ export class PanelCoordinator {
       const finished = now().toISOString();
       const finishedAt = Date.parse(finished) < Date.parse(startedAt) ? startedAt : finished;
       return {
-        slot, output: redactJson(output, context.secrets), reasons: allReasons.map(reason => redactText(reason, context.secrets)), promptDigest, ...(transcriptArtifact ? { transcriptArtifact } : {}),
+        slot, output, reasons: allReasons.map(reason => redactText(reason, context.secrets)), promptDigest, ...(transcriptArtifact ? { transcriptArtifact } : {}),
         run: { slotId: slot.id, ...recorded, identity, terminal: voidReasons.length ? "void" : terminal, voidReasons, startedAt, finishedAt, ...(limitations.length ? { limitations } : {}) },
       };
     };
-    if (context.runSignal.aborted) return finish("canceled", ["The panel run was canceled before the slot started."], emptyOutput("canceled", "The panel run was canceled before the slot started."));
+    const finishEmpty = (terminal: HarnessOutput["terminal"], reason: string, error = reason) =>
+      finish(terminal, [reason], redactHarnessOutput(emptyOutput(terminal, error), context.secrets));
+    if (context.runSignal.aborted) return finishEmpty("canceled", "The panel run was canceled before the slot started.");
     const stageBudget = `Stage ${slot.stage} exhausted its ${request.policy.limits.harnessTimeoutMs} ms budget`;
     // The harness must stop early enough to leave the abort grace, the comparison and its grace before the deadline.
     const harnessDeadline = deadline - timings.reserveMs;
-    if (harnessDeadline - Date.now() <= 0) return finish("timed_out", [`${stageBudget} before the slot started.`], emptyOutput("timed_out", "Stage budget exhausted."));
+    if (harnessDeadline - Date.now() <= 0) return finishEmpty("timed_out", `${stageBudget} before the slot started.`, "Stage budget exhausted.");
     const maxOutputBytes = Math.min(slot.budget.maxOutputBytes, request.policy.limits.maxOutputBytes);
     let workspace: SlotWorkspace | undefined;
     let clearHarnessTimer: (() => void) | undefined;
@@ -551,15 +551,15 @@ export class PanelCoordinator {
       if (created.abandoned || created.error !== undefined) {
         const terminal = context.runSignal.aborted ? "canceled" : creationTimedOut ? "timed_out" : "failed";
         const reason = terminal === "canceled" ? "The panel run was canceled while the slot checkout was created." : terminal === "timed_out" ? `${stageBudget} while the slot checkout was created.` : `The slot checkout could not be created: ${message(created.error)}`;
-        return finish(terminal, [reason], emptyOutput(terminal, reason));
+        return finishEmpty(terminal, reason);
       }
       workspace = created.value!;
       // No harness starts after the run was canceled, even when the checkout was created in the meantime.
-      if (context.runSignal.aborted) return finish("canceled", ["The panel run was canceled before the slot's harness started."], emptyOutput("canceled", "The panel run was canceled before the slot's harness started."));
+      if (context.runSignal.aborted) return finishEmpty("canceled", "The panel run was canceled before the slot's harness started.");
       const slotLimit = Math.min(slot.budget.timeoutMs, request.policy.limits.harnessTimeoutMs);
       if (harnessDeadline - Date.now() <= 0) {
         const reason = `${stageBudget} before the slot's harness could start.`;
-        return finish("timed_out", [reason], emptyOutput("timed_out", reason));
+        return finishEmpty("timed_out", reason);
       }
       const timeoutMs = Math.max(1, Math.min(slotLimit, harnessDeadline - Date.now()));
       let timedOut = false;
@@ -586,15 +586,17 @@ export class PanelCoordinator {
       else raw = settled.value as SlotHarnessOutput;
       const observed: SlotObservation = raw && typeof raw === "object" && raw.observed && typeof raw.observed === "object" ? raw.observed : {};
       const payloadBytes = structuredPayloadBytes(raw);
-      let output: SlotHarnessOutput = normalizeHarnessOutput(raw, { secrets: context.secrets, aborted: context.runSignal.aborted, payloadErrors: requirements ? undefined : payload => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }) });
+      // Lens slots have no requirements or assessments. Only the requirements slot validates and retains those fields.
+      const inputOutput = requirements || !raw ? raw : { ...raw, requirements: [], assessments: [] };
+      let output: SlotHarnessOutput = normalizeHarnessOutput(inputOutput, { secrets: context.secrets, aborted: context.runSignal.aborted, payloadErrors: requirements ? undefined : payload => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }) });
       // Only a harness terminal is taken from the harness; anything else (missing, unknown, or the panel's own `void` and
       // `collapsed`) makes the run malformed, with no findings, so it neither counts nor skips the panel's checks.
-      if (!HARNESS_TERMINALS.has(output.terminal)) {
+      if (!isHarnessTerminal(output.terminal)) {
         const reported: unknown = raw && typeof raw === "object" ? (raw as { terminal?: unknown }).terminal : undefined;
-        const shown = typeof reported === "string" ? JSON.stringify(redactText(reported.slice(0, 64), context.secrets)) : reported === undefined ? "none" : `a ${typeof reported}`;
-        output = { terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "terminal outcome", reason: `The harness reported terminal ${shown}, which is not a harness terminal outcome.` }], events: Array.isArray(output.events) ? output.events : [] };
+        const shown = typeof reported === "string" ? JSON.stringify(redactText(reported, context.secrets).slice(0, 64)) : reported === undefined ? "none" : `a ${typeof reported}`;
+        const reason = redactText(`The harness reported terminal ${shown}, which is not a harness terminal outcome.`, context.secrets);
+        output = { terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: redactText("terminal outcome", context.secrets), reason }], events: output.events };
       }
-      if (!requirements) output = { ...output, requirements: [], assessments: [] };
       // The output limit applies to each channel on its own (structured payload, transcript, events), as a harness
       // enforces it on its streams: any channel over it exceeds the slot budget. What is stored stays within the limit.
       const overruns = [
@@ -662,7 +664,7 @@ export class PanelCoordinator {
     } catch (error) {
       const terminal = context.runSignal.aborted ? "canceled" : "failed";
       const reason = `The slot failed unexpectedly: ${message(error)}`;
-      return finish(terminal, [reason], emptyOutput(terminal, reason));
+      return finishEmpty(terminal, reason);
     } finally {
       clearHarnessTimer?.();
       // Removal is owned by the run, not awaited here: it neither holds the slot's place nor uses the stage's time.
@@ -706,7 +708,7 @@ export class PanelCoordinator {
       const requirements = records.find(record => record.slot.id === context.request.panelPolicy.requirementsSlot);
       if (requirements?.run.terminal === "completed") {
         requirements.run.terminal = "canceled";
-        requirements.reasons.push("The panel run was canceled before the requirements report was recorded, so the requirements slot's result was not accepted.");
+        requirements.reasons.push(redactText("The panel run was canceled before the requirements report was recorded, so the requirements slot's result was not accepted.", context.secrets));
       }
     }
     const quorum = collapseAndCount(records, context.request.panelPolicy);
@@ -737,12 +739,12 @@ export class PanelCoordinator {
       const document = {
         slotId: record.slot.id, stage: record.slot.stage, lens: lens ? { id: lens.id, version: lens.version } : { id: record.slot.lens },
         ...(record.promptDigest ? { promptDigest: record.promptDigest } : {}),
-        terminal: run.terminal, voidReasons: run.voidReasons, reasons: record.reasons, identity: run.identity, startedAt: run.startedAt, finishedAt: run.finishedAt,
+        terminal: run.terminal, voidReasons: run.voidReasons, reasons: record.reasons, identity: redactStructuredValues(run.identity, context.secrets), startedAt: run.startedAt, finishedAt: run.finishedAt,
         ...(record.transcriptArtifact ? { redactedTranscriptArtifact: record.transcriptArtifact } : {}),
         output: { findings: output.findings, evidence: output.evidence, inspectedPaths: output.inspectedPaths, uninspected: output.uninspected, requirements: output.requirements, assessments: output.assessments, events: output.events },
       };
       try {
-        const artifact = await this.dependencies.artifacts.put(PANEL_SLOT_OUTPUT_ARTIFACT_KIND, JSON.stringify(redactJson(document, context.secrets), null, 2), context.prepared.retention.reportDays);
+        const artifact = await this.dependencies.artifacts.put(PANEL_SLOT_OUTPUT_ARTIFACT_KIND, JSON.stringify(document, null, 2), context.prepared.retention.reportDays);
         stored.push(artifact.id);
         run.outputArtifact = artifact.id;
         run.outputDigest = artifact.digest;

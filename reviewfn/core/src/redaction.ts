@@ -1,3 +1,5 @@
+import type { HarnessOutput, NormalizedRunEvent } from "./types.js";
+
 const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
 const credentialMarker = /\b(?:Bearer|token)/;
 const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
@@ -42,9 +44,53 @@ export function redactArgv(argv: readonly string[]): string[] {
 
 /** Redact JSON values and keys without corrupting JSON syntax. Exact scalar credentials become redaction strings. */
 export function redactJson<T>(input: T, secrets: readonly string[]): T {
-  if ((input === null || typeof input === "number" || typeof input === "boolean") && secrets.some(secret => secret && secret === String(input))) return "[REDACTED]" as T;
+  return redactValue(input, secrets, false);
+}
+
+/** Redact text in a structured record, keeping its field names and scalar types. */
+export function redactStructuredValues<T>(input: T, secrets: readonly string[]): T {
+  return redactValue(input, secrets, true);
+}
+
+function redactValue<T>(input: T, secrets: readonly string[], structured: boolean): T {
+  if (!structured && (input === null || typeof input === "number" || typeof input === "boolean") && secrets.includes(String(input))) return "[REDACTED]" as T;
   if (typeof input === "string") return redactText(input, secrets) as T;
-  if (Array.isArray(input)) return input.map(value => redactJson(value, secrets)) as T;
-  if (input && typeof input === "object") return Object.fromEntries(Object.entries(input).map(([key, value]) => [redactText(key, secrets), redactJson(value, secrets)])) as T;
+  if (Array.isArray(input)) return input.map(value => redactValue(value, secrets, structured)) as T;
+  if (input && typeof input === "object") return Object.fromEntries(Object.entries(input).map(([key, value]) => [structured ? key : redactText(key, secrets), redactValue(value, secrets, structured)])) as T;
   return input;
+}
+
+/** The terminal outcomes a harness may report. Panel-only outcomes are decided by the coordinator. */
+const HARNESS_TERMINALS: ReadonlySet<string> = new Set<HarnessOutput["terminal"]>(["completed", "failed", "canceled", "quota_exhausted", "timed_out", "malformed"]);
+const EVENT_TYPES: ReadonlySet<string> = new Set<NormalizedRunEvent["type"]>(["started", "message", "tool_started", "tool_finished", "usage", "warning", "error", "completed", "canceled"]);
+
+export function isHarnessTerminal(value: unknown): value is HarnessOutput["terminal"] {
+  return typeof value === "string" && HARNESS_TERMINALS.has(value);
+}
+
+function redactEvent(event: NormalizedRunEvent, secrets: readonly string[]): NormalizedRunEvent {
+  // Telemetry has no payload-schema validation. Treat unexpected fields and values as free-form data.
+  if (!event || typeof event !== "object" || Array.isArray(event)) return redactJson(event, secrets);
+  const fields = Object.entries(event).map(([key, value]) => {
+    if (key === "sequence" && typeof value === "number" || key === "type" && typeof value === "string" && EVENT_TYPES.has(value)) return [key, value];
+    const field = key === "sequence" || key === "type" || key === "at" || key === "data" ? key : redactText(key, secrets);
+    return [field, redactJson(value, secrets)];
+  });
+  return Object.fromEntries(fields) as unknown as NormalizedRunEvent;
+}
+
+/** Redact a validated harness payload and its telemetry before using either in a report. */
+export function redactHarnessOutput(output: HarnessOutput, secrets: readonly string[]): HarnessOutput {
+  return {
+    terminal: isHarnessTerminal(output.terminal) ? output.terminal : redactJson(output.terminal, secrets),
+    requirements: output.requirements.map(({ category, classification, ...fields }) => ({ ...redactStructuredValues(fields, secrets), category, classification })),
+    assessments: output.assessments.map(({ status, ...fields }) => ({ ...redactStructuredValues(fields, secrets), status })),
+    evidence: output.evidence.map(({ kind, ...fields }) => ({ ...redactStructuredValues(fields, secrets), kind })),
+    findings: output.findings.map(({ severity, basis, lifecycle, ...fields }) => ({ ...redactStructuredValues(fields, secrets), severity, basis, lifecycle })),
+    inspectedPaths: redactStructuredValues(output.inspectedPaths, secrets),
+    uninspected: redactStructuredValues(output.uninspected, secrets),
+    events: Array.isArray(output.events) ? output.events.map(event => redactEvent(event, secrets)) : [],
+    ...(typeof output.transcript === "string" ? { transcript: redactText(output.transcript, secrets) } : {}),
+    ...(typeof output.error === "string" ? { error: redactText(output.error, secrets) } : {}),
+  };
 }
