@@ -2,7 +2,7 @@ const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
 const credentialMarker = /\b(?:Bearer|token)/;
 const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
 const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
-const argvCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
+const displayCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
 const skCredentialPattern = /\b(sk-[A-Za-z0-9_-]{8,})\b/g;
 
 export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
@@ -18,12 +18,13 @@ export function redactText(input: string, secrets: readonly string[]): string {
   return output;
 }
 
-function redactArgvLine(input: string): string {
+/** Redact the supported credential forms in public display text, including overlapping matches. */
+export function redactDisplayText(input: string): string {
   let output = "";
   let cursor = 0;
   // A value can end with another credential marker. Match each marker in the original text
   // without consuming its value so it can still hide the value that follows it.
-  for (const match of input.matchAll(argvCredentialPattern)) {
+  for (const match of input.matchAll(displayCredentialPattern)) {
     const [marker, value] = match;
     const valueStart = match.index + marker.length;
     output += input.slice(cursor, valueStart) + " [REDACTED]";
@@ -34,8 +35,8 @@ function redactArgvLine(input: string): string {
 
 /** Display literal argv with the same credential patterns as text, including across argument boundaries. */
 export function redactArgv(argv: readonly string[]): string[] {
-  const line = redactArgvLine(argv.join(" "));
-  const argumentsForDisplay = argv.map(redactArgvLine);
+  const line = redactDisplayText(argv.join(" "));
+  const argumentsForDisplay = argv.map(redactDisplayText);
   return argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];
 }
 

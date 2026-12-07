@@ -54,6 +54,27 @@ test("only the redacted command is published, including credentials across argv 
   }
 });
 
+test("published identifiers redact overlapping credentials without losing live identity bindings", async () => {
+  const { expected, receipt, store } = await fixture();
+  const runId = `token ./Bearer ${value}`;
+  const attemptId = `Bearer abc/token ${value}`;
+  const context = { ...expected, gate: { ...expected.gate, id: skValue }, runId, attemptId };
+  const live = { ...receipt, gateId: skValue, runId, attemptId };
+  const result = await verifyAndDeriveGateReceipt(context, live, store);
+  assert.equal(result.status, "verified");
+  assert.equal(JSON.stringify(result).includes(value), false);
+  assert.equal(result.receipt.gateId, "[REDACTED]");
+  assert.equal(result.receipt.runId, "token [REDACTED] [REDACTED]");
+  assert.equal(result.receipt.attemptId, "Bearer [REDACTED] [REDACTED]");
+  assert.equal(await checkDisplayGateReceipt(result.receipt, context, live, store), true);
+
+  const retry = { attemptId: `Bearer abc/token ${["fixture", "alternate"].join("-")}` };
+  const current = await verifyAndDeriveGateReceipt({ ...context, ...retry }, { ...live, ...retry }, store);
+  assert.equal(current.status, "verified");
+  assert.equal(current.receipt.attemptId, result.receipt.attemptId);
+  assert.notEqual(current.receipt.recordDigest, result.receipt.recordDigest);
+});
+
 test("a JSON round trip keeps exact bindings and the completed exit code", async () => {
   const { expected, receipt, store, display } = await verifiedDisplay(["fixture-lint", "--token", value], 7);
   const stored = JSON.parse(JSON.stringify(display));

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { digestJson } from "../canonical.js";
-import { redactArgv, redactText } from "../redaction.js";
+import { redactArgv, redactDisplayText } from "../redaction.js";
 import type { ArtifactStore } from "../types.js";
 import { panelGateStructureIssues } from "./gate-policy.js";
 import { verifyLiveGateReceipt, type GateLogReference } from "./gate-proof.js";
@@ -48,9 +48,9 @@ export async function verifyAndDeriveGateReceipt(
   const live = verified.proof.receipt;
   const receipt: DisplayGateReceipt = {
     kind: "display-gate-receipt",
-    gateId: redactText(live.gateId, []),
-    runId: redactText(live.runId, []),
-    attemptId: redactText(live.attemptId, []),
+    gateId: redactDisplayText(live.gateId),
+    runId: redactDisplayText(live.runId),
+    attemptId: redactDisplayText(live.attemptId),
     policyDigest,
     commit: live.commit,
     command: redactArgv(live.argv),
