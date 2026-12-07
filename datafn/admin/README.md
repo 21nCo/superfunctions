@@ -8,6 +8,8 @@ On the server, pass your DataFn executor and a function that maps the admin oper
 
 For TypeScript clients, pin the matching client version with `npm install --save-exact @superfunctions/admin@0.1.0`. Use `createAdminClient` to connect to your admin API.
 
+DataFn operations require an authorized project scope. If your host does not supply one for the signed-in principal, set `installationId`, `workspaceId`, and `projectId` in the client's `scope` option.
+
 ```ts
 import { createDataFnAdminClient } from "@datafn/admin";
 import { createAdminClient } from "@superfunctions/admin";
