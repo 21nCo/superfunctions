@@ -69,19 +69,50 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
+const cssNameStart = String.raw`[A-Za-z_\u0080-\u{10FFFF}]`;
+const cssName = String.raw`(?:-?${cssNameStart}|--)[A-Za-z0-9_\u0080-\u{10FFFF}-]*`;
+const cssQualifier = `[.#]${cssName}`;
+const cssCompound = `(?:${cssName}(?:${cssQualifier})*|(?:${cssQualifier})+)`;
+const cssSpace = String.raw`[\t\n\f\r ]`;
+const simpleSvgSelector = new RegExp(`^${cssSpace}*${cssCompound}(?:${cssSpace}+${cssCompound})*${cssSpace}*$`, "u");
+
+function stylesheetSelector(css: string, withoutComments: string, index: number, fallback: string): string {
+  const end = withoutComments.indexOf("{", index);
+  if (end === -1) return fallback;
+  const prelude = withoutComments.slice(index, end);
+  const start = prelude.search(/[^\t\n\f\r ]/);
+  if (start === -1) return fallback;
+  const last = prelude.replace(/[\t\n\f\r ]+$/, "").length;
+  return css.slice(index + start, index + last);
+}
+
 function sourceCssProperties(css: string, getCssTokens: CssTokens, inline = false): Set<string> {
-  if (css.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
   const tokens = getCssTokens(inline ? `.iconfn-source { ${css} }` : css);
   if (!Array.isArray(tokens)) throw new Error(inline ? "invalid SVG inline style" : "invalid SVG stylesheet");
   if (inline && (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close" ||
     tokens.slice(1, -1).some((token) => token.type !== "rule"))) {
     throw new Error("expected only declarations in the SVG inline style");
   }
+  // Keep comment offsets so selector validation can see the original spelling.
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => " ".repeat(comment.length));
   const properties = new Set<string>();
+  let openSelector = false;
   for (const token of tokens) {
     if (token.type === "at-rule") throw new Error(`unsupported CSS at-rule @${token.rule}`);
+    if (token.type === "selector" && !inline) {
+      const original = stylesheetSelector(css, withoutComments, token.index, token.code);
+      const supported = [original, token.code].every((list) => list.split(",").every((part) => simpleSvgSelector.test(part)));
+      if (openSelector || !supported) {
+        const selector = original.includes("/*") ? original : token.code;
+        throw new Error(`unsupported SVG selector ${JSON.stringify(selector)}. Inline the styles on the affected SVG elements.`);
+      }
+      openSelector = true;
+    }
+    if (token.type === "close") openSelector = false;
     if (token.type !== "rule") continue;
+    if (!inline && !openSelector) throw new Error("expected a selector before an SVG stylesheet declaration");
     const property = token.prop.trim().toLowerCase();
+    if (token.prop.includes("\\") || token.value.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
     if (property === "all") throw new Error('the CSS "all" reset is unsupported in imported SVG styles');
     // The tokenizer does not always flag a priority marker separated by comments.
     if (token.important || /!\s*important\s*$/i.test(token.value)) {

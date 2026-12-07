@@ -151,6 +151,53 @@ describe("local SVG sets", () => {
     expect(existsSync(join(project, "svg"))).toBe(false);
   });
 
+  it.each(["path", ".mark", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"])(
+    "imports the plain SVG selector %s", async (selector) => {
+      linkTools();
+      const secondaryPath = selector.includes(",") ? '<rect id="other" width="4" height="4"/>' : "";
+      source("Mark.svg", `<style>/* selector */ ${selector} { stroke: blue }</style>`
+        + `<g class="wrap"><path id="shape" class="mark" d="M1 1L10 1L10 10z"/>${secondaryPath}</g>`);
+      config();
+      expect(await run()).toBe(0);
+      expect(read("svg/BrandMark.svg")).toContain('stroke="blue"');
+    },
+  );
+
+  it.each([
+    ["attribute selector", ".mark[fill]"],
+    ["attribute selector containing a brace", '.mark[data-placeholder="{"]'],
+    ["pseudo-class", ".mark:hover"],
+    ["functional pseudo-class", ":is(.mark, path)"],
+    ["pseudo-element", ".mark::before"],
+    ["child combinator", "g > .mark"],
+    ["adjacent sibling combinator", "path + .mark"],
+    ["general sibling combinator", "path ~ .mark"],
+    ["column combinator", "path || .mark"],
+    ["namespace selector", "svg|path"],
+    ["universal selector", "*"],
+    ["nesting selector", "&"],
+    ["escaped selector", String.raw`.\6dark`],
+    ["comment within a selector", ".ma/**/rk"],
+    ["empty selector list entry", ".mark,"],
+  ])("refuses an SVG stylesheet with %s syntax", async (_form, selector) => {
+    linkTools();
+    source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>`);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("Mark.svg"));
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`unsupported SVG selector ${JSON.stringify(selector)}. Inline the styles`));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("refuses a nested stylesheet rule with a plain inner selector", async () => {
+    linkTools();
+    source("Mark.svg", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>');
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*unsupported SVG selector ".mark".*Inline the styles/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
   it("imports a stylesheet and inline style that set different properties", async () => {
     linkTools();
     source("Mark.svg", '<style>.mark { fill: blue }</style><path class="mark" style="stroke:red" d="M1 1L10 1L10 10z"/>');
