@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "sources": [{
+    "id": "source:fixture",
+    "type": "issue",
+    "retrievedAt": "2026-01-01T00:00:00.000Z",
+    "digest": "fixture-source-digest",
+    "status": "available",
+    "content": "Fixture heading\r\nAdd a test\r\nKeep the fixture\r\nOther instructions\r\nAdd a test\r\nKeep the fixture\r\n\r\n\r\n\r\n\r\n\r\nFixture footer"
+  }],
+  "selection": { "candidates": ["source:fixture"], "selected": ["source:fixture"], "rule": "explicit" },
+  "limits": { "maxSources": 10, "maxBytes": 1000, "maxDepth": 2 },
+  "incompleteReasons": [],
+  "digest": "fixture-context-digest"
+}

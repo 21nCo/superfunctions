@@ -16,8 +16,10 @@ describe("ReviewCoordinator", () => {
   it("publishes a validated exact-head report", async () => {
     const publisher = new FakePublisher();
     const payload = structuredClone(output);
-    payload.requirements[0].sources[0].excerpt = manifest.sources[0].content;
-    const coordinator = new ReviewCoordinator({ sourceControl: new FakeSourceControlAdapter(), contexts: [new FakeContextAdapter("fixture", manifest)], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(), publishers: [publisher] });
+    const [source] = manifest.sources;
+    payload.requirements[0].sources[0].excerpt = source.content;
+    const context = { ...manifest, sources: [{ ...source, content: `Fixture heading\n${source.content}` }] };
+    const coordinator = new ReviewCoordinator({ sourceControl: new FakeSourceControlAdapter(), contexts: [new FakeContextAdapter("fixture", context)], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(), publishers: [publisher] });
     vi.stubEnv("REVIEWFN_FIXTURE_CREDENTIAL", "value");
     try {
       const inference = { ...config.inference, credentialEnv: "REVIEWFN_FIXTURE_CREDENTIAL" };
@@ -25,7 +27,7 @@ describe("ReviewCoordinator", () => {
       expect(result.report.verdict).toBe("ready");
       expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
       expect(result.report.evidence[0]).toMatchObject({ code: output.evidence[0].code, description: "[REDACTED]" });
-      expect(result.report.requirements[0].sources).toEqual(output.requirements[0].sources);
+      expect(result.report.requirements[0].sources).toEqual([{ sourceId: source.id, anchor: "L2" }]);
       expect(result.report.inspectedPaths).toEqual(output.inspectedPaths);
       expect(result.publications[0].status).toBe("published");
       expect(publisher.requests).toHaveLength(1);

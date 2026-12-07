@@ -131,10 +131,20 @@ function redactIds(secrets: readonly string[]) {
   return { one, many: (value: unknown) => Array.isArray(value) ? value.map(one) : redactJson(value, secrets) };
 }
 
-/** Locate the first literal occurrence using the same one-based lines as source validation. */
-function excerptLineAnchor(content: string | undefined, excerpt: string): string | undefined {
-  const index = content?.indexOf(excerpt) ?? -1;
-  if (index < 0 || content === undefined) return undefined;
+/** Keep a verified line anchor that covers the passage, or locate the first literal occurrence. */
+function excerptLineAnchor(content: string | undefined, excerpt: string, verifiedAnchor?: string): string | undefined {
+  if (content === undefined) return undefined;
+  const index = content.indexOf(excerpt);
+  if (index < 0) return undefined;
+  if (verifiedAnchor) {
+    const [first, last = first] = verifiedAnchor.slice(1).split(/-L?/).map(Number);
+    const lines = content.split("\n");
+    if (first > 0 && last >= first && last <= lines.length) {
+      // Preserve the original line endings, including a newline at the end of the cited range.
+      const passage = lines.slice(first - 1, last).join("\n") + (last < lines.length ? "\n" : "");
+      if (passage.includes(excerpt)) return verifiedAnchor;
+    }
+  }
   const first = content.slice(0, index).split("\n").length;
   const last = first + excerpt.slice(0, -1).split("\n").length - 1;
   return first === last ? `L${first}` : `L${first}-L${last}`;
@@ -197,7 +207,7 @@ export function redactHarnessOutput(output: HarnessOutput, secrets: readonly str
     const { sourceId, anchor, excerpt, ...rest } = ref;
     const anchorValid = check({ sourceId, anchor });
     if (excerpt && redactText(excerpt, secrets) !== excerpt) {
-      const locator = anchorValid ? anchor : excerptLineAnchor(known.sourceContent?.(sourceId), excerpt);
+      const locator = excerptLineAnchor(known.sourceContent?.(sourceId), excerpt, anchorValid ? anchor : undefined);
       if (!locator || !check({ sourceId, anchor: locator })) return redactRecord(value, secrets);
       return { ...redactRecord(rest, secrets), sourceId, anchor: locator };
     }

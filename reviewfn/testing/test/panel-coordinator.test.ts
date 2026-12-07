@@ -995,7 +995,9 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
   it.each([null, "a"])("redacts slot text and events while retaining revalidatable findings (requirements slot %s)", async requirementsSlot => {
-    const frozen = combineContextManifests([manifest], contextLimits(policy));
+    const [frozenSource] = manifest.sources;
+    const citationContext = { ...manifest, sources: [{ ...frozenSource, content: `Fixture heading\n${frozenSource.content}` }] };
+    const frozen = combineContextManifests([citationContext], contextLimits(policy));
     const contextDigest = sha256(JSON.stringify(frozen, null, 2));
     const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test", "value", contextDigest.slice(0, 4)];
     const changedPaths = ["src/diff.ts", "src/findings.ts"];
@@ -1007,8 +1009,8 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
     const anchor = { ...evidence().code!, path: unchangedPath, symbol: "diffLines" };
-    const sourceLocation = { sourceId: manifest.sources[0].id, anchor: "L1" };
-    const source = { ...sourceLocation, excerpt: manifest.sources[0].content };
+    const source = { sourceId: frozenSource.id, anchor: "L1", excerpt: frozenSource.content };
+    const sourceLocation = { sourceId: source.sourceId, anchor: "L2" };
     const receiptId = "test-receipt";
     const evidenceItems: Evidence[] = [
       { id: "item-diff", kind: "diff", description: original, code: { ...evidence().code!, path: changedPaths[0] } },
@@ -1027,7 +1029,7 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const harness = new FakePanelHarness({ behaviors: {
       a: () => {
         const raw = requirementsHarnessOutput([{ ...finding(original), anchor, evidenceIds }]);
-        const requirement = { ...raw.requirements[0], sources: [{ ...source, anchor: "issue excerpt" }] };
+        const requirement = { ...raw.requirements[0], sources: [source] };
         raw.requirements = [{ ...requirement, id: "R-diff" }, { ...requirement, id: linkedRequirementId, statement: "Keep the fixture stable" }];
         raw.assessments = raw.requirements.map(({ id }) => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [evidenceIds[1], contextEvidence.id] }));
         return { ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems, inspectedPaths, events: [event] };
@@ -1035,7 +1037,8 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       b: () => slotOutput({ evidence: [evidenceItems[0]], findings: [{ ...finding(linkedTitle, "high", evidenceIds[0]), requirementIds: [linkedRequirementId] }], inspectedPaths }),
     } });
     const panelPolicy = panel(requirementsSlot ? [slot("a", 1), slot("b", 2)] : [slot("a", 1)], { requirementsSlot });
-    const setup = coordinator(harness, { environment, execution }, changedPaths);
+    const contexts = [new FakeContextAdapter("fixture", citationContext)];
+    const setup = coordinator(harness, { contexts, environment, execution }, changedPaths);
     setup.source.verifyAnchor = async (_root, raw) => {
       const ref = raw as typeof anchor;
       return ref.commit === head && inspectedPaths.includes(ref.path)

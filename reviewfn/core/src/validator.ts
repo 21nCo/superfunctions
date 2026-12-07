@@ -1,7 +1,9 @@
 import { sha256 } from "./canonical.js";
 import { sinceRangeError, verifyChangeDetail, type ChangeDetailVerification } from "./change.js";
-import { isReviewContextSource } from "./context/code-references.js";
+import { isReviewContextSource, sourceReferenceChecker } from "./context/source-references.js";
 import type { ChangeHunks, CodeAnchor, ArtifactStore, ContextManifest, SourceReference, Assessment, Evidence, ReportPublisher, ReviewPolicy, ReviewReport, SourceControlAdapter, TestReceipt, Verdict } from "./types.js";
+
+export { sourceReferenceChecker };
 
 export interface ValidationResult {
   valid: boolean;
@@ -27,23 +29,6 @@ export function deriveVerdict(report: Pick<ReviewReport, "execution" | "coverage
   if (report.findings.some((finding) => policy.blockingSeverities.includes(finding.severity) && ["new", "still_valid"].includes(finding.lifecycle))) return "changes_requested";
   if (report.findings.some(finding => ["needs_revalidation", "resolved", "superseded"].includes(finding.lifecycle))) return "needs_verification";
   return "ready";
-}
-
-/**
- * Checker for source references against the frozen context: the source must be available, carry content, and have an
- * accepted type (comments only when they may clarify), and the reference must cite a literal excerpt or a valid
- * one-based line range. Without a context nothing is verifiable.
- */
-export function sourceReferenceChecker(context: ContextManifest | undefined, policy: ReviewPolicy): (ref: SourceReference) => boolean {
-  const sources = new Map(context?.sources.map(source => [source.id, source]) ?? []);
-  return (ref: SourceReference): boolean => {
-    const source = sources.get(ref.sourceId);
-    if (!source || isReviewContextSource(source) || source.status !== "available" || !source.content || !policy.sourceAuthority.acceptedTypes.includes(source.type) || (source.type === "comment" && !policy.sourceAuthority.commentsMayClarify)) return false;
-    // Explicit literal excerpts or one-based line ranges are verifiable; arbitrary labels are not.
-    if (ref.excerpt) return source.content.includes(ref.excerpt) && ref.excerpt.trim().length > 0;
-    const match = /^L(\d+)(?:-L?(\d+))?$/.exec(ref.anchor);
-    return !!match && Number(match[1]) > 0 && Number(match[2] ?? match[1]) >= Number(match[1]) && Number(match[2] ?? match[1]) <= source.content.split(/\r?\n/).length;
-  };
 }
 
 /** A waiver must be a verifiable reference to a source the policy names as a waiver authority. */

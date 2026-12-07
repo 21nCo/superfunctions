@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { sourceReferenceChecker } from "../src/context/source-references.ts";
+import { DEFAULT_POLICY } from "../src/defaults.ts";
 import { redactHarnessOutput, verifyHarnessReferences } from "../src/redaction.ts";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
+const context = JSON.parse(readFileSync(new URL("./fixtures/rev37-source-context.json", import.meta.url), "utf8"));
 const harness = {
   async run(credential) {
     const output = structuredClone(fixture);
@@ -81,12 +84,11 @@ test("keeps known references in their typed fields and redacts unknown reference
   const changed = "src/diff.ts";
   const unchanged = "test/value.test.ts";
   const missing = "test/missing.test.ts";
-  const sourceId = "source:fixture";
+  const { id: sourceId, content } = context.sources[0];
   const anchor = "L12";
   const receiptId = "test-receipt";
   const artifactDigest = "face".repeat(16);
   const excerpt = "Add a test\r\nKeep the fixture";
-  const content = `Fixture heading\r\n${excerpt}\r\n${excerpt}`;
   const ref = { sourceId, anchor, excerpt };
   const badExcerpt = { ...ref, excerpt: "Other test" };
   const unusedAnchor = { ...ref, anchor: "test label" };
@@ -102,7 +104,11 @@ test("keeps known references in their typed fields and redacts unknown reference
     { ...code, id: "E8", code: { ...code.code, path: missing } },
   );
   const cleanExcerpt = { ...ref, anchor: "test label", excerpt: "Fixture heading" };
-  raw.requirements[0].sources = [ref, badExcerpt, { sourceId: "source:unknown", anchor }, cleanExcerpt];
+  raw.requirements[0].sources = [
+    { ...ref, anchor: "L1" }, { ...ref, anchor: "L4-6" },
+    { ...ref, anchor: "L2", excerpt: excerpt + "\r\n" },
+    badExcerpt, { sourceId: "source:unknown", anchor }, cleanExcerpt,
+  ];
   raw.assessments[0].waiverReference = unusedAnchor;
   raw.findings[0].anchor = { ...code.code };
   raw.inspectedPaths = [changed, unchanged, missing];
@@ -114,31 +120,38 @@ test("keeps known references in their typed fields and redacts unknown reference
     anchor: async ({ commit, path, symbol }) => commit === "fixture-head" && files.has(path) && (!symbol || files.get(path).includes(symbol)),
     path: async path => files.has(path),
   });
+  const sourceValid = sourceReferenceChecker(context, DEFAULT_POLICY);
   const output = redactHarnessOutput(raw, secrets, {
     ...verified,
-    source: candidate => candidate.sourceId === sourceId && (candidate.excerpt ? content.includes(candidate.excerpt) : [anchor, "L2-L3"].includes(candidate.anchor)),
+    source: sourceValid,
     sourceContent: id => id === sourceId ? content : undefined,
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
   assert.deepEqual(output.evidence[0].code, code.code);
   assert.equal(output.evidence[1].code.path, changed);
-  assert.deepEqual(output.evidence[2].source, { sourceId, anchor });
+  const firstPassage = { sourceId, anchor: "L2-L3" };
+  assert.deepEqual(output.evidence[2].source, firstPassage);
   assert.equal(output.evidence[3].receiptId, receiptId);
   assert.equal(output.evidence[4].artifactDigest, artifactDigest);
   assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
   assert.equal(output.evidence[6].code.symbol, "[REDACTED]Missing");
   assert.equal(output.evidence[7].code.path, "[REDACTED]/missing.[REDACTED].ts");
   assert.deepEqual(output.requirements[0].sources, [
-    { sourceId, anchor }, { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
+    firstPassage, { sourceId, anchor: "L4-6" }, firstPassage,
+    { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
     { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" },
     { ...cleanExcerpt, anchor: "[REDACTED] label" },
   ]);
-  assert.deepEqual(output.assessments[0].waiverReference, { sourceId, anchor: "L2-L3" });
-  const withoutContent = redactHarnessOutput(raw, secrets, { source: candidate => candidate.excerpt === excerpt });
-  assert.deepEqual(withoutContent.assessments[0].waiverReference, {
-    sourceId: "[REDACTED]:fixture", anchor: "[REDACTED] label", excerpt: "Add a [REDACTED]\r\nKeep the fixture",
-  });
+  assert.deepEqual(output.assessments[0].waiverReference, firstPassage);
+  const sources = output.requirements[0].sources.slice(0, 3);
+  assert.ok([output.evidence[2].source, ...sources, output.assessments[0].waiverReference].every(sourceValid));
+  for (const sourceContent of [undefined, () => "Fixture heading"]) {
+    const withoutPassage = redactHarnessOutput(raw, secrets, { source: sourceValid, sourceContent });
+    assert.deepEqual(withoutPassage.evidence[2].source, {
+      sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Add a [REDACTED]\r\nKeep the fixture",
+    });
+  }
   assert.deepEqual(output.findings[0].anchor, code.code);
   assert.deepEqual(output.inspectedPaths, [changed, unchanged, "[REDACTED]/missing.[REDACTED].ts"]);
   assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
