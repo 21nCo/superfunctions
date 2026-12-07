@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
 
@@ -26,53 +26,66 @@ function inside(base: string, path: string): boolean {
 }
 
 function validateComponentNames(icons: IconFnConfig["icons"], path: string): void {
-  const used = new Set<string>();
+  const used = new Map<string, number>();
   icons.forEach((item, index) => {
     const name = typeof item === "string"
       ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
       : item.name;
     const location = `${path} $/icons/${index}`;
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
-    if (used.has(name)) throw new Error(`${location}: duplicate component name "${name}"`);
-    used.add(name);
+    // Component files share a namespace on case-insensitive filesystems.
+    const key = name.toLowerCase();
+    const previous = used.get(key);
+    if (previous !== undefined) throw new Error(`${location}: duplicate component name "${name}" conflicts with $/icons/${previous}`);
+    used.set(key, index);
   });
 }
 
-function validateOutDir(directory: string, base: string, outDir: string, location: string): void {
-  const outputPath = resolve(directory, outDir);
-  const escape = `${location}: output directory must stay inside the config directory`;
-  if (!inside(directory, outputPath) && !inside(base, outputPath)) throw new Error(escape);
-
-  // The output can be absent. Every existing prefix must still resolve inside
-  // the config directory, including prefixes reached through a symlink.
-  let candidate = isAbsolute(outDir) ? outDir : `${base}${sep}${outDir}`;
-  for (;;) {
+function canonicalOutput(path: string, location: string): string {
+  const { root } = parse(path);
+  const separators = sep === "\\" ? /[\\/]/ : "/";
+  let current = root;
+  for (const segment of path.slice(root.length).split(separators)) {
+    if (!segment || segment === ".") continue;
+    const candidate = join(current, segment);
     try {
       lstatSync(candidate);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw new Error(`${location}: cannot inspect output directory`, { cause: error });
       }
-      candidate = dirname(candidate);
+      current = candidate;
       continue;
     }
-    let real: string;
     try {
-      real = realpathSync.native(candidate);
+      const real = realpathSync.native(candidate);
       if (!statSync(real).isDirectory()) throw new Error("Expected a directory");
+      current = real;
     } catch (error) {
       throw new Error(`${location}: cannot resolve output directory`, { cause: error });
     }
-    if (!inside(base, real)) throw new Error(escape);
-    return;
+  }
+  return current;
+}
+
+function validateOutDir(base: string, outDir: string, location: string): void {
+  const rawPath = isAbsolute(outDir) ? outDir : `${base}${sep}${outDir}`;
+  const normalizedPath = resolve(rawPath);
+  const escape = `${location}: output directory must stay inside the config directory`;
+  // Resolve components as the filesystem would if missing directories were
+  // created. Check path.resolve semantics too, since callers may normalize.
+  for (const candidate of new Set([rawPath, normalizedPath])) {
+    if (!inside(base, canonicalOutput(candidate, location))) throw new Error(escape);
   }
 }
 
 /** Read and validate the JSON configuration without executing project code. */
 export function loadConfig(path: string): IconFnConfig {
+  let file: string;
   let config: unknown;
   try {
-    config = JSON.parse(readFileSync(path, "utf8"));
+    file = realpathSync.native(path);
+    config = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${path} $: ${message}`, { cause: error });
@@ -82,9 +95,8 @@ export function loadConfig(path: string): IconFnConfig {
     throw new Error(`${path}: invalid IconFn config\n${details}`);
   }
 
-  const directory = dirname(resolve(path));
-  const base = realpathSync.native(directory);
+  const base = dirname(file);
   validateComponentNames(config.icons, path);
-  config.targets.forEach(({ outDir }, index) => validateOutDir(directory, base, outDir, `${path} $/targets/${index}/outDir`));
+  config.targets.forEach(({ outDir }, index) => validateOutDir(base, outDir, `${path} $/targets/${index}/outDir`));
   return config;
 }

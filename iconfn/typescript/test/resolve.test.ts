@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -65,6 +65,23 @@ describe("resolveIcon", () => {
     if (icon.set.license) icon.set.license.spdx = "MIT";
     writeFileSync(fixture.icons, "{}");
     expect(resolveIcon("fixture:base", fixture)).toMatchObject({ body: icon.body, set: { license: { spdx: "CC-BY-4.0" } } });
+  });
+
+  it.each([
+    [{ aliases: 42 }, /Invalid Iconify data/],
+    [{ width: -1 }, /Invalid SVG dimensions/],
+  ])("rejects malformed set data %j", (changes, expected) => {
+    const fixture = aggregateFixture();
+    const data = JSON.parse(readFileSync(fixture.icons, "utf8"));
+    writeFileSync(fixture.icons, JSON.stringify({ ...data, ...changes }));
+    expect(() => resolveIcon("fixture:base", fixture)).toThrow(expected);
+  });
+
+  it("reports the metadata file when a provided author or license has the wrong shape", () => {
+    const fixture = aggregateFixture();
+    const info = join(fixture.cwd, "node_modules", "@iconify", "json", "collections.json");
+    writeFileSync(info, JSON.stringify({ fixture: { name: "Fixture", license: "ISC" } }));
+    expect(() => resolveIcon("fixture:base", fixture)).toThrow(info);
   });
 
   it("explains which packages to install for a missing prefix", () => {

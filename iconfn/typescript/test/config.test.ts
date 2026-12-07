@@ -57,6 +57,8 @@ describe("loadConfig", () => {
   it("rejects two icons that would share a component name", () => {
     write({ ...valid, icons: ["lucide:house", { icon: "mdi:account", name: "LucideHouse" }] });
     expect(() => loadConfig(configPath)).toThrow('$/icons/1: duplicate component name "LucideHouse"');
+    write({ ...valid, icons: ["mdi:a-b-c", "mdi:abc"] });
+    expect(() => loadConfig(configPath)).toThrow('$/icons/1: duplicate component name "MdiAbc"');
   });
 
   it("accepts a PascalCase override for a numeric prefix", () => {
@@ -76,9 +78,22 @@ describe("loadConfig", () => {
     const outside = join(root, "outside");
     mkdirSync(outside);
     symlinkSync(outside, join(project, "linked"), "junction");
-    for (const outDir of ["../outside", outside, "linked/icons", "linked/../icons"]) {
+    for (const outDir of [
+      "../outside", outside, "linked/icons", "linked/../icons", "missing/../linked/icons", "missing/../linked/../icons",
+    ]) {
       write({ ...valid, targets: [{ framework: "svg", outDir }] });
       expect(() => loadConfig(configPath)).toThrow("$/targets/0/outDir");
     }
+  });
+
+  it("uses the same resolved config for reading and resolving paths", () => {
+    const outside = join(root, "outside");
+    const nested = join(outside, "nested");
+    mkdirSync(nested, { recursive: true });
+    symlinkSync(nested, join(project, "linked"), "junction");
+    const outDir = join(outside, "output");
+    writeFileSync(join(outside, "iconfn.config.json"), JSON.stringify({ ...valid, targets: [{ framework: "svg", outDir }] }));
+    const configViaLink = `${join(project, "linked")}/../iconfn.config.json`;
+    expect(loadConfig(configViaLink).targets[0].outDir).toBe(outDir);
   });
 });

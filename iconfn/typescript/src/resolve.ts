@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import type { IconifyInfo, IconifyJSON } from "@iconify/types";
+import type { IconifyJSON } from "@iconify/types";
 import { defaultIconProps } from "@iconify/utils/lib/icon/defaults";
 import { getIconData } from "@iconify/utils/lib/icon-set/get-icon";
 import { quicklyValidateIconSet } from "@iconify/utils/lib/icon-set/validate-basic";
@@ -21,8 +21,8 @@ export interface ResolvedIcon {
   set: {
     name: string;
     version: string;
-    license: IconifyInfo["license"] | undefined;
-    author: IconifyInfo["author"] | undefined;
+    license: { title: string; spdx?: string; url?: string } | undefined;
+    author: { name: string; url?: string } | undefined;
   };
 }
 
@@ -79,10 +79,31 @@ function readJson<T>(path: string): T {
   }
 }
 
-function readInfo(files: PackageFiles, prefix: string): Partial<IconifyInfo> | undefined {
-  if (!files.aggregate) return readJson<Partial<IconifyInfo>>(files.info);
-  const collections = readJson<Record<string, Partial<IconifyInfo>>>(files.info);
-  return collections && Object.hasOwn(collections, prefix) ? collections[prefix] : undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"], "version"> {
+  const value = readJson<unknown>(files.info);
+  const invalid = () => new Error(`Invalid Iconify set metadata for "${prefix}" at ${files.info}`);
+  if (!isRecord(value)) throw invalid();
+  const info = files.aggregate ? (Object.hasOwn(value, prefix) ? value[prefix] : {}) : value;
+  if (!isRecord(info)) throw invalid();
+
+  const { name = prefix, author, license } = info;
+  if (typeof name !== "string") throw invalid();
+  const result: Omit<ResolvedIcon["set"], "version"> = { name, author: undefined, license: undefined };
+  if (author !== undefined) {
+    if (!isRecord(author) || typeof author.name !== "string" || (author.url !== undefined && typeof author.url !== "string")) throw invalid();
+    result.author = { name: author.name, url: author.url };
+  }
+  if (license !== undefined) {
+    if (!isRecord(license) || typeof license.title !== "string" ||
+      (license.spdx !== undefined && typeof license.spdx !== "string") ||
+      (license.url !== undefined && typeof license.url !== "string")) throw invalid();
+    result.license = { title: license.title, spdx: license.spdx, url: license.url };
+  }
+  return result;
 }
 
 function loadSet(files: PackageFiles, prefix: string): CachedSet {
@@ -90,24 +111,25 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
   const cached = sets.get(cacheKey);
   if (cached) return cached;
 
-  const raw = readJson<IconifyJSON>(files.icons);
-  if (raw?.prefix !== prefix || !raw.icons || typeof raw.icons !== "object" || Array.isArray(raw.icons)) {
+  const raw = readJson<unknown>(files.icons);
+  if (!isRecord(raw) || raw.prefix !== prefix || !isRecord(raw.icons) ||
+    (raw.aliases !== undefined && !isRecord(raw.aliases))) {
     throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
   }
   // The Iconify lookup indexes the maps directly. Keep lookups limited to
   // keys that were actually present in the source JSON.
-  const data = {
+  const normalized = {
     ...raw,
     icons: Object.assign(Object.create(null), raw.icons),
     aliases: Object.assign(Object.create(null), raw.aliases),
   };
-  let valid = false;
+  let data: IconifyJSON | null = null;
   try {
-    valid = quicklyValidateIconSet(data) !== null;
+    data = quicklyValidateIconSet(normalized);
   } catch {
     // Iconify's basic validator can throw for invalid nested icon data.
   }
-  if (!valid) throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
+  if (!data) throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
 
   const info = readInfo(files, prefix);
   const version = readJson<{ version?: string }>(files.manifest)?.version;
@@ -117,8 +139,8 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
 
   const result = {
     data,
-    metadata: { name: info?.name ?? prefix, version, license: info?.license, author: info?.author },
-    names: [...new Set([...Object.keys(data.icons), ...Object.keys(data.aliases)])],
+    metadata: { ...info, version },
+    names: [...new Set([...Object.keys(data.icons), ...Object.keys(data.aliases ?? {})])],
   };
   sets.set(cacheKey, result);
   return result;
@@ -162,6 +184,9 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
 
   const svg = iconToSVG({ ...defaultIconProps, ...icon });
   const [left, top, width, height] = svg.viewBox;
+  if (!svg.viewBox.every(Number.isFinite) || width <= 0 || height <= 0) {
+    throw new Error(`Invalid SVG dimensions for icon "${ref}"`);
+  }
   const body = left || top ? `<g transform="translate(${-left} ${-top})">${svg.body}</g>` : svg.body;
   const { license, author, ...metadata } = set.metadata;
   return {

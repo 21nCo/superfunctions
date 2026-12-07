@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
-const temp = mkdtempSync(join(tmpdir(), "iconfn-packed-"));
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "iconfn-packed-")));
 const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+const require = createRequire(import.meta.url);
 
 function run(command, args, cwd) {
   return execFileSync(command, args, {
@@ -18,6 +20,43 @@ function run(command, args, cwd) {
   }).trim();
 }
 
+function dependencyPath(packages, parent, name) {
+  for (let dir = parent; ; dir = posix.dirname(dir)) {
+    const candidate = posix.join(dir, "node_modules", name);
+    if (Object.hasOwn(packages, candidate)) return candidate;
+    if (dir === ".") throw new Error(`Missing locked dependency ${name} of ${parent}`);
+  }
+}
+
+function consumerLock(consumer, pack) {
+  const source = JSON.parse(readFileSync(new URL("../../../package-lock.json", import.meta.url), "utf8")).packages;
+  const workspace = "iconfn/typescript";
+  const installed = `node_modules/${manifest.name}`;
+  const packages = {
+    "": { name: consumer.name, dependencies: consumer.dependencies },
+    [installed]: {
+      version: manifest.version, resolved: `file:${pack.filename}`, integrity: pack.integrity,
+      dependencies: manifest.dependencies, bin: manifest.bin,
+    },
+  };
+  const seen = new Set([workspace]);
+  const pending = [workspace];
+  for (const parent of pending) {
+    for (const name of Object.keys(source[parent].dependencies ?? {})) {
+      const dependency = dependencyPath(source, parent, name);
+      if (seen.has(dependency)) continue;
+      seen.add(dependency);
+      const entry = source[dependency];
+      if (entry.link) throw new Error(`The packed consumer requires a published dependency for ${name}`);
+      const path = dependency.startsWith(`${workspace}/`) ? installed + dependency.slice(workspace.length) : dependency;
+      const resolved = entry.resolved ?? `https://registry.npmjs.org/${name}/-/${basename(name)}-${entry.version}.tgz`;
+      packages[path] = { ...entry, resolved };
+      pending.push(dependency);
+    }
+  }
+  return { name: consumer.name, lockfileVersion: 3, requires: true, packages };
+}
+
 try {
   run("npm", ["run", "build"], packageDir);
   const [pack] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temp], packageDir));
@@ -25,8 +64,17 @@ try {
   assert.ok(files.includes("schema/iconfn.config.schema.json"));
   assert.ok(files.includes("dist/index.d.ts"));
   assert.ok(files.includes("dist/index.d.cts"));
-  writeFileSync(join(temp, "package.json"), JSON.stringify({ name: "iconfn-packed-consumer", private: true }));
-  run("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", `./${pack.filename}`], temp);
+  const consumer = {
+    name: "iconfn-packed-consumer",
+    private: true,
+    dependencies: { [manifest.name]: `file:${pack.filename}` },
+    scripts: { "version:iconfn": "iconfn --version" },
+  };
+  writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
+  // A clean npm CI cache contains tarballs from the repository's lock.
+  // Reuse that runtime graph so the isolated consumer needs no registry index.
+  writeFileSync(join(temp, "package-lock.json"), JSON.stringify(consumerLock(consumer, pack)));
+  run("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
   for (const [mode, source] of [
     ["module", 'import { loadConfig, resolveIcon } from "@iconfn/core";'],
     ["commonjs", 'const { loadConfig, resolveIcon } = require("@iconfn/core");'],
@@ -37,7 +85,13 @@ try {
       `${source} if (typeof loadConfig !== "function" || typeof resolveIcon !== "function") process.exit(1);`,
     ], temp);
   }
-  const cliVersion = run("npm", ["exec", "--offline", "--", "iconfn", "--version"], temp);
+  const source = 'import { loadConfig, resolveIcon } from "@iconfn/core"; export { loadConfig, resolveIcon };';
+  writeFileSync(join(temp, "consumer.mts"), source);
+  writeFileSync(join(temp, "consumer.cts"), source);
+  run(process.execPath, [
+    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", "consumer.mts", "consumer.cts",
+  ], temp);
+  const cliVersion = run("npm", ["run", "--silent", "version:iconfn"], temp);
   assert.equal(cliVersion, manifest.version);
   console.log(`Checked ${pack.filename}: ESM, CommonJS, declarations, schema and CLI ${cliVersion}`);
 } finally {
