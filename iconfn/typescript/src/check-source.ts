@@ -106,41 +106,85 @@ function collectNames(value: unknown, names: Set<string>): void {
   }
 }
 
-const localDeclarations = new Set([
-  "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ClassDeclaration", "ClassExpression", "TSEnumDeclaration",
-]);
+interface SourceScope {
+  names: Set<string>;
+  parent?: SourceScope;
+  functionScope?: boolean;
+}
 
-function scanLocalNames(node: SyntaxNode, names: Set<string>): void {
-  if (localDeclarations.has(node.type)) collectNames(node.id, names);
-  if (node.type === "CatchClause") collectNames(node.param, names);
-  if (node.type === "EachBlock") {
-    collectNames(node.context, names);
-    if (typeof node.index === "string") names.add(node.index);
+const runtimeFunctions = new Set([
+  "ArrowFunctionExpression", "FunctionDeclaration", "FunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod",
+]);
+const blockScopes = new Set(["BlockStatement", "CatchClause", "ForStatement", "ForInStatement", "ForOfStatement", "SwitchStatement"]);
+const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", "TSEnumDeclaration"]);
+
+function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
+  if (runtimeDeclarations.has(node.type) && !node.declare) collectNames(node.id, parent.names);
+  if (node.type === "VariableDeclaration" && !node.declare) {
+    let owner = parent;
+    if (node.kind === "var") while (owner.parent && !owner.functionScope) owner = owner.parent;
+    for (const declaration of items(node.declarations)) collectNames(syntax(declaration)?.id, owner.names);
   }
-  if (node.type === "AwaitBlock") {
-    collectNames(node.value, names);
-    collectNames(node.error, names);
+  if (runtimeFunctions.has(node.type)) {
+    const scope = { names: new Set<string>(), parent, functionScope: true };
+    if (node.type === "FunctionExpression") collectNames(node.id, scope.names);
+    for (const parameter of items(node.params)) collectNames(parameter, scope.names);
+    return scope;
   }
-  if (node.type === "LetDirective") {
-    if (node.expression) collectNames(node.expression, names);
-    else if (typeof node.name === "string") names.add(node.name);
+  if (node.type === "ClassExpression" || node.type === "SnippetBlock" || blockScopes.has(node.type)) {
+    const scope = { names: new Set<string>(), parent };
+    if (node.type === "ClassExpression") collectNames(node.id, scope.names);
+    if (node.type === "CatchClause") collectNames(node.param, scope.names);
+    if (node.type === "SnippetBlock") {
+      collectNames(node.expression, parent.names);
+      for (const parameter of items(node.parameters)) collectNames(parameter, scope.names);
+    }
+    return scope;
   }
-  if (node.type === "SnippetBlock") {
-    collectNames(node.expression, names);
-    for (const parameter of items(node.parameters)) collectNames(parameter, names);
+  return parent;
+}
+
+function childScope(node: SyntaxNode, key: string, parent: SourceScope): SourceScope {
+  if (node.type === "EachBlock" && key === "body") {
+    const scope = { names: new Set<string>(), parent };
+    collectNames(node.context, scope.names);
+    if (typeof node.index === "string") scope.names.add(node.index);
+    return scope;
   }
-  for (const parameter of items(node.params)) collectNames(parameter, names);
+  if (node.type === "AwaitBlock" && (key === "then" || key === "catch")) {
+    const scope = { names: new Set<string>(), parent };
+    collectNames(key === "then" ? node.value : node.error, scope.names);
+    return scope;
+  }
+  if (key === "fragment" && Array.isArray(node.attributes)) {
+    const scope = { names: new Set<string>(), parent };
+    for (const value of node.attributes) {
+      const attribute = syntax(value);
+      if (attribute?.type !== "LetDirective") continue;
+      if (attribute.expression) collectNames(attribute.expression, scope.names);
+      else if (typeof attribute.name === "string") scope.names.add(attribute.name);
+    }
+    if (scope.names.size) return scope;
+  }
+  return parent;
+}
+
+function hasLocalBinding(scope: SourceScope, name: string): boolean {
+  for (let current: SourceScope | undefined = scope; current; current = current.parent) {
+    if (current.names.has(name)) return true;
+  }
+  return false;
 }
 
 function scanAttributes(
   node: SyntaxNode, settings: ScanSettings, bindings: ReadonlyMap<string, boolean>,
-  localNames: ReadonlySet<string>, emit: (use: SourceUse) => void,
+  scope: SourceScope, emit: (use: SourceUse) => void,
 ): void {
   const component = node.type === "Component" && typeof node.name === "string" ? node.name
     : node.type === "JSXOpeningElement" ? identifier(node.name) : undefined;
   const sprite = settings.sprite && component !== undefined && !/^[a-z]/.test(component) &&
     (bindings.get(component) ?? (component === "Icon"));
-  const uncertain = component !== undefined && localNames.has(component);
+  const uncertain = sprite && hasLocalBinding(scope, component);
   let spriteUse: SourceUse | undefined;
   const propUses = new Map<string, SourceUse>();
   let lastSpread = -1;
@@ -177,34 +221,35 @@ export function scanIconSource(
 ): void {
   // Visit only tagged syntax nodes. Parser locations, raw strings and parsed
   // comment contents cannot be mistaken for source syntax.
-  const pending = [tree];
-  const tags: SyntaxNode[] = [];
+  const root: SourceScope = { names: new Set() };
+  const pending = [{ value: tree, scope: root }];
+  const tags: Array<{ node: SyntaxNode; scope: SourceScope }> = [];
   const bindings = new Map<string, boolean>();
-  const localNames = new Set<string>();
   while (pending.length) {
-    const node = syntax(pending.pop());
+    const state = pending.pop()!;
+    const node = syntax(state.value);
     if (!node) continue;
+    const scope = settings.sprite ? enterScope(node, state.scope) : state.scope;
     if (node.type === "ImportDeclaration" || node.type === "ImportExpression") scanImport(node, settings.imports, emit);
-    if (settings.sprite) {
-      if (node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
-      else scanLocalNames(node, localNames);
-    }
+    if (settings.sprite && node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
     if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
       node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf" ||
       node.type === "SlotElement") {
-      tags.push(node);
+      tags.push({ node, scope });
     }
-    const children = Object.values(node);
+    const children = Object.entries(node);
     for (let index = children.length - 1; index >= 0; index--) {
-      const child = children[index];
-      if (Array.isArray(child)) {
-        for (let entry = child.length - 1; entry >= 0; entry--) pending.push(child[entry]);
-      } else if (child && typeof child === "object") {
-        pending.push(child);
+      const [key, value] = children[index];
+      if (!value || typeof value !== "object") continue;
+      const nested = settings.sprite ? childScope(node, key, scope) : scope;
+      if (Array.isArray(value)) {
+        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested });
+      } else {
+        pending.push({ value, scope: nested });
       }
     }
   }
-  for (const tag of tags) scanAttributes(tag, settings, bindings, localNames, emit);
+  for (const { node, scope } of tags) scanAttributes(node, settings, bindings, scope, emit);
 }
 
 export function parseJavaScript(source: string, file: string): unknown {

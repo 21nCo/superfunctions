@@ -39,8 +39,11 @@ function spriteImports(configDir: string, configPath: string, targets: IconFnCon
   return targets.flatMap(({ framework, outDir, importPath }, index) => {
     if (framework !== "sprite") return [];
     const directory = resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`);
-    const alias = importPath?.replace(/\/index\.[cm]?[jt]s$/, "").replace(/\/$/, "");
-    return [{ directory, alias }];
+    if (importPath === undefined) return [{ directory, aliases: [] }];
+    const alias = importPath.replace(/\/$/, "");
+    const aliases = [alias.replace(/\/index\.[cm]?[jt]s$/, "")];
+    if (alias.endsWith("/index")) aliases.push(alias.slice(0, -"/index".length));
+    return [{ directory, aliases }];
   });
 }
 
@@ -114,10 +117,10 @@ export function checkIcons(configPath: string): CheckResult {
     const lines = lineNumbers(source);
     const uses: Array<SourceUse[] | undefined> = [];
     const spritePaths = new Set<string>();
-    for (const { directory, alias } of sprites) {
+    for (const { directory, aliases } of sprites) {
       const target = relative(dirname(path), directory).split(sep).join("/");
       spritePaths.add(target ? (target.startsWith("../") || target === ".." ? target : `./${target}`) : ".");
-      if (alias !== undefined) spritePaths.add(alias);
+      for (const alias of aliases) spritePaths.add(alias);
     }
     scanIconSource(tree, { ...settings, spritePaths }, (use) => (uses[use.offset] ??= []).push(use));
     // Svelte stores markup and script syntax separately. Emit diagnostics in

@@ -147,6 +147,7 @@ const card = <>${elements}</>;`);
 
   it.each([
     ["$lib/sprite/index", "$lib/sprite/index/Icon.svelte"],
+    ["$lib/sprite/index", "$lib/sprite/Icon.svelte"],
     ["$lib/sprite/index.js", "$lib/sprite/Icon.svelte"],
   ])("recognises Svelte default-as imports with the index alias %s", async (importPath, wrapper) => {
     linkFixturePackage(project, "svelte");
@@ -155,6 +156,33 @@ const card = <>${elements}</>;`);
 <Mark name="missing-symbol"/>`);
     expect(await run("--json")).toBe(1);
     expect(output().missing).toEqual([{ file: "src/output.svelte", line: 2, kind: "sprite", name: "missing-symbol" }]);
+  });
+
+  it.each(["tsx", "svelte"])("recognises a missing sprite outside unrelated shadowing in %s", async (extension) => {
+    const path = `src/unshadowed.${extension}`;
+    if (extension === "svelte") {
+      linkFixturePackage(project, "svelte");
+      file(path, [
+        "<script>import Mark from '$lib/sprite/Icon.svelte';</script>",
+        '{#snippet preview(Mark)}<Mark name="label"/>{/snippet}',
+        '<Mark name="missing-symbol"/>',
+      ].join("\n"));
+    } else {
+      file(path, [
+        "import { Icon as Mark } from '$lib/sprite/Icon';",
+        'function label(Mark: string): string;',
+        'function label(value: string) { return value; }',
+        'function preview(Mark) { return <Mark name="label"/>; }',
+        'const view = <Mark name="missing-symbol"/>;',
+      ].join("\n"));
+    }
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([
+      { file: path, line: extension === "svelte" ? 3 : 5, kind: "sprite", name: "missing-symbol" },
+    ]);
+    expect(output().unknown).toEqual([
+      { file: path, line: extension === "svelte" ? 2 : 4, kind: "sprite" },
+    ]);
   });
 
   it("recognises a relative sprite wrapper when no index alias is configured", async () => {
