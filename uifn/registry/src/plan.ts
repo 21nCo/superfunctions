@@ -119,25 +119,34 @@ function canAdvanceLockedDependency(
   );
 }
 
-function conflictsWithNpmOverride(packageJson: Record<string, unknown>, dependency: RegistryPlanDependency): boolean {
-  const { overrides } = packageJson;
-  if (!overrides || typeof overrides !== 'object') return false;
+function npmDirectDependencies(packageJson: Record<string, unknown>): Record<string, unknown> {
+  const sections = ['peerDependencies', 'dependencies', 'optionalDependencies', 'devDependencies'];
+  return Object.assign(Object.create(null), ...sections.map(section => packageJson[section]));
+}
+
+function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknown>, name: string): boolean {
+  const spec = pins[name];
+  if (typeof spec !== 'string') return false;
   const match = Object.entries(overrides).find(([selector]) => {
-    return selector === dependency.name || (selector.startsWith(`${dependency.name}@`) &&
-      semver.satisfies(dependency.resolvedVersion, selector.slice(dependency.name.length + 1)));
+    if (selector === name) return true;
+    if (!selector.startsWith(`${name}@`)) return false;
+    const range = semver.validRange(selector.slice(name.length + 1));
+    return Boolean(range && (!semver.validRange(spec) || semver.intersects(spec, range)));
   });
   if (!match) return false;
   const [selector, value] = match;
-  const range = selector.slice(dependency.name.length + 1) || '*';
+  const range = selector.slice(name.length + 1) || '*';
   const direct = (value && typeof value === 'object' ? value['.'] ?? range : value) || '*';
   if (typeof direct !== 'string') return true;
-  if (!direct.startsWith('$')) return direct !== '*' && direct !== dependency.resolvedVersion;
+  return direct !== '*' && (direct.startsWith('$') ? pins[direct.slice(1)] : direct) !== spec;
+}
 
-  const reference = direct.slice(1);
-  const referenced = ['devDependencies', 'optionalDependencies', 'dependencies', 'peerDependencies']
-    .map(section => (packageJson[section] as Record<string, unknown> | undefined)?.[reference])
-    .find(Boolean);
-  return referenced !== dependency.resolvedVersion;
+function newNpmOverrideConflict(previous: Record<string, unknown>, proposed: Record<string, unknown>): string | undefined {
+  const { overrides } = proposed;
+  if (!overrides || typeof overrides !== 'object') return undefined;
+  const before = npmDirectDependencies(previous);
+  const after = npmDirectDependencies(proposed);
+  return Object.keys(after).find(name => conflictsWithNpmOverride(overrides, after, name) && !conflictsWithNpmOverride(overrides, before, name));
 }
 
 interface RequestedArtifact {
@@ -314,8 +323,10 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     if (operation !== 'present') packageDependencies[dependency.name] = resolvedVersion;
   }
   packageJson.dependencies = Object.fromEntries(Object.entries(packageDependencies).sort(([left], [right]) => left.localeCompare(right)));
-  const overridden = dependencies.find(dependency => dependency.operation === 'update' && conflictsWithNpmOverride(packageJson, dependency));
-  if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden.name} conflicts with ${overridden.resolvedVersion}.`);
+  if (dependencies.some(dependency => dependency.operation === 'update')) {
+    const overridden = newNpmOverrideConflict(packageResult.value, packageJson);
+    if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden} conflicts with the updated dependencies.`);
+  }
   const packageContents = `${JSON.stringify(packageJson, null, 2)}\n`;
   const packageNextSha256 = checksumContent(packageContents);
   const packagePreviousSha256 = packageResult.source === undefined ? undefined : checksumContent(packageResult.source);

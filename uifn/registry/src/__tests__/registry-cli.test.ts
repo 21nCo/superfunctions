@@ -233,6 +233,23 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
+  it.each(['dependencies', 'devDependencies'])('checks unchanged %s with overrides that reference an advanced pin', (section) => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      const { previous } = previousPin(rootDir, '@uifn/recipes');
+      const packagePath = path.join(rootDir, 'package.json');
+      const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+      manifest[section] = { ...manifest[section], '@uifn/theme': previous };
+      manifest.overrides = { '@uifn/theme': '$@uifn/recipes' };
+      writeFileSync(packagePath, JSON.stringify(manifest));
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('@uifn/theme') }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
   it('refuses to recreate missing tracked source during a catalog upgrade', () => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
