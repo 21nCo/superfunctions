@@ -38,7 +38,7 @@ interface PackageFiles {
 interface CachedSet {
   data: IconifyJSON;
   metadata: ResolvedIcon["set"];
-  tags: string[];
+  searchLabels: string[];
 }
 
 export const iconNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -101,7 +101,14 @@ function installedPrefixes(require: NodeRequire): string[] {
   }
   const aggregate = resolveOptional(require, "@iconify/json/package.json");
   if (aggregate) {
-    for (const filename of directoryEntries(join(dirname(aggregate), "json"))) {
+    const root = dirname(aggregate);
+    const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
+    if (collections && isWithinDirectory(root, collections)) {
+      const data = readJson<unknown>(collections);
+      if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
+      for (const prefix of Object.keys(data)) if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+    }
+    for (const filename of directoryEntries(join(root, "json"))) {
       if (!filename.endsWith(".json")) continue;
       const prefix = filename.slice(0, -5);
       if (iconNamePattern.test(prefix)) prefixes.add(prefix);
@@ -149,7 +156,7 @@ function readInfo(files: PackageFiles, prefix: string) {
     : value;
   if (!isRecord(info)) throw invalid();
 
-  const { name = prefix, author, license, tags } = info;
+  const { name = prefix, author, license, category, tags } = info;
   if (typeof name !== "string") throw invalid();
   const result: Omit<ResolvedIcon["set"], "version" | "package"> = { name, author: undefined, license: undefined };
   if (author !== undefined) {
@@ -162,7 +169,9 @@ function readInfo(files: PackageFiles, prefix: string) {
       (license.url !== undefined && typeof license.url !== "string")) throw invalid();
     result.license = { title: license.title, spdx: license.spdx, url: license.url };
   }
-  return { info: result, tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [] };
+  const searchLabels = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
+  if (typeof category === "string") searchLabels.push(category);
+  return { info: result, searchLabels };
 }
 
 function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
@@ -198,7 +207,7 @@ function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
     entry.rotate = rotate % 4;
   }
 
-  const { info, tags } = readInfo(files, prefix);
+  const { info, searchLabels } = readInfo(files, prefix);
   const manifest = readJson<{ name?: unknown; version?: unknown } | null>(files.manifest);
   const version = manifest?.version;
   if (typeof version !== "string" || !version) {
@@ -206,7 +215,7 @@ function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
   }
 
   const packageName = typeof manifest?.name === "string" && manifest.name ? manifest.name : files.package;
-  const result = { data, metadata: { ...info, package: packageName, version }, tags };
+  const result = { data, metadata: { ...info, package: packageName, version }, searchLabels };
   if (cache) sets.set(cacheKey, result);
   return result;
 }

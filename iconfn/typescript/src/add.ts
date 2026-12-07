@@ -3,8 +3,9 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { join } from "node:path";
 import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
 import { loadCustomSets, resolveProjectIcon } from "./custom.js";
+import { prepareIconBody } from "./generate/body.js";
 import { checkLicenses } from "./license.js";
-import { validateReactComponentName } from "./targets/react.js";
+import { componentFile } from "./targets/component-file.js";
 
 interface AddOptions {
   name?: string;
@@ -37,8 +38,9 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
   });
   const next = { ...config, icons };
   validateConfig(next, path, configDir);
-  if (config.targets.some(({ framework }) => framework === "react")) {
-    for (const item of next.icons) validateReactComponentName(componentName(item));
+  for (const { framework } of config.targets) {
+    if (framework === "sprite") continue;
+    for (const item of next.icons) componentFile(framework, componentName(item));
   }
 
   const requestedPrefixes = new Set(added.map((ref) => ref.split(":")[0]));
@@ -49,6 +51,10 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
   const resolved = added.map((ref) => resolveProjectIcon(ref, configDir, custom));
   const violations = checkLicenses(resolved, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
+  for (const icon of resolved) {
+    const ref = `${icon.prefix}:${icon.name}`;
+    prepareIconBody(icon.body, ref, componentName(name === undefined ? ref : { icon: ref, name }));
+  }
 
   const tempDir = mkdtempSync(join(configDir, ".iconfn-"));
   try {

@@ -20,12 +20,15 @@ beforeEach(() => {
   config = join(project, "iconfn.config.json");
   writeConfig([]);
   fixtureSet(project, "sample", "MIT", {
-    icons: { arrow: shape, "arrow-left": shape, "wide-arrow": shape, orbit: shape, planet: shape },
-    aliases: { pointer: { parent: "arrow" }, "bad-alias": { parent: "arrow", height: 0 } },
+    icons: {
+      arrow: shape, "arrow-left": shape, "wide-arrow": shape, orbit: shape, planet: shape,
+      effect: { body: "<filter/>" },
+    },
+    aliases: { pointer: { parent: "arrow" }, "bad-alias": { parent: "arrow", height: 0 }, "effect-alias": { parent: "effect" } },
   });
   const infoPath = join(setFiles(project, "sample"), "info.json");
   const info = JSON.parse(readFileSync(infoPath, "utf8"));
-  writeFileSync(infoPath, JSON.stringify({ ...info, tags: ["Uses Stroke"] }));
+  writeFileSync(infoPath, JSON.stringify({ ...info, tags: ["Uses Stroke"], category: "UI 24px" }));
   writeFileSync(join(setFiles(project, "sample"), "metadata.json"), JSON.stringify({
     categories: { "Arrow shapes": ["orbit"] },
     tags: { space: ["planet"] },
@@ -75,6 +78,7 @@ describe("search and list", () => {
     ["pointer", "2", "sample:pointer"],
     ["space", "1", "sample:planet"],
     ["Uses Stroke", "1", "sample:arrow"],
+    ["UI 24px", "1", "sample:arrow"],
   ])("searches %s with a set filter and a limit of %s", async (query, limit, icon) => {
     expect(await run("search", query, "--set", "sample", "--limit", limit, "--json")).toBe(0);
     expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual([icon]);
@@ -93,7 +97,14 @@ describe("search and list", () => {
     const collectionsPath = join(aggregate, "collections.json");
     const collections = JSON.parse(readFileSync(collectionsPath, "utf8"));
     collections.sample = collections.bundle;
+    collections.redirected = collections.bundle;
     writeFileSync(collectionsPath, JSON.stringify(collections));
+    const manifestPath = join(aggregate, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.exports["./json/redirected.json"] = "./sets/redirected.json";
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    mkdirSync(join(aggregate, "sets"));
+    writeFileSync(join(aggregate, "sets", "redirected.json"), JSON.stringify({ prefix: "redirected", icons: { ring: shape } }));
     writeFileSync(join(aggregate, "json", "sample.json"), JSON.stringify({ prefix: "sample", icons: { alternate: shape } }));
     writeFileSync(join(aggregate, "json", "unindexed.json"), JSON.stringify({ prefix: "unindexed", icons: { sun: shape } }));
     mkdirSync(setFiles(project, "incomplete"));
@@ -104,7 +115,8 @@ describe("search and list", () => {
         { prefix: "bundle", name: "Fixture icons", package: "@iconify/json", version: "1.0.0", iconCount: 1,
           license: { title: "CC BY", spdx: "CC-BY-4.0", url: null } },
         expect.objectContaining({ prefix: "locked", iconCount: 1, license: expect.objectContaining({ spdx: "GPL-3.0-only" }) }),
-        expect.objectContaining({ prefix: "sample", package: "@iconify-json/sample", iconCount: 5,
+        expect.objectContaining({ prefix: "redirected", package: "@iconify/json", iconCount: 1 }),
+        expect.objectContaining({ prefix: "sample", package: "@iconify-json/sample", iconCount: 6,
           license: expect.objectContaining({ spdx: "MIT" }) }),
         expect.objectContaining({ prefix: "unindexed", package: "@iconify/json", iconCount: 1, license: null }),
       ],
@@ -117,8 +129,8 @@ describe("search and list", () => {
     expect(output().results).toEqual([{ icon: "bundle:moon", set: "Fixture icons", licenseCategory: "attribution" }]);
   });
 
-  it("omits icons whose alias overrides make their dimensions invalid", async () => {
-    expect(await run("search", "bad-alias", "--set", "sample", "--json")).toBe(0);
+  it.each(["bad-alias", "effect-alias"])("omits %s when its resolved geometry is unsupported", async (ref) => {
+    expect(await run("search", ref, "--set", "sample", "--json")).toBe(0);
     expect(output().results).toEqual([]);
   });
 
@@ -162,11 +174,15 @@ describe("add", () => {
     expect(JSON.parse(readFileSync(config, "utf8")).icons).toEqual(["sample:arrow", "uninstalled:old"]);
   });
 
-  it("rejects a name reserved by the configured React target before saving", async () => {
-    const original = JSON.stringify({ icons: [], targets: [{ framework: "react", outDir: "generated" }] });
+  it.each([
+    ["react", "Index", /React target reserves.*Index/],
+    ["svg", "Con", /Generated filename Con\.svg is not portable/],
+    ["svelte", "A".repeat(250), /Generated filename .* is not portable/],
+  ])("rejects an invalid component filename for %s before saving", async (framework, name, diagnostic) => {
+    const original = JSON.stringify({ icons: [], targets: [{ framework, outDir: "generated" }] });
     writeFileSync(config, original);
-    expect(await run("add", "sample:arrow", "--name", "Index")).toBe(2);
-    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/React target reserves.*Index/));
+    expect(await run("add", "sample:arrow", "--name", name)).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(diagnostic));
     expect(readFileSync(config, "utf8")).toBe(original);
   });
 
@@ -202,6 +218,7 @@ describe("add", () => {
   it.each([
     ["sample:arow", /Unknown icon .*Closest names: arrow/],
     ["locked:arrow-right", /GPL-3.0-only.*is not allowed/],
+    ["sample:effect-alias", /Unsafe SVG body for sample:effect-alias.*unsupported element filter/],
   ])("refuses %s without saving any of the batch", async (icon, diagnostic) => {
     const original = readFileSync(config);
     expect(await run("add", "sample:arrow", icon)).toBe(2);
