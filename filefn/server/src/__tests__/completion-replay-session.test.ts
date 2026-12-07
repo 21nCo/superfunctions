@@ -75,6 +75,16 @@ describe('upload completion session binding', () => {
     return uploadSessionId;
   }
 
+  async function startStagedServer() {
+    const app = startServer();
+    return { app, uploadSessionId: await stage(app) };
+  }
+
+  async function completeReplacement(app: FileFn) {
+    const uploadSessionId = await stage(app, 'test-replacement-key');
+    return completionData(await complete(app, uploadSessionId));
+  }
+
   async function expectPublishedRows(versionIds: string[]) {
     const files = await database.findMany({ model: 'files', namespace });
     const versions = await database.findMany<{ versionId: string }>({ model: 'fileVersions', namespace });
@@ -89,8 +99,7 @@ describe('upload completion session binding', () => {
   }
 
   it('completion-lost-response-replay-names-session', async () => {
-    const original = startServer();
-    const uploadSessionId = await stage(original);
+    const { app: original, uploadSessionId } = await startStagedServer();
     await complete(original, uploadSessionId); // The caller never sees the response.
     const expected = await persistedCompletion(uploadSessionId);
 
@@ -105,8 +114,7 @@ describe('upload completion session binding', () => {
     expect(replay).toEqual({ uploadSessionId: replaySessionId, fileId, versionId: expected.versionId });
     await expectPublishedRows([expected.versionId]);
 
-    const replacementId = await stage(restarted, 'test-replacement-key');
-    const replacement = await completionData(await complete(restarted, replacementId));
+    const replacement = await completeReplacement(restarted);
     expect(replacement.versionId).not.toBe(expected.versionId);
     expect(await restarted.getFile({ fileId }, owner)).toMatchObject({ currentVersionId: replacement.versionId });
     expect(await completionData(await complete(restarted, replaySessionId))).toEqual(expected);
@@ -114,15 +122,13 @@ describe('upload completion session binding', () => {
   });
 
   it('first-completion-names-session', async () => {
-    const app = startServer();
-    const uploadSessionId = await stage(app);
+    const { app, uploadSessionId } = await startStagedServer();
     const completed = await completionData(await complete(app, uploadSessionId));
     expect(completed).toEqual(await persistedCompletion(uploadSessionId));
   });
 
   it('concurrent-completion-loser-names-session', async () => {
-    const app = startServer();
-    const uploadSessionId = await stage(app);
+    const { app, uploadSessionId } = await startStagedServer();
     const allowCommit = Promise.withResolvers<void>();
     const beforeCommit = Promise.withResolvers<void>();
     const update = database.update.bind(database);
@@ -152,20 +158,17 @@ describe('upload completion session binding', () => {
   });
 
   it('legacy-completed-session-without-version-omits-session', async () => {
-    const app = startServer();
-    const uploadSessionId = await stage(app);
+    const { app, uploadSessionId } = await startStagedServer();
     await completionData(await complete(app, uploadSessionId));
     await database.update({ ...sessionQuery(uploadSessionId), data: { completionVersionId: null } });
-    const replacementId = await stage(app, 'test-replacement-key');
-    const replacement = await completionData(await complete(app, replacementId));
+    const replacement = await completeReplacement(app);
 
     const replay = await completionData(await complete(startServer(), uploadSessionId));
     expect(replay).toStrictEqual({ fileId, versionId: replacement.versionId });
   });
 
   it('expired-uncompleted-replay-refused-from-persisted-row', async () => {
-    const app = startServer();
-    const uploadSessionId = await stage(app);
+    const { app, uploadSessionId } = await startStagedServer();
     const row = await database.findOne<UploadSession>(sessionQuery(uploadSessionId));
     vi.setSystemTime(Date.parse(row!.expiresAt) + 1);
 
