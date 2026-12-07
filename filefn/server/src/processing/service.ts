@@ -203,9 +203,19 @@ export async function recordFileDeletionObject(
     where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
     namespace: store.namespace,
   });
-  // A retried deletion finds its record: an adapter without a unique
-  // `artifactId` would otherwise keep two.
-  if (await find()) return artifactId;
+  // A retried deletion finds its record (an adapter without a unique
+  // `artifactId` would otherwise keep two) and renews it, so the sweep's
+  // grace (see `FILE_DELETION_RECORD_GRACE_MS`) counts from this deletion's
+  // own delete of the object.
+  if (await find()) {
+    await store.db.updateMany({
+      model: 'fileArtifacts',
+      where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
+      data: { createdAt: new Date().toISOString() },
+      namespace: store.namespace,
+    });
+    return artifactId;
+  }
   try {
     await store.db.create({
       model: 'fileArtifacts',
@@ -484,9 +494,9 @@ const CLIENT_ARTIFACT_UPLOAD_MS = 30 * 60 * 1000;
 /** How long after an upload's lifetime a sweep still leaves its record alone, for storage writes already in flight. */
 const CLIENT_ARTIFACT_RECORD_GRACE_MS = 24 * 60 * 60 * 1000;
 /**
- * How long a sweep leaves a file deletion's record alone after writing it, so
- * the deletion's own delete of the object is long over and the sweep never
- * issues a second delete beside it.
+ * How long a sweep leaves a file deletion's record alone after a deletion
+ * (first or retried) last wrote it, so that deletion's own delete of the
+ * object is long over and the sweep never issues a second delete beside it.
  */
 const FILE_DELETION_RECORD_GRACE_MS = 60 * 60 * 1000;
 /**

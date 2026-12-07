@@ -1781,6 +1781,37 @@ describe('objects a file deletion could not delete', () => {
     expect(await versionObjects(app.root)).toEqual([]);
   });
 
+  it('are left alone again for a while after a retried deletion writes them anew', async () => {
+    const app = await createApp({ processors: [thumbnailProcessor([])] });
+    await app.drainJobs();
+    app.storageControl.failDeletes = () => true;
+    // The first deletion writes the version's record and fails before the version row goes.
+    app.databaseControl.onCreate = (data) => {
+      if ((data.metadata as any)?.processing?.fileDeletion !== 'version') return undefined;
+      app.databaseControl.onCreate = null;
+      app.databaseControl.down = true;
+      return 'commit-then-throw';
+    };
+    await expect(app.clientFor('owner').deleteFile(app.fileId)).rejects.toBeDefined();
+    app.databaseControl.down = false;
+    expect(await deletionRecords(app, 'version')).toHaveLength(1);
+    // The version is still live, so no sweep touches the object.
+    later();
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
+
+    // Hours later a retry runs, and its deletes fail too.
+    later();
+    await app.clientFor('owner').deleteFile(app.fileId);
+    expect(await deletionRecords(app, 'version')).toHaveLength(1);
+    app.storageControl.failDeletes = null;
+    // The retry renewed the record, so a sweep right after it leaves the object alone.
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
+    expect(await versionObjects(app.root)).toHaveLength(1);
+    later();
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 1, keptRecords: 0 });
+    expect(await versionObjects(app.root)).toEqual([]);
+  });
+
   it("wait while a row of their own file still names them, when a deletion fails part way, and a retry finishes it", async () => {
     const app = await createApp({ processors: [thumbnailProcessor([])] });
     await app.drainJobs();
