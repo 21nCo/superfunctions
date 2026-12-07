@@ -1,14 +1,14 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import type { IconifyJSON } from "@iconify/types";
-import { defaultIconProps } from "@iconify/utils/lib/icon/defaults";
 import { getIconData } from "@iconify/utils/lib/icon-set/get-icon";
+import { getIconsTree } from "@iconify/utils/lib/icon-set/tree";
 import { quicklyValidateIconSet } from "@iconify/utils/lib/icon-set/validate-basic";
 import { iconToSVG } from "@iconify/utils/lib/svg/build";
 
 export interface ResolveIconOptions {
-  /** Directory containing the project's IconFn configuration. */
+  /** Directory containing the project's IconFn configuration (use configDir from loadConfig). */
   cwd: string;
 }
 
@@ -46,7 +46,9 @@ function resolveOptional(require: NodeRequire, specifier: string): string | unde
   try {
     return require.resolve(specifier);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") return undefined;
+    const { code, message } = error as NodeJS.ErrnoException;
+    if (code === "ERR_PACKAGE_PATH_NOT_EXPORTED" ||
+      (code === "MODULE_NOT_FOUND" && message.startsWith(`Cannot find module '${specifier}'`))) return undefined;
     throw error;
   }
 }
@@ -55,20 +57,18 @@ function locatePackage(require: NodeRequire, prefix: string): PackageFiles {
   const name = `@iconify-json/${prefix}`;
   const manifest = resolveOptional(require, `${name}/package.json`);
   if (manifest) {
-    return {
-      manifest,
-      icons: require.resolve(`${name}/icons.json`),
-      info: require.resolve(`${name}/info.json`),
-      aggregate: false,
-    };
+    const icons = resolveOptional(require, `${name}/icons.json`);
+    const info = resolveOptional(require, `${name}/info.json`);
+    if (icons && info) return { manifest, icons, info, aggregate: false };
   }
 
   const aggregate = resolveOptional(require, "@iconify/json/package.json");
   const icons = aggregate && resolveOptional(require, `@iconify/json/json/${prefix}.json`);
-  if (!aggregate || !icons) {
-    throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json.`);
+  const info = icons && resolveOptional(require, "@iconify/json/collections.json");
+  if (!aggregate || !icons || !info) {
+    throw new Error(`Icon set "${prefix}" was not found. Install ${name} or @iconify/json and check that it exposes its JSON data.`);
   }
-  return { manifest: aggregate, icons, info: require.resolve("@iconify/json/collections.json"), aggregate: true };
+  return { manifest: aggregate, icons, info, aggregate: true };
 }
 
 function readJson<T>(path: string): T {
@@ -129,7 +129,10 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
   } catch {
     // Iconify's basic validator can throw for invalid nested icon data.
   }
-  if (!data) throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
+  if (!data || [...Object.values(data.icons), ...Object.values(data.aliases ?? {})]
+    .some(({ rotate }) => rotate !== undefined && !Number.isSafeInteger(rotate))) {
+    throw new Error(`Invalid Iconify data for "${prefix}" at ${files.icons}`);
+  }
 
   const info = readInfo(files, prefix);
   const version = readJson<{ version?: string }>(files.manifest)?.version;
@@ -137,10 +140,11 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
     throw new Error(`Missing Iconify package version at ${files.manifest}`);
   }
 
+  const tree = getIconsTree(data);
   const result = {
     data,
     metadata: { ...info, version },
-    names: [...new Set([...Object.keys(data.icons), ...Object.keys(data.aliases ?? {})])],
+    names: Object.keys(tree).filter((name) => tree[name] !== null),
   };
   sets.set(cacheKey, result);
   return result;
@@ -177,17 +181,24 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
   const match = referencePattern.exec(ref);
   if (!match) throw new Error(`Invalid icon reference "${ref}". Use lower-case prefix:name.`);
   const [, prefix, name] = match;
-  const require = createRequire(resolve(cwd, "iconfn.config.json"));
-  const set = loadSet(locatePackage(require, prefix), prefix);
+  const require = createRequire(resolve(realpathSync.native(cwd), "iconfn.config.json"));
+  const files = locatePackage(require, prefix);
+  const set = loadSet(files, prefix);
   const icon = getIconData(set.data, name);
-  if (!icon) throw unknownIcon(ref, name, set.names);
-
-  const svg = iconToSVG({ ...defaultIconProps, ...icon });
+  if (!icon) {
+    if (set.data.aliases?.[name]) throw new Error(`Invalid alias "${ref}" at ${files.icons}: no base icon`);
+    throw unknownIcon(ref, name, set.names);
+  }
+  // Let Iconify compute the transform and viewBox without rewriting the SVG
+  // fragment. Its defs helper can drop content between separate defs blocks.
+  const marker = "iconfn-body";
+  const svg = iconToSVG({ ...icon, body: marker });
   const [left, top, width, height] = svg.viewBox;
   if (!svg.viewBox.every(Number.isFinite) || width <= 0 || height <= 0) {
     throw new Error(`Invalid SVG dimensions for icon "${ref}"`);
   }
-  const body = left || top ? `<g transform="translate(${-left} ${-top})">${svg.body}</g>` : svg.body;
+  const content = svg.body.replace(marker, () => icon.body);
+  const body = left || top ? `<g transform="translate(${-left} ${-top})">${content}</g>` : content;
   const { license, author, ...metadata } = set.metadata;
   return {
     prefix, name, body, width, height,

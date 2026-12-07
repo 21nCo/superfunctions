@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { resolveIcon } from "../src/index.js";
 const cwd = process.cwd();
 const tempDirs: string[] = [];
 
-function aggregateFixture(): { cwd: string; icons: string } {
+function aggregateFixture(changes: Record<string, unknown> = {}): { cwd: string; icons: string } {
   const root = mkdtempSync(join(tmpdir(), "iconfn-icon-sets-"));
   tempDirs.push(root);
   const directory = join(root, "node_modules", "@iconify", "json");
@@ -26,6 +26,7 @@ function aggregateFixture(): { cwd: string; icons: string } {
     height: 24,
     icons: { base: { body: '<path d="M0 0H16V24Z"/>' } },
     aliases: { flipped: { parent: "base", hFlip: true }, "turned-left": { parent: "flipped", rotate: 1 } },
+    ...changes,
   }));
   return { cwd: root, icons };
 }
@@ -59,6 +60,45 @@ describe("resolveIcon", () => {
     expect(alias.body).not.toBe(base.body);
   });
 
+  it("resolves a hoisted set from a symlinked config directory", () => {
+    const fixture = aggregateFixture();
+    const nested = join(fixture.cwd, "workspace", "app");
+    mkdirSync(nested, { recursive: true });
+    const linkRoot = mkdtempSync(join(tmpdir(), "iconfn-project-link-"));
+    tempDirs.push(linkRoot);
+    const link = join(linkRoot, "app");
+    symlinkSync(nested, link, "junction");
+    expect(resolveIcon("fixture:base", { cwd: link }).width).toBe(16);
+  });
+
+  it("keeps all SVG content when transforming an alias with several defs blocks", () => {
+    const body = '<defs><linearGradient id="first"/></defs><path fill="url(#first)"/>'
+      + '<defs><linearGradient id="second"/></defs><path fill="url(#second)"/>';
+    const fixture = aggregateFixture({ icons: { base: { body } } });
+    const icon = resolveIcon("fixture:turned-left", fixture);
+    expect(icon).toMatchObject({ width: 24, height: 16 });
+    expect(icon.body).toContain("rotate(90");
+    expect(icon.body).toContain(body);
+  });
+
+  it.each([
+    ["./info.json", undefined],
+    ["./icons.json", "./missing.json"],
+  ])("distinguishes unexported data from a broken export (%s)", (subpath, target) => {
+    const fixture = aggregateFixture();
+    const dedicated = join(fixture.cwd, "node_modules", "@iconify-json", "fixture");
+    mkdirSync(dedicated, { recursive: true });
+    writeFileSync(join(dedicated, "package.json"), JSON.stringify({
+      exports: { "./package.json": "./package.json", [subpath]: target },
+    }));
+    const lookup = () => resolveIcon("fixture:base", fixture);
+    if (target) {
+      expect(lookup).toThrow(/Cannot find module .*missing\.json/);
+    } else {
+      expect(lookup().set.name).toBe("Fixture icons");
+    }
+  });
+
   it("caches each resolved set and keeps returned metadata independent", () => {
     const fixture = aggregateFixture();
     const icon = resolveIcon("fixture:base", fixture);
@@ -69,12 +109,17 @@ describe("resolveIcon", () => {
 
   it.each([
     [{ aliases: 42 }, /Invalid Iconify data/],
+    [{ aliases: { turned: { parent: "base", rotate: 1.5 } } }, /Invalid Iconify data/],
     [{ width: -1 }, /Invalid SVG dimensions/],
   ])("rejects malformed set data %j", (changes, expected) => {
-    const fixture = aggregateFixture();
-    const data = JSON.parse(readFileSync(fixture.icons, "utf8"));
-    writeFileSync(fixture.icons, JSON.stringify({ ...data, ...changes }));
+    const fixture = aggregateFixture(changes);
     expect(() => resolveIcon("fixture:base", fixture)).toThrow(expected);
+  });
+
+  it("reports an unresolvable alias and leaves it out of suggestions", () => {
+    const fixture = aggregateFixture({ aliases: { broken: { parent: "broken" } } });
+    expect(() => resolveIcon("fixture:broken", fixture)).toThrow(`Invalid alias "fixture:broken" at ${fixture.icons}`);
+    expect(() => resolveIcon("fixture:broke", fixture)).toThrow('Unknown icon "fixture:broke". Closest names: base.');
   });
 
   it("reports the metadata file when a provided author or license has the wrong shape", () => {

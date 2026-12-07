@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,7 +31,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 describe("loadConfig", () => {
   it("loads valid JSON and accepts an output directory that does not exist yet", () => {
     write(valid);
-    expect(loadConfig(configPath)).toEqual(valid);
+    expect(loadConfig(configPath)).toEqual({ config: valid, configDir: realpathSync.native(project) });
   });
 
   it.each([
@@ -65,13 +65,13 @@ describe("loadConfig", () => {
     write({ ...valid, icons: ["3d:house"] });
     expect(() => loadConfig(configPath)).toThrow("$/icons/0: use a PascalCase name override");
     write({ ...valid, icons: [{ icon: "3d:house", name: "House3d" }] });
-    expect(loadConfig(configPath).icons).toEqual([{ icon: "3d:house", name: "House3d" }]);
+    expect(loadConfig(configPath).config.icons).toEqual([{ icon: "3d:house", name: "House3d" }]);
   });
 
   it("accepts absolute output paths within the project", () => {
     const outDir = join(project, "absolute");
     write({ ...valid, targets: [{ framework: "svg", outDir }] });
-    expect(loadConfig(configPath).targets[0].outDir).toBe(outDir);
+    expect(loadConfig(configPath).config.targets[0].outDir).toBe(outDir);
   });
 
   it("refuses paths that leave the project lexically or through a symlink", () => {
@@ -80,6 +80,7 @@ describe("loadConfig", () => {
     symlinkSync(outside, join(project, "linked"), "junction");
     for (const outDir of [
       "../outside", outside, "linked/icons", "linked/../icons", "missing/../linked/icons", "missing/../linked/../icons",
+      "linked/new/../../project/icons",
     ]) {
       write({ ...valid, targets: [{ framework: "svg", outDir }] });
       expect(() => loadConfig(configPath)).toThrow("$/targets/0/outDir");
@@ -94,6 +95,18 @@ describe("loadConfig", () => {
     const outDir = join(outside, "output");
     writeFileSync(join(outside, "iconfn.config.json"), JSON.stringify({ ...valid, targets: [{ framework: "svg", outDir }] }));
     const configViaLink = `${join(project, "linked")}/../iconfn.config.json`;
-    expect(loadConfig(configViaLink).targets[0].outDir).toBe(outDir);
+    expect(loadConfig(configViaLink)).toMatchObject({
+      config: { targets: [{ outDir }] }, configDir: realpathSync.native(outside),
+    });
+  });
+
+  it("returns the validated base when a config file is symlinked from another directory", () => {
+    const shared = join(root, "shared");
+    mkdirSync(shared);
+    const sharedConfig = join(shared, "iconfn.config.json");
+    writeFileSync(sharedConfig, JSON.stringify(valid));
+    symlinkSync(sharedConfig, configPath, "file");
+    symlinkSync(root, join(project, "output"), "junction");
+    expect(loadConfig(configPath)).toEqual({ config: valid, configDir: realpathSync.native(shared) });
   });
 });

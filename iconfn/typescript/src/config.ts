@@ -11,6 +11,12 @@ export interface IconFnConfig {
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
+export interface LoadedIconFnConfig {
+  config: IconFnConfig;
+  /** Canonical directory to use when resolving relative config paths. */
+  readonly configDir: string;
+}
+
 const validate = new Ajv({ allErrors: true, ownProperties: true }).compile<IconFnConfig>(schema);
 
 function errorLocation(error: ErrorObject): string {
@@ -41,7 +47,7 @@ function validateComponentNames(icons: IconFnConfig["icons"], path: string): voi
   });
 }
 
-function canonicalOutput(path: string, location: string): string {
+function canonicalOutput(base: string, path: string, location: string, escape: string): string {
   const { root } = parse(path);
   const separators = sep === "\\" ? /[\\/]/ : "/";
   let current = root;
@@ -54,6 +60,8 @@ function canonicalOutput(path: string, location: string): string {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw new Error(`${location}: cannot inspect output directory`, { cause: error });
       }
+      // Recursive creation must also keep every new parent inside the project.
+      if (!inside(base, candidate)) throw new Error(escape);
       current = candidate;
       continue;
     }
@@ -75,12 +83,12 @@ function validateOutDir(base: string, outDir: string, location: string): void {
   // Resolve components as the filesystem would if missing directories were
   // created. Check path.resolve semantics too, since callers may normalize.
   for (const candidate of new Set([rawPath, normalizedPath])) {
-    if (!inside(base, canonicalOutput(candidate, location))) throw new Error(escape);
+    if (!inside(base, canonicalOutput(base, candidate, location, escape))) throw new Error(escape);
   }
 }
 
 /** Read and validate the JSON configuration without executing project code. */
-export function loadConfig(path: string): IconFnConfig {
+export function loadConfig(path: string): LoadedIconFnConfig {
   let file: string;
   let config: unknown;
   try {
@@ -98,5 +106,5 @@ export function loadConfig(path: string): IconFnConfig {
   const base = dirname(file);
   validateComponentNames(config.icons, path);
   config.targets.forEach(({ outDir }, index) => validateOutDir(base, outDir, `${path} $/targets/${index}/outDir`));
-  return config;
+  return { config, configDir: base };
 }
