@@ -8,6 +8,7 @@ tarball=$(npm pack --silent --ignore-scripts --pack-destination "$scratch")
 for kit in 2.69.3 3.2.0; do
   consumer="$scratch/kit-$kit"
   mkdir "$consumer"
+  printf '%s\n' '{"private":true,"type":"module"}' > "$consumer/package.json"
   cp test/consumer.mts "$consumer/"
 
   (
@@ -19,9 +20,10 @@ for kit in 2.69.3 3.2.0; do
 
     node --input-type=module -e '
       import assert from "node:assert/strict";
-      const { toSvelteKitHandler, toSvelteKitHandlers } = await import("@superfunctions/http-sveltekit");
-      assert.equal(typeof toSvelteKitHandler, "function");
-      assert.equal(typeof toSvelteKitHandlers, "function");
+      const adapter = await import("@superfunctions/http-sveltekit");
+      for (const name of ["toSvelteKitHandler", "toSvelteKitHandlers"]) {
+        assert.equal(typeof adapter[name], "function", `${name} must be a function`);
+      }
     '
     ./node_modules/.bin/tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --types node consumer.mts
   )
