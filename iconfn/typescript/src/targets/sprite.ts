@@ -21,7 +21,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     ...symbols.map(({ license }) => svgAttribution(license)),
     "-->",
     `<svg xmlns="http://www.w3.org/2000/svg"${xlink}>`,
-    ...symbols.map(({ id, icon }) => `<symbol id="${id}" viewBox="0 0 ${icon.width} ${icon.height}">${icon.body}</symbol>`),
+    ...symbols.map(({ id, icon }) => `<symbol id="${id}" viewBox="0 0 ${icon.width} ${icon.height}" overflow="visible">${icon.body}</symbol>`),
     "</svg>",
     "",
   ].join("\n");

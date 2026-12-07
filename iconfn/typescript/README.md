@@ -84,8 +84,8 @@ are provided.
 
 Names use the kebab-case form of each configured component name. Each symbol
 keeps its own viewBox and scope for internal fragment references. A custom
-component `viewBox` changes the framing while preserving the symbol's
-dimensions. Pass a title for a named icon or omit it for a decorative icon. `iconfn generate --check` checks the
+component `viewBox` controls framing and clipping while preserving the
+symbol's dimensions. Pass a title for a named icon or omit it for a decorative icon. `iconfn generate --check` checks the
 sprite, component files and license manifest.
 
 ## Local SVG sets

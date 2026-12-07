@@ -55,11 +55,11 @@ describe("sprite target", () => {
     const { window } = new JSDOM(sprite, { contentType: "image/svg+xml" });
     try {
       const symbols = Array.from(window.document.querySelectorAll("symbol"));
-      expect(symbols.map((symbol) => [symbol.id, symbol.getAttribute("viewBox")])).toEqual([
-        ["brand-mark", "0 0 20 16"],
-        ["brand-stamp", "0 0 20 16"],
-        ["lucide-arrow-right", "0 0 24 24"],
-        ["ph-heart-fill", "0 0 256 256"],
+      expect(symbols.map((symbol) => [symbol.id, symbol.getAttribute("viewBox"), symbol.getAttribute("overflow")])).toEqual([
+        ["brand-mark", "0 0 20 16", "visible"],
+        ["brand-stamp", "0 0 20 16", "visible"],
+        ["lucide-arrow-right", "0 0 24 24", "visible"],
+        ["ph-heart-fill", "0 0 256 256", "visible"],
       ]);
       expect(symbols.slice(2).every((symbol) => symbol.querySelector("path") !== null)).toBe(true);
       const ids = symbols.slice(0, 2).map((symbol) => {
@@ -117,7 +117,17 @@ describe("sprite target", () => {
     expect(existsSync(directory)).toBe(false);
   });
 
-  it.each(["javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
+  it("generates an empty sprite target with an explicit HTTP(S) URL", async () => {
+    const spriteUrl = "https://assets.example.invalid/icons.svg?v=2";
+    writeFileSync(config, JSON.stringify({ icons: [], targets, spriteUrl }));
+    expect(await generate()).toBe(0);
+    expect(read("sprite.svg")).not.toContain("<symbol");
+    expect(read("index.ts")).toContain(`export const spriteUrl = ${JSON.stringify(spriteUrl)};`);
+    expect(read("index.ts")).toContain("const sizes = {} as const;");
+    expect(await generate("--check")).toBe(0);
+  });
+
+  it.each(["https:", "https:asset", "javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
     "https://example:fixture@example.invalid/sprite.svg", "//assets.example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
     writeFileSync(config, JSON.stringify({ icons: [], targets, spriteUrl }));
     expect(await generate()).toBe(2);
