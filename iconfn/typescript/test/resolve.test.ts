@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import lucideManifest from "@iconify-json/lucide/package.json";
-import { resolveIcon } from "../src/index.js";
+import { buildManifest, resolveIcon } from "../src/index.js";
 
 const cwd = process.cwd();
 const tempDirs: string[] = [];
@@ -17,7 +17,7 @@ function aggregateFixture(changes: Record<string, unknown> = {}): { cwd: string;
   mkdirSync(join(directory, "json"), { recursive: true });
   const icons = join(directory, "json", "fixture.json");
   writeFileSync(join(directory, "package.json"), JSON.stringify({
-    name: "@iconify/json", version: "1.0.0", exports: { "./*": "./*" },
+    name: "@iconify/json", version: "1.0.0", license: "MIT", exports: { "./*": "./*" },
   }));
   writeFileSync(join(directory, "collections.json"), JSON.stringify({
     fixture: { name: "Fixture icons", license: { title: "CC BY", spdx: "CC-BY-4.0" }, author: { name: "Example" } },
@@ -51,7 +51,9 @@ describe("resolveIcon", () => {
     const house = resolveIcon("lucide:house", { cwd });
     expect(house).toMatchObject({ prefix: "lucide", name: "house", width: 24, height: 24 });
     expect(house.body).toContain("<path");
-    expect(house.set).toMatchObject({ name: "Lucide", version: lucideManifest.version, license: { spdx: "ISC" } });
+    expect(house.set).toMatchObject({
+      name: "Lucide", package: "@iconify-json/lucide", version: lucideManifest.version, license: { spdx: "ISC" },
+    });
     const alias = resolveIcon("lucide:home", { cwd });
     expect(alias).toEqual({ ...house, name: "home" });
     expect(resolveIcon("mdi:account", { cwd }).set.license?.spdx).toBe("Apache-2.0");
@@ -64,6 +66,7 @@ describe("resolveIcon", () => {
     expect(alias).toMatchObject({ width: 24, height: 16, set: {
       name: "Fixture icons", version: "1.0.0", license: { spdx: "CC-BY-4.0" }, author: { name: "Example" },
     } });
+    expect(buildManifest([base])).toMatchObject([{ package: "@iconify/json", spdx: "CC-BY-4.0" }]);
     expect(alias.body).toContain('transform="');
     expect(alias.body).toContain(base.body);
     expect(alias.body).not.toBe(base.body);
@@ -108,14 +111,16 @@ describe("resolveIcon", () => {
 
   it("keeps package metadata and icons from the same installation", () => {
     const { cwd } = aggregateFixture();
-    const ancestor = dedicatedFixture(cwd, { version: "1.0.0" });
+    const ancestor = dedicatedFixture(cwd, { name: "@example/fixture-fork", version: "1.0.0" });
     writeFileSync(join(ancestor, "icons.json"), JSON.stringify({
       prefix: "fixture", icons: { base: { body: "<circle/>" } },
     }));
     writeFileSync(join(ancestor, "info.json"), JSON.stringify({ name: "Dedicated icons" }));
     const local = join(cwd, "app");
     dedicatedFixture(local, { version: "2.0.0" });
-    expect(resolveIcon("fixture:base", { cwd })).toMatchObject({ body: "<circle/>", set: { name: "Dedicated icons" } });
+    expect(resolveIcon("fixture:base", { cwd })).toMatchObject({
+      body: "<circle/>", set: { name: "Dedicated icons", package: "@example/fixture-fork", version: "1.0.0" },
+    });
     expect(resolveIcon("fixture:base", { cwd: local }).set).toMatchObject({ name: "Fixture icons", version: "1.0.0" });
   });
 
