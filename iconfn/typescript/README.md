@@ -42,6 +42,33 @@ with each installed set's version, count of primary icons and license, and
 `configuredIcons` with each configured reference and component name. Missing
 license metadata is represented by `null`.
 
+## Pin and compare installed sets
+
+Commit `iconfn.lock.json` alongside your config. The first `iconfn generate`
+creates it with each configured set's package and exact version, plus a
+SHA-256 hash of each configured icon's normalized SVG body. Local SVG sets
+use a `local:<prefix>` package label and a `local` version. Their body hashes
+still track changes to the artwork.
+
+After upgrading an installed set, preview the changes and regenerate:
+
+```sh
+iconfn diff
+iconfn diff --json
+iconfn generate --update-lock
+```
+
+Diff reports added, removed and changed configured icons. Remove or replace a
+configured icon if its new set version no longer contains it. A version-only
+change with identical bodies reports no icon changes. Diff leaves files
+untouched and accepts `--config path`. The JSON output uses the CLI schema
+and returns the sorted `added`, `removed` and `changed` reference lists.
+
+Plain generation and `iconfn generate --check` fail with exit code 2 if a
+configured set differs from its pin. In CI, `--check` also reports stale
+output or a missing or outdated lock without writing files. Pass
+`--update-lock` on its own to accept a new version after checking the diff.
+
 ## Svelte target
 
 Set a target's `framework` to `"svelte"` to generate typed Svelte components. The

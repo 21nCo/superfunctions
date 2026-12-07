@@ -12,6 +12,12 @@ export interface OutputTarget {
   notices: GeneratedFile[];
 }
 
+interface LockOutput {
+  directory: string;
+  file: GeneratedFile;
+  changed: boolean;
+}
+
 type OutputWrite = GeneratedFile & { previousName?: string };
 
 const lookup = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -99,7 +105,7 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
   }
 }
 
-export function applyOutputs(targets: OutputTarget[], check: boolean): string[] {
+export function applyOutputs(targets: OutputTarget[], check: boolean, lock: LockOutput): string[] {
   const destinations: string[][] = [];
   for (const { directory } of targets) {
     const destination = directory.split(sep).map(portableName);
@@ -120,6 +126,10 @@ export function applyOutputs(targets: OutputTarget[], check: boolean): string[] 
       }
     }
   }
+  const lockPath = join(lock.directory, lock.file.path);
+  if (destinations.some((output) => mayContainPath(lockPath.split(sep).map(portableName), output))) {
+    throw new Error(`IconFn lock file ${lockPath} overlaps an output directory`);
+  }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
   for (const { directory, icons, notices, remove } of operations) {
@@ -131,6 +141,10 @@ export function applyOutputs(targets: OutputTarget[], check: boolean): string[] 
     for (const file of icons) atomicWrite(directory, file);
     for (const path of remove) rmSync(path);
     for (const file of notices) atomicWrite(directory, file);
+  }
+  if (lock.changed) {
+    changed.push(lockPath);
+    if (!check) atomicWrite(lock.directory, lock.file);
   }
   return changed.sort();
 }

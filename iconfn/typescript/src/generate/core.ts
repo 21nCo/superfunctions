@@ -1,6 +1,7 @@
 import { componentName, iconReference, loadConfig, resolveOutputDirectory } from "../config.js";
-import { loadCustomSets, resolveProjectIcon } from "../custom.js";
+import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
+import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
 import { emitters, type PreparedIcon } from "../targets/index.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
@@ -8,11 +9,16 @@ import { applyOutputs } from "./output.js";
 
 interface GenerateOptions {
   check?: boolean;
+  updateLock?: boolean;
   report?: (message: string) => void;
 }
 
-export async function generate(configPath: string, { check = false, report = () => {} }: GenerateOptions = {}): Promise<string[]> {
+export async function generate(
+  configPath: string, { check = false, updateLock = false, report = () => {} }: GenerateOptions = {},
+): Promise<string[]> {
+  if (check && updateLock) throw new Error("--check and --update-lock cannot be used together.");
   const { config, configDir } = loadConfig(configPath);
+  const previous = readLock(configDir);
   const targets = config.targets.map(({ framework, outDir }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
@@ -20,9 +26,11 @@ export async function generate(configPath: string, { check = false, report = () 
   });
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
+  const resolver = createProjectIconResolver(configDir, custom);
+  if (previous && !updateLock) checkSetPins(previous.lock, config.icons.map(iconReference), resolver.pin);
   const resolved = config.icons.map((item) => ({
     name: componentName(item),
-    icon: resolveProjectIcon(iconReference(item), configDir, custom),
+    icon: resolver.resolve(iconReference(item))!,
   }));
   const icons = resolved.map(({ icon }) => icon);
   const violations = checkLicenses(icons, config);
@@ -48,5 +56,10 @@ export async function generate(configPath: string, { check = false, report = () 
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  return applyOutputs(outputs, check);
+  const contents = renderLock(icons);
+  return applyOutputs(outputs, check, {
+    directory: configDir,
+    file: { path: lockName, contents },
+    changed: contents !== previous?.contents,
+  });
 }
