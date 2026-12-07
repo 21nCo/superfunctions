@@ -1,0 +1,21 @@
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_648f1243df93fc::t_59911edff09b88 37-41,43,45,52,54-56,62,67,73,79-108,261,263-265,267,272,281-282,284-285,287,301-305
+flowfn/typescript/src/core/scheduler.test.ts
+  s_648f1243df93fc::t_2869f832c663fc 257-260
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "edbaa721145df249d1a9124bd35bb6da5460b46d",
+  "prompts": {},
+  "sessions": {
+    "s_648f1243df93fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0137c1d5-a630-4f6d-b076-0b9e4b631a8c",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
