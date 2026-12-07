@@ -1,4 +1,5 @@
 import { attribution, generatedBy } from "../generate/headers.js";
+import { componentFile } from "./component-file.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 const header = `// ${generatedBy}`;
@@ -60,14 +61,8 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
 }
 
 export const emitReact: Emitter = (icons) => {
-  for (const { name } of icons) {
-    if (/^(?:index|types)$/i.test(name)) {
-      throw new Error(`React target reserves the component name "${name}". Use a different name in the config.`);
-    }
-  }
-
   return [
-    ...icons.map((icon) => ({ path: `${icon.name}.tsx`, contents: component(icon) })),
+    ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon) })),
     { path: "types.ts", contents: types },
     {
       path: "index.ts",

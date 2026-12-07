@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 
 export function setFiles(project: string, prefix: string) {
   return join(project, "node_modules", "@iconify-json", prefix);
@@ -46,4 +47,11 @@ export function aggregateFixtureSet(project: string, prefix: string, data: Recor
   const icons = join(directory, "json", `${prefix}.json`);
   writeFileSync(icons, JSON.stringify({ prefix, width: 16, height: 24, ...data }));
   return icons;
+}
+
+export function linkIconifyTools(project: string): void {
+  const require = createRequire(import.meta.url);
+  const link = join(project, "node_modules", "@iconify", "tools");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(dirname(require.resolve("@iconify/tools/package.json")), link, "junction");
 }

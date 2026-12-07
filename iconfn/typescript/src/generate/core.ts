@@ -1,7 +1,6 @@
-import { componentName, loadConfig, resolveOutputDirectory } from "../config.js";
-import { loadCustomSets } from "../custom.js";
+import { componentName, iconReference, loadConfig, resolveOutputDirectory } from "../config.js";
+import { loadCustomSets, resolveProjectIcon } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
-import { resolveIcon } from "../resolve.js";
 import { emitters } from "../targets/index.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
@@ -21,14 +20,10 @@ export async function generate(configPath: string, { check = false, report = () 
   });
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
-  const resolved = config.icons.map((item) => {
-    const ref = typeof item === "string" ? item : item.icon;
-    const [prefix, name] = ref.split(":");
-    const set = custom?.get(prefix);
-    const icon = set ? set.get(name) : resolveIcon(ref, { cwd: configDir });
-    if (!icon) throw new Error(`Unknown icon "${ref}" in custom set "${prefix}".`);
-    return { name: componentName(item), icon };
-  });
+  const resolved = config.icons.map((item) => ({
+    name: componentName(item),
+    icon: resolveProjectIcon(iconReference(item), configDir, custom),
+  }));
   const icons = resolved.map(({ icon }) => icon);
   const violations = checkLicenses(icons, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
