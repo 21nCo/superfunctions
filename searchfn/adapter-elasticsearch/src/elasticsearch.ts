@@ -9,7 +9,7 @@ import type {
   InitializeParams,
   SearchDefaults,
 } from "@searchfn/adapter-contracts";
-import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED } from "@searchfn/adapter-contracts";
+import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED, removeVersionFor } from "@searchfn/adapter-contracts";
 import { normalizeObservability, type ObservabilityInput, type ObservationLogger } from "@superfunctions/observability";
 import {
   ElasticClient,
@@ -17,6 +17,12 @@ import {
   type ElasticRetryPolicy,
   type AdapterLogger,
 } from "./elastic-client";
+import {
+  EXCLUDE_TOMBSTONES,
+  VERSIONED_MAPPING_PROPERTIES,
+  versionedIndexLines,
+  versionedRemoveLines,
+} from "./versioned-writes";
 
 export interface ElasticsearchAdapterOptions {
   node: string;
@@ -61,9 +67,17 @@ function searchMetadataFilters(params: SearchParams | SearchAllParams): Array<{ 
   return filters;
 }
 
+interface ElasticBulkItemResult {
+  _id?: string;
+  _index?: string;
+  status?: number;
+  error?: unknown;
+}
+
 interface ElasticBulkResponseItem {
-  index?: { _id?: string; _index?: string; status?: number; error?: unknown };
-  delete?: { _id?: string; _index?: string; status?: number; error?: unknown };
+  index?: ElasticBulkItemResult;
+  delete?: ElasticBulkItemResult;
+  update?: ElasticBulkItemResult;
 }
 
 interface ElasticBulkResponse {
@@ -72,14 +86,17 @@ interface ElasticBulkResponse {
 }
 
 function getBulkFailureMessage(response: ElasticBulkResponse | undefined): string {
-  const failedItem = response?.items?.find((item) => item.index?.error ?? item.delete?.error);
-  const failure = failedItem?.index ?? failedItem?.delete;
+  const failedItem = response?.items?.find((item) => item.index?.error ?? item.delete?.error ?? item.update?.error);
+  const failure = failedItem?.index ?? failedItem?.delete ?? failedItem?.update;
   if (!failure?.error) {
     return "Bulk operation failed";
   }
 
   return `Bulk operation failed for ${failure._index ?? "unknown-index"}/${failure._id ?? "unknown-id"}: ${JSON.stringify(failure.error)}`;
 }
+
+/** Delete-by-query passes a versioned clear makes while documents keep changing under it. */
+const CLEAR_ATTEMPTS = 3;
 
 export class ElasticsearchAdapter implements SearchAdapter {
   readonly name: string = "elastic-compatible";
@@ -127,6 +144,47 @@ export class ElasticsearchAdapter implements SearchAdapter {
         "Search adapter is disposed. Call initialize() before use.",
       );
     }
+  }
+
+  /** Subclasses that declare `versionedWrites` get the versioned writes in `./versioned-writes`. */
+  private get versionedWrites(): boolean {
+    return this.capabilities.versionedWrites === true;
+  }
+
+  private mappingProperties(fields: string[], bookkeeping: Record<string, unknown>): Record<string, unknown> {
+    return {
+      ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
+      __ns: { type: "keyword" },
+      __region: { type: "keyword" },
+      ...bookkeeping,
+    };
+  }
+
+  /**
+   * Bookkeeping mappings an existing index still lacks. One already mapped (dynamically, by writes
+   * that came first) is left alone: changing it would fail.
+   */
+  private async missingBookkeepingMappings(indexName: string): Promise<Record<string, unknown>> {
+    if (!this.versionedWrites) return {};
+    // GET /{index} needs only the permission the existence check already uses.
+    const response = await this.client.request<Record<string, { mappings?: { properties?: Record<string, unknown> } }>>({
+      method: "GET",
+      path: `/${indexName}`,
+    });
+    const mapped = new Set(
+      Object.values(response.body ?? {}).flatMap((entry) => Object.keys(entry.mappings?.properties ?? {})),
+    );
+    return Object.fromEntries(
+      Object.entries(VERSIONED_MAPPING_PROPERTIES).filter(([name]) => !mapped.has(name)),
+    );
+  }
+
+  /**
+   * OpenSearch always excludes tombstones, so an index written in versioned mode stays correct
+   * after an adapter switches `versionedWrites` off. Plain Elasticsearch never writes them.
+   */
+  private searchPostFilter(): { post_filter?: unknown } {
+    return this.versionedWrites || this.dialect === "opensearch" ? { post_filter: EXCLUDE_TOMBSTONES } : {};
   }
 
   private indexName(resource: string): string {
@@ -226,11 +284,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
             },
             mappings: {
               dynamic: true,
-              properties: {
-                ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
-                __ns: { type: "keyword" },
-                __region: { type: "keyword" },
-              },
+              properties: this.mappingProperties(fields, this.versionedWrites ? VERSIONED_MAPPING_PROPERTIES : {}),
             },
           },
           ignoreStatuses: [400],
@@ -240,11 +294,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
           method: "PUT",
           path: `/${indexName}/_mapping`,
           body: {
-            properties: {
-              ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
-              __ns: { type: "keyword" },
-              __region: { type: "keyword" },
-            },
+            properties: this.mappingProperties(fields, await this.missingBookkeepingMappings(indexName)),
           },
         });
       }
@@ -260,6 +310,10 @@ export class ElasticsearchAdapter implements SearchAdapter {
     for (const document of documents) {
       if (signal?.aborted) {
         throw new SearchAdapterError("DFQL_ABORTED", "Index operation aborted");
+      }
+      if (this.versionedWrites) {
+        payload.push(...versionedIndexLines(indexName, document));
+        continue;
       }
       payload.push(JSON.stringify({ index: { _index: indexName, _id: String(document.id) } }));
       payload.push(JSON.stringify({
@@ -300,6 +354,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
         track_total_hits: false,
         query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, searchMetadataFilters(params)),
         sort: [{ _score: { order: "desc" } }, { _id: { order: "asc" } }],
+        ...this.searchPostFilter(),
       },
       signal: params.signal,
       ignoreStatuses: [404],
@@ -336,6 +391,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
           track_total_hits: false,
           query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, searchMetadataFilters(params)),
           sort: [{ _score: { order: "desc" } }, { _id: { order: "asc" } }],
+          ...this.searchPostFilter(),
         },
         signal: params.signal,
         ignoreStatuses: [404],
@@ -360,15 +416,29 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return allResults.slice(0, limit);
   }
 
-  async remove({ resource, ids, signal }: RemoveParams): Promise<void> {
+  async remove({ resource, ids, signal, versions }: RemoveParams): Promise<void> {
     this.assertNotDisposed();
     if (ids.length === 0) return;
 
     const indexName = this.indexName(resource);
     const payload: string[] = [];
+    // A scripted remove would auto-create a missing index, which a plain delete never does. Only a
+    // versioned remove needs to write there (its tombstone); a remove without a version is skipped
+    // for a missing index.
+    const skipUnversioned =
+      this.versionedWrites &&
+      ids.some((id) => removeVersionFor(versions, id) === undefined) &&
+      !(await this.indexExists(indexName, signal));
     for (const id of ids) {
+      if (this.versionedWrites) {
+        const version = removeVersionFor(versions, id);
+        if (version === undefined && skipUnversioned) continue;
+        payload.push(...versionedRemoveLines(indexName, id, version));
+        continue;
+      }
       payload.push(JSON.stringify({ delete: { _index: indexName, _id: String(id) } }));
     }
+    if (payload.length === 0) return;
 
     const response = await this.client.request<ElasticBulkResponse>({
       method: "POST",
@@ -383,16 +453,71 @@ export class ElasticsearchAdapter implements SearchAdapter {
     }
   }
 
+  private async indexExists(indexName: string, signal?: AbortSignal): Promise<boolean> {
+    const response = await this.client.request({
+      method: "HEAD",
+      path: `/${indexName}`,
+      signal,
+      ignoreStatuses: [403, 404],
+    });
+    if (response.status === 403) {
+      throw new SearchAdapterError(
+        "FORBIDDEN",
+        `Removing ids without a version from ${indexName} needs permission to check the index exists (indices:admin/get), so the remove keeps their versions without creating the index`,
+      );
+    }
+    return response.status !== 404;
+  }
+
+  /** Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild. */
+  private async refreshBeforeClear(indexName: string, signal?: AbortSignal): Promise<void> {
+    const refresh = await this.client.request({
+      method: "POST",
+      path: `/${indexName}/_refresh`,
+      signal,
+      ignoreStatuses: [403, 404],
+    });
+    if (refresh.status === 403) {
+      throw new SearchAdapterError(
+        "FORBIDDEN",
+        `Clearing ${indexName} needs the indices:admin/refresh permission so every remove tombstone is deleted`,
+      );
+    }
+  }
+
   async clear(resource: string, signal?: AbortSignal): Promise<void> {
     this.assertNotDisposed();
     const indexName = this.indexName(resource);
-    await this.client.request({
-      method: "POST",
-      path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
-      body: { query: { match_all: {} } },
-      signal,
-      ignoreStatuses: [404],
-    });
+    for (let attempt = 1; ; attempt++) {
+      if (this.versionedWrites) await this.refreshBeforeClear(indexName, signal);
+      const response = await this.client.request<{
+        version_conflicts?: number;
+        timed_out?: boolean;
+        failures?: unknown[];
+      }>({
+        method: "POST",
+        path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
+        body: { query: { match_all: {} } },
+        signal,
+        ignoreStatuses: [404],
+      });
+      // A document rewritten while the query ran (such as a tombstone) is skipped as a version
+      // conflict; with versioned writes it would block the rebuild, so delete again.
+      if (this.versionedWrites && (response.body?.timed_out || response.body?.failures?.length)) {
+        // A partial pass can leave tombstones that would block the rebuild.
+        throw new SearchAdapterError(
+          "INTERNAL",
+          `Clearing ${indexName} did not finish (${response.body.timed_out ? "timed out" : "shard failures"}); retry the clear`,
+        );
+      }
+      if (!this.versionedWrites || !response.body?.version_conflicts) return;
+      if (attempt >= CLEAR_ATTEMPTS) {
+        throw new SearchAdapterError(
+          "INTERNAL",
+          `Clearing ${indexName} left documents that changed during the clear; retry the clear`,
+        );
+      }
+    }
   }
 
   async dispose(): Promise<void> {
