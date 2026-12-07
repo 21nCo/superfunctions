@@ -1,0 +1,93 @@
+package-lock.json
+  s_67a8097aadf6e0::t_bd01caf05831ec 1428-1433,1466-1471,1514-1519,1595-1600,2030-2035,4218-4223,4284-4289,4427-4432,4550-4555,4644-4649,9836-9841,12983-12988,13228-13260,13888-13915,13925-13936,16396-16401,18116-18122,24242-24247,25839-25844,60042-60047,60072-60098,60138,60152,60868-60873,60924,63739-63744,64750-64785,65274-65302,65312-65317,65335-65340,66468-66474,66485-66491,66525-66565,75508-75543
+packages/db/CHANGELOG.md
+  s_e76b1ccd18f990::t_db9dcfa88046c2 3-8
+packages/db/README.md
+  s_e76b1ccd18f990::t_85d4061ec1d1c9 262-299
+packages/db/src/adapter/factory.ts
+  s_39a868e1585a27::t_e22626d1e8dfab 302-304
+packages/db/src/adapter/types.ts
+  s_39a868e1585a27::t_e76eba58c630dc 58-85,430
+packages/db/src/adapters/drizzle/index.ts
+  s_e8884a020950f9::t_a65ad2a162f425 10-11,14,37,157,159,189-202
+packages/db/src/adapters/kysely/index.ts
+  s_e8884a020950f9::t_a3417af5650876 8,31,148,160-181
+packages/db/src/adapters/sqlite-inspection.ts
+  s_e8884a020950f9::t_e5e41819f7563e 1-52
+packages/db/src/adapters/sqlite-metadata.ts
+  s_e8884a020950f9::t_6130dec1c9df8a 1-136
+packages/db/src/index.ts
+  s_39a868e1585a27::t_1dd7c42f22f410 89-92
+packages/db/src/testing/sqlite-inspection-fixture.mjs
+  s_e76b1ccd18f990::t_f367185a4215b3 1-47
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_9b8c0bdbc33bdb::t_bd4343ddf705db 1-201
+packages/db/package.json
+  s_980b35b078fa84::t_9eb2c28773518c 3,102
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_a40dadb0e94df4::t_84b442e2eddac9 1-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c9a52e983716427ad2b70e198bdb41a378cd76d8",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_67a8097aadf6e0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d9b4b7a-66e8-4f6a-af7f-2fa04c4a5391",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_980b35b078fa84": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c56d427a-28ab-4eaa-a507-b7918f79e079",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9b8c0bdbc33bdb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f18-9eb1-7701-bda9-d2964fcf861e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a40dadb0e94df4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f34-4f3a-7c71-82a6-c76ce885c7bf",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e76b1ccd18f990": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f24-b476-7441-9358-944b9845c866",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e8884a020950f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "311b8923-1db0-482e-87f5-78348d561e44",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
