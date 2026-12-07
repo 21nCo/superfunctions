@@ -2,6 +2,7 @@ import type { SearchProvider } from "./search-provider.js";
 
 interface IndexEntry {
   record: Record<string, unknown> | null;
+  regionId?: string;
   revision?: number;
 }
 
@@ -14,11 +15,11 @@ export function createMemorySearchProvider(): SearchProvider {
     async search({ resource, query, fields, limit, namespaceFilter, regionFilter }) {
       const text = query.toLowerCase();
       const matches: string[] = [];
-      for (const { record } of resources.get(resource)?.values() ?? []) {
+      for (const { record, regionId } of resources.get(resource)?.values() ?? []) {
         if (!record || typeof record.id !== "string") continue;
         const { id, __ns, __region, ...data } = record;
         if (namespaceFilter && (typeof __ns !== "string" || !namespaceFilter.includes(__ns))) continue;
-        if (regionFilter && (typeof __region !== "string" || !regionFilter.includes(__region))) continue;
+        if (regionFilter && (regionId === undefined || !regionFilter.includes(regionId))) continue;
         const values = fields ? fields.map((field) => data[field]) : Object.values(data);
         if (values.some((value) => typeof value === "string" && value.toLowerCase().includes(text))) {
           matches.push(id);
@@ -26,15 +27,15 @@ export function createMemorySearchProvider(): SearchProvider {
       }
       return matches.slice(0, limit);
     },
-    async updateIndices({ resource, records, operation, revisions }) {
+    async updateIndices({ resource, records, operation, regionId, revisions }) {
       let entries = resources.get(resource);
       if (!entries) resources.set(resource, (entries = new Map()));
       for (const record of records) {
-        const { id, __ns, __region } = record;
+        const { id, __ns } = record;
         if (typeof id !== "string") continue;
         const key = JSON.stringify([
           typeof __ns === "string" ? __ns : null,
-          typeof __region === "string" ? __region : null,
+          regionId ?? null,
           id,
         ]);
         const previous = entries.get(key);
@@ -49,6 +50,7 @@ export function createMemorySearchProvider(): SearchProvider {
         // watermark already established by versioned writes.
         entries.set(key, {
           record: operation === "upsert" ? { ...record } : null,
+          regionId,
           revision: revision ?? previous?.revision,
         });
       }

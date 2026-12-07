@@ -1,9 +1,10 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { createDatafnServer } from "../../../server.js";
-import { memoryAdapter } from "@superfunctions/db/adapters";
-import type { DatafnSchema } from "../../../core-types.js";
+import { createMemoryIndexedDirectoryStore, memoryAdapter } from "@superfunctions/db/adapters";
+import type { DatafnPlugin, DatafnSchema } from "../../../core-types.js";
 import type { SearchProvider } from "../../../search-provider.js";
 import { createMemorySearchProvider } from "../../../testing.js";
+import { datafnMultiRegionPlugin } from "../../../plugins/multi-region.js";
 import { REVISIONS_TABLE } from "../../revisions.js";
 
 const schema: DatafnSchema = {
@@ -307,13 +308,19 @@ async function whilePaused(
   }
 }
 
-async function openMemorySearchServer(database: ReturnType<typeof memoryAdapter>, schema: DatafnSchema, enabled = true) {
+async function openMemorySearchServer(
+  database: ReturnType<typeof memoryAdapter>,
+  schema: DatafnSchema,
+  enabled = true,
+  plugins: DatafnPlugin[] = [],
+) {
   const provider = createMemorySearchProvider();
   const updateIndices = vi.fn(provider.updateIndices);
   const server = await createDatafnServer({
     allowUnknownResources: true,
     schema,
     database,
+    plugins,
     revisions: { enabled },
     searchProvider: { ...provider, updateIndices },
   });
@@ -343,6 +350,34 @@ it.each([true, false])("preserves an application revision field with revisions e
     expect(call.records).toMatchObject([{ id, revision: "Final draft" }]);
     expect(call.revisions).toEqual(enabled ? { [id]: 1 } : undefined);
     await expect(provider.search({ resource, query: "draft", fields: ["revision"] })).resolves.toEqual([id]);
+  } finally {
+    await server.close();
+  }
+});
+
+it("uses the configured region for versioned index upserts and deletes", async () => {
+  const database = memoryAdapter();
+  await database.initialize();
+  const regionId = "eu";
+  const regionalPlugin = datafnMultiRegionPlugin({ regionId, directory: createMemoryIndexedDirectoryStore() });
+  const { server, provider, updateIndices } = await openMemorySearchServer(database, schema, true, [regionalPlugin]);
+  try {
+    const resource = "tasks";
+    const id = "regional-task";
+    const title = "Regional task";
+    const mutation = { resource, id, version: "1" };
+    const search = { resource, query: title, regionFilter: [regionId] };
+    expect((await postMutation(server, { ...mutation, operation: "insert", record: { title } })).result)
+      .toMatchObject({ ok: true, rev: 1 });
+    await expect(provider.search(search)).resolves.toEqual([id]);
+    expect((await postMutation(server, { ...mutation, operation: "delete" })).result)
+      .toMatchObject({ ok: true, rev: 2 });
+
+    const [upsert, removal] = updateIndices.mock.calls.map(([params]) => params);
+    expect(upsert).toMatchObject({ regionId, records: [{ id, __region: regionId }] });
+    expect(removal).toMatchObject({ regionId, records: [{ id, __region: regionId }] });
+    await provider.updateIndices(upsert);
+    await expect(provider.search(search)).resolves.toEqual([]);
   } finally {
     await server.close();
   }

@@ -3,6 +3,8 @@ export interface SearchIndexUpdate {
   /** Versioned upserts also carry a numeric revision when the field is free for metadata. */
   records: Array<Record<string, unknown>>;
   operation: "upsert" | "delete";
+  /** Server-assigned region for this batch, when configured. */
+  regionId?: string;
   /** Server revisions by record ID. Retain delete revisions as tombstones. */
   revisions?: Record<string, number>;
 }

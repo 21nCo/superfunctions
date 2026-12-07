@@ -148,18 +148,20 @@ async function tryUpdateSearchIndex(
       }
     }
     const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
+    const regionId = multiRegionRuntime?.regionId;
     await searchProvider.updateIndices({
       resource,
       records: [{
         ...record,
         __ns: namespace,
-        ...(multiRegionRuntime?.regionId ? { __region: multiRegionRuntime.regionId } : {}),
+        ...(regionId ? { __region: regionId } : {}),
         ...(op === "upsert" && revision !== undefined && !hasRevisionField &&
           !Object.prototype.hasOwnProperty.call(record, "revision")
           ? { revision }
           : {}),
       }],
       operation: op,
+      ...(regionId ? { regionId } : {}),
       ...(revision !== undefined ? { revisions: { [id]: revision } } : {}),
     });
   } catch (error) {
