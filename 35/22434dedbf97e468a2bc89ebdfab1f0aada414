@@ -1,0 +1,29 @@
+probefn/packages/core/src/auth-profiles.ts
+  s_2fdb049916f46c::t_96c579127bc3a6 8-10,173-176,178-179,197,199-200,230-232,235,239-242,248-262
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_b618981575f009::t_96d72aa5f244ad 2,4,128-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3522434dedbf97e468a2bc89ebdfab1f0aada414",
+  "prompts": {},
+  "sessions": {
+    "s_2fdb049916f46c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f72-6394-7f53-96c1-2117e45a6323",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b618981575f009": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a240e0-83e1-70f0-9973-be2f2fed3d9c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
