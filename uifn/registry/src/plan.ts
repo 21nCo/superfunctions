@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import semver from 'semver';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
 import {
   checksumContent,
   checksumFile,
-  readLockFile,
+  readLockSnapshot,
   selectedFromLock,
   serializeLockFile,
   serializeSelectedComponents,
@@ -118,16 +119,25 @@ function canAdvanceLockedDependency(
   );
 }
 
-function conflictsWithNpmOverride(overrides: unknown, dependency: RegistryDependency): boolean {
+function conflictsWithNpmOverride(packageJson: Record<string, unknown>, dependency: RegistryPlanDependency): boolean {
+  const { overrides } = packageJson;
   if (!overrides || typeof overrides !== 'object') return false;
-  return Object.entries(overrides).some(([selector, value]) => {
-    if (selector !== dependency.name && !selector.startsWith(`${dependency.name}@`)) return false;
-    const range = selector.slice(dependency.name.length + 1);
-    if (EXACT_VERSION.test(range) && range !== dependency.version) return false;
-    // Treat range selectors as potentially applicable. A bare nesting rule has no direct override.
-    const direct = value && typeof value === 'object' ? value['.'] ?? range : value;
-    return Boolean(direct && direct !== '*' && direct !== dependency.version && direct !== `$${dependency.name}`);
+  const match = Object.entries(overrides).find(([selector]) => {
+    return selector === dependency.name || (selector.startsWith(`${dependency.name}@`) &&
+      semver.satisfies(dependency.resolvedVersion, selector.slice(dependency.name.length + 1)));
   });
+  if (!match) return false;
+  const [selector, value] = match;
+  const range = selector.slice(dependency.name.length + 1) || '*';
+  const direct = (value && typeof value === 'object' ? value['.'] ?? range : value) || '*';
+  if (typeof direct !== 'string') return true;
+  if (!direct.startsWith('$')) return direct !== '*' && direct !== dependency.resolvedVersion;
+
+  const reference = direct.slice(1);
+  const referenced = ['devDependencies', 'optionalDependencies', 'dependencies', 'peerDependencies']
+    .map(section => (packageJson[section] as Record<string, unknown> | undefined)?.[reference])
+    .find(Boolean);
+  return referenced !== dependency.resolvedVersion;
 }
 
 interface RequestedArtifact {
@@ -203,16 +213,19 @@ function lockEntry(manifest: RegistryManifest, framework: RegistryFramework): Ui
   };
 }
 
-function compareFile(rootDir: string, relativePath: string, contents: string, previous?: UifnLockFileEntry): RegistryPlanFile | RegistryPlanFailure {
+function compareFile(rootDir: string, relativePath: string, contents: string, previous?: UifnLockFileEntry, requireTracked = false): RegistryPlanFile | RegistryPlanFailure {
   try { assertContainedPath(rootDir, relativePath); } catch (cause) {
     return failure(typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_PATH_ESCAPE', cause instanceof Error ? cause.message : String(cause), { path: relativePath });
   }
   const nextSha256 = checksumContent(contents);
   const absolute = path.join(rootDir, relativePath);
-  if (!existsSync(absolute)) return { path: relativePath, operation: 'create', nextSha256 };
+  const tracked = previous?.files.find((file) => file.path === relativePath);
+  if (!existsSync(absolute)) {
+    if (requireTracked && tracked) return failure('UIFN_REGISTRY_DIRTY_CONFLICT', `Refusing to recreate a missing tracked file: ${relativePath}`, { path: relativePath });
+    return { path: relativePath, operation: 'create', nextSha256 };
+  }
   const previousSha256 = checksumFile(rootDir, relativePath);
   if (previousSha256 === nextSha256) return { path: relativePath, operation: 'unchanged', previousSha256, nextSha256 };
-  const tracked = previous?.files.find((file) => file.path === relativePath);
   if (!tracked || tracked.installedSha256 !== previousSha256) {
     return failure('UIFN_REGISTRY_DIRTY_CONFLICT', `Refusing to overwrite a locally modified file: ${relativePath}`, { path: relativePath, conflicts: [{ path: relativePath, baseSha256: tracked?.installedSha256, localSha256: previousSha256, incomingSha256: nextSha256 }] });
   }
@@ -225,7 +238,7 @@ export function planInstall(options: PlanInstallOptions): RegistryPlanResult {
   return planArtifacts(options, options.artifacts.map(artifact => ({ artifact, framework })), framework);
 }
 
-export function planUpdate(rootDir: string, entries: UifnLockFileEntry[], registry: BuiltRegistry): RegistryPlanResult<RegistryFramework | 'mixed'> {
+export function planUpdate(rootDir: string, entries: UifnLockFileEntry[], registry: BuiltRegistry, snapshot: ReturnType<typeof readLockSnapshot>): RegistryPlanResult<RegistryFramework | 'mixed'> {
   const frameworks = [...new Set(entries.map(entry => entry.framework))];
   if (frameworks.some(framework => !REQUIRED_FRAMEWORKS.includes(framework))) {
     return failure('UIFN_REGISTRY_UNSUPPORTED_FRAMEWORK', 'Installed sources record an unsupported framework.');
@@ -234,7 +247,7 @@ export function planUpdate(rootDir: string, entries: UifnLockFileEntry[], regist
     { rootDir, registry },
     entries.map(({ slug: artifact, framework }) => ({ artifact, framework })),
     frameworks.length === 1 ? frameworks[0] : 'mixed',
-    true,
+    snapshot,
   );
 }
 
@@ -242,7 +255,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   options: Pick<PlanInstallOptions, 'rootDir' | 'registry' | 'allowMissingRoot'>,
   requested: RequestedArtifact[],
   planFramework: Framework,
-  updateLockedDependencies = false,
+  updateSnapshot?: ReturnType<typeof readLockSnapshot>,
 ): RegistryPlanResult<Framework> {
   if (!requested.length) return failure('UIFN_REGISTRY_USAGE', 'At least one artifact is required.');
   const registry = options.registry ?? buildRegistry();
@@ -255,9 +268,13 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   try { assertContainedPath(rootDir, 'package.json'); } catch (cause) {
     return failure(typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_PATH_ESCAPE', cause instanceof Error ? cause.message : String(cause));
   }
-  let lockfile: UifnLockFile;
-  try { lockfile = readLockFile(rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId }); }
+  let snapshot: ReturnType<typeof readLockSnapshot>;
+  try {
+    assertContainedPath(rootDir, '.uifn/registry.lock');
+    snapshot = updateSnapshot ?? readLockSnapshot(rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId });
+  }
   catch (cause) { return failure('UIFN_REGISTRY_LOCK_INVALID', cause instanceof Error ? cause.message : String(cause)); }
+  const { lockfile } = snapshot;
 
   const files: RegistryPlanFile[] = [];
   const sourceChanges: TransactionChange[] = [];
@@ -268,7 +285,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     if (updatedKeys.has(manifest.lockKey)) return failure('UIFN_REGISTRY_FRAMEWORK_CONFLICT', `${manifest.slug} is required by multiple frameworks.`);
     updatedKeys.add(manifest.lockKey);
     for (const template of manifest.frameworks[framework].files) {
-      const comparison = compareFile(rootDir, template.destination, template.contents, previous);
+      const comparison = compareFile(rootDir, template.destination, template.contents, previous, Boolean(updateSnapshot));
       if ('ok' in comparison) return comparison;
       comparison.sourceSha256 = template.sourceSha256;
       files.push(comparison);
@@ -287,11 +304,8 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     const current = packageDependencies[dependency.name];
     let operation: RegistryPlanDependency['operation'] = current ? 'present' : 'add';
     if (current && !dependencyCompatible(current, dependency.version)) {
-      if (!updateLockedDependencies || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
+      if (!updateSnapshot || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
         return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Dependency ${dependency.name}@${current} does not satisfy ${dependency.version}.`);
-      }
-      if (conflictsWithNpmOverride(packageJson.overrides, dependency)) {
-        return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${dependency.name} conflicts with ${dependency.version}.`);
       }
       operation = 'update';
     }
@@ -300,6 +314,8 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     if (operation !== 'present') packageDependencies[dependency.name] = resolvedVersion;
   }
   packageJson.dependencies = Object.fromEntries(Object.entries(packageDependencies).sort(([left], [right]) => left.localeCompare(right)));
+  const overridden = dependencies.find(dependency => dependency.operation === 'update' && conflictsWithNpmOverride(packageJson, dependency));
+  if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden.name} conflicts with ${overridden.resolvedVersion}.`);
   const packageContents = `${JSON.stringify(packageJson, null, 2)}\n`;
   const packageNextSha256 = checksumContent(packageContents);
   const packagePreviousSha256 = packageResult.source === undefined ? undefined : checksumContent(packageResult.source);
@@ -324,7 +340,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   for (const entry of metadata) {
     try { assertContainedPath(rootDir, entry.path); } catch (cause) { return failure(typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_PATH_ESCAPE', cause instanceof Error ? cause.message : String(cause)); }
     const absolute = path.join(rootDir, entry.path);
-    const previousSha256 = existsSync(absolute) ? checksumFile(rootDir, entry.path) : undefined;
+    const previousSha256 = entry.path === '.uifn/registry.lock' ? snapshot.sha256 : existsSync(absolute) ? checksumFile(rootDir, entry.path) : undefined;
     const nextSha256 = checksumContent(entry.contents);
     const comparison: RegistryPlanFile = previousSha256 === nextSha256
       ? { path: entry.path, operation: 'unchanged', previousSha256, nextSha256 }

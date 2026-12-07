@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { addArtifact } from '../add';
 import { buildRegistry } from '../build-registry';
 import { infoArtifact, runCli } from '../cli';
@@ -206,19 +207,73 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it.each(['version', 'scoped'] as const)('refuses to advance a pin past its npm %s override', (shape) => {
+  it.each(['plain', 'matching', 'excluded', 'earlier'] as const)('checks the npm %s override for the proposed version', (shape) => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
-      const { previous } = previousPin(rootDir, '@uifn/recipes');
+      const name = '@uifn/recipes';
+      const { current, previous } = previousPin(rootDir, name);
       const packagePath = path.join(rootDir, 'package.json');
       const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
-      manifest.overrides = shape === 'version' ? { '@uifn/recipes': previous } : { '@uifn/recipes@0.0.x': { '.': previous } };
+      const overrides = {
+        plain: { [name]: previous },
+        matching: { [`${name}@>=${previous}`]: { '.': previous } },
+        excluded: { [`${name}@<${current}`]: previous },
+        earlier: { [`${name}@${current}`]: `$${name}`, [name]: previous },
+      };
+      manifest.overrides = overrides[shape];
       writeFileSync(packagePath, JSON.stringify(manifest));
       const before = snapshot(rootDir);
-      expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
-        ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('npm override') }],
+      const planned = updateInstalled({ rootDir, dryRun: true });
+      if (shape === 'plain' || shape === 'matching') {
+        expect(planned).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('npm override') }] });
+      } else {
+        expect(planned.ok).toBe(true);
+      }
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('refuses to recreate missing tracked source during a catalog upgrade', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      previousPin(rootDir, '@uifn/recipes');
+      const deleted = readLockFile(rootDir).items['component:button'].files[0].path;
+      unlinkSync(path.join(rootDir, deleted));
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir })).toMatchObject({
+        ok: false,
+        errors: [{ code: 'UIFN_REGISTRY_DIRTY_CONFLICT', conflicts: [expect.objectContaining({ path: deleted, status: 'missing-file' })] }],
       });
       expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('preserves lockfile bytes written after the update read its dependency records', () => {
+    withProject((rootDir) => {
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+      previousPin(rootDir, '@uifn/recipes');
+      const packagePath = path.join(rootDir, 'package.json');
+      const packageBefore = readFileSync(packagePath, 'utf8');
+      const lockPath = lockfilePath(rootDir);
+      const concurrent = serializeLockFile({ ...readLockFile(rootDir), catalogSha256: 'test-concurrent-catalog' });
+      const read = fs.readFileSync;
+      let wroteLock = false;
+      const spy = vi.spyOn(fs, 'readFileSync').mockImplementation((filename, options) => {
+        if (filename === packagePath && !wroteLock) {
+          wroteLock = true;
+          writeFileSync(lockPath, concurrent);
+        }
+        return read(filename, options);
+      });
+      syncBuiltinESMExports();
+      try {
+        expect(updateInstalled({ rootDir })).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_PRECONDITION_FAILED' }] });
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(readFileSync(lockPath, 'utf8')).toBe(concurrent);
+      expect(readFileSync(packagePath, 'utf8')).toBe(packageBefore);
     });
   });
 
