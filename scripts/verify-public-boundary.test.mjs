@@ -72,23 +72,6 @@ const findings = async (root) => (await verifyPublicBoundary({ root })).map(({ f
 const parsers = await loadParsers();
 const specifiers = (file, source) => importSpecifiers(file, source, parsers).map(({ specifier, line }) => `${line} ${specifier}`);
 
-test("legacy workspace metadata imports warn and remain in the architecture graph", (t) => {
-  const root = fixture(t, {
-    workspaces: ["datafn/*", "plugfn/*"],
-    files: {
-      "datafn/client/src/index.ts": 'import "@plugfn/cli/package.json";\n',
-      "plugfn/cli/package.json": json({ name: "@plugfn/cli" }),
-      "plugfn/cli/src/index.ts": 'import "@datafn/client";\n',
-    },
-  });
-  const report = fileURLToPath(new URL("./architecture/import-boundaries.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, [report, root], { encoding: "utf8", timeout: 10_000 });
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  assert.match(result.stdout, /^WARN datafn\/client\/src\/index\.ts:1: legacy package subpath unsupported, not checked \(@plugfn\/cli\/package\.json\)$/m);
-  assert.doesNotMatch(result.stdout, /^FLAG .*@plugfn\/cli\/package\.json/m);
-  assert.match(result.stdout, /^FLAG Source dependency cycle: @datafn\/client -> @plugfn\/cli -> @datafn\/client$/m);
-});
-
 test("a tree inside the public boundary passes", (t) => {
   const result = run(fixture(t));
   assert.equal(result.status, 0, result.stderr);

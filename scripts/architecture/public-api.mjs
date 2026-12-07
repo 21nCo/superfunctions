@@ -158,5 +158,6 @@ for (const candidate of candidates) {
   totals[result.status]++;
   console.log(`${result.status.toUpperCase()} ${candidate.name}: ${result.messages.join("; ")}`);
 }
-const status = totals.flag ? "flag" : "warn";
+const hasWarnings = totals.warn > 0 || coverage.length > 0;
+const status = totals.flag ? "flag" : hasWarnings ? "warn" : "pass";
 console.log(`ARCHITECTURE_REPORT public-api ${status} (shard ${shard + 1}/${count}, ${totals.pass} pass, ${totals.flag} flag, ${totals.warn} warn; ${coverage.length} coverage warnings)`);
