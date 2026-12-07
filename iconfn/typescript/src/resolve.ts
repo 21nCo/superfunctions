@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import type { IconifyIcon, IconifyJSON } from "@iconify/types";
@@ -42,7 +42,7 @@ interface CachedSet {
 }
 
 export const iconNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const referencePattern = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+export const referencePattern = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const sets = new Map<string, CachedSet>();
 
 function resolveOptional(require: NodeRequire, specifier: string, subpath?: string): string | undefined {
@@ -65,22 +65,68 @@ function resolveOptional(require: NodeRequire, specifier: string, subpath?: stri
   }
 }
 
-function locateData(require: NodeRequire, name: string, iconsPath: string, infoPath: string): PackageFiles | undefined {
-  const manifest = resolveOptional(require, `${name}/package.json`);
-  if (!manifest) return undefined;
+function locateData(
+  require: NodeRequire, name: string, iconsPath: string, infoPath: string, reportIncomplete?: (path: string) => void,
+): PackageFiles | undefined {
+  const manifest = resolveOptional(require, `${name}/package.json`, "package.json");
+  // require.resolve can remember a path across commands in the same process.
+  if (!manifest || !existsSync(manifest)) {
+    if (reportIncomplete) {
+      // An aggregate index alone is not evidence that this set is installed.
+      const aggregate = name === "@iconify/json";
+      const candidates = aggregate ? [iconsPath] : [iconsPath, infoPath];
+      for (const path of candidates) {
+        try {
+          const present = resolveOptional(require, `${name}/${path}`, path);
+          if (!present || !existsSync(present)) continue;
+          const root = aggregate ? dirname(dirname(present)) : dirname(present);
+          reportIncomplete(join(root, "package.json"));
+          break;
+        } catch (error) {
+          // This probe supplies diagnostics only after ordinary fallback fails.
+          reportIncomplete((error as NodeJS.ErrnoException).path ?? `${name}/${path}`);
+        }
+      }
+    }
+    return undefined;
+  }
 
   // A package without exports can fall through to an ancestor installation
   // for a missing subpath. All three files must come from the selected copy.
   const root = dirname(manifest);
   const icons = resolveOptional(require, `${name}/${iconsPath}`, iconsPath);
-  if (!icons || !isWithinDirectory(root, icons)) return undefined;
+  if (!icons || !isWithinDirectory(root, icons) || !existsSync(icons)) {
+    if (!reportIncomplete) return undefined;
+    if (name === "@iconify/json") {
+      // An aggregate installation can legitimately omit an entire set.
+      const index = resolveOptional(require, `${name}/${infoPath}`, infoPath);
+      if (!index || !isWithinDirectory(root, index) || !existsSync(index)) return undefined;
+      const entries = readJson<unknown>(index);
+      if (!isRecord(entries)) throw new Error(`Invalid Iconify collections at ${index}`);
+      if (!Object.hasOwn(entries, basename(iconsPath, ".json"))) return undefined;
+    }
+    reportIncomplete(join(root, iconsPath));
+    return undefined;
+  }
   const info = resolveOptional(require, `${name}/${infoPath}`, infoPath);
-  return info && isWithinDirectory(root, info) ? { package: name, manifest, icons, info } : undefined;
+  if (!info || !isWithinDirectory(root, info) || !existsSync(info)) {
+    reportIncomplete?.(join(root, infoPath));
+    return undefined;
+  }
+  return { package: name, manifest, icons, info };
 }
 
-export function findInstalledSet(require: NodeRequire, prefix: string, includeAggregate = true): PackageFiles | undefined {
-  return locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json")
-    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json") : undefined);
+export function findInstalledSet(
+  require: NodeRequire, prefix: string, includeAggregate = true, rejectIncomplete = false,
+): PackageFiles | undefined {
+  const missing: string[] = [];
+  const report = rejectIncomplete ? (path: string) => { missing.push(path); } : undefined;
+  const files = locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json", report)
+    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json", report) : undefined);
+  if (!files && missing.length) {
+    throw new Error(`Incomplete Iconify installation for "${prefix}". Missing or unexported JSON: ${missing.join(", ")}.`);
+  }
+  return files;
 }
 
 function directoryEntries(directory: string): string[] {
@@ -141,7 +187,7 @@ export function* installedIconSets(cwd: string, { prefix, keywords = false, repo
         if (prefix !== undefined) throw new Error(`Icon set "${prefix}" was not found among the installed sets.`);
         continue;
       }
-      const set = loadSet(files, name, false);
+      const set = loadSet(files, name);
       const root = dirname(files.manifest);
       const metadataPath = keywords && files.package !== "@iconify/json"
         ? resolveOptional(require, `${files.package}/metadata.json`, "metadata.json") : undefined;
@@ -193,9 +239,9 @@ function readInfo(files: PackageFiles, prefix: string) {
   return { info: result, searchLabels };
 }
 
-function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
+function loadSet(files: PackageFiles, prefix: string, cache?: Map<string, CachedSet>): CachedSet {
   const cacheKey = JSON.stringify([files.manifest, files.icons, prefix]);
-  const cached = cache ? sets.get(cacheKey) : undefined;
+  const cached = cache?.get(cacheKey);
   if (cached) return cached;
 
   const raw = readJson<unknown>(files.icons);
@@ -235,7 +281,7 @@ function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
 
   const packageName = typeof manifest?.name === "string" && manifest.name ? manifest.name : files.package;
   const result = { data, metadata: { ...info, package: packageName, version }, searchLabels };
-  if (cache) sets.set(cacheKey, result);
+  cache?.set(cacheKey, result);
   return result;
 }
 
@@ -280,20 +326,27 @@ export function closestIconNames(name: string, names: Iterable<string>, usable =
   return closest;
 }
 
-/** Resolve one icon from local npm packages, including aliases and transforms. */
-export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedIcon {
+function readInstalledSet(require: NodeRequire, prefix: string, cache?: Map<string, CachedSet>) {
+  const files = findInstalledSet(require, prefix, true, cache === undefined);
+  return files && { files, set: loadSet(files, prefix, cache) };
+}
+
+function resolveFrom(
+  ref: string, readSet: (prefix: string) => ReturnType<typeof readInstalledSet>, allowMissing: boolean,
+): ResolvedIcon | undefined {
   const match = referencePattern.exec(ref);
   if (!match) throw new Error(`Invalid icon reference "${ref}". Use lower-case prefix:name.`);
   const [, prefix, name] = match;
-  const require = createRequire(resolve(realpathSync.native(cwd), "iconfn.config.json"));
-  const files = findInstalledSet(require, prefix);
-  if (!files) {
+  const installed = readSet(prefix);
+  if (!installed) {
+    if (allowMissing) return;
     throw new Error(`Icon set "${prefix}" was not found. Install @iconify-json/${prefix} or @iconify/json and check that it exposes its JSON data.`);
   }
-  const set = loadSet(files, prefix);
+  const { files, set } = installed;
   const parents = aliasParents(set.data, name);
   if (!parents) {
     if (set.data.aliases?.[name]) throw new Error(`Invalid alias "${ref}" at ${files.icons}: no base icon`);
+    if (allowMissing) return;
     const names = new Set([...Object.keys(set.data.icons), ...Object.keys(set.data.aliases ?? {})]);
     const suggestions = closestIconNames(name, names, (candidate) => aliasParents(set.data, candidate) !== undefined);
     const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
@@ -302,6 +355,27 @@ export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedI
   // Iconify merges the icon with its chain. Supplying the resolved parents
   // avoids the recursive traversal in getIconData for long alias chains.
   return toResolvedIcon(prefix, name, internalGetIconData(set.data, name, parents), set.metadata);
+}
+
+export function createIconResolver(cwd: string) {
+  const require = createRequire(resolve(realpathSync.native(cwd), "iconfn.config.json"));
+  const byPrefix = new Map<string, ReturnType<typeof readInstalledSet>>();
+  const readSet = (prefix: string) => {
+    if (!byPrefix.has(prefix)) byPrefix.set(prefix, readInstalledSet(require, prefix));
+    return byPrefix.get(prefix);
+  };
+  return {
+    metadata: (prefix: string) => readSet(prefix)?.set.metadata,
+    resolve: (ref: string, allowMissing = false) => resolveFrom(ref, readSet, allowMissing),
+  };
+}
+
+/** Resolve one icon from local npm packages, including aliases and transforms. */
+export function resolveIcon(ref: string, { cwd }: ResolveIconOptions): ResolvedIcon {
+  return resolveFrom(ref, (prefix) => {
+    const require = createRequire(resolve(realpathSync.native(cwd), "iconfn.config.json"));
+    return readInstalledSet(require, prefix, sets);
+  }, false)!;
 }
 
 export function toResolvedIcon(prefix: string, name: string, icon: IconifyIcon, set: ResolvedIcon["set"]): ResolvedIcon {

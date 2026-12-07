@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
-import { loadCustomSets, resolveProjectIcon } from "./custom.js";
+import { createProjectIconResolver, loadCustomSets } from "./custom.js";
 import { prepareIconBody } from "./generate/body.js";
 import { checkLicenses } from "./license.js";
 import { componentFile } from "./targets/component-file.js";
@@ -48,7 +48,8 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
   const outputDirs = new Set(config.targets.map(({ outDir }, index) =>
     resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`)));
   const custom = await loadCustomSets(configDir, Object.fromEntries(definitions), report, outputDirs);
-  const resolved = added.map((ref) => resolveProjectIcon(ref, configDir, custom));
+  const resolver = createProjectIconResolver(configDir, custom);
+  const resolved = added.map((ref) => resolver.resolve(ref)!);
   const violations = checkLicenses(resolved, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
   for (const icon of resolved) {

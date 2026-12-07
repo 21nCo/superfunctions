@@ -6,7 +6,7 @@ import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
-import { closestIconNames, findInstalledSet, resolveIcon, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
+import { closestIconNames, createIconResolver, findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
@@ -268,15 +268,25 @@ export async function loadCustomSets(
   return sets;
 }
 
-export function resolveProjectIcon(ref: string, configDir: string, custom?: Map<string, Map<string, ResolvedIcon>>): ResolvedIcon {
-  const [prefix, name] = ref.split(":");
-  const set = custom?.get(prefix);
-  if (!set) return resolveIcon(ref, { cwd: configDir });
+type CustomSets = Map<string, Map<string, ResolvedIcon>>;
+
+function resolveCustomIcon(ref: string, name: string, set: Map<string, ResolvedIcon>, allowMissing: boolean) {
   const icon = set.get(name);
-  if (!icon) {
-    const suggestions = closestIconNames(name, set.keys());
-    const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
-    throw new Error(`Unknown icon "${ref}" in custom set "${prefix}".${hint}`);
-  }
-  return icon;
+  if (icon || allowMissing) return icon;
+  const suggestions = closestIconNames(name, set.keys());
+  const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
+  throw new Error(`Unknown icon "${ref}" in custom set "${ref.split(":")[0]}".${hint}`);
+}
+
+export function createProjectIconResolver(configDir: string, custom?: CustomSets) {
+  const installed = createIconResolver(configDir);
+  return {
+    pin: (prefix: string) => custom?.has(prefix)
+      ? { package: `local:${prefix}`, version: "local" } : installed.metadata(prefix),
+    resolve: (ref: string, allowMissing = false) => {
+      const [prefix, name] = ref.split(":");
+      const set = custom?.get(prefix);
+      return set ? resolveCustomIcon(ref, name, set, allowMissing) : installed.resolve(ref, allowMissing);
+    },
+  };
 }
