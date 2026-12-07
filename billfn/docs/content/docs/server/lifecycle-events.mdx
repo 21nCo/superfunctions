@@ -44,7 +44,7 @@ When the grant store is unavailable during a subscription write, the paid snapsh
 
 Every event also has `billingAccountId`, `occurredAt` and `attempt` (the delivery attempt, from 1).
 
-`entitlement.changed` describes the source that changed. A paid subscription that is not `inactive` supersedes a grant, so a grant event can leave the account's effective entitlements unchanged; read `getEntitlements` (or `subscriptionProvider.getEntitlementSnapshot`) for the current state rather than applying the payload.
+`entitlement.changed` from a subscription write describes the resulting entitlements, which can come from a grant. Eligible paid access supersedes a grant, so a grant lifecycle event can leave the account's effective entitlements unchanged. Read `getEntitlements` or `subscriptionProvider.getEntitlementSnapshot` for the current state.
 
 ## Delivery
 

@@ -574,7 +574,29 @@ describe('paid snapshots and grant reads', () => {
   function setupPaidWithGrant({ transactions = true, lifecycle = true } = {}) {
     const { db, faults } = faultyLifecycleDb(undefined, { transactions });
     const track = vi.fn<(event: string) => void>();
-    return { env: setup({ db, onEvent: lifecycle ? undefined : null, metrics: { track } }), faults, track };
+    const env = setup({ db, onEvent: lifecycle ? undefined : null, metrics: { track } });
+
+    function beginNextWrite() {
+      env.delivered.length = 0;
+      env.advance(MINUTE);
+    }
+
+    return {
+      env,
+      faults,
+      track,
+      beginNextWrite,
+      async startPaid({ withTrial = false } = {}) {
+        const monthly = await env.subscribe();
+        const trial = withTrial ? await env.trial(DAY) : null;
+        if (trial && !trial.ok) throw new Error('expected trial');
+        beginNextWrite();
+        return { monthly, grant: trial?.data.grant };
+      },
+      cancel(monthly: { providerSubscriptionId: string }) {
+        return env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+      }
+    };
   }
 
   it.each([
@@ -583,16 +605,13 @@ describe('paid snapshots and grant reads', () => {
     { transactions: false, lifecycle: true },
     { transactions: false, lifecycle: false }
   ])('commits a cancellation despite a grant read fault (transactions: $transactions, lifecycle: $lifecycle)', async (mode) => {
-    const { env, faults, track } = setupPaidWithGrant(mode);
-    const monthly = await env.subscribe();
-    await env.trial(DAY);
-    env.delivered.length = 0;
-    env.advance(MINUTE);
+    const { env, faults, track, startPaid, cancel } = setupPaidWithGrant(mode);
+    const { monthly } = await startPaid({ withTrial: true });
     const { subscriptionProvider, quotaProvider } = env.billfn;
     const quota = { ...env.subject, requestedBytes: 1 };
 
     faults.grants = true;
-    const canceled = await env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+    const canceled = await cancel(monthly);
     expect(canceled.ok && canceled.data.processed).toBe(1);
     const paid = await env.snapshot();
     expect(paid).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
@@ -624,18 +643,15 @@ describe('paid snapshots and grant reads', () => {
   });
 
   it('reports the available grant on paid cancellation', async () => {
-    const { env } = setupPaidWithGrant();
-    const monthly = await env.subscribe();
-    const grant = await env.trial(DAY);
-    if (!grant.ok) throw new Error('expected trial');
-    env.delivered.length = 0;
-    env.advance(MINUTE);
+    const { env, startPaid, cancel } = setupPaidWithGrant();
+    const { monthly, grant } = await startPaid({ withTrial: true });
+    if (!grant) throw new Error('expected trial');
 
-    await env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+    await cancel(monthly);
     expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
       expect.objectContaining({
         cause: 'projection',
-        grantId: grant.data.grant.id,
+        grantId: grant.id,
         previousPlanKey: 'nucleus',
         previousStatus: 'active',
         planKey: 'nucleus',
@@ -646,27 +662,61 @@ describe('paid snapshots and grant reads', () => {
     ]);
   });
 
+  it('reports the trial as the previous entitlement when a checkout activates paid access', async () => {
+    const { env, beginNextWrite } = setupPaidWithGrant();
+    expect((await env.trial(DAY)).ok).toBe(true);
+    beginNextWrite();
+
+    const { subscriptionId } = await env.subscribe();
+    expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
+      expect.objectContaining({
+        cause: 'subscription',
+        subscriptionId,
+        previousPlanKey: 'nucleus',
+        previousStatus: 'trialing',
+        planKey: 'nucleus',
+        status: 'active'
+      })
+    ]);
+  });
+
   it('suppresses the notice when an inactive paid snapshot is created under the current trial', async () => {
-    const { env } = setupPaidWithGrant();
+    const { env, beginNextWrite } = setupPaidWithGrant();
     await env.trial(DAY);
     env.providerState.status = 'expired';
-    env.delivered.length = 0;
+    beginNextWrite();
 
     await env.subscribe();
     expect(await env.snapshot()).toMatchObject({ status: 'inactive' });
     expect(env.ofType('entitlement.changed')).toEqual([]);
   });
 
+  it('suppresses the notice when a paid update under the same trial changes only inactive values', async () => {
+    const { env, startPaid, cancel } = setupPaidWithGrant();
+    env.providerState.status = 'expired';
+    const { monthly } = await startPaid({ withTrial: true });
+    // An inactive paid snapshot can still carry limits from an older catalog.
+    expect(await env.db.updateMany({
+      model: 'entitlementSnapshots',
+      where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+      data: { limits: { storage: 1000 } },
+      namespace: 'billfn'
+    })).toBe(1);
+
+    const canceled = await cancel(monthly);
+    expect(canceled.ok && canceled.data.processed).toBe(1);
+    expect(await env.snapshot()).toMatchObject({ status: 'inactive', limits: catalog.plans[0]!.limits });
+    expect(env.ofType('entitlement.changed')).toEqual([]);
+  });
+
   it('reads a grant created during the paid compare-and-set', async () => {
-    const { env, faults } = setupPaidWithGrant({ transactions: false });
-    const monthly = await env.subscribe();
-    env.delivered.length = 0;
-    env.advance(MINUTE);
+    const { env, faults, startPaid, cancel } = setupPaidWithGrant({ transactions: false });
+    const { monthly } = await startPaid();
     faults.raceSnapshot = async () => {
       await env.trial(DAY);
     };
 
-    await env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+    await cancel(monthly);
     expect(await env.snapshot()).toMatchObject({ status: 'inactive' });
     const result = await env.billfn.getEntitlements(env.subject);
     expect(result.ok && result.data.entitlements).toMatchObject({ status: 'trialing', grant: { kind: 'trial' } });
