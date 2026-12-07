@@ -91,6 +91,27 @@ export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersi
   return row?.version ?? 0;
 }
 
+function prismaPostgresDatasourceSchema(client: any): string | undefined {
+  const engine = client._engineConfig;
+  const adapter = engine?.adapter;
+  if (adapter) {
+    // Prisma's PostgreSQL driver adapters take the schema from their options.
+    if ('options' in adapter && ['@prisma/adapter-pg', '@prisma/adapter-neon'].includes(adapter.adapterName)) {
+      return adapter.options?.schema ?? 'public';
+    }
+    return undefined;
+  }
+  const entries = Object.entries<{ url: { value?: string; fromEnvVar?: string } }>(engine?.inlineDatasources ?? {});
+  if (entries.length !== 1) return undefined;
+  const [[name, { url }]] = entries;
+  const source = engine.overrideDatasources?.[name]?.url ?? url.value
+    ?? (url.fromEnvVar && (process.env[url.fromEnvVar] ?? engine.env?.[url.fromEnvVar]));
+  if (typeof source !== 'string' || !URL.canParse(source)) return undefined;
+  const datasource = new URL(source);
+  if (!['postgres:', 'postgresql:'].includes(datasource.protocol)) return undefined;
+  return datasource.searchParams.getAll('schema').at(-1) ?? 'public';
+}
+
 export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker> {
   let schema: string | undefined;
   let table: string | undefined;
@@ -112,16 +133,15 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     if (definition.appliedAt) timestamps = [definition.appliedAt.name];
     label = [schema, table].filter(Boolean).join('.');
   } else if (config.type === 'prisma') {
-    // A mapped Prisma model name alone does not establish its datasource schema.
     const client = config.prisma?.prisma;
     const delegate = config.prisma?.schemaVersionsTable;
     label = delegate ?? label;
     const model = Object.entries<any>(client?._runtimeDataModel?.models ?? {}).find(([name]) =>
       name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
-    if (model?.[1].schema && delegate && client[delegate]) {
+    if (model && delegate && client[delegate]) {
       const [name, definition] = model;
-      ({ schema, dbName: table } = definition);
-      table ??= name;
+      schema = definition.schema ?? prismaPostgresDatasourceSchema(client);
+      if (schema) table = definition.dbName ?? name;
       const mapped = (field: string) => definition.fields.find(({ name }: { name: string }) => name === field)?.dbName ?? field;
       namespace = mapped('namespace');
       version = mapped('version');

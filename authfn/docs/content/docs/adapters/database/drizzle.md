@@ -198,30 +198,22 @@ libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue
 ### AuthFn v4 token-table upgrades on PostgreSQL
 
 Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
-`superfunctions generate-migration` qualifies table and index changes with the resolved token
-schema. Generate separately for libraries whose tables resolve elsewhere. The CLI also qualifies
-writes to the configured version tracker. If it cannot establish the tracker's physical relation
-or its version differs from the adapter's read, correct the tracker configuration and retry.
+Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
+use a model schema or a resolvable datasource schema. Correct the tracker if its relation is
+unknown or its version disagrees with the adapter's read.
 
-Before previewing or writing a v4 upgrade, the CLI verifies that `placement_retired_index_id`
-accepts nullable text of at least 255 characters, defaults to NULL, and uses a UTF-8 database.
-It creates new marker columns with `pg_catalog.text` and preserves unrelated validated checks.
-Declare the namespace, plugin list and optional `credentialPlacement.indexId` inline or with
-local constants referenced only while building the AuthFn config. An index ID must be a nonempty
-string without NUL characters and fit the marker. The CLI refuses bindings passed to helpers,
-exported, used outside the config, or shadowed by another declaration, and custom `__proto__`
-entries in the config or plugin objects. If the CLI names an unresolved plugin, keep the
-current schema until CLI plugin discovery supports it ([AUTH-68](https://linear.app/21n/issue/AUTH-68)).
+The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
+255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
+unrelated validated checks. Declare the namespace, plugins and optional `credentialPlacement.indexId`
+inline or with unshadowed local constants used only in the config. Omit custom `__proto__` entries.
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema for unresolved plugins until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
 
-Correct any named restrictive marker, dependent or unresolved object, expression index,
-unvalidated constraint, enabled write rule or trigger, row security, or policy before generating again.
-The CLI also refuses model names that collide on a physical table, overlapping column additions,
-indexes that include the retirement marker, and catalog collisions such as a type reserving the
-name of a planned table. Rename identifiers with line breaks (CR, LF, U+2028 or U+2029).
-The CLI refuses to replace attached partition indexes, replica identity indexes, unique indexes
-with `NULLS NOT DISTINCT`, and indexes that support constraints, including incoming foreign keys.
-Coordinate index or constraint changes with the owning application. Apply the reviewed migration
-in a transaction without concurrent schema changes.
+Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
+triggers, row security or policies. Resolve duplicate physical models, column additions, marker
+indexes and catalog name collisions. Rename identifiers containing CR, LF, U+2028 or U+2029.
+Before replacing attached partition indexes, replica identity indexes, unique indexes with
+`NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
+changes with the owning application. Apply in a transaction without concurrent schema changes.
 
 ### Generating migrations with Drizzle Kit
 

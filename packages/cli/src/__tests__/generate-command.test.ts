@@ -564,6 +564,19 @@ describe('generate-migration AuthFn v4 preflight', () => {
       };
     }
 
+    function prismaDatasource(schema?: string) {
+      const url = new URL('postgresql://localhost/test-db');
+      if (schema !== undefined) url.searchParams.set('schema', schema);
+      return { db: { url: { value: url.href } } };
+    }
+
+    function useSingleSchemaPrisma(engineConfig?: object) {
+      useAdapter('prisma');
+      const client = postgresAdapter!.prisma!.prisma;
+      client._runtimeDataModel.models.Tracker.schema = null;
+      client._engineConfig = engineConfig;
+    }
+
     const lineBreakName = (separator: string) => `test_note${separator}DROP TABLE test_child; --`;
     const lineBreakCases = (['drizzle', 'prisma', 'kysely'] as const).flatMap((adapterType) =>
       [['LF', '\n', '\\n'], ['CR', '\r', '\\r'], ['U+2028', ' ', '\\u2028']].flatMap(([label, separator, escaped]) =>
@@ -656,21 +669,51 @@ describe('generate-migration AuthFn v4 preflight', () => {
       expect(fresh.stdout).toContain(`"${markerColumn}" pg_catalog.text`);
     });
 
-    it('names a Prisma tracker whose schema cannot be established', async () => {
-      connectPostgres(postgresMarkerFixture());
-      useAdapter('prisma');
-      delete postgresAdapter!.prisma!.prisma._runtimeDataModel.models.Tracker.schema;
-      await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker tracker for prisma/);
+    it.each([
+      { version: 3, schema: 'test_tracking', engine: { inlineDatasources: prismaDatasource('test_tracking') } },
+      { version: 0, schema: 'public', engine: { inlineDatasources: prismaDatasource() } },
+      {
+        version: 0, schema: 'Separate Tracking', engine: {
+          inlineDatasources: prismaDatasource('wrong_schema'),
+          overrideDatasources: { db: { url: prismaDatasource('Separate Tracking').db.url.value } },
+        },
+      },
+      {
+        version: 3, schema: 'driver_tracking', engine: {
+          adapter: { adapterName: '@prisma/adapter-pg', options: { schema: 'driver_tracking' } },
+        },
+      },
+    ])('qualifies a Prisma tracker in $schema from v$version without a model schema', async ({ version, schema, engine }) => {
+      authVersion = version;
+      connectPostgres(postgresMarkerFixture({ relation: version === 0 ? { oid: null, schema: null } : {} }));
+      useSingleSchemaPrisma(engine);
+      const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+      expect(stderr).toBe('');
+      expect(stdout).toContain(`-- From version ${version} to 4`);
+      expect(stdout).toContain(`UPDATE "${schema}"."${trackerName}" SET "version" = 4`);
+      expect(stdout).toContain(`INSERT INTO "${schema}"."${trackerName}"`);
     });
 
-    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('applies a corrected v3 fixture and generates no migration on retry', async () => {
+    it.each([
+      { scenario: 'missing datasource metadata' },
+      { scenario: 'missing driver options', engine: { adapter: { adapterName: '@prisma/adapter-pg' } } },
+    ])('names the Prisma tracker with $scenario', async ({ engine }) => {
+      connectPostgres(postgresMarkerFixture());
+      useSingleSchemaPrisma(engine);
+      await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker tracker for prisma/);
+      expect(authVersion).toBe(3);
+    });
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
+      'applies a corrected v3 fixture for %s and generates no migration on retry', async (adapterType) => {
       const { Client } = await import('pg');
       const client = new Client({ connectionString: process.env.AUTHFN_TEST_POSTGRES_URL, connectionTimeoutMillis: 5000, statement_timeout: 5000 });
       await client.connect();
-      const schema = `"AuthFn Fixture ${process.pid}"`;
+      const schemaName = `AuthFn Fixture ${process.pid}`;
+      const schema = `"${schemaName}"`;
       const sibling = `"AuthFn Sibling ${process.pid}"`;
       const version = vi.fn(async (namespace: string) => {
-        const { rows } = await client.query('SELECT version FROM _superfunctions_schema_versions WHERE namespace = $1', [namespace]);
+        const { rows } = await client.query(`SELECT version FROM ${schema}.${trackerName} WHERE namespace = $1`, [namespace]);
         return rows[0]?.version ?? 0;
       });
       const refuseAtVersionThree = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
@@ -771,6 +814,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const indexId = 'é'.repeat(255);
         await client.query(`CREATE TABLE ${plugTable} (id text PRIMARY KEY)`);
         plugFnCliTables = reservedNameTables;
+        if (adapterType === 'prisma') useSingleSchemaPrisma({ inlineDatasources: prismaDatasource(schemaName) });
         const result = await runCli({ mixed: true, indexId });
         expect(result.stderr).toBe('');
         expect(result.stdout).not.toContain(`CREATE table ${otherAuthTable}`);
@@ -778,9 +822,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(files).toHaveLength(2);
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`);
         for (const file of files) {
-          await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+          const relative = adapterType === 'prisma' ? path.join(file, 'migration.sql') : file;
+          await client.query(fs.readFileSync(path.join(migrationsDir, relative), 'utf8'));
         }
-        expect(await version(authNamespace)).toBe(1);
+        const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = $1`, [authNamespace]);
+        expect(shadow.rows[0].version).toBe(1);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
         const { rows: reservedRows } = await client.query(`
           INSERT INTO ${newPlugTable} ("order", "user") VALUES (1, 'test-user') RETURNING "order", "user"
