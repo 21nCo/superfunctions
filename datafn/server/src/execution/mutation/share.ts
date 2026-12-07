@@ -4,7 +4,7 @@ import type {
   WhereClause,
 } from "@superfunctions/db";
 import type { DatafnLogger } from "../../logger.js";
-import { hasResourceScopeOwnerAccess } from "../../validation/authz.js";
+import { hasResourceScopeOwnerAccess, resolveShareableRecordAccessLevel } from "../../validation/authz.js";
 import type { AccessLevel } from "../auth/access-resolver.js";
 import {
   emitLegacyShareDeprecationWarning,
@@ -12,7 +12,6 @@ import {
   getSpv2MigrationRuntimeConfig,
   mirrorGrantToLegacyV1,
   removeLegacyV1Grant,
-  resolveAccessLevelFromLegacyV1,
 } from "../migration/spv2.js";
 import {
   deleteDatafnPermissionGrant,
@@ -525,13 +524,7 @@ async function ensureOwnerAccess(
       (!directGrantOnly || entry.grantKind === (entry.resourceId === null ? "scope" : "record")),
   );
 
-  // Record sharing checks the active read policy before verifying canonical
-  // ownership. Relation expansion also needs both checks in legacy read mode.
-  if (
-    !ownerPermission ||
-    (directGrantOnly && getSpv2MigrationRuntimeConfig().readMode === "v1" &&
-      (await resolveAccessLevelFromLegacyV1({ db, namespace, resource, recordId, actorId })) !== "owner")
-  ) {
+  if (!ownerPermission) {
     return {
       ok: false,
       code: "FORBIDDEN",
@@ -561,7 +554,18 @@ export async function canGrantRelationAccess(input: {
   const owner = await ensureOwnerAccess(
     input.db, input.resource, input.id, input.namespace, input.actorId, { directGrantOnly: true },
   );
-  return owner.ok;
+  if (!owner.ok) return false;
+
+  const accessLevel = await resolveShareableRecordAccessLevel({
+    db: input.db,
+    resource: input.resource,
+    recordId: input.id,
+    actorId: input.actorId,
+    namespace: input.namespace,
+    record: owner.record,
+    throwOnLegacyReadError: true,
+  });
+  return accessLevel === "owner";
 }
 
 export async function executeShare(

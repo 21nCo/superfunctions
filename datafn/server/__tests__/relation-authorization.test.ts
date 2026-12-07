@@ -4,8 +4,9 @@ import { validateSchema } from "@datafn/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
 import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
+import { resolveAccessLevel } from "../src/validation/authz.js";
 import {
-  alice, expansion, link, linkWithExpansion, namespace, ownerGrant, permissionsTable, schema, source, target,
+  alice, expansion, link, linkWithExpansion, namespace, schema, seedOwnerGrant, source, target,
 } from "./helpers/relation-authorization-fixture.js";
 import { seedFixture } from "./helpers/seed-fixture.js";
 
@@ -61,7 +62,7 @@ describe("relation authorization decisions", () => {
     ["an inherited owner grant", { grantKind: "relation_inherited" }, false],
     ["ownership of a different note", { resourceId: "other-note" }, false],
   ] as const)("uses %s as destination grant authority only when applicable", async (_label, overrides, allowed) => {
-    await db.create({ model: permissionsTable, namespace, data: { ...ownerGrant, ...overrides } });
+    await seedOwnerGrant(db, overrides);
     const request = { ...linkWithExpansion, consent: true, grantAuthority: true, actorId: "bob" };
     const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, request);
     expect(result.ok).toBe(allowed);
@@ -77,7 +78,7 @@ describe("relation authorization decisions", () => {
   }) => {
     setSpv2MigrationRuntimeConfig({ readMode, writeMode: "dual" });
     if (canonical) {
-      await db.create({ model: permissionsTable, namespace, data: ownerGrant });
+      await seedOwnerGrant(db);
     }
     if (legacy) {
       await db.create({
@@ -90,12 +91,56 @@ describe("relation authorization decisions", () => {
     expect(result.ok).toBe(allowed);
   });
 
+  const namespaceOwnerNoteId = "test-namespace-owner-note";
+  it.each([
+    ["no direct grant", null, false],
+    ["a direct record grant", { grantKind: "record", resourceId: namespaceOwnerNoteId }, true],
+    ["a direct scope grant", { grantKind: "scope", resourceId: null }, true],
+  ] as const)("checks a namespace owner with %s in v1 read mode", async (_label, grant, allowed) => {
+    const ownerNamespace = "user:alice";
+    setSpv2MigrationRuntimeConfig({ readMode: "v1", writeMode: "dual" });
+    await db.create({
+      model: target.resource,
+      namespace: ownerNamespace,
+      data: { id: namespaceOwnerNoteId, createdBy: "bob" },
+    });
+    if (grant) {
+      await seedOwnerGrant(db, { ...grant, resourceNs: ownerNamespace, principalId: ownerNamespace });
+    }
+    const result = await decideRelationAuthorization({
+      db, schema, ...alice, namespace: ownerNamespace, target: { ...alice.target, id: namespaceOwnerNoteId },
+    }, {
+      ...link, grantChanges: [{ ...expansion, principalId: `${ownerNamespace}:reader` }],
+    });
+    expect(result.ok).toBe(allowed);
+  });
+
+  it("propagates a legacy read failure from the relation decision for retry", async () => {
+    setSpv2MigrationRuntimeConfig({ readMode: "v1", writeMode: "dual" });
+    await seedOwnerGrant(db);
+    const failure = Object.assign(new Error("test serialization failure"), { code: "40001" });
+    const failingDb: Adapter = {
+      ...db,
+      async findMany(params) {
+        if (params.model === getLegacyPermissionsTable(target.resource)) throw failure;
+        return db.findMany(params);
+      },
+    };
+
+    await expect(decideRelationAuthorization({
+      db: failingDb, schema, namespace, ...alice,
+    }, linkWithExpansion)).rejects.toBe(failure);
+    await expect(resolveAccessLevel(
+      failingDb, schema, target.resource, target.id, alice.actorId, namespace,
+    )).resolves.toBeNull();
+  });
+
   it.each([
     ["recipient", { ...expansion, principalId: "other:reader" }],
     ["level", { ...expansion, level: "owner" }],
     ["endpoint", { ...expansion, endpoint: "source" }],
   ] as const)("checks the %s of every proposed grant", async (_label, extraGrant) => {
-    await db.create({ model: permissionsTable, namespace, data: ownerGrant });
+    await seedOwnerGrant(db);
     const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, {
       ...linkWithExpansion, grantChanges: [expansion, extraGrant],
     });
@@ -118,10 +163,11 @@ describe("relation authorization decisions", () => {
     ["unknown action", {}, { operation: "constructor" }],
     ["omitted grant plan", {}, { grantChanges: undefined }],
     ["malformed expansion", {}, { grantChanges: [{ ...expansion, level: undefined }] }],
-    ["a grant bundled with metadata edits", {
-      ...bob, target: { ...target, permissions: { editJoinMetadata: true } },
-    }, { operation: "editJoinMetadata", grantChanges: [expansion] }],
+    ["a grant removal bundled with metadata edits", {}, {
+      operation: "editJoinMetadata", grantChanges: [{ ...expansion, level: null }],
+    }],
   ] as const)("denies %s", async (_label, contextOverrides, inputOverrides) => {
+    await seedOwnerGrant(db);
     const context = { db, schema, namespace, ...alice, ...contextOverrides };
     const result = await decideRelationAuthorization(context as DecisionContext, {
       ...link, ...inputOverrides,

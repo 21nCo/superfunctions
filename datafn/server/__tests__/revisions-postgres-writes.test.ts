@@ -213,16 +213,18 @@ describe.skipIf(!url)("DATA-41 overlapping deletes on a PostgreSQL server", { ti
 // Keep the live relation authorization case in this suite so the DataFn
 // Postgres Integration workflow executes it with its PostgreSQL service.
 it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction and after rollback", async () => {
-  const { alice, linkWithExpansion, namespace, ownerGrant, permissionsTable, schema, target } = relationFixture;
+  const { alice, linkWithExpansion, namespace, permissionsTable, schema, seedOwnerGrant, target } = relationFixture;
   const run = `data72_${process.pid}_${Date.now()}`;
   const kysely = createPostgresKysely(url, 2);
   const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {
     [target.resource]: `${run}_notes`,
     [permissionsTable]: `${run}_grants`,
+    __datafn_principal_memberships: `${run}_memberships`,
   } });
 
   try {
     await db.rawSql!.execute(`CREATE TABLE "${run}_notes" (id text PRIMARY KEY, "createdBy" text)`);
+    await db.rawSql!.execute(`CREATE TABLE "${run}_memberships" ("actorId" text)`);
     await db.rawSql!.execute(`CREATE TABLE "${run}_grants" (
       id text PRIMARY KEY, "resourceType" text, "resourceNs" text, "resourceId" text,
       "principalId" text, level text, "grantKind" text, "revokedAt" bigint
@@ -232,7 +234,7 @@ it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction an
     const aborted = new Error("abort test write");
 
     await expect(db.transaction(async (tx) => {
-      await tx.create({ model: permissionsTable, namespace, data: ownerGrant });
+      await seedOwnerGrant(tx);
       expect(await decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion)).toEqual({ ok: true });
       throw aborted;
     })).rejects.toThrow(aborted);
@@ -242,7 +244,7 @@ it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction an
     expect(retried).toMatchObject({ ok: false, code: "FORBIDDEN" });
   } finally {
     try {
-      await db.rawSql!.execute(`DROP TABLE IF EXISTS "${run}_notes", "${run}_grants"`);
+      await db.rawSql!.execute(`DROP TABLE IF EXISTS "${run}_notes", "${run}_grants", "${run}_memberships"`);
     } finally {
       await db.close();
     }

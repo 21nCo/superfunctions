@@ -1,3 +1,4 @@
+import type { Adapter } from "@superfunctions/db";
 import type { DatafnSchema } from "../../src/core-types.js";
 import { getPermissionsTable } from "../../src/execution/mutation/share.js";
 
@@ -27,7 +28,24 @@ export const alice = {
 export const link = { operation: "link", grantChanges: [] } as const;
 export const expansion = { endpoint: "target", principalId: "datafn:reader", level: "viewer" } as const;
 export const linkWithExpansion = { ...link, grantChanges: [expansion] };
-export const ownerGrant = {
-  id: "test-note-owner", resourceType: target.resource, resourceNs: namespace, resourceId: target.id,
-  principalId: "user:alice", level: "owner", grantKind: "record", revokedAt: null,
-};
+export async function seedOwnerGrant(
+  db: Pick<Adapter, "create">,
+  overrides: Partial<{
+    resourceNs: string;
+    resourceId: string | null;
+    principalId: string;
+    grantKind: string;
+    revokedAt: number | null;
+  }> = {},
+): Promise<void> {
+  const resourceNs = overrides.resourceNs ?? namespace;
+  await db.create({
+    model: permissionsTable,
+    namespace: resourceNs,
+    data: {
+      id: "test-note-owner", resourceType: target.resource, resourceNs, resourceId: target.id,
+      principalId: "user:alice", level: "owner", grantKind: "record", revokedAt: null,
+      ...overrides,
+    },
+  });
+}
