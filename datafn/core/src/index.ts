@@ -298,6 +298,6 @@ export {
 } from "./hooks.js";
 
 // Re-export search provider interface
-export type { SearchProvider } from "./search-provider.js";
+export type { SearchIndexUpdate, SearchProvider } from "./search-provider.js";
 
 export * from "./regional-route.js";
