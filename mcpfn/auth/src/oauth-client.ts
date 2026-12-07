@@ -378,14 +378,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            const named = presentedClientIds(init!);
+            const named = presentedClientId(init!, this.addClientAuthentication !== undefined);
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
             // authorizationProvider(state) fails instead. (A request that
             // names no client, authenticated by an addClientAuthentication
             // hook, is the flow's own.)
-            if (bound && named && !named.includes(bound.client_id)) throw flowClientMismatch(named[named.length - 1], bound.client_id);
+            if (bound && named !== undefined && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
             // A response that arrives after the abort is cancelled unread.
             return snapshotOf(await untilAborted(cancelLate(send(target, init), signal), signal), signal);
           },
@@ -1674,12 +1674,12 @@ function positiveInteger(value: number, name: string): number {
  */
 /**
  * The client_id a token request authenticates as (HTTP Basic or the body),
- * if any. An HTTP Basic user is read both as sent (the SDK's own Basic
- * header does not encode it) and form-url-decoded (RFC 6749 section 2.3.1,
- * as an `addClientAuthentication` hook may send it); either names the
- * client, and one that cannot be decoded is only read as sent.
+ * if any. An HTTP Basic user is read in the convention of what built the
+ * header: the SDK's own sends it as is, and an `addClientAuthentication`
+ * hook form-url-encodes it (RFC 6749 section 2.3.1), so it is decoded; one
+ * that cannot be decoded names no registration (`null`), which never matches.
  */
-function presentedClientIds(init: RequestInit): string[] | undefined {
+function presentedClientId(init: RequestInit, hooked: boolean): string | null | undefined {
   const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
   if (basic) {
     let user: string;
@@ -1688,14 +1688,14 @@ function presentedClientIds(init: RequestInit): string[] | undefined {
     } catch {
       return undefined;
     }
+    if (!hooked) return user;
     try {
-      return [user, decodeURIComponent(user.replace(/\+/g, " "))];
+      return decodeURIComponent(user.replace(/\+/g, " "));
     } catch {
-      return [user];
+      return null;
     }
   }
-  const named = init.body instanceof URLSearchParams ? init.body.get("client_id") : null;
-  return named === null ? undefined : [named];
+  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
 }
 
 function usableClientInformation(
@@ -1756,6 +1756,11 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
   };
 }
 
+const REQUEST_INIT_OPTIONS = [
+  "body", "cache", "credentials", "duplex", "headers", "integrity", "keepalive", "method",
+  "mode", "priority", "redirect", "referrer", "referrerPolicy", "signal", "window",
+] as const;
+
 /**
  * A copy of `init` whose form, headers and bytes later changes to the
  * caller's objects do not reach: the request classified is the request sent.
@@ -1763,8 +1768,13 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
  * them (streams) are kept as they are, as are other fetch options.
  */
 function frozenInit(init: RequestInit): RequestInit {
-  const copy: RequestInit = { ...init };
-  const { headers, body } = init;
+  const copy: Record<string, unknown> = { ...init };
+  // Fetch reads these by property access: inherited or getter-backed ones count too.
+  for (const option of REQUEST_INIT_OPTIONS) {
+    const value = (init as Record<string, unknown>)[option];
+    if (value !== undefined) copy[option] = value;
+  }
+  const { headers, body } = copy as RequestInit;
   if (headers instanceof Headers) copy.headers = new Headers(headers);
   else if (Array.isArray(headers)) copy.headers = headers.map(([name, value]) => [name, value] as [string, string]);
   else if (headers) copy.headers = { ...headers };
@@ -1776,7 +1786,7 @@ function frozenInit(init: RequestInit): RequestInit {
     for (const [name, value] of body) form.append(name, value);
     copy.body = form;
   }
-  return copy;
+  return copy as RequestInit;
 }
 
 /**
@@ -1909,10 +1919,10 @@ function invalidatedAuthorization(when: string): McpFnOAuthStateError {
 }
 
 /** A callback's code exchange presenting another client than the registration its flow bound. */
-function flowClientMismatch(presented: string | undefined, bound: string): Error & { code: string } {
+function flowClientMismatch(presented: string | null | undefined, bound: string): Error & { code: string } {
   return Object.assign(
     new Error(
-      `This authorization's code is bound to client ${bound}, but its token request presents ${presented ?? "no client"}; nothing was sent. Complete a validated callback through provider.authorizationProvider(state).`,
+      `This authorization's code is bound to client ${bound}, but its token request presents ${presented === null ? "an undecodable client" : presented ?? "no client"}; nothing was sent. Complete a validated callback through provider.authorizationProvider(state).`,
     ),
     { code: "MCPFN_OAUTH_FLOW_CLIENT_MISMATCH" },
   );
@@ -1989,10 +1999,12 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
  * the request. A redirect, a gateway's error or another 401 is not one,
  * whatever its body.
  */
+const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
+
 function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
   const error = oauthErrorOf(snapshot);
-  // RFC 6749 section 5.2: a response without an error code is not one.
-  if (!error || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
+  // RFC 6749 section 5.2: an error code is one or more of its printable characters.
+  if (!error || !OAUTH_ERROR_CODE.test(error) || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
   const body = parseBody(snapshot)!;
   return [body.error_description, body.error_uri].every((value) => value === undefined || typeof value === "string");
 }

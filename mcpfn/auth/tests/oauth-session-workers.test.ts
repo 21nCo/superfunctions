@@ -1764,6 +1764,14 @@ async function sdkReaction(provider: ReturnType<typeof worker>, response: Respon
   return error;
 }
 
+/** Starts an authorization on `provider` as the SDK does: the state, the verifier, then the request. */
+async function startPendingAuthorization(provider: ReturnType<typeof worker>, verifier = "test-code-verifier") {
+  const state = await provider.state();
+  await provider.saveCodeVerifier(verifier);
+  await provider.redirectToAuthorization(authorizationUrl(state, verifier));
+  return state;
+}
+
 /** A local token endpoint whose /token answers 307 to /token-v2, which answers `status` with `body`. */
 async function redirectingTokenServer(status: number, body: unknown) {
   const hits: string[] = [];
@@ -2471,6 +2479,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["a gateway's JSON invalid_grant", 503, { error: "invalid_grant", error_description: "upstream" }],
     ["a 401 invalid_grant", 401, { error: "invalid_grant" }],
     ["an error without an error code", 400, { error: "" }],
+    ["an error code outside OAuth's characters", 400, { error: "invalid_grant\n" }],
   ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2501,9 +2510,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     };
     const provider = worker(store);
     await provider.tokens();
-    const state = await provider.state();
-    await provider.saveCodeVerifier("test-code-verifier");
-    await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+    const state = await startPendingAuthorization(provider);
     // As the SDK sends its token request: fetchWithinOrigin() would follow a redirect it is given.
     await expect(fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, refreshRequest("test-refresh-one")))
       .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECTED" });
@@ -2549,6 +2556,22 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     init.body = refreshRequest("test-refresh-one").body;
     await pending;
     expect(sent).toEqual(["grant_type=client_credentials"]);
+  });
+
+  it("reads a request's inherited fetch options, so a prototype's aborted signal or POST method still counts", async () => {
+    const session = await authorized();
+    const send = vi.fn<FetchLike>(async (_url, init) => new Response(init?.method ?? "GET"));
+    const provider = worker(session());
+    await provider.tokens();
+    const aborted = AbortSignal.abort(new Error("test-aborted"));
+    const inherited = (options: RequestInit, body: BodyInit) =>
+      Object.create(options, { body: { value: body, enumerable: true } }) as RequestInit;
+    const refresh = inherited({ method: "POST", signal: aborted }, refreshRequest("test-refresh-one").body!);
+    await expect(provider.coordinateFetch(send)(TOKEN_URL, refresh)).rejects.toThrow("test-aborted");
+    const message = inherited({ method: "POST" }, "{}");
+    const response = await provider.coordinateFetch(send)("https://mcp.example.test/mcp", message);
+    await expect(response.text()).resolves.toBe("POST");
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("presents the refresh token the request named when the caller edits its form while the claim is taken", async () => {
@@ -2609,9 +2632,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const answer: FetchLike = async () => json(status, { error });
     const provider = worker(store);
     await provider.tokens();
-    const state = await provider.state();
-    await provider.saveCodeVerifier("test-code-verifier");
-    await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+    const state = await startPendingAuthorization(provider);
     const response = await fetchWithinOrigin(provider.coordinateFetch(answer))(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(response.status).toBe(status);
     expect(await sdkReaction(provider, response)).toBeInstanceOf(ServerError);
@@ -3976,10 +3997,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
     });
 
     it.each([
-      ["form-encoded for the flow's own client", "own", true],
-      ["unencoded, as the SDK sends it, for the flow's own client", "raw", true],
-      ["form-encoded for another client", "other", false],
-    ] as const)("reads an HTTP Basic client_id %s", async (_label, presents, accepted) => {
+      ["form-encoded by an authentication hook, for the flow's own client", true, "own", true],
+      ["unencoded, as the SDK sends it, for the flow's own client", false, "raw", true],
+      ["unencoded, as the SDK sends it, for another client whose id decodes to the flow's", false, "alias", false],
+      ["form-encoded by an authentication hook, for another client", true, "other", false],
+      ["that an authentication hook sent undecodable", true, "undecodable", false],
+    ] as const)("reads an HTTP Basic client_id %s", async (_label, hooked, presents, accepted) => {
       const session = sharedSession(kind);
       const provider = worker(session());
       const flowClient = "test-client a+b/c%";
@@ -3987,11 +4010,17 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       const formEncoded = (value: string) => new URLSearchParams({ v: value }).toString().slice("v=".length);
       await provider.saveClientInformation({ ...client(flowClient), client_secret: secret });
       const state = await request(provider, flowClient, "test-code-verifier-a");
-      const credentials = presents === "raw"
-        ? `${flowClient}:${secret}`
-        : `${formEncoded(presents === "own" ? flowClient : "test-client-b")}:${formEncoded(secret)}`;
+      const user = {
+        own: formEncoded(flowClient),
+        raw: flowClient,
+        alias: formEncoded(flowClient),
+        other: formEncoded("test-client-b"),
+        undecodable: "test-client%zz",
+      }[presents];
+      const credentials = `${user}:${hooked ? formEncoded(secret) : secret}`;
       let sent = false;
-      const callback = sdkCallback(worker(session()), state, {
+      // With a hook, the SDK sends the header the hook builds instead of its own.
+      const callback = sdkCallback(worker(session(), hooked ? { addClientAuthentication: async () => undefined } : {}), state, {
         basic: credentials,
         duringExchange: async () => { sent = true; },
       });
