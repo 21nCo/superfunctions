@@ -20,8 +20,8 @@ import {
 import {
   EXCLUDE_TOMBSTONES,
   VERSIONED_MAPPING_PROPERTIES,
-  tombstoneLines,
   versionedIndexLines,
+  versionedRemoveLines,
 } from "./versioned-writes";
 
 export interface ElasticsearchAdapterOptions {
@@ -397,9 +397,8 @@ export class ElasticsearchAdapter implements SearchAdapter {
     const indexName = this.indexName(resource);
     const payload: string[] = [];
     for (const id of ids) {
-      const version = this.versionedWrites ? removeVersionFor(versions, id) : undefined;
-      if (version !== undefined) {
-        payload.push(...tombstoneLines(indexName, id, version));
+      if (this.versionedWrites) {
+        payload.push(...versionedRemoveLines(indexName, id, removeVersionFor(versions, id)));
         continue;
       }
       payload.push(JSON.stringify({ delete: { _index: indexName, _id: String(id) } }));
@@ -421,6 +420,10 @@ export class ElasticsearchAdapter implements SearchAdapter {
   async clear(resource: string, signal?: AbortSignal): Promise<void> {
     this.assertNotDisposed();
     const indexName = this.indexName(resource);
+    if (this.versionedWrites) {
+      // Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild.
+      await this.client.request({ method: "POST", path: `/${indexName}/_refresh`, signal, ignoreStatuses: [404] });
+    }
     await this.client.request({
       method: "POST",
       path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,

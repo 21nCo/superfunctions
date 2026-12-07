@@ -255,6 +255,16 @@ export function runConformanceSuite(factory: ConformanceAdapterFactory): void {
       expect(await titleMatches("beta")).toContain("d1");
     });
 
+    it("keeps the version held when a remove has no version", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 1 }]);
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 8 } });
+      await adapter.remove({ resource: "items", ids: ["d1", "d2"] });
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 7 }]);
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
     it("drops held versions on clear so a rebuild at the same versions applies", async () => {
       if (!honorsVersions()) return;
       await initialize(adapter);

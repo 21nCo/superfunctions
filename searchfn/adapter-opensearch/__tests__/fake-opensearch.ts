@@ -7,7 +7,8 @@ import { vi, type MockInstance } from "vitest";
  * live-cluster tests in opensearch.test.ts run the scripts themselves):
  * - with `params.doc`, replace the source unless `params.version` is not higher than the stored
  *   `__searchfn_revision`, keeping the newest version known;
- * - without it, replace the source with a tombstone at `params.version` under the same rule.
+ * - without it, replace the source with a tombstone at the newest version known under the same
+ *   rule, or drop the document when no version is known either way.
  * Search is a plain word match over each document's text fields, ordered by id, with the
  * request's tombstone post filter applied.
  */
@@ -46,11 +47,18 @@ interface ScriptedUpsert {
   script: { params: { doc?: Record<string, unknown>; version: number | null } };
 }
 
-function applyScript(stored: Record<string, unknown> | undefined, body: ScriptedUpsert): Record<string, unknown> | undefined {
+/** Returns the new source, `null` to drop the document, or undefined for a no-op. */
+function applyScript(
+  stored: Record<string, unknown> | undefined,
+  body: ScriptedUpsert,
+): Record<string, unknown> | null | undefined {
   const { doc, version } = body.script.params;
   const held = stored?.[REVISION] as number | undefined;
   if (version !== null && held !== undefined && version <= held) return undefined;
-  if (!doc) return { [REVISION]: version, [DELETED]: true };
+  if (!doc) {
+    if (version === null && held === undefined) return stored ? null : undefined;
+    return { [REVISION]: version ?? held, [DELETED]: true };
+  }
   const kept = version ?? held;
   return { ...doc, ...(kept === undefined ? {} : { [REVISION]: kept }) };
 }
@@ -80,7 +88,11 @@ export function installFakeOpenSearch(): FakeOpenSearch {
       return { status: stored ? 200 : 404 };
     }
     const next = applyScript(stored, body as unknown as ScriptedUpsert);
-    if (!next) return { status: 200, result: "noop" };
+    if (next === undefined) return { status: 200, result: "noop" };
+    if (next === null) {
+      index.docs.delete(action._id);
+      return { status: 200, result: "deleted" };
+    }
     index.docs.set(action._id, next);
     return { status: stored ? 200 : 201 };
   }
@@ -140,6 +152,7 @@ export function installFakeOpenSearch(): FakeOpenSearch {
       return json(200, { acknowledged: true });
     }
     if (action === "_search") return search(indexName, body);
+    if (action === "_refresh") return json(indices.has(indexName) ? 200 : 404, {});
     if (action === "_delete_by_query") {
       const index = indices.get(indexName);
       if (!index) return json(404, { error: { type: "index_not_found_exception" } });

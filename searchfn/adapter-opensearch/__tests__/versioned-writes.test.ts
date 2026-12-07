@@ -5,6 +5,10 @@ import { DELETED, REVISION, installFakeOpenSearch, type FakeOpenSearch } from ".
 
 const INDEX = "searchfn_versioned_docs";
 
+interface ScriptBody {
+  script: { params: Record<string, unknown> };
+}
+
 function createAdapter(): OpenSearchAdapter {
   return new OpenSearchAdapter({
     node: "http://opensearch.test:9200",
@@ -48,7 +52,7 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
     it("declares versioned writes and maps the versioning fields", () => {
       expect(adapter.capabilities.versionedWrites).toBe(true);
       expect(fake.indices.get(INDEX)?.mappings).toMatchObject({
-        [REVISION]: { type: "long" },
+        [REVISION]: { type: "long", index: false, doc_values: false },
         [DELETED]: { type: "boolean" },
       });
     });
@@ -77,17 +81,44 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       ]);
     });
 
-    it("leaves tombstones for versioned removes and deletes the rest as before", async () => {
+    it("removes through scripted upserts, reading only own remove versions", async () => {
+      await adapter.index({ resource: "docs", documents: [{ id: "d2", fields: { title: "beta" } }] });
+      fake.bulkItems.length = 0;
       const inherited = Object.create({ d3: 9 }) as Record<string, number>;
       inherited.d1 = 4;
       await adapter.remove({ resource: "docs", ids: ["d1", "d2", "d3"], versions: inherited });
 
-      expect(fake.bulkItems.map(({ kind, action }) => [kind, action._id])).toEqual([
-        ["update", "d1"],
-        ["delete", "d2"],
-        ["delete", "d3"],
+      expect(fake.bulkItems.map(({ kind, action, body }) => [kind, action._id, (body as ScriptBody).script.params])).toEqual([
+        ["update", "d1", { version: 4 }],
+        ["update", "d2", { version: null }],
+        ["update", "d3", { version: null }],
       ]);
-      expect(fake.indices.get(INDEX)?.docs.get("d1")).toEqual({ [REVISION]: 4, [DELETED]: true });
+      const docs = fake.indices.get(INDEX)?.docs;
+      expect(docs?.get("d1")).toEqual({ [REVISION]: 4, [DELETED]: true });
+      expect(docs?.has("d2")).toBe(false);
+      expect(docs?.has("d3")).toBe(false);
+    });
+
+    it("never lets caller data set the bookkeeping fields", async () => {
+      await adapter.index({
+        resource: "docs",
+        documents: [{ id: "d1", fields: { title: "alpha", [REVISION]: "99" }, metadata: { [DELETED]: true } }],
+      });
+      expect((fake.bulkItems[0].body as ScriptBody).script.params).toEqual({ doc: { title: "alpha" }, version: null });
+      expect(await adapter.search({ resource: "docs", query: "alpha" })).toEqual(["d1"]);
+    });
+
+    it("refreshes before clearing so delete-by-query sees every tombstone", async () => {
+      const paths: string[] = [];
+      const spy = vi.spyOn(globalThis, "fetch");
+      const fakeFetch = spy.getMockImplementation()!;
+      spy.mockImplementation(async (input, init) => {
+        paths.push(`${init?.method} ${new URL(String(input)).pathname}`);
+        return fakeFetch(input, init);
+      });
+      await adapter.clear("docs");
+      spy.mockImplementation(fakeFetch);
+      expect(paths).toEqual([`POST /${INDEX}/_refresh`, `POST /${INDEX}/_delete_by_query`]);
     });
 
     it("excludes tombstones from search and searchAll hits", async () => {

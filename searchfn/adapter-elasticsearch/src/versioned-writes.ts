@@ -12,16 +12,21 @@ import { normalizeWriteVersion } from "@searchfn/adapter-contracts";
  * - A versioned write applies only when no version is held or its version is higher; otherwise it
  *   is a no-op (`result: "noop"`), which is a success.
  * - An unversioned write replaces the document as before and keeps the version held.
- * - A versioned remove replaces the document with a tombstone that holds only the version and
+ * - A remove replaces the document with a tombstone that holds only the version and
  *   `DELETED_FIELD`; searches drop tombstones with a post filter. Tombstones last until `clear`.
- * - An unversioned remove deletes the document (and any tombstone) as before.
+ *   A versioned remove applies under the same rule as a versioned write. A remove without a version
+ *   keeps the version held; when none is held it deletes the document, as before.
+ * - Caller fields and metadata never set the two bookkeeping fields.
  */
 export const REVISION_FIELD = "__searchfn_revision";
 export const DELETED_FIELD = "__searchfn_deleted";
 
-/** Mappings for the versioning fields, so they are never analyzed as text. */
+/**
+ * Mappings for the bookkeeping fields. The scripts read the revision from `_source`, so it is not
+ * indexed and wildcard searches cannot match it.
+ */
 export const VERSIONED_MAPPING_PROPERTIES = {
-  [REVISION_FIELD]: { type: "long" },
+  [REVISION_FIELD]: { type: "long", index: false, doc_values: false },
   [DELETED_FIELD]: { type: "boolean" },
 } as const;
 
@@ -47,11 +52,17 @@ export const UPSERT_SCRIPT = [
   "}",
 ].join(" ");
 
-/** Painless: replace the source with a tombstone at `params.version`. */
+/**
+ * Painless: replace the source with a tombstone at the newest version known. With no version
+ * either way, delete the document (an empty source is an id the index does not hold).
+ */
 export const TOMBSTONE_SCRIPT = [
   HELD_AND_NEWER,
-  "if (stale) { ctx.op = 'noop'; } else {",
-  `ctx._source.clear(); ctx._source['${REVISION_FIELD}'] = next; ctx._source['${DELETED_FIELD}'] = true;`,
+  "if (stale) { ctx.op = 'noop'; }",
+  "else if (next == null && held == null) { ctx.op = ctx._source.isEmpty() ? 'noop' : 'delete'; }",
+  "else {",
+  "def kept = next != null ? next : held;",
+  `ctx._source.clear(); ctx._source['${REVISION_FIELD}'] = kept; ctx._source['${DELETED_FIELD}'] = true;`,
   "}",
 ].join(" ");
 
@@ -67,13 +78,16 @@ function scriptedUpsert(indexName: string, id: string, source: string, params: R
 
 /** Bulk lines that index `document` under the versioning rules above. */
 export function versionedIndexLines(indexName: string, document: SearchDocument): string[] {
+  const doc: Record<string, unknown> = { ...document.fields, ...(document.metadata ?? {}) };
+  delete doc[REVISION_FIELD];
+  delete doc[DELETED_FIELD];
   return scriptedUpsert(indexName, String(document.id), UPSERT_SCRIPT, {
-    doc: { ...document.fields, ...(document.metadata ?? {}) },
+    doc,
     version: normalizeWriteVersion(document.version) ?? null,
   });
 }
 
-/** Bulk lines that leave a tombstone for `id` at `version`. */
-export function tombstoneLines(indexName: string, id: string | number, version: number): string[] {
-  return scriptedUpsert(indexName, String(id), TOMBSTONE_SCRIPT, { version });
+/** Bulk lines that remove `id` under the versioning rules above (`version` undefined when unversioned). */
+export function versionedRemoveLines(indexName: string, id: string | number, version: number | undefined): string[] {
+  return scriptedUpsert(indexName, String(id), TOMBSTONE_SCRIPT, { version: version ?? null });
 }

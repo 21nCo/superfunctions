@@ -58,7 +58,7 @@ export interface RemoveParams {
    * Optional remove versions keyed by `String(id)`. Adapters that honor versions remove a document only
    * when its version is higher than the one they hold, and keep the version as a tombstone so a later
    * write with a lower or equal version stays a no-op. Ids without an entry are removed unconditionally
-   * and their held version is dropped, as before. `clear` drops held versions and tombstones.
+   * and keep the version held as a tombstone. `clear` drops held versions and tombstones.
    */
   versions?: Record<string, number>;
   signal?: AbortSignal;

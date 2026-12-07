@@ -451,11 +451,8 @@ export class MemoryAdapter implements SearchAdapter {
         const version = removeVersionFor(versions, id);
         if (!this.isNewer(engine, id, version)) continue;
         this.removeDocFromEngine(engine, id);
-        if (version === undefined) {
-          engine.versions.delete(this.toKey(id));
-        } else {
-          engine.versions.set(this.toKey(id), version);
-        }
+        // A remove without a version keeps the version held, as a tombstone.
+        if (version !== undefined) engine.versions.set(this.toKey(id), version);
       }
       return Promise.resolve();
     } catch (e) {

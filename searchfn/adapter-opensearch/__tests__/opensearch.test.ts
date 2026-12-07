@@ -87,6 +87,19 @@ describe("OpenSearchAdapter integration", () => {
     expect(searchAll.map((r) => String(r.id))).toContain("t1");
   });
 
+  it("does not match the stored write version in wildcard-field searches", async () => {
+    if (!available) return;
+
+    await adapter.index({
+      resource: "docs",
+      documents: [{ id: "d1", fields: { title: "incident" }, version: 4242 }],
+    });
+
+    // A resource with no configured fields searches every field.
+    expect(await adapter.search({ resource: "docs", query: "4242", fields: ["*"], limit: 5 })).toEqual([]);
+    expect(await adapter.search({ resource: "docs", query: "incident", fields: ["*"], limit: 5 })).toEqual(["d1"]);
+  });
+
   it("remove and clear are idempotent", async () => {
     if (!available) return;
 
