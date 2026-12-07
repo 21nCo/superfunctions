@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- Add per-product appearance policies: `definePolicy` fixes or limits each appearance setting, `resolveAppearance` applies a policy to a saved appearance, and `editableAxes` lists the settings users may change.
+
 ## 0.0.4
 
 - Resolve token aliases when emitting CSS variables. Invalid aliases now raise the corresponding token reference error.

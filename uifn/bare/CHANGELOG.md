@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Keep the front-door package aligned with UIfn core and the registry CLI.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for the token import.

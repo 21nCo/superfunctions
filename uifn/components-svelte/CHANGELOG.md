@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Update `@uifn/recipes` to 0.0.5, `@uifn/components` to 0.0.5 and `@uifn/svelte` to 0.0.9.
+
 ## 0.0.6
 
 - Update exact UIfn package versions for the token import.

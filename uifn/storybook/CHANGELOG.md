@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Update `@uifn/theme` to 0.0.5 and `@uifn/registry` to 0.0.8, and regenerate the story metadata for the new Registry catalog.
+
 ## 0.0.8
 
 - Update exact UIfn package versions for the token import.

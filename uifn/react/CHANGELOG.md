@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Update `@uifn/core` to 0.0.8, `@uifn/dom` to 0.0.7, `@uifn/adapter-kit` to 0.0.7.
+
 ## 0.0.8
 
 - Update exact UIfn package versions for the token import.

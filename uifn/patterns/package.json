@@ -21,7 +21,7 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/components": "0.0.4"
+    "@uifn/components": "0.0.5"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

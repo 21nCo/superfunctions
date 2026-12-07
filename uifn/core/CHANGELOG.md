@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry` 0.0.8.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for the token import.

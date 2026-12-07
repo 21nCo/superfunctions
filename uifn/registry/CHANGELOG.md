@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Update the generated catalog and preset pins to `@uifn/theme` 0.0.5, `@uifn/recipes` 0.0.5, `@uifn/components` 0.0.5 and the 0.0.7 framework component packages.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for the token import.
