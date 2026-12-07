@@ -21,8 +21,12 @@ const bob = {
 describe("relation authorization decisions", () => {
   let db: Adapter;
 
-  async function expectAliceDecision(request: DecisionInput, allowed: boolean) {
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, request);
+  async function expectDecision(
+    endpoints: Omit<DecisionContext, "db" | "schema" | "namespace"> & { namespace?: string },
+    request: DecisionInput,
+    allowed: boolean,
+  ) {
+    const result = await decideRelationAuthorization({ db, schema, namespace, ...endpoints }, request);
     expect(result.ok).toBe(allowed);
   }
 
@@ -45,19 +49,21 @@ describe("relation authorization decisions", () => {
     await db.close();
   });
 
-  it.each([
-    ["alice", "link", true],
-    ["bob", "link", false],
-    ["alice", "unlink", false],
-    ["bob", "unlink", true],
-    ["alice", "editJoinMetadata", true],
-    ["bob", "editJoinMetadata", false],
-  ] as const)("%s has two endpoint permissions for %s: %s", async (actorId, operation, allowed) => {
-    const endpoints = actorId === "alice" ? alice : bob;
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...endpoints }, {
-      ...link, operation,
-    });
-    expect(result.ok).toBe(allowed);
+  const operations = ["link", "unlink", "editJoinMetadata"] as const;
+  it.each(operations.flatMap((operation) => [
+    { operation, veto: "none", actorId: alice.actorId, allowed: true },
+    { operation, veto: "source", actorId: bob.actorId, allowed: false },
+    { operation, veto: "target", actorId: alice.actorId, allowed: false },
+  ] as const))("$actorId requests $operation with endpoint veto $veto", async ({
+    actorId, operation, veto, allowed,
+  }) => {
+    const requestedAction = { [operation]: true };
+    const siblingActions = { link: true, unlink: true, editJoinMetadata: true, [operation]: false };
+    await expectDecision({
+      actorId,
+      source: { ...source, permissions: veto === "source" ? siblingActions : requestedAction },
+      target: { ...target, permissions: veto === "target" ? siblingActions : requestedAction },
+    }, { ...link, operation }, allowed);
   });
 
   it.each([
@@ -69,7 +75,7 @@ describe("relation authorization decisions", () => {
   ] as const)("uses %s as destination grant authority only when applicable", async (_label, overrides, allowed) => {
     await seedOwnerGrant(db, overrides);
     const request = { ...linkWithExpansion, consent: true, grantAuthority: true, actorId: "bob" };
-    await expectAliceDecision(request, allowed);
+    await expectDecision(alice, request, allowed);
   });
 
   it.each([
@@ -91,7 +97,7 @@ describe("relation authorization decisions", () => {
         data: { id: "test-legacy-owner", resourceId: target.id, userId: alice.actorId, level: "owner" },
       });
     }
-    await expectAliceDecision(linkWithExpansion, allowed);
+    await expectDecision(alice, linkWithExpansion, allowed);
   });
 
   const namespaceOwnerNoteId = "test-namespace-owner-note";
@@ -110,12 +116,11 @@ describe("relation authorization decisions", () => {
     if (grant) {
       await seedOwnerGrant(db, { ...grant, resourceNs: ownerNamespace, principalId: ownerNamespace });
     }
-    const result = await decideRelationAuthorization({
-      db, schema, ...alice, namespace: ownerNamespace, target: { ...alice.target, id: namespaceOwnerNoteId },
+    await expectDecision({
+      ...alice, namespace: ownerNamespace, target: { ...alice.target, id: namespaceOwnerNoteId },
     }, {
       ...link, grantChanges: [{ ...expansion, principalId: `${ownerNamespace}:reader` }],
-    });
-    expect(result.ok).toBe(allowed);
+    }, allowed);
   });
 
   it.each(["v1", "dual"] as const)("handles a failed legacy read in %s mode", async (readMode) => {
@@ -161,10 +166,9 @@ describe("relation authorization decisions", () => {
     ["removal", null, true],
     ["expansion", expansion.level, false],
   ] as const)("checks unlink with grant %s", async (_label, level, allowed) => {
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...bob }, {
+    await expectDecision(bob, {
       operation: "unlink", grantChanges: [{ ...expansion, level }],
-    });
-    expect(result.ok).toBe(allowed);
+    }, allowed);
   });
 
   it.each([
