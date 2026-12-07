@@ -1,0 +1,21 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_04442413bd41ef::t_850ff97ecf386a 340-342,344-349,351-363,388-389,435-438,447-460,490-495,500,502,504-519,601-603,607,609-611,613-617,627,629
+packages/cli/src/utils/generators.ts
+  s_04442413bd41ef::t_05e9840a0fbabd 297-299,301-302,375,378,384,408,411-412,438,464,474,650,711,827
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b2a7d802ed5964e02d9de5da440d7ecb626b7b64",
+  "prompts": {},
+  "sessions": {
+    "s_04442413bd41ef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f890b817-253a-4ed3-aa62-d02f91ec47c2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
