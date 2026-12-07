@@ -9,7 +9,7 @@ import { generate } from "../src/generate/core.js";
 
 vi.mock(import("node:fs"), async (original) => {
   const fs = await original();
-  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -57,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
   vi.clearAllMocks();
   rmSync(project, { recursive: true, force: true });
@@ -209,6 +210,20 @@ describe("iconfn generate", () => {
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("overlaps an output directory"));
     if (existing) expect(readdirSync(directory)).toEqual([]);
     else expect(existsSync(directory)).toBe(false);
+  });
+
+  it("does not read an unrelated file with a potentially equivalent name", async () => {
+    mkdirSync(out);
+    const unrelated = join(out, process.platform === "win32" ? "PlainMark．svg" : "PlainMark.svg.");
+    writeFileSync(unrelated, "hand-written file");
+    const { readFileSync: realRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(readFileSync).mockImplementation((...args) => {
+      if (args[0] === unrelated) throw new Error("unreadable unrelated file");
+      return realRead(...args);
+    });
+    expect(run()).toBe(0);
+    expect(run("--check")).toBe(0);
+    expect(realRead(unrelated, "utf8")).toBe("hand-written file");
   });
 
   it("does not list a write-only parent for a single new output target", () => {

@@ -47,16 +47,15 @@ function inspect(target: OutputTarget, check: boolean) {
   const actualNames = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
     const match = foldedNames.get(portableName(entry.name));
-    if (!match && !/\.(?:svg|ts|tsx|svelte|json|txt)$/.test(entry.name)) continue;
     const path = join(target.directory, entry.name);
+    let same = match === entry.name;
+    if (match && !same && !actualNames.has(match)) {
+      const destination = lookup(join(target.directory, match));
+      same = destination !== undefined && sameEntry(destination, lookup(path));
+    }
+    if (!same && !/\.(?:svg|ts|tsx|svelte|json|txt)$/.test(entry.name)) continue;
     const contents = entry.isFile() ? readFileSync(path, "utf8") : undefined;
     const owned = contents !== undefined && isGenerated(contents);
-    const destination = match && join(target.directory, match);
-    let same = match === entry.name;
-    if (destination && match && !same && !actualNames.has(match)) {
-      const file = lstatSync(path, { bigint: true });
-      same = sameEntry(file, lookup(destination));
-    }
     if (match && same) {
       matched.add(match);
       if (!owned && !check) throw new Error(`Generated output would overwrite ${path}`);
