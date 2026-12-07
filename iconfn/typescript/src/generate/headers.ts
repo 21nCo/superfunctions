@@ -7,8 +7,9 @@ export function attribution(entry: LicenseManifestEntry): string {
 }
 
 export function isGenerated(contents: string): boolean {
-  return contents.startsWith(`// ${generatedBy}\n`) ||
-    contents.startsWith(`<!-- ${generatedBy}\n`) ||
-    contents.startsWith(`# ${generatedBy}\n`) ||
-    contents.startsWith(`{\n  "generatedBy": "${generatedBy}",\n`);
+  const header = contents.slice(0, generatedBy.length + 30).replaceAll("\r\n", "\n");
+  return header.startsWith(`// ${generatedBy}\n`) ||
+    header.startsWith(`<!-- ${generatedBy}\n`) ||
+    header.startsWith(`# ${generatedBy}\n`) ||
+    header.startsWith(`{\n  "generatedBy": "${generatedBy}",\n`);
 }

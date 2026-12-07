@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+  writeFileSync, type BigIntStats } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { isWithinDirectory } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
@@ -13,6 +14,9 @@ export interface OutputTarget {
 
 type OutputWrite = GeneratedFile & { previousName?: string };
 
+const lookup = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+const sameEntry = (a: BigIntStats, b: BigIntStats | undefined) => b !== undefined && a.dev === b.dev && a.ino === b.ino;
+
 function directoryEntries(directory: string) {
   try {
     return readdirSync(directory, { withFileTypes: true });
@@ -20,6 +24,29 @@ function directoryEntries(directory: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+}
+
+function alternateCase(name: string): string {
+  return name.replace(/[A-Za-z]/, (letter) => letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase());
+}
+
+function foldsCase(directory: string): boolean {
+  // Check native lookup on a real name without creating a probe file. A new
+  // output directory follows the nearest existing directory's lookup rules.
+  let current = directory;
+  while (!lookup(current)) current = dirname(current);
+  const children = directoryEntries(current);
+  const sample = children.find(({ name }) => alternateCase(name) !== name);
+  if (sample) {
+    const swapped = alternateCase(sample.name);
+    if (children.some(({ name }) => name === swapped)) return false;
+    const original = lookup(join(current, sample.name));
+    return original !== undefined && sameEntry(original, lookup(join(current, swapped)));
+  }
+  const name = basename(current);
+  const swapped = alternateCase(name);
+  const original = lookup(current);
+  return name !== swapped && original !== undefined && sameEntry(original, lookup(join(dirname(current), swapped)));
 }
 
 function inspect(target: OutputTarget, check: boolean) {
@@ -40,8 +67,7 @@ function inspect(target: OutputTarget, check: boolean) {
     let same = match === entry.name;
     if (destination && match && !same && !actualNames.has(match)) {
       const file = lstatSync(path, { bigint: true });
-      const planned = lstatSync(destination, { bigint: true, throwIfNoEntry: false });
-      same = planned !== undefined && planned.dev === file.dev && planned.ino === file.ino;
+      same = sameEntry(file, lookup(destination));
     }
     if (match && same) {
       matched.add(match);
@@ -52,7 +78,7 @@ function inspect(target: OutputTarget, check: boolean) {
     }
   }
   for (const name of expected.keys()) {
-    if (!check && !matched.has(name) && lstatSync(join(target.directory, name), { throwIfNoEntry: false })) {
+    if (!check && !matched.has(name) && lookup(join(target.directory, name))) {
       throw new Error(`Generated output would overwrite ${join(target.directory, name)}`);
     }
   }
@@ -64,24 +90,6 @@ function inspect(target: OutputTarget, check: boolean) {
   return { ...target, icons: writes(target.icons), notices: writes(target.notices), remove };
 }
 
-function replaceFile(temp: string, destination: string, previousPath?: string): void {
-  if (!previousPath) {
-    renameSync(temp, destination);
-    return;
-  }
-  // Some filesystems retain the old spelling when a rename replaces a file.
-  // Move that generated entry aside so the replacement gets its new spelling.
-  const backup = `${temp}.previous`;
-  renameSync(previousPath, backup);
-  try {
-    renameSync(temp, destination);
-  } catch (error) {
-    renameSync(backup, previousPath);
-    throw error;
-  }
-  rmSync(backup);
-}
-
 function atomicWrite(directory: string, { path, contents, previousName }: OutputWrite): void {
   const temp = join(directory, `.iconfn-${randomUUID()}.tmp`);
   const fd = openSync(temp, "wx");
@@ -91,19 +99,34 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
     } finally {
       closeSync(fd);
     }
-    const previousPath = previousName && previousName !== path ? join(directory, previousName) : undefined;
-    replaceFile(temp, join(directory, path), previousPath);
+    const destination = join(directory, path);
+    if (previousName && previousName !== path) {
+      // Rename the existing file to fix its spelling before replacing its
+      // contents. An interrupted replacement leaves one complete public file.
+      renameSync(join(directory, previousName), destination);
+    }
+    renameSync(temp, destination);
   } finally {
     rmSync(temp, { force: true });
   }
 }
 
 export function applyOutputs(targets: OutputTarget[], check: boolean): string[] {
-  const directories = targets.map(({ directory }) => directory);
-  for (const { directory, icons, notices } of targets) {
+  const destinations = targets.map((target) => ({
+    ...target, fold: foldsCase(target.directory),
+  }));
+  const seen = new Set<string>();
+  for (const { directory, fold } of destinations) {
+    const key = fold ? directory.toLowerCase() : directory;
+    if (seen.has(key)) throw new Error(`Targets share output directory ${directory}`);
+    seen.add(key);
+  }
+  for (const { directory, icons, notices, fold } of destinations) {
     for (const { path } of [...icons, ...notices]) {
       const file = join(directory, path);
-      if (directories.some((output) => isWithinDirectory(file.toLowerCase(), output.toLowerCase()))) {
+      if (destinations.some((output) => fold
+        ? isWithinDirectory(file.toLowerCase(), output.directory.toLowerCase())
+        : isWithinDirectory(file, output.directory))) {
         throw new Error(`Generated file ${file} overlaps an output directory`);
       }
     }

@@ -158,17 +158,61 @@ describe("iconfn generate", () => {
     expect(run("--check")).toBe(0);
   });
 
-  it("rejects a file that overlaps an output directory before writing", () => {
+  it("leaves a complete SVG when its case-only replacement is interrupted", () => {
+    config([{ icon: "plain:mark", name: "XIcon" }]);
+    expect(run()).toBe(0);
+    const before = read("XIcon.svg");
+    config([{ icon: "plain:mark", name: "Xicon" }]);
+    const realRename = vi.mocked(renameSync).getMockImplementation()!;
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(source).includes(".iconfn-")) throw new Error("test interruption");
+      realRename(source, destination);
+    });
+    expect(() => generate(configPath)).toThrow("test interruption");
+    const files = readdirSync(out).filter((name) => name.endsWith(".svg"));
+    expect(files).toHaveLength(1);
+    expect(read(files[0])).toBe(before);
+    vi.mocked(renameSync).mockReset();
+    expect(run()).toBe(0);
+    expect(run("--check")).toBe(0);
+  });
+
+  it.each([
+    ["output/PlainMark.svg", "overlaps an output directory"],
+    ["./output", "share output directory"],
+  ])("rejects conflicting output target %s before writing", (outDir, diagnostic) => {
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
       targets: [
         { framework: "svg", outDir: "output" },
-        { framework: "svg", outDir: "output/PlainMark.svg" },
+        { framework: "svg", outDir },
       ],
     }));
     expect(run()).toBe(2);
-    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("overlaps an output directory"));
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
     expect(existsSync(out)).toBe(false);
+  });
+
+  it("uses native directory lookup rules for differently cased nested targets", () => {
+    const folds = existsSync(join(project, "ICONFN.CONFIG.JSON"));
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [
+        { framework: "svg", outDir: "output" },
+        { framework: "svg", outDir: "output/plainmark.svg" },
+      ],
+    }));
+    expect(run()).toBe(folds ? 2 : 0);
+    if (!folds) expect(run("--check")).toBe(0);
+  });
+
+  it("recognizes and repairs generated files after CRLF checkout conversion", () => {
+    expect(run()).toBe(0);
+    const before = outputs.map(read);
+    for (const name of outputs) writeFileSync(join(out, name), read(name).replaceAll("\n", "\r\n"));
+    expect(run("--check")).toBe(1);
+    expect(run()).toBe(0);
+    expect(outputs.map(read)).toEqual(before);
   });
 
   it("keeps attribution with unsupported XML characters parseable", () => {
