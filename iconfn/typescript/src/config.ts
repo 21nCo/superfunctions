@@ -9,6 +9,7 @@ export interface IconFnConfig {
   icons: Array<string | { icon: string; name: string }>;
   targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string }>;
   allowLicenses?: string[];
+  spriteUrl?: string;
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
@@ -108,6 +109,20 @@ export function validateConfig(config: unknown, path: string, configDir: string)
   if (!validate(config)) {
     const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n") ?? "";
     throw new Error(`${path}: invalid IconFn config\n${details}`);
+  }
+  if (config.spriteUrl !== undefined) {
+    const { spriteUrl } = config;
+    try {
+      const absolute = /^[a-z][a-z0-9+.-]*:/i.test(spriteUrl);
+      if (spriteUrl.startsWith("//") || spriteUrl.startsWith("?") || /[\s\u0000-\u001f\u007f#\\]/u.test(spriteUrl) ||
+        (absolute && !/^https?:\/\/[^/]/i.test(spriteUrl))) {
+        throw new Error("Expected a relative path or explicit HTTP(S) URL");
+      }
+      const url = absolute ? new URL(spriteUrl) : new URL(spriteUrl, "https://iconfn.invalid/");
+      if (url.username || url.password) throw new Error("Unexpected credentials");
+    } catch {
+      throw new Error(`${path} $/spriteUrl: use a relative path or an explicit HTTP(S) sprite URL without credentials, whitespace, or a fragment`);
+    }
   }
   validateComponentNames(config.icons, path);
   config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`));
