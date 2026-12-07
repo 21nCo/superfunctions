@@ -1,0 +1,21 @@
+uifn/registry/CHANGELOG.md
+  s_08314f7d0f536c::t_2329492c5cda4d 5
+package-lock.json
+  s_08314f7d0f536c::t_5c7542fae71354 66846,69594,70713,71011
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "474e7c8e772f8935834ea2a516fbf847048ea3a9",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
