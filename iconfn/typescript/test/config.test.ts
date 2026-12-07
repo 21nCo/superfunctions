@@ -74,12 +74,11 @@ describe("loadConfig", () => {
     expect(loadConfig(configPath).config.targets[0].outDir).toBe(outDir);
   });
 
-  it("rejects an ambiguous drive-relative path on Windows", () => {
-    const outDir = "D:icons";
+  it.each(["D:icons", "\\icons"])("rejects the drive-ambiguous Windows path %j", (outDir) => {
     write({ ...valid, targets: [{ framework: "svg", outDir }] });
     const load = () => loadConfig(configPath);
     if (process.platform === "win32") {
-      expect(load).toThrow("$/targets/0/outDir: drive-relative output paths");
+      expect(load).toThrow("$/targets/0/outDir: use a project-relative or fully qualified output path");
     } else {
       expect(load().config.targets[0].outDir).toBe(outDir);
     }

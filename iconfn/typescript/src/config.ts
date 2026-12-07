@@ -79,8 +79,10 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
 
 function validateOutDir(base: string, outDir: string, location: string): void {
   const absolute = isAbsolute(outDir);
-  if (!absolute && parse(outDir).root) {
-    throw new Error(`${location}: drive-relative output paths are ambiguous; use a relative or absolute path`);
+  const { root } = parse(outDir);
+  const driveLessRoot = sep === "\\" && (root === "\\" || root === "/");
+  if (root && (!absolute || driveLessRoot)) {
+    throw new Error(`${location}: use a project-relative or fully qualified output path`);
   }
   const rawPath = absolute ? outDir : `${base}${sep}${outDir}`;
   const normalizedPath = resolve(rawPath);
