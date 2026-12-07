@@ -1,0 +1,51 @@
+mdfn/examples/react/package.json
+  s_7c7456bc9ee6b4::t_e623addccba24f 15
+mdfn/examples/solid/package.json
+  s_7c7456bc9ee6b4::t_137f029d7dd510 15
+mdfn/examples/svelte/package.json
+  s_7c7456bc9ee6b4::t_999b9b5b664798 16
+superconsole/package.json
+  s_7c7456bc9ee6b4::t_3cc48a732cc092 30,33
+uifn/components-react/package.json
+  s_7c7456bc9ee6b4::t_98f204eaa8534a 19
+uifn/components-solid/package.json
+  s_7c7456bc9ee6b4::t_cd29390b37ef71 19
+uifn/components-svelte/package.json
+  s_7c7456bc9ee6b4::t_3aefbf955cc580 21
+uifn/components/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_21efb535ee9939 3-6
+uifn/components/package.json
+  s_7c7456bc9ee6b4::t_86e86e5784c2b1 3,28
+uifn/create/package.json
+  s_7c7456bc9ee6b4::t_28b037d3213f84 28
+uifn/patterns/package.json
+  s_7c7456bc9ee6b4::t_bafe33ef41f660 24
+uifn/recipes/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_99ef630c76e41b 3-6
+uifn/recipes/package.json
+  s_7c7456bc9ee6b4::t_3f6c984eecdb5d 3
+uifn/storybook/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_5344b7c09cfe6f 3-6
+uifn/storybook/package.json
+  s_7c7456bc9ee6b4::t_98749b6bd1172c 3
+uifn/theme-tailwind/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_84f95576a206d3 3-6
+uifn/theme-tailwind/package.json
+  s_7c7456bc9ee6b4::t_50ef0be2c74d00 3,24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f08219561bdb617903aa1bdd5e9fc086d1b2a2f3",
+  "prompts": {},
+  "sessions": {
+    "s_7c7456bc9ee6b4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fff-e8b2-7593-b8c4-c6730e62cca4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
