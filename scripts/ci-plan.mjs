@@ -56,6 +56,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
+  "scripts/architecture/*",
 ];
 
 const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
