@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,7 +214,7 @@ describe("iconfn generate", () => {
 
   it("does not read an unrelated file with a potentially equivalent name", async () => {
     mkdirSync(out);
-    const unrelated = join(out, process.platform === "win32" ? "PlainMark．svg" : "PlainMark.svg.");
+    const unrelated = join(realpathSync.native(out), process.platform === "win32" ? "PlainMark．svg" : "PlainMark.svg.");
     writeFileSync(unrelated, "hand-written file");
     const { readFileSync: realRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(readFileSync).mockImplementation((...args) => {
