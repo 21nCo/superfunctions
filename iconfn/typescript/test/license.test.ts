@@ -64,7 +64,10 @@ describe("checkLicenses", () => {
     expect(violations[1].message).not.toContain("allowLicenses");
   });
 
-  it.each(["GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example", "DocumentRef-NC-Archive:LicenseRef-Permissive"])(
+  it.each([
+    "GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example",
+    "DocumentRef-NC-Archive:LicenseRef-Permissive", "MIT WITH DocumentRef-NC-Archive:AdditionRef-Example",
+  ])(
     "allows an exact opt-in for %s", (spdx) => {
       const icons = [icon("fixture", spdx)];
       expect(checkLicenses(icons, { allowLicenses: [spdx.toLowerCase(), "MIT", "Apache-2.0"] })).toHaveLength(1);
@@ -113,11 +116,11 @@ describe("license manifest and notices", () => {
   });
 
   it("keeps attribution for licenses explicitly accepted by the project", () => {
-    const allowLicenses = ["CC-BY-SA-4.0", "MIT AND CC-BY-4.0", "CC0-1.0 OR Unlicense"];
+    const allowLicenses = ["CC-BY-SA-4.0", "MIT AND CC-BY-4.0", "CC0-1.0 OR Unlicense", "CC0-1.0 or Unlicense"];
     const icons = allowLicenses.map((spdx, index) => icon(`opted-in-${index}`, spdx));
     expect(checkLicenses(icons, { allowLicenses })).toEqual([]);
     const manifest = buildManifest(icons, { allowLicenses });
-    expect(manifest.map(({ attributionRequired }) => attributionRequired)).toEqual([true, true, false]);
+    expect(manifest.map(({ attributionRequired }) => attributionRequired)).toEqual([true, true, false, false]);
     expect(renderNotices(manifest)).toContain("Icons: opted-in-0:example");
     expect(renderNotices(manifest)).toContain("Icons: opted-in-1:example");
   });

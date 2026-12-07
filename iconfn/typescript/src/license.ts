@@ -38,11 +38,12 @@ const restricted = new Set([
 ]);
 const unavailable = new Set(["none", "noassertion", "unknown", "unlicensed"]);
 const nonCommercial = /(?:^|-)(?:nc|non-?commercial)(?:-|$)/i;
+const operators = new Set(["AND", "and", "OR", "or", "WITH", "with"]);
 
 function licenseTerms(spdx: string | null): string[] {
   return spdx?.split(/[()\s]+/)
-    .filter((term) => term && term !== "AND" && term !== "OR" && term !== "WITH")
-    .map((term) => term.replace(/^DocumentRef-[A-Za-z0-9.-]+:(?=LicenseRef-)/, "")) ?? [];
+    .filter((term) => term && !operators.has(term))
+    .map((term) => term.replace(/^DocumentRef-[A-Za-z0-9.-]+:(?=(?:License|Addition)Ref-)/, "")) ?? [];
 }
 
 function refusalReason(terms: readonly string[]): string | undefined {
