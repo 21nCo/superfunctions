@@ -417,3 +417,28 @@ describe("ElasticsearchAdapter query construction", () => {
     expect(query).toEqual({ multi_match: { query: "tdo", fields: ["*"], fuzziness: "AUTO" } });
   });
 });
+
+describe("ElasticsearchAdapter write versions", () => {
+  it("does not declare versioned writes and sends versioned documents and removes without versions", async () => {
+    const bulkBodies: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      bulkBodies.push(init?.body as string);
+      return new Response(JSON.stringify({ errors: false, items: [] }), { status: 200 });
+    });
+
+    const adapter = new ElasticsearchAdapter({
+      node: "http://localhost:9200",
+      retry: { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    await adapter.index({ resource: "todos", documents: [{ id: "t1", fields: { title: "alpha" }, version: 3 }] });
+    await adapter.remove({ resource: "todos", ids: ["t1"], versions: { t1: 4 } });
+    fetchSpy.mockRestore();
+
+    expect(adapter.capabilities.versionedWrites).toBeUndefined();
+    const actions = bulkBodies.map((body) => JSON.parse(body.split("\n")[0]));
+    expect(actions).toEqual([
+      { index: { _index: "searchfn_todos", _id: "t1" } },
+      { delete: { _index: "searchfn_todos", _id: "t1" } },
+    ]);
+  });
+});

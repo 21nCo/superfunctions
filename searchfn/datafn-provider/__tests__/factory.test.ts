@@ -246,6 +246,105 @@ describe("createSearchProvider — updateIndices", () => {
   });
 });
 
+describe("createSearchProvider — updateIndices with committed revisions", () => {
+  it("passes revisions to adapter.index as document versions", async () => {
+    const adapter = makeAdapter();
+    const provider = createSearchProvider(adapter, { resourceFields: { tasks: ["title"] } });
+
+    await provider.updateIndices({
+      resource: "tasks",
+      records: [
+        { id: "1", title: "First" },
+        { id: "2", title: "Second" },
+      ],
+      operation: "upsert",
+      revisions: { "1": 7 },
+    });
+
+    expect(adapter.index).toHaveBeenCalledWith({
+      resource: "tasks",
+      documents: [
+        { id: "1", fields: { title: "First" }, metadata: {}, version: 7 },
+        { id: "2", fields: { title: "Second" }, metadata: {} },
+      ],
+    });
+  });
+
+  it("passes revisions to adapter.remove as versions keyed by id", async () => {
+    const adapter = makeAdapter();
+    const provider = createSearchProvider(adapter);
+
+    await provider.updateIndices({
+      resource: "tasks",
+      records: [{ id: 1 }, { id: 2 }],
+      operation: "delete",
+      revisions: { "1": 0, "2": 5 },
+    });
+
+    expect(adapter.remove).toHaveBeenCalledWith({ resource: "tasks", ids: ["1", "2"], versions: { "1": 0, "2": 5 } });
+  });
+
+  it.each([
+    ["an empty map", {}],
+    ["no entry for the record", { other: 3 }],
+    ["an inherited key", Object.create({ "1": 3 }) as Record<string, number>],
+    ["a negative revision", { "1": -1 }],
+    ["a fractional revision", { "1": 1.5 }],
+  ])("sends no version for %s", async (_label, revisions) => {
+    const adapter = makeAdapter();
+    const provider = createSearchProvider(adapter);
+
+    await provider.updateIndices({ resource: "tasks", records: [{ id: "1" }], operation: "delete", revisions });
+    await provider.updateIndices({ resource: "tasks", records: [{ id: "1", title: "T" }], operation: "upsert", revisions });
+
+    expect(adapter.remove).toHaveBeenCalledWith({ resource: "tasks", ids: ["1"] });
+    expect(adapter.index).toHaveBeenCalledWith({
+      resource: "tasks",
+      documents: [{ id: "1", fields: { title: "T" }, metadata: {} }],
+    });
+  });
+
+  it("keeps the server revision copy out of the default indexed fields", async () => {
+    const adapter = makeAdapter();
+    const provider = createSearchProvider(adapter);
+
+    await provider.updateIndices({
+      resource: "tasks",
+      records: [
+        { id: "1", title: "Server copy", revision: 4 },
+        { id: "2", title: "Application field", revision: "Final draft" },
+      ],
+      operation: "upsert",
+      revisions: { "1": 4, "2": 9 },
+    });
+
+    expect(adapter.index).toHaveBeenCalledWith({
+      resource: "tasks",
+      documents: [
+        { id: "1", fields: { title: "Server copy" }, metadata: {}, version: 4 },
+        { id: "2", fields: { title: "Application field", revision: "Final draft" }, metadata: {}, version: 9 },
+      ],
+    });
+  });
+
+  it("keeps a revision field that the resource configuration names", async () => {
+    const adapter = makeAdapter();
+    const provider = createSearchProvider(adapter, { resourceFields: { tasks: ["title", "revision"] } });
+
+    await provider.updateIndices({
+      resource: "tasks",
+      records: [{ id: "1", title: "Named", revision: 4 }],
+      operation: "upsert",
+      revisions: { "1": 4 },
+    });
+
+    expect(adapter.index).toHaveBeenCalledWith({
+      resource: "tasks",
+      documents: [{ id: "1", fields: { title: "Named", revision: "4" }, metadata: {}, version: 4 }],
+    });
+  });
+});
+
 describe("createSearchProvider — searchAll native delegation", () => {
   it("rejects scope filters when searchAll cannot enforce them", async () => {
     const searchAll = vi.fn().mockResolvedValue([]);

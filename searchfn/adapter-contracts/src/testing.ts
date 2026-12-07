@@ -192,6 +192,67 @@ export function runConformanceSuite(factory: ConformanceAdapterFactory): void {
     });
   });
 
+  describe("versioned writes", () => {
+    async function titleMatches(query: string): Promise<Array<string | number>> {
+      return adapter.search({ resource: "items", query, limit: 10 });
+    }
+
+    function honorsVersions(): boolean {
+      return adapter.capabilities?.versionedWrites === true;
+    }
+
+    it("indexes and removes documents that carry a version", async () => {
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 3 }]);
+      expect(await titleMatches("alpha")).toContain("d1");
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 4 } });
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
+    it("keeps the newest document when an older version arrives late", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "beta" }, version: 2 }]);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 1 }]);
+      expect(await titleMatches("beta")).toContain("d1");
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
+    it("treats a write with the version it holds as a no-op", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "beta" }, version: 2 }]);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 2 }]);
+      expect(await titleMatches("beta")).toContain("d1");
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
+    it("does not resurrect a document removed at a newer version", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 1 }]);
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 3 } });
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 2 }]);
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
+    it("keeps a tombstone for a versioned remove of an id it never indexed", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 3 } });
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 2 }]);
+      expect(await titleMatches("alpha")).not.toContain("d1");
+    });
+
+    it("applies a newer upsert after a versioned remove", async () => {
+      if (!honorsVersions()) return;
+      await initialize(adapter);
+      await adapter.remove({ resource: "items", ids: ["d1"], versions: { d1: 3 } });
+      await index(adapter, [{ id: "d1", fields: { title: "alpha" }, version: 4 }]);
+      expect(await titleMatches("alpha")).toContain("d1");
+    });
+  });
+
   describe("clear", () => {
     it("removes all documents from a resource", async () => {
       await initialize(adapter);
@@ -269,6 +330,7 @@ export const CONFORMANCE_ASSERTIONS = [
   "index-search: basic indexing, search, upsert, limit",
   "deterministic-ordering: consistent tie-breaking",
   "remove: by id, idempotent",
+  "versioned-writes: versioned documents index and remove; adapters with versionedWrites apply only newer versions and keep remove tombstones",
   "clear: per-resource, cross-resource isolation",
   "searchAll: merged results, deterministic global order",
   "lifecycle: dispose blocks ops, reinitialize restores",

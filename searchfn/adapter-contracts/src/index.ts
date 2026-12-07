@@ -2,6 +2,13 @@ export interface SearchDocument {
   id: string | number;
   fields: Record<string, string>;
   metadata?: Record<string, string | number | boolean | null>;
+  /**
+   * Optional write version, such as a record's committed server revision: a non-negative safe integer.
+   * Adapters that honor versions apply the write only when it is higher than the version they hold
+   * for the id; an older or equal write is a successful no-op. Adapters that do not honor versions
+   * (see `SearchAdapterCapabilities.versionedWrites`) index the document as if it had none.
+   */
+  version?: number;
 }
 
 export interface IndexParams {
@@ -46,6 +53,12 @@ export interface SearchAllResult {
 export interface RemoveParams {
   resource: string;
   ids: Array<string | number>;
+  /**
+   * Optional remove versions keyed by `String(id)`. Adapters that honor versions remove a document only
+   * when its version is higher than the one they hold, and keep the version as a tombstone so a later
+   * write with a lower or equal version stays a no-op. Ids without an entry are removed unconditionally.
+   */
+  versions?: Record<string, number>;
   signal?: AbortSignal;
 }
 
@@ -66,6 +79,8 @@ export interface SearchAdapterCapabilities {
   fieldBoosts?: boolean;
   /** Adapter enforces namespaceFilter and regionFilter against indexed metadata. */
   metadataFilters?: boolean;
+  /** Adapter applies `SearchDocument.version` and `RemoveParams.versions` as described there. */
+  versionedWrites?: boolean;
   maxBatchSize?: number;
 }
 
@@ -91,6 +106,11 @@ export interface SearchDefaults {
 export interface SearchAdapterConfig {
   pipeline?: import("@searchfn/core").PipelineOptions;
   defaults?: SearchDefaults;
+}
+
+/** Returns the version when it is a non-negative safe integer, otherwise undefined. */
+export function normalizeWriteVersion(version: unknown): number | undefined {
+  return typeof version === "number" && Number.isSafeInteger(version) && version >= 0 ? version : undefined;
 }
 
 export const SEARCH_ADAPTER_DISPOSED = "SEARCH_ADAPTER_DISPOSED";

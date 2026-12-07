@@ -9,7 +9,7 @@ import type {
   InitializeParams,
   SearchDefaults,
 } from "@searchfn/adapter-contracts";
-import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED } from "@searchfn/adapter-contracts";
+import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED, normalizeWriteVersion } from "@searchfn/adapter-contracts";
 import { normalizeObservability, type ObservabilityInput, type ObservationLogger } from "@superfunctions/observability";
 import {
   ElasticClient,
@@ -17,6 +17,7 @@ import {
   type ElasticRetryPolicy,
   type AdapterLogger,
 } from "./elastic-client";
+import { normalizeRetryPolicy } from "./internal/retry";
 
 export interface ElasticsearchAdapterOptions {
   node: string;
@@ -61,9 +62,16 @@ function searchMetadataFilters(params: SearchParams | SearchAllParams): Array<{ 
   return filters;
 }
 
+interface ElasticBulkItemResult {
+  _id?: string;
+  _index?: string;
+  status?: number;
+  error?: unknown;
+}
+
 interface ElasticBulkResponseItem {
-  index?: { _id?: string; _index?: string; status?: number; error?: unknown };
-  delete?: { _id?: string; _index?: string; status?: number; error?: unknown };
+  index?: ElasticBulkItemResult;
+  delete?: ElasticBulkItemResult;
 }
 
 interface ElasticBulkResponse {
@@ -71,9 +79,54 @@ interface ElasticBulkResponse {
   items?: ElasticBulkResponseItem[];
 }
 
-function getBulkFailureMessage(response: ElasticBulkResponse | undefined): string {
-  const failedItem = response?.items?.find((item) => item.index?.error ?? item.delete?.error);
-  const failure = failedItem?.index ?? failedItem?.delete;
+const BULK_PATH =
+  "/_bulk?refresh=wait_for&filter_path=errors,items.*._id,items.*._index,items.*.status,items.*.error";
+
+/** Minimum delete tombstone retention, matching the engines' `index.gc_deletes` default. */
+const MIN_TOMBSTONE_RETENTION_MS = 60_000;
+/** Matches the request timeout default in `ElasticClient`. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+function isVersionConflict(result: ElasticBulkItemResult | undefined): boolean {
+  const error = result?.error as { type?: unknown } | undefined;
+  return result?.status === 409 && error?.type === "version_conflict_engine_exception";
+}
+
+/**
+ * Returns the first failed bulk item, skipping version conflicts on items sent with an external
+ * version: an older versioned write is a successful no-op.
+ */
+function findBulkFailure(
+  response: ElasticBulkResponse | undefined,
+  versioned: boolean[],
+): ElasticBulkItemResult | undefined {
+  let skippedConflict = false;
+  for (const [position, item] of (response?.items ?? []).entries()) {
+    const result = item.index ?? item.delete;
+    if (!result?.error) continue;
+    if (versioned[position] && isVersionConflict(result)) {
+      skippedConflict = true;
+      continue;
+    }
+    return result;
+  }
+  // `errors` without any failed item to name still fails, as before.
+  return skippedConflict ? undefined : {};
+}
+
+function externalVersion(version: number | undefined): { version?: number; version_type?: "external" } {
+  return version === undefined ? {} : { version, version_type: "external" };
+}
+
+function assertBulkSucceeded(response: ElasticBulkResponse | undefined, versioned: boolean[]): void {
+  if (!response?.errors) return;
+  const failure = findBulkFailure(response, versioned);
+  if (failure) {
+    throw new SearchAdapterError("INTERNAL", getBulkFailureMessage(failure));
+  }
+}
+
+function getBulkFailureMessage(failure: ElasticBulkItemResult): string {
   if (!failure?.error) {
     return "Bulk operation failed";
   }
@@ -127,6 +180,27 @@ export class ElasticsearchAdapter implements SearchAdapter {
         "Search adapter is disposed. Call initialize() before use.",
       );
     }
+  }
+
+  /** Subclasses that declare `versionedWrites` apply write versions as external versions. */
+  private get externalVersioning(): boolean {
+    return this.capabilities.versionedWrites === true;
+  }
+
+  /** Returns the external version to send for a write, or undefined for an unversioned write. */
+  private writeVersion(version: unknown): number | undefined {
+    return this.externalVersioning ? normalizeWriteVersion(version) : undefined;
+  }
+
+  /**
+   * Delete tombstones must outlive the longest write this adapter can still be retrying, so a
+   * delayed older write cannot recreate a removed document after its tombstone expires.
+   */
+  private tombstoneRetention(): string {
+    const retry = normalizeRetryPolicy(this.options.retry);
+    const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const longestWriteMs = (retry.maxRetries + 1) * timeoutMs + retry.maxRetries * retry.maxDelayMs;
+    return `${Math.ceil(Math.max(MIN_TOMBSTONE_RETENTION_MS, longestWriteMs) / 1000)}s`;
   }
 
   private indexName(resource: string): string {
@@ -223,6 +297,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
               number_of_shards: 1,
               number_of_replicas: 0,
               refresh_interval: "1s",
+              ...(this.externalVersioning ? { gc_deletes: this.tombstoneRetention() } : {}),
             },
             mappings: {
               dynamic: true,
@@ -247,6 +322,13 @@ export class ElasticsearchAdapter implements SearchAdapter {
             },
           },
         });
+        if (this.externalVersioning) {
+          await this.client.request({
+            method: "PUT",
+            path: `/${indexName}/_settings`,
+            body: { index: { gc_deletes: this.tombstoneRetention() } },
+          });
+        }
       }
     }
   }
@@ -257,11 +339,16 @@ export class ElasticsearchAdapter implements SearchAdapter {
 
     const indexName = this.indexName(resource);
     const payload: string[] = [];
+    const versioned: boolean[] = [];
     for (const document of documents) {
       if (signal?.aborted) {
         throw new SearchAdapterError("DFQL_ABORTED", "Index operation aborted");
       }
-      payload.push(JSON.stringify({ index: { _index: indexName, _id: String(document.id) } }));
+      const version = this.writeVersion(document.version);
+      versioned.push(version !== undefined);
+      payload.push(JSON.stringify({
+        index: { _index: indexName, _id: String(document.id), ...externalVersion(version) },
+      }));
       payload.push(JSON.stringify({
         ...document.fields,
         ...(document.metadata ?? {}),
@@ -270,14 +357,12 @@ export class ElasticsearchAdapter implements SearchAdapter {
 
     const response = await this.client.request<ElasticBulkResponse>({
       method: "POST",
-      path: "/_bulk?refresh=wait_for&filter_path=errors,items.*._id,items.*._index,items.*.status,items.*.error",
+      path: BULK_PATH,
       body: `${payload.join("\n")}\n`,
       contentType: "application/x-ndjson",
       signal,
     });
-    if (response.body?.errors) {
-      throw new SearchAdapterError("INTERNAL", getBulkFailureMessage(response.body));
-    }
+    assertBulkSucceeded(response.body, versioned);
   }
 
   async search(params: SearchParams): Promise<Array<string | number>> {
@@ -360,27 +445,31 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return allResults.slice(0, limit);
   }
 
-  async remove({ resource, ids, signal }: RemoveParams): Promise<void> {
+  async remove({ resource, ids, signal, versions }: RemoveParams): Promise<void> {
     this.assertNotDisposed();
     if (ids.length === 0) return;
 
     const indexName = this.indexName(resource);
     const payload: string[] = [];
+    const versioned: boolean[] = [];
     for (const id of ids) {
-      payload.push(JSON.stringify({ delete: { _index: indexName, _id: String(id) } }));
+      // A versioned delete also leaves a tombstone for an id the index does not hold.
+      const version = this.writeVersion(versions?.[String(id)]);
+      versioned.push(version !== undefined);
+      payload.push(JSON.stringify({
+        delete: { _index: indexName, _id: String(id), ...externalVersion(version) },
+      }));
     }
 
     const response = await this.client.request<ElasticBulkResponse>({
       method: "POST",
-      path: "/_bulk?refresh=wait_for&filter_path=errors,items.*._id,items.*._index,items.*.status,items.*.error",
+      path: BULK_PATH,
       body: `${payload.join("\n")}\n`,
       contentType: "application/x-ndjson",
       signal,
       ignoreStatuses: [404],
     });
-    if (response.body?.errors) {
-      throw new SearchAdapterError("INTERNAL", getBulkFailureMessage(response.body));
-    }
+    assertBulkSucceeded(response.body, versioned);
   }
 
   async clear(resource: string, signal?: AbortSignal): Promise<void> {

@@ -17,7 +17,11 @@ import type {
   SearchAllResult,
   InitializeParams
 } from "@searchfn/adapter-contracts";
-import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED } from "@searchfn/adapter-contracts";
+import {
+  SearchAdapterError,
+  SEARCH_ADAPTER_DISPOSED,
+  normalizeWriteVersion
+} from "@searchfn/adapter-contracts";
 
 type DocId = string | number;
 
@@ -38,6 +42,8 @@ interface ResourceEngine {
   vocabulary: Set<string>;
   vocabularyRefs: Map<string, number>;
   fuzzyCache: Map<string, string[]>;
+  /** Highest applied write version per doc key; kept after a versioned remove as a tombstone. */
+  versions: Map<string, number>;
 }
 
 export class MemoryAdapter implements SearchAdapter {
@@ -49,6 +55,7 @@ export class MemoryAdapter implements SearchAdapter {
     fieldBoosts: true,
     prefix: true,
     metadataFilters: true,
+    versionedWrites: true,
   };
   private static readonly MAX_INDEX_BATCH_SIZE = 10_000;
 
@@ -81,7 +88,8 @@ export class MemoryAdapter implements SearchAdapter {
       fieldNames: new Set(),
       vocabulary: new Set(),
       vocabularyRefs: new Map(),
-      fuzzyCache: new Map()
+      fuzzyCache: new Map(),
+      versions: new Map()
     };
   }
 
@@ -186,6 +194,20 @@ export class MemoryAdapter implements SearchAdapter {
     const entry = engine.postings.get(key) ?? new Map<string, PostingInfo>();
     entry.set(docKey, { docId, frequency, metadata });
     engine.postings.set(key, entry);
+  }
+
+  /**
+   * Records `version` for the doc and returns true when the write should apply: always for an
+   * unversioned write, otherwise only when the version is higher than the one held.
+   */
+  private acceptVersion(engine: ResourceEngine, docId: DocId, version: unknown): boolean {
+    const next = normalizeWriteVersion(version);
+    if (next === undefined) return true;
+    const docKey = this.toKey(docId);
+    const held = engine.versions.get(docKey);
+    if (held !== undefined && next <= held) return false;
+    engine.versions.set(docKey, next);
+    return true;
   }
 
   private postingKey(field: string, term: string): string {
@@ -389,6 +411,7 @@ export class MemoryAdapter implements SearchAdapter {
         );
         for (const doc of chunk) {
           this.assertNotAborted(signal, "Index operation");
+          if (!this.acceptVersion(engine, doc.id, doc.version)) continue;
           this.removeDocFromEngine(engine, doc.id);
           this.addDocToEngine(engine, doc.id, doc.fields, doc.metadata);
         }
@@ -417,14 +440,18 @@ export class MemoryAdapter implements SearchAdapter {
     }
   }
 
-  remove({ resource, ids, signal }: RemoveParams): Promise<void> {
+  remove({ resource, ids, signal, versions }: RemoveParams): Promise<void> {
     try {
       this.assertNotDisposed();
       this.assertNotAborted(signal, "Remove operation");
-      const engine = this.resources.get(resource);
+      // A versioned remove of an unseen id still records its tombstone.
+      const engine = versions
+        ? this.getOrCreateResource(resource)
+        : this.resources.get(resource);
       if (!engine) return Promise.resolve();
       for (const id of ids) {
         this.assertNotAborted(signal, "Remove operation");
+        if (!this.acceptVersion(engine, id, versions?.[String(id)])) continue;
         this.removeDocFromEngine(engine, id);
       }
       return Promise.resolve();

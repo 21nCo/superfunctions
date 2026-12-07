@@ -1,9 +1,13 @@
-import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
+import { searchfnAdapterVitestConfig } from "../adapter-contracts/adapter-vitest.config";
 
-export default defineConfig({
-  test: {
-    globals: true,
-    environment: "node",
-    include: ["src/**/*.test.ts", "__tests__/**/*.test.ts"]
-  }
+// Test against the Elasticsearch adapter source this adapter extends, without a prior dist build.
+export default searchfnAdapterVitestConfig({
+  resolve: {
+    alias: {
+      "@searchfn/adapter-elasticsearch": fileURLToPath(
+        new URL("../adapter-elasticsearch/src/index.ts", import.meta.url),
+      ),
+    },
+  },
 });

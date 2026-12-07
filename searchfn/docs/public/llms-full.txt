@@ -1534,6 +1534,16 @@ async remove(params: RemoveParams): Promise<void> {
 
 If a backend rejects unknown IDs, swallow that — `remove` should be idempotent.
 
+### Optional: write versions
+
+A document may carry a `version` (for example a record's committed server revision from DataFn), and `remove` may get `versions`, keyed by `String(id)`. Versions are non-negative safe integers. An adapter that honors them declares `capabilities.versionedWrites: true` and:
+
+- applies an index or remove only when its version is higher than the version it holds for that id;
+- treats an older or equal write as a successful no-op, not an error;
+- keeps the version of a remove as a tombstone, so a late upsert with a lower version cannot recreate the document. A tombstone must outlast the longest write the adapter may still be retrying.
+
+Writes without a version behave as before. An adapter that does not declare `versionedWrites` indexes and removes versioned writes as if they had no version. The memory adapter keeps versions until `clear` or `dispose`; the OpenSearch adapter uses external versioning (`version_type=external`) and sets `index.gc_deletes` in `initialize`.
+
 ## Step 6 — implement clear
 
 ```typescript
@@ -1615,7 +1625,7 @@ describe("MyAdapter contract", () => {
 });
 ```
 
-The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
+The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, versioned writes (ordering checks run only when `capabilities.versionedWrites` is true), clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
 
 ## Skeleton
 

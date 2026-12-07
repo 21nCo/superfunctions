@@ -1,4 +1,4 @@
-import type { SearchAdapter } from "@searchfn/adapter-contracts";
+import { normalizeWriteVersion, type SearchAdapter } from "@searchfn/adapter-contracts";
 import type { SearchProvider } from "@datafn/core";
 import {
   instrumentMethods,
@@ -52,6 +52,8 @@ interface UpdateIndicesParams {
   resource: string;
   records: Record<string, unknown>[];
   operation: "upsert" | "delete";
+  /** Committed server revisions by record ID, passed to the adapter as write versions. */
+  revisions?: Record<string, number>;
 }
 
 class SearchProviderError extends Error {
@@ -101,19 +103,23 @@ export function createSearchProvider(
       return ids.map((id: string | number) => String(id));
     },
 
-    async updateIndices({ resource, records, operation }: UpdateIndicesParams) {
+    async updateIndices({ resource, records, operation, revisions }: UpdateIndicesParams) {
       if (operation === "delete") {
-        await adapter.remove({
-          resource,
-          ids: records.map((r: Record<string, unknown>) => String(r.id)),
-        });
+        const ids = records.map((r: Record<string, unknown>) => String(r.id));
+        const versions = revisionsFor(ids, revisions);
+        await adapter.remove({ resource, ids, ...(versions ? { versions } : {}) });
       } else {
         const searchFieldNames = resourceFields[resource];
-        const documents = records.map((r: Record<string, unknown>) => ({
-          id: String(r.id),
-          fields: extractFields(r, searchFieldNames),
-          metadata: extractMetadata(r),
-        }));
+        const documents = records.map((r: Record<string, unknown>) => {
+          const id = String(r.id);
+          const version = revisionOf(revisions, id);
+          return {
+            id,
+            fields: extractFields(r, searchFieldNames, version),
+            metadata: extractMetadata(r),
+            ...(version !== undefined ? { version } : {}),
+          };
+        });
         await adapter.index({ resource, documents });
       }
     },
@@ -250,12 +256,45 @@ function assertMetadataFiltersSupported(
   }
 }
 
+function revisionOf(revisions: Record<string, number> | undefined, id: string): number | undefined {
+  if (!revisions || !Object.prototype.hasOwnProperty.call(revisions, id)) return undefined;
+  return normalizeWriteVersion(revisions[id]);
+}
+
+function revisionsFor(
+  ids: string[],
+  revisions: Record<string, number> | undefined,
+): Record<string, number> | undefined {
+  if (!revisions) return undefined;
+  const versions: Record<string, number> = {};
+  let found = false;
+  for (const id of ids) {
+    const version = revisionOf(revisions, id);
+    if (version === undefined) continue;
+    versions[id] = version;
+    found = true;
+  }
+  return found ? versions : undefined;
+}
+
+/**
+ * DataFn adds the server revision to an upserted record as a numeric `revision` field when the
+ * resource has no application field of that name. That copy is write metadata, not record text,
+ * so the default field selection leaves it out. An explicitly configured field list is kept as is.
+ */
+function isServerRevisionField(record: Record<string, unknown>, key: string, version: number | undefined): boolean {
+  return key === "revision" && version !== undefined && record.revision === version;
+}
+
 function extractFields(
   record: Record<string, unknown>,
   fields?: string[],
+  version?: number,
 ): Record<string, string> {
   const result: Record<string, string> = {};
-  const keys = fields ?? Object.keys(record).filter((k) => k !== "id");
+  const keys =
+    fields ??
+    Object.keys(record).filter((k) => k !== "id" && !isServerRevisionField(record, k, version));
   for (const key of keys) {
     const value = record[key];
     if (value === null || value === undefined) {
