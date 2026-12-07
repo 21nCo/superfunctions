@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, syml
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import { fixtureSet } from "./fixtures/icon-set.js";
 
@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const react19 = createRequire(require.resolve("@iconfn/react-19-test/package.json"));
 let project: string;
 let configFile: string;
+const io = { log: () => {}, error: vi.fn() };
 
 beforeEach(() => {
   project = mkdtempSync(join(tmpdir(), "iconfn-react-"));
@@ -29,10 +30,13 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => rmSync(project, { recursive: true, force: true }));
+afterEach(() => {
+  io.error.mockClear();
+  rmSync(project, { recursive: true, force: true });
+});
 
 function generate(...flags: string[]) {
-  return runCli(["generate", "--config", configFile, ...flags], { log: () => {}, error: () => {} });
+  return runCli(["generate", "--config", configFile, ...flags], io);
 }
 
 function linkPackage(name: string, resolver: NodeJS.Require): void {
@@ -67,6 +71,7 @@ describe("React target", () => {
       targets: [{ framework: "react", outDir: "generated" }],
     }));
     expect(generate()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`React target reserves the component name "${name}"`));
     expect(readdirSync(project)).not.toContain("generated");
   });
 
