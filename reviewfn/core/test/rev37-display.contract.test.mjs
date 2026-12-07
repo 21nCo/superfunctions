@@ -13,13 +13,25 @@ async function fixture(argv) {
   return { expected: { ...expected, policyDigest: sha256("trusted fixture policy") }, ...execution };
 }
 
+async function deriveVerified(expected, receipt, store) {
+  const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
+  assert.equal(result.status, "verified");
+  return result;
+}
+
 async function verifiedDisplay(argv, exitCode = 0) {
   const execution = await fixture(argv);
   const { expected, receipt, store } = execution;
   receipt.terminal.exitCode = exitCode;
-  const result = await verifyAndDeriveGateReceipt(expected, receipt, store);
-  assert.equal(result.status, "verified");
+  const result = await deriveVerified(expected, receipt, store);
   return { ...execution, result, display: result.receipt };
+}
+
+async function assertInvalidContextWithoutReads(expected, receipt, store, reads) {
+  assert.deepEqual(await verifyAndDeriveGateReceipt(expected, receipt, store), {
+    status: "failed", reason: "invalid-context",
+  });
+  assert.deepEqual(reads, []);
 }
 
 const value = ["fixture", "credential"].join("-");
@@ -60,8 +72,7 @@ test("published identifiers redact overlapping credentials without losing live i
   const attemptId = `Bearer abc/token ${value}`;
   const context = { ...expected, gate: { ...expected.gate, id: skValue }, runId, attemptId };
   const live = { ...receipt, gateId: skValue, runId, attemptId };
-  const result = await verifyAndDeriveGateReceipt(context, live, store);
-  assert.equal(result.status, "verified");
+  const result = await deriveVerified(context, live, store);
   assert.equal(JSON.stringify(result).includes(value), false);
   assert.equal(result.receipt.gateId, "[REDACTED]");
   assert.equal(result.receipt.runId, "token [REDACTED] [REDACTED]");
@@ -69,8 +80,7 @@ test("published identifiers redact overlapping credentials without losing live i
   assert.equal(await checkDisplayGateReceipt(result.receipt, context, live, store), true);
 
   const retry = { attemptId: `Bearer abc/token ${["fixture", "alternate"].join("-")}` };
-  const current = await verifyAndDeriveGateReceipt({ ...context, ...retry }, { ...live, ...retry }, store);
-  assert.equal(current.status, "verified");
+  const current = await deriveVerified({ ...context, ...retry }, { ...live, ...retry }, store);
   assert.equal(current.receipt.attemptId, result.receipt.attemptId);
   assert.notEqual(current.receipt.recordDigest, result.receipt.recordDigest);
 });
@@ -132,9 +142,7 @@ test("a matching but malformed commit cannot bind a receipt", async () => {
   for (const commit of [undefined, 7, "", "abc123"]) {
     const context = { ...expected, commit };
     const live = { ...receipt, commit };
-    assert.deepEqual(await verifyAndDeriveGateReceipt(context, live, store), {
-      status: "failed", reason: "invalid-context",
-    });
+    await assertInvalidContextWithoutReads(context, live, store, reads);
     assert.equal(await checkDisplayGateReceipt({}, context, live, store), false);
   }
   assert.deepEqual(reads, []);
@@ -146,9 +154,6 @@ test("oversized approved argv fails before reading logs", async () => {
     ["fixture-lint", ...Array(64).fill("--check")],
   ]) {
     const { expected, receipt, store, reads } = await fixture(argv);
-    assert.deepEqual(await verifyAndDeriveGateReceipt(expected, receipt, store), {
-      status: "failed", reason: "invalid-context",
-    });
-    assert.deepEqual(reads, []);
+    await assertInvalidContextWithoutReads(expected, receipt, store, reads);
   }
 });
