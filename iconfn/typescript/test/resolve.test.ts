@@ -1,0 +1,93 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import lucideManifest from "@iconify-json/lucide/package.json";
+import { resolveIcon } from "../src/index.js";
+
+const cwd = process.cwd();
+const tempDirs: string[] = [];
+
+function aggregateFixture(): { cwd: string; icons: string } {
+  const root = mkdtempSync(join(tmpdir(), "iconfn-icon-sets-"));
+  tempDirs.push(root);
+  const directory = join(root, "node_modules", "@iconify", "json");
+  mkdirSync(join(directory, "json"), { recursive: true });
+  const icons = join(directory, "json", "fixture.json");
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "@iconify/json", version: "1.0.0" }));
+  writeFileSync(join(directory, "collections.json"), JSON.stringify({
+    fixture: { name: "Fixture icons", license: { title: "CC BY", spdx: "CC-BY-4.0" }, author: { name: "Example" } },
+  }));
+  writeFileSync(icons, JSON.stringify({
+    prefix: "fixture",
+    width: 16,
+    height: 24,
+    icons: { base: { body: '<path d="M0 0H16V24Z"/>' } },
+    aliases: { flipped: { parent: "base", hFlip: true }, "turned-left": { parent: "flipped", rotate: 1 } },
+  }));
+  return { cwd: root, icons };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  for (const directory of tempDirs.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe("resolveIcon", () => {
+  it("reads a dedicated set and resolves an alias to its body and dimensions", () => {
+    const house = resolveIcon("lucide:house", { cwd });
+    expect(house).toMatchObject({ prefix: "lucide", name: "house", width: 24, height: 24 });
+    expect(house.body).toContain("<path");
+    expect(house.set).toMatchObject({ name: "Lucide", version: lucideManifest.version, license: { spdx: "ISC" } });
+    const alias = resolveIcon("lucide:home", { cwd });
+    expect(alias).toEqual({ ...house, name: "home" });
+    expect(resolveIcon("mdi:account", { cwd }).set.license?.spdx).toBe("Apache-2.0");
+  });
+
+  it("uses aggregate set metadata and applies chained alias transforms", () => {
+    const fixture = aggregateFixture();
+    const base = resolveIcon("fixture:base", fixture);
+    const alias = resolveIcon("fixture:turned-left", fixture);
+    expect(alias).toMatchObject({ width: 24, height: 16, set: {
+      name: "Fixture icons", version: "1.0.0", license: { spdx: "CC-BY-4.0" }, author: { name: "Example" },
+    } });
+    expect(alias.body).toContain('transform="');
+    expect(alias.body).toContain(base.body);
+    expect(alias.body).not.toBe(base.body);
+  });
+
+  it("caches each resolved set and keeps returned metadata independent", () => {
+    const fixture = aggregateFixture();
+    const icon = resolveIcon("fixture:base", fixture);
+    if (icon.set.license) icon.set.license.spdx = "MIT";
+    writeFileSync(fixture.icons, "{}");
+    expect(resolveIcon("fixture:base", fixture)).toMatchObject({ body: icon.body, set: { license: { spdx: "CC-BY-4.0" } } });
+  });
+
+  it("explains which packages to install for a missing prefix", () => {
+    expect(() => resolveIcon("uninstalled:house", { cwd })).toThrow(/@iconify-json\/uninstalled or @iconify\/json/);
+  });
+
+  it("names up to five nearby matches for an unknown icon", () => {
+    const { cwd } = aggregateFixture();
+    expect(() => resolveIcon("fixture:baze", { cwd })).toThrow(/Unknown icon .*Closest names: base, [^.]+\./);
+    expect(() => resolveIcon("lucide:hous", { cwd: process.cwd() })).toThrow(/Closest names: house,/);
+  });
+
+  it.each(["Lucide:house", "lucide:HOUSE", "lucide:snake_case", "-lucide:house", "lucide:-house", "lucide:", ":house", "lucide:..", "../icons:house", "lucide:house:room"])(
+    "rejects the malformed reference %j before package lookup",
+    (ref) => expect(() => resolveIcon(ref, { cwd })).toThrow(/Invalid icon reference/),
+  );
+
+  it("does not call fetch or the Node HTTP request methods", () => {
+    const unplanned = vi.fn(() => { throw new Error("Unexpected network call"); });
+    vi.stubGlobal("fetch", unplanned);
+    vi.spyOn(http, "request").mockImplementation(unplanned);
+    vi.spyOn(https, "request").mockImplementation(unplanned);
+    expect(resolveIcon("lucide:house", { cwd }).body).toContain("<path");
+    expect(unplanned).not.toHaveBeenCalled();
+  });
+});
