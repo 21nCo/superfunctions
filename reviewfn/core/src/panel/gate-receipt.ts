@@ -1,0 +1,73 @@
+import { isDeepStrictEqual } from "node:util";
+
+import { digestJson } from "../canonical.js";
+import { redactArgv, redactText } from "../redaction.js";
+import type { ArtifactStore } from "../types.js";
+import { panelGateStructureIssues } from "./gate-policy.js";
+import { verifyLiveGateReceipt, type GateLogReference } from "./gate-proof.js";
+import type { PanelGate } from "./types.js";
+
+interface GateReceiptContext {
+  readonly gate: PanelGate;
+  readonly runId: string;
+  readonly attemptId: string;
+  readonly policyDigest: string;
+  readonly commit: string;
+}
+
+export interface DisplayGateReceipt {
+  readonly kind: "display-gate-receipt";
+  readonly gateId: string;
+  readonly runId: string;
+  readonly attemptId: string;
+  readonly policyDigest: string;
+  readonly commit: string;
+  readonly command: readonly string[];
+  readonly terminal: { readonly status: "completed"; readonly exitCode: number };
+  readonly stdout: GateLogReference;
+  readonly stderr: GateLogReference;
+  /** Binds this record to the exact live argv, execution and policy, independently of the redacted display. */
+  readonly recordDigest: string;
+}
+
+/** The expected context comes from the selected policy and current attempt. Only live proof can produce a display receipt. */
+export async function verifyAndDeriveGateReceipt(
+  expected: GateReceiptContext,
+  liveReceipt: unknown,
+  artifacts: Pick<ArtifactStore, "get">,
+) {
+  const { gate, policyDigest } = expected;
+  if (typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) || panelGateStructureIssues([gate]).length > 0) {
+    return { status: "failed", reason: "invalid-context" } as const;
+  }
+  const verified = await verifyLiveGateReceipt(expected, liveReceipt, artifacts);
+  if (verified.status === "failed") return verified;
+
+  const live = verified.proof.receipt;
+  const receipt: DisplayGateReceipt = {
+    kind: "display-gate-receipt",
+    gateId: redactText(live.gateId, []),
+    runId: redactText(live.runId, []),
+    attemptId: redactText(live.attemptId, []),
+    policyDigest,
+    commit: redactText(live.commit, []),
+    command: redactArgv(live.argv),
+    // Match the representation JSON uses for a negative zero exit code.
+    terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
+    stdout: live.stdout,
+    stderr: live.stderr,
+    recordDigest: digestJson({ live, policyDigest }),
+  };
+  return { status: "verified", receipt } as const;
+}
+
+/** A stored receipt is corroborated by the current execution and retained logs, even when it is an exact copy. */
+export async function checkDisplayGateReceipt(
+  storedReceipt: unknown,
+  expected: GateReceiptContext,
+  liveReceipt: unknown,
+  artifacts: Pick<ArtifactStore, "get">,
+): Promise<boolean> {
+  const result = await verifyAndDeriveGateReceipt(expected, liveReceipt, artifacts);
+  return result.status === "verified" && isDeepStrictEqual(storedReceipt, result.receipt);
+}

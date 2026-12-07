@@ -8,7 +8,7 @@ import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { verifyLiveGateReceipt } from "../src/panel/gate-proof.js";
+import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
 import { gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 function report(): ReviewReport {
@@ -73,14 +73,20 @@ describe("report validation", () => {
 });
 
 describe("artifact safety", () => {
-  it("verifies a live gate receipt against the file store until its logs expire", async () => {
+  it("derives a display receipt and checks it against the file store until its logs expire", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "reviewfn-gate-proof-"));
     try {
       const store = new FileArtifactStore(root);
-      const { expected, receipt } = await gateProofFixture(store.put.bind(store));
-      await expect(verifyLiveGateReceipt(expected, receipt, store)).resolves.toMatchObject({ status: "verified" });
+      const value = ["fixture", "credential"].join("-");
+      const { expected, receipt } = await gateProofFixture(store.put.bind(store), ["fixture-lint", "--token", value]);
+      const context = { ...expected, policyDigest: digestJson("fixture panel policy") };
+      const result = await verifyAndDeriveGateReceipt(context, receipt, store);
+      if (result.status !== "verified") throw new Error(result.reason);
+      expect(result.receipt.command).toEqual(["fixture-lint --token [REDACTED]"]);
+      const stored = JSON.parse(JSON.stringify(result.receipt));
+      await expect(checkDisplayGateReceipt(stored, context, receipt, store)).resolves.toBe(true);
       await store.deleteExpired(new Date(Date.now() + 2 * 86_400_000));
-      await expect(verifyLiveGateReceipt(expected, receipt, store)).resolves.toEqual({ status: "failed", reason: "unverified-logs" });
+      await expect(checkDisplayGateReceipt(stored, context, receipt, store)).resolves.toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

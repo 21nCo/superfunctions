@@ -13,6 +13,13 @@ export function redactText(input: string, secrets: readonly string[]): string {
   return output;
 }
 
+/** Display literal argv with the same credential patterns as text, including across argument boundaries. */
+export function redactArgv(argv: readonly string[]): string[] {
+  const line = redactText(argv.join(" "), []);
+  const argumentsForDisplay = argv.map(argument => redactText(argument, []));
+  return argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];
+}
+
 /** Redact JSON values and keys without corrupting JSON syntax. Exact scalar credentials become redaction strings. */
 export function redactJson<T>(input: T, secrets: readonly string[]): T {
   if ((input === null || typeof input === "number" || typeof input === "boolean") && secrets.some(secret => secret && secret === String(input))) return "[REDACTED]" as T;
