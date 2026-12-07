@@ -10,11 +10,12 @@ import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.j
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
-type InlineStyleTools = {
+type SourceTools = {
   getCssTokens: CssTokens;
   presentationByElement: typeof import("@iconify/tools/lib/svg/data/attributes")["tagSpecificPresentationalAttributes"];
+  definitionsOutsideWrapper: ReadonlySet<string>;
 };
-type Tools = typeof import("@iconify/tools") & InlineStyleTools;
+type Tools = typeof import("@iconify/tools") & SourceTools;
 type SvgElement = InstanceType<Tools["SVG"]>["$svg"];
 const iconName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -32,15 +33,17 @@ async function loadTools(require: NodeRequire): Promise<Tools> {
   } catch (error) {
     throw new Error("Custom icon sets need @iconify/tools 5.0.14 or later in the 5.x series. Install it in the project containing the IconFn config.", { cause: error });
   }
-  const [tools, css, attributes] = await Promise.all([
+  const [tools, css, attributes, tags] = await Promise.all([
     import(pathToFileURL(entry).href),
     import(pathToFileURL(join(dirname(entry), "css/parser/tokens.js")).href),
     import(pathToFileURL(join(dirname(entry), "svg/data/attributes.js")).href),
+    import(pathToFileURL(join(dirname(entry), "svg/data/tags.js")).href),
   ]);
   return {
     ...tools,
     getCssTokens: css.getTokens,
     presentationByElement: attributes.tagSpecificPresentationalAttributes,
+    definitionsOutsideWrapper: new Set([...tags.maskTags, ...tags.reusableElementsWithPalette]),
   } as Tools;
 }
 
@@ -80,7 +83,7 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
-function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: InlineStyleTools): void {
+function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: SourceTools): boolean {
   const supported = Object.hasOwn(presentationByElement, element) ? presentationByElement[element] : undefined;
   // The tokenizer finds punctuation in a lowercased copy. Preserve offsets
   // when a character such as İ expands during lowercasing.
@@ -107,20 +110,27 @@ function checkInlineStyle(css: string, element: string, { getCssTokens, presenta
     }
     checkSvgStyleDeclaration(property, token.value);
   }
+  return tokens.length > 2;
 }
 
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
-function checkSource(file: string, inlineStyles: InlineStyleTools): void {
+function checkSource(file: string, tools: SourceTools): void {
   const parser = new SaxesParser({ xmlns: true });
-  let atRoot = true;
+  let depth = 0;
+  let hasRootPaint = false;
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
   parser.on("processinginstruction", () => { throw new Error("processing instructions are unsupported"); });
   parser.on("opentag", (tag) => {
+    const atRoot = ++depth === 1;
     if (atRoot && (tag.local !== "svg" || (tag.uri && tag.uri !== svgNamespace))) {
       throw new Error("expected an SVG document");
     }
-    atRoot = false;
+    // Iconify moves root presentation attributes to a group but leaves
+    // certain direct definitions outside it, changing their inherited paint.
+    if (depth === 2 && hasRootPaint && tools.definitionsOutsideWrapper.has(tag.name)) {
+      throw new Error(`root SVG paint can change the artwork in <${tag.name}>. Put the paint on the affected SVG elements.`);
+    }
     if (tag.local.toLowerCase() === "style") {
       throw new Error("embedded SVG stylesheets are unsupported. Inline the styles on the SVG elements, for example with SVGO's inlineStyles plugin.");
     }
@@ -129,12 +139,18 @@ function checkSource(file: string, inlineStyles: InlineStyleTools): void {
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
-      if (name === "style") checkInlineStyle(value, tag.local, inlineStyles);
+      if (name === "style") {
+        const hasDeclarations = checkInlineStyle(value, tag.local, tools);
+        if (atRoot && hasDeclarations) hasRootPaint = true;
+      } else if (atRoot && tools.presentationByElement.g.has(name)) {
+        hasRootPaint = true;
+      }
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
       }
     }
   });
+  parser.on("closetag", () => { depth--; });
   parser.write(readFileSync(file, "utf8")).close();
 }
 

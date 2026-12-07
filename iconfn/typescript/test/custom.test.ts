@@ -211,6 +211,45 @@ describe("local SVG sets", () => {
     expect(read("svg/BrandMark.svg")).toContain('paint-order="stroke"');
   });
 
+  const maskBody = (paint = "") => `<mask id="stencil"><rect width="12" height="12"${paint}/></mask>`
+    + '<path mask="url(#stencil)" fill="red" d="M1 1L10 1L10 10z"/>';
+
+  it.each(['fill="white"', 'style="fill:white"'])("refuses a direct mask inheriting root %s before writing", async (rootPaint) => {
+    linkTools();
+    source("Mark.svg", maskBody(), rootPaint);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*root SVG paint.*<mask>.*Put the paint on the affected SVG elements/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("refuses inherited root colour in a direct gradient", async () => {
+    linkTools();
+    source("Mark.svg", '<linearGradient id="paint"><stop stop-color="currentColor"/></linearGradient>'
+      + '<path fill="url(#paint)" d="M1 1L10 1L10 10z"/>', 'color="red"');
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*root SVG paint.*<linearGradient>/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("preserves the explicit paint of a direct mask", async () => {
+    linkTools();
+    source("Mark.svg", maskBody(' fill="white"'));
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('<mask id="iconfn-BrandMark-1"><rect width="12" height="12" fill="white"/>');
+    expect(read("svg/BrandMark.svg")).toContain('mask="url(#iconfn-BrandMark-1)" fill="red"');
+  });
+
+  it("keeps root paint when all artwork stays within the generated wrapper", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M1 1L10 1L10 10z"/>', 'style="fill:red"');
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('<g fill="red"><path');
+  });
+
   it("reports the original filename when Iconify rejects a source", async () => {
     linkTools();
     source("Mark.svg", '<path d="M0 0h10v10z"/>', "", "wrong-box");
