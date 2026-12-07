@@ -220,10 +220,22 @@ test("records missing from the listing need a current matching identity", () => 
   const withRefresh = classify(() => {
     if (listed) return [directoryMatch];
     listed = true;
-    return [];
+    return [{ ...live, started: live.started - 1 }];
   }, { onlyNamedPaths: true });
   assert.deepEqual(withRefresh.owned, [directoryMatch]);
   assert.equal(classify(() => [], { onlyNamedPaths: true }).owned.length, 0);
+});
+
+test("a reused PID in the listing stays excluded when the identity recheck fails", () => {
+  const stale = snapshot(298, 1200);
+  const absent = snapshot(299, 1200);
+  const replacement = { ...stale, started: 1201 };
+  const launches = parseLaunchRecords(line(stale) + line(absent), run).records;
+  const result = classifyProcessSnapshot(() => [replacement], () => ({
+    roots: ["/run-a"], run, launches, readAncestry: () => new Map(),
+  }));
+  assert.deepEqual(result.owned, []);
+  assert.deepEqual(result.ambiguous.map(({ pid }) => pid), [absent.pid]);
 });
 
 test("an unfinished intent fails the check without attributing a child and a completion closes it", () => {

@@ -596,7 +596,9 @@ export function classifyProcessSnapshot(list, scope) {
   for (const record of missing) {
     const identity = identityOf(record, states);
     if (identity?.same) live.push(states.get(record.pid));
-    else if (!identity) unresolved.push({ ...record, command: "Recorded launch: current identity could not be read." });
+    else if (!identity && !byPid.has(record.pid)) {
+      unresolved.push({ ...record, command: "Recorded launch: current identity could not be read." });
+    }
   }
   // A fresh listing can supply command and directory details for a matching identity. If it still
   // misses the process, a run or file can use the verified identity alone. Directory cleanup also
