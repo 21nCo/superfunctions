@@ -42,6 +42,7 @@ interface SearchOptions {
 
 export function searchIcons(query: string, { prefix: selectedPrefix, limit, config, report }: SearchOptions): SearchResult[] {
   const normalized = query.trim().toLowerCase();
+  if (!normalized) throw new Error("Provide one search query.");
   const cwd = optionalConfig(config)?.configDir ?? process.cwd();
   const matches: Array<{ rank: number; result: SearchResult }> = [];
   for (const { prefix, data, metadata, searchLabels, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true, report })) {

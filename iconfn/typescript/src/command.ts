@@ -54,7 +54,7 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
       break;
     }
     case "search": {
-      if (positionals.length !== 1 || !positionals[0].trim()) throw new Error("Provide one search query.");
+      if (positionals.length !== 1) throw new Error("Provide one search query.");
       const rawLimit = values.limit ?? "20";
       const limit = Number(rawLimit);
       if (!/^\d+$/.test(rawLimit) || !Number.isSafeInteger(limit) || limit < 1) {

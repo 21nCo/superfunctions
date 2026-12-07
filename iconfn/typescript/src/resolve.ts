@@ -78,9 +78,9 @@ function locateData(require: NodeRequire, name: string, iconsPath: string, infoP
   return info && isWithinDirectory(root, info) ? { package: name, manifest, icons, info } : undefined;
 }
 
-export function findInstalledSet(require: NodeRequire, prefix: string): PackageFiles | undefined {
+export function findInstalledSet(require: NodeRequire, prefix: string, includeAggregate = true): PackageFiles | undefined {
   return locateData(require, `@iconify-json/${prefix}`, "icons.json", "info.json")
-    ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json");
+    ?? (includeAggregate ? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json") : undefined);
 }
 
 function directoryEntries(directory: string): string[] {
@@ -100,25 +100,25 @@ function discoverSets(require: NodeRequire, report: (message: string) => void) {
       if (iconNamePattern.test(name)) prefixes.add(name);
     }
   }
-  const aggregate = resolveOptional(require, "@iconify/json/package.json");
-  if (aggregate) {
-    const root = dirname(aggregate);
-    const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
-    if (collections && isWithinDirectory(root, collections)) {
-      try {
+  try {
+    const aggregate = resolveOptional(require, "@iconify/json/package.json");
+    if (aggregate) {
+      const root = dirname(aggregate);
+      const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
+      if (collections && isWithinDirectory(root, collections)) {
         const data = readJson<unknown>(collections);
         if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
         for (const prefix of Object.keys(data)) if (iconNamePattern.test(prefix)) prefixes.add(prefix);
-      } catch (error) {
-        skipAggregate = true;
-        report(`Skipping @iconify/json: ${error instanceof Error ? error.message : String(error)}.`);
+      }
+      for (const filename of directoryEntries(join(root, "json"))) {
+        if (!filename.endsWith(".json")) continue;
+        const prefix = filename.slice(0, -5);
+        if (iconNamePattern.test(prefix)) prefixes.add(prefix);
       }
     }
-    for (const filename of directoryEntries(join(root, "json"))) {
-      if (!filename.endsWith(".json")) continue;
-      const prefix = filename.slice(0, -5);
-      if (iconNamePattern.test(prefix)) prefixes.add(prefix);
-    }
+  } catch (error) {
+    skipAggregate = true;
+    report(`Skipping @iconify/json: ${error instanceof Error ? error.message : String(error)}.`);
   }
   return { prefixes: [...prefixes].sort(), skipAggregate };
 }
@@ -135,18 +135,22 @@ export function* installedIconSets(cwd: string, { prefix, keywords = false, repo
   const { prefixes, skipAggregate } = prefix === undefined
     ? discoverSets(require, report) : { prefixes: [prefix], skipAggregate: false };
   for (const name of prefixes) {
-    const files = findInstalledSet(require, name);
-    if (!files) {
-      if (prefix !== undefined) throw new Error(`Icon set "${prefix}" was not found among the installed sets.`);
-      continue;
+    try {
+      const files = findInstalledSet(require, name, !skipAggregate);
+      if (!files) {
+        if (prefix !== undefined) throw new Error(`Icon set "${prefix}" was not found among the installed sets.`);
+        continue;
+      }
+      const set = loadSet(files, name, false);
+      const root = dirname(files.manifest);
+      const metadataPath = keywords && files.package !== "@iconify/json"
+        ? resolveOptional(require, `${files.package}/metadata.json`, "metadata.json") : undefined;
+      const metadata = metadataPath && isWithinDirectory(root, metadataPath) ? readJson<unknown>(metadataPath) : undefined;
+      yield { prefix: name, ...set, keywords: isRecord(metadata) ? metadata : undefined };
+    } catch (error) {
+      if (prefix !== undefined) throw error;
+      report(`Skipping Iconify set "${name}": ${error instanceof Error ? error.message : String(error)}.`);
     }
-    if (skipAggregate && files.package === "@iconify/json") continue;
-    const set = loadSet(files, name, false);
-    const root = dirname(files.manifest);
-    const metadataPath = keywords && files.package !== "@iconify/json"
-      ? resolveOptional(require, `${files.package}/metadata.json`, "metadata.json") : undefined;
-    const metadata = metadataPath && isWithinDirectory(root, metadataPath) ? readJson<unknown>(metadataPath) : undefined;
-    yield { prefix: name, ...set, keywords: isRecord(metadata) ? metadata : undefined };
   }
 }
 

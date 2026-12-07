@@ -141,6 +141,27 @@ describe("search and list", () => {
     expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/Cannot read Iconify JSON.*collections\.json/));
   });
 
+  it("skips an invalid aggregate entry and preserves the other installed sets", async () => {
+    aggregateFixtureSet(project, "bundle", { icons: { moon: shape } });
+    const aggregate = join(project, "node_modules", "@iconify", "json");
+    const collectionsPath = join(aggregate, "collections.json");
+    const collections = JSON.parse(readFileSync(collectionsPath, "utf8"));
+    writeFileSync(collectionsPath, JSON.stringify({ ...collections, damaged: null }));
+    writeFileSync(join(aggregate, "json", "damaged.json"), JSON.stringify({ prefix: "damaged", icons: { moon: shape } }));
+    expect(await run("list", "--json")).toBe(0);
+    expect(output().sets.map((set: { prefix: string }) => set.prefix)).toEqual(["bundle", "locked", "sample"]);
+    expect(await run("search", "moon", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["bundle:moon"]);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipping Iconify set "damaged": Invalid Iconify set metadata/));
+    expect(await run("search", "moon", "--set", "damaged", "--json")).toBe(2);
+  });
+
+  it("requires a nonblank search query", async () => {
+    expect(await run("search", "  ", "--json")).toBe(2);
+    expect(io.error).toHaveBeenCalledWith("Provide one search query.");
+    expect(io.log).not.toHaveBeenCalled();
+  });
+
   it.each(["bad-alias", "effect-alias"])("omits %s when its resolved geometry is unsupported", async (ref) => {
     expect(await run("search", ref, "--set", "sample", "--json")).toBe(0);
     expect(output().results).toEqual([]);
