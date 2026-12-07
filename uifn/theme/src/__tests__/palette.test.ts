@@ -196,4 +196,17 @@ describe('brand palettes', () => {
     expect(measureContrastRatio(vars['--uifn-color-accent-contrast'], accent)).toBeGreaterThanOrEqual(4.5);
     expect(() => generateSwiftTokens(themes, { name: 'example' })).not.toThrow();
   });
+
+  it('reports a sunken surface that only passes contrast in the web gamut', () => {
+    const surfaceMuted = 'oklch(73% 0.4 275)';
+    const themes = createThemeFromPalette({ ...options, dark: { ...dark, text: '#fff', surfaceMuted } });
+    expect(measureContrastRatio('#fff', surfaceMuted)).toBeGreaterThanOrEqual(4.5);
+    expect(mountTheme(themes.dark).vars['--uifn-color-surface-sunken']).toBe(surfaceMuted);
+    expect(() => generateSwiftTokens(themes, { name: 'example' })).toThrowError(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: expect.objectContaining({
+        appearance: 'dark', foreground: 'color.text.primary', background: 'color.surface.sunken', minimum: 4.5,
+      }),
+    }));
+  });
 });

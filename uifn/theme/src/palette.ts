@@ -176,6 +176,13 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     const [group, name] = ROLE_PATHS[role as PaletteRole];
     colors[group][name] = colorToken(value, colors[group][name]?.$extensions?.uifn?.contrastAgainst);
   }
+  for (const role of ['primary', 'secondary'] as const) {
+    const token = colors.text[role];
+    token.$extensions = { uifn: {
+      ...token.$extensions?.uifn,
+      additionalContrastAgainst: ['color.surface.sunken', 'color.surface.overlay'],
+    } };
+  }
   for (const tone of TONES) {
     const group = colors[tone];
     const solid = group.solid.$value;
@@ -185,22 +192,6 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   colors.accent.text ??= labelOn(colors.accent.subtle.$value);
   if (colors.accent.hover) colors.accent['hover-contrast'] = labelOn(colors.accent.hover.$value);
   return colors;
-}
-
-function validateInsetAndOverlayText(colors: ColorGroups): void {
-  for (const role of ['primary', 'secondary'] as const) {
-    for (const surface of ['sunken', 'overlay'] as const) {
-      const ratio = measureContrastRatio(colors.text[role].$value, colors.surface[surface].$value);
-      if (ratio < CONTRAST_MINIMUM) {
-        throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Token contrast is below the required minimum.', {
-          foreground: `color.text.${role}`,
-          background: `color.surface.${surface}`,
-          contrastRatio: ratio,
-          minimum: CONTRAST_MINIMUM,
-        });
-      }
-    }
-  }
 }
 
 function foundationEntries(value: unknown, defaultRole: string, path: string): Array<[string, unknown]> {
@@ -263,7 +254,6 @@ export function createThemeFromPalette({ name, light, dark, foundations = {} }: 
         tokens: { ...foundationOverrides(foundations), color },
       };
       validateTokenTheme(theme, { exactContrast: true });
-      validateInsetAndOverlayText(color);
       return theme;
     } catch (error) {
       if (!(error instanceof UIFnTokenError)) throw error;

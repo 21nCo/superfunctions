@@ -259,8 +259,8 @@ export function createCustomSurface(options: {
 
 /**
  * The foreground and background token paths a theme's contrast budget covers:
- * the built-in text and tone pairs plus each token's `contrastAgainst`, skipping
- * pairs with a missing or decorative-only token.
+ * the built-in text and tone pairs plus each token's declared targets,
+ * skipping pairs with a missing or decorative-only token.
  */
 export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Array<[string, string]> {
   const pairs: Array<[string, string]> = [
@@ -277,10 +277,16 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
   ];
 
   tokens.forEach((token, path) => {
-    const contrastAgainst = token.$extensions?.uifn?.contrastAgainst;
+    const { contrastAgainst, additionalContrastAgainst } = token.$extensions?.uifn ?? {};
     if (contrastAgainst) {
       pairs.push([path, contrastAgainst]);
     }
+    if (additionalContrastAgainst === undefined) return;
+    if (token.$type !== 'color' || !Array.isArray(additionalContrastAgainst) ||
+      !Array.from(additionalContrastAgainst).every((target) => typeof target === 'string' && /^color\.[\w-]+\.[\w-]+$/.test(target))) {
+      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Additional contrast targets must be color token paths.', { path });
+    }
+    additionalContrastAgainst.forEach((target) => pairs.push([path, target]));
   });
 
   const uniquePairs = Array.from(new Set(pairs.map((pair) => pair.join('|')))).map((pair) =>
@@ -308,9 +314,11 @@ export function validateThemeContrast(
   const pairs = themeContrastPairs(byPath);
 
   pairs.forEach(([foregroundPath, backgroundPath]) => {
-    const foreground = String(byPath.get(foregroundPath)!.$value);
+    const foregroundToken = byPath.get(foregroundPath)!;
+    const foreground = String(foregroundToken.$value);
     const background = String(byPath.get(backgroundPath)!.$value);
-    if (!exactContrast && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
+    const additionalTarget = foregroundToken.$extensions?.uifn?.additionalContrastAgainst?.includes(backgroundPath);
+    if (!exactContrast && !additionalTarget && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
       validateContrastPair(foreground, background);
       return;
     }

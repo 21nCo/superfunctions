@@ -15,6 +15,7 @@ export interface DesignToken {
     uifn?: {
       decorativeOnly?: boolean;
       contrastAgainst?: string;
+      additionalContrastAgainst?: readonly string[];
       minimumContrast?: number;
       fallbackValue?: string | number;
       reducedMotionValue?: string | number;
