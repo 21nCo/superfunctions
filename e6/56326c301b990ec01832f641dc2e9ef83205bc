@@ -1,0 +1,20 @@
+billfn/core/src/__tests__/grants.test.ts
+  h_2d4740d904158b 260-263
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  h_2d4740d904158b 676-736,756-758
+billfn/core/src/service.ts
+  h_2d4740d904158b 4134,4492,4495,4506,4533-4534,4543,4560-4561
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  h_2d4740d904158b 56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e656326c301b990ec01832f641dc2e9ef83205bc",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

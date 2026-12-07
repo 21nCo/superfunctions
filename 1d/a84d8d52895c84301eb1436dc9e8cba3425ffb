@@ -1,0 +1,18 @@
+reviewfn/core/src/panel/gate-proof.ts
+  h_2d4740d904158b 18,82,84,92,94-97,132
+reviewfn/core/test/fixtures/rev37-gate-proof.mjs
+  h_2d4740d904158b 8,14
+reviewfn/core/test/rev37-proof.contract.test.mjs
+  h_2d4740d904158b 50-51,59-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1da84d8d52895c84301eb1436dc9e8cba3425ffb",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

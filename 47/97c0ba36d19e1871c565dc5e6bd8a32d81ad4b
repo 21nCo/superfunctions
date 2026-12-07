@@ -1,0 +1,23 @@
+probefn/docs/artifacts.md
+  s_24b200a953f1ee::t_b593bfffe2c9e6 72-73,81-84
+probefn/packages/session-reporter/src/report-json.ts
+  s_24b200a953f1ee::t_af5b4963469d63 251-253
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_24b200a953f1ee::t_9802e736078f42 10,32,49-53,68,71,75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4797c0ba36d19e1871c565dc5e6bd8a32d81ad4b",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+probefn/docs/artifacts.md
+  s_24b200a953f1ee::t_bd8da4110bd12b 54,81-89
+probefn/packages/browser-runner/src/browser-runner.ts
+  s_24b200a953f1ee::t_d01e0cf1738422 175-177,303,306,319-323
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_c4bc40e3afee34::t_d4069a6002c5a2 1-147
+probefn/packages/browser-runner/src/event-capture.ts
+  s_24b200a953f1ee::t_6fb3e23cd1dac0 6-7,76-77,112-116,175-193,200,215
+probefn/packages/browser-runner/test/action-settlement.test.ts
+  s_24b200a953f1ee::t_0786ef7bd1ff3c 73-92
+probefn/packages/browser-runner/test/browser-runner.test.ts
+  s_c4bc40e3afee34::t_a78cb164cc6ae3 2,7,238,240,244,246-253,256,266,269-288,304,307,310-313,324-326,339-372,395-396,398-414,416-422,426,442-443,446
+probefn/packages/contracts/src/events.ts
+  s_24b200a953f1ee::t_cc7b86ba5beed4 12
+probefn/packages/session-reporter/src/report-json.ts
+  s_24b200a953f1ee::t_c4f8ea011ed37c 165,172,175-176,178-179,260,262
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_24b200a953f1ee::t_c5b9e28488e33d 22
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_c4bc40e3afee34::t_dc0cf167dba4e2 10,42-45,62-65,90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5c4b98a581bd21dce78720a3b9d7f169643f4f49",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c4bc40e3afee34": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23be4-df96-7530-9f2f-440c390a1496",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

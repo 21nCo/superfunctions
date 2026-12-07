@@ -1,0 +1,31 @@
+uifn/bare/CHANGELOG.md
+  s_08314f7d0f536c::t_9984b54969d4fd 3-6
+uifn/bare/package.json
+  s_08314f7d0f536c::t_28781690f2b99f 3,30,33
+uifn/core/CHANGELOG.md
+  s_08314f7d0f536c::t_79b7748916dfd9 3-6
+uifn/core/package.json
+  s_08314f7d0f536c::t_6b3fa95e4161ab 3
+uifn/registry/CHANGELOG.md
+  s_08314f7d0f536c::t_d532c3aba770e2 3-6
+uifn/registry/package.json
+  s_08314f7d0f536c::t_b4874d8730e1bf 3
+uifn/storybook/package.json
+  s_08314f7d0f536c::t_50655972a7ca59 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60a4eb079bd6fdd82b958e06db2884fa93974efb",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+devfn/test-support/README.md
+  s_ce4127d4dc8076::t_232dcd1bb215a8 28-29,32-35,43-44
+devfn/test-support/leak-guard-ownership.test.mjs
+  s_ce4127d4dc8076::t_ea059ad973bd8e 4,132-136,138-139,142-147,168,188-206
+devfn/testing/test/leak-guard.test.ts
+  s_ce4127d4dc8076::t_49e095de095d74 612-693
+devfn/test-support/leak-guard.d.mts
+  s_239fd60f8b4c86::t_f9e4b4e00ee98a 34-35
+devfn/test-support/leak-guard.mjs
+  s_239fd60f8b4c86::t_ac1dcd84adbd36 43-44,46-48,316-319,926,932,945,947,954-973,1020-1051,1055-1058,1064,1070,1132-1133,1136,1141-1180,1182-1187,1388-1390,1406,1430-1432,1472-1474,1493,1505,1508-1514,1526-1528,1561,1943
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf55b3ff017bec2e54324db1b91ad8d6678d5da6",
+  "prompts": {},
+  "sessions": {
+    "s_239fd60f8b4c86": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24671-bde7-7632-af13-f5904e45e068",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_ce4127d4dc8076": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2457f-031f-7773-a532-95ad866e49ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
