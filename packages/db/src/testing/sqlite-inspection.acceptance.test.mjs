@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { readSqliteModel } from '../adapters/sqlite-metadata.ts';
-import { expectedKeys, fieldColumns, readStoredRows, seedStatements, table } from './sqlite-inspection-fixture.mjs';
+import {
+  expectedKeys, fieldColumns, readStoredRows, seedStatements, table, virtualTableStatement,
+} from './sqlite-inspection-fixture.mjs';
+
+const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
+const unverifiedForeignKeys = 'Could not confirm that the SQLite table has no foreign keys';
 
 function openNodeSqlite(t, seed = seedStatements) {
   const db = new DatabaseSync(':memory:');
@@ -16,7 +21,7 @@ function openNodeSqlite(t, seed = seedStatements) {
   t.after(close);
   for (const sql of seed) db.exec(sql);
   const query = async (sql, params = []) => db.prepare(sql).all(...params);
-  return { query, close };
+  return { db, query, close };
 }
 
 test('reads mapped SQLite columns and constraints without changing rows', async (t) => {
@@ -39,14 +44,11 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   assert.ok(!statements[0].sql.includes(table));
   assert.deepEqual(await readStoredRows(query), before);
 
-  for (const mapping of [
-    { table: 'no_references', columns: { id: 'entry_id' } },
-    { table: 'entry_search', columns: { content: 'body' } },
-  ]) {
-    const empty = await readSqliteModel(query, mapping);
-    assert.equal(empty.status, 'ok');
-    assert.deepEqual(empty.inspection, { ...mapping, schema: 'main', foreignKeys: [] });
-  }
+  const emptyMapping = { table: 'no_references', columns: { id: 'entry_id' } };
+  assert.deepEqual(await readSqliteModel(query, emptyMapping), {
+    status: 'ok',
+    inspection: { ...emptyMapping, schema: 'main', foreignKeys: [] },
+  });
   assert.deepEqual(await readSqliteModel(query, { table: 'missing', columns: {} }), { status: 'missing-table' });
   assert.deepEqual(await readSqliteModel(query, { table, columns: { wrong: 'missing' } }), {
     status: 'missing-column',
@@ -56,6 +58,23 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   // A closed SQLite connection cannot supply a confirmed empty result.
   close();
   await assert.rejects(readSqliteModel(query, { table: 'no_references', columns: {} }), /closed|not open/i);
+});
+
+test('confirms an empty foreign-key list on an FTS5 table with readable DDL', async (t) => {
+  const { db, query } = openNodeSqlite(t, []);
+  if (!(await query("SELECT 1 FROM pragma_module_list WHERE name = 'fts5'")).length) {
+    t.skip('This Node SQLite build does not include FTS5');
+    return;
+  }
+  db.exec(virtualTableStatement);
+
+  const mapping = { table: 'entry_search', columns: { content: 'body' } };
+  assert.deepEqual(await readSqliteModel(query, mapping), {
+    status: 'ok',
+    inspection: { ...mapping, schema: 'main', foreignKeys: [] },
+  });
+  const withoutDdl = (sql, params) => query(sql.replace(...hideDdl), params);
+  await assert.rejects(readSqliteModel(withoutDdl, mapping), { message: unverifiedForeignKeys });
 });
 
 test('uses SQLite lookup order and binds names with SQL punctuation', async (t) => {
@@ -92,26 +111,28 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
   const hideTableListForName = [/pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"];
   const hideTableXinfo = [/pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"];
   const hideForeignKeys = [/pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"];
-  const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
+  const unverifiedAbsence = 'Could not confirm absence in the SQLite catalogs';
+  const unverifiedAttachedAbsence = 'Could not confirm absence in the attached SQLite catalogs';
 
   const cases = [
-    ['table_list', table, [/pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"]],
-    ['table_list for the mapped table', table, hideTableListForName],
-    ['table_list and table_xinfo for the mapped table', table, hideTableListForName, hideTableXinfo],
-    ['table_list and table_xinfo for an attached table', 'attached_only', hideTableListForName, hideTableXinfo],
-    ['table_xinfo', table, hideTableXinfo],
-    ['foreign_key_list', table, hideForeignKeys],
-    ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, hideForeignKeys],
-    ['schema DDL', 'no_references', hideDdl],
-    ['virtual table DDL', 'entry_search', hideDdl],
-    ['schema names', 'missing', [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
+    ['table_list', table, unverifiedAbsence, [/pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"]],
+    ['table_list for the mapped table', table, unverifiedAbsence, hideTableListForName],
+    ['table_list and table_xinfo for the mapped table', table, unverifiedAbsence, hideTableListForName, hideTableXinfo],
+    ['table_list and table_xinfo for an attached table', 'attached_only', unverifiedAttachedAbsence,
+      hideTableListForName, hideTableXinfo],
+    ['table_xinfo', table, 'SQLite returned incomplete column metadata for the table', hideTableXinfo],
+    ['foreign_key_list', table, unverifiedForeignKeys, hideForeignKeys],
+    ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, unverifiedForeignKeys, hideForeignKeys],
+    ['schema DDL', 'no_references', unverifiedForeignKeys, hideDdl],
+    ['schema names', 'missing', unverifiedAbsence, [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
       'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema) WHERE name IS NULL']],
-    ['database_list', 'attached_only', [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
+    ['database_list', 'attached_only', unverifiedAbsence,
+      [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
   ];
-  for (const [source, name, ...replacements] of cases) {
+  for (const [source, name, message, ...replacements] of cases) {
     const suppressed = (sql, params) => query(replacements.reduce((statement, [pattern, replacement]) =>
       statement.replace(pattern, replacement), sql), params);
-    await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), source);
+    await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), { message }, source);
   }
   const hideTargetColumns = (sql, params) => query(sql.replace('f."to"', 'NULL'), params);
   const hidden = await readSqliteModel(hideTargetColumns, { table, columns: {} });

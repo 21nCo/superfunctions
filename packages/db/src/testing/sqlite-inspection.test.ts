@@ -12,7 +12,9 @@ import { AdapterErrorCode, wrapWithRowLevelNamespace, type Adapter, type Inspect
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
-import { expectedKeys, fieldColumns, model, readStoredRows, seedStatements, table } from './sqlite-inspection-fixture.mjs';
+import {
+  expectedKeys, fieldColumns, model, readStoredRows, seedStatements, table, virtualTableStatement,
+} from './sqlite-inspection-fixture.mjs';
 
 const drizzleSchema = {
   default_entry: sqliteTable(table, {
@@ -28,6 +30,7 @@ const drizzleSchema = {
   default_missing: sqliteTable('missing_table', { id: integer('entry_id').primaryKey() }),
 };
 const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as const;
+const driverSeedStatements = [...seedStatements, virtualTableStatement];
 
 type Statement = { sql: string; params: readonly unknown[] };
 type Query = (sql: string) => Promise<unknown[]>;
@@ -53,7 +56,7 @@ interface Driver {
 function openLocalSqlite() {
   const database = new Database(':memory:');
   onTestFinished(() => { database.close(); });
-  for (const sql of seedStatements) database.exec(sql);
+  for (const sql of driverSeedStatements) database.exec(sql);
   const query: Query = async (sql) => database.prepare(sql).all();
   return { database, query };
 }
@@ -78,7 +81,7 @@ async function openDrizzleD1(): Promise<Driver> {
   });
   onTestFinished(() => mf.dispose());
   const binding = await mf.getD1Database('DB');
-  await binding.batch(seedStatements.map((sql: string) => binding.prepare(sql)));
+  await binding.batch(driverSeedStatements.map((sql: string) => binding.prepare(sql)));
   const statements: Statement[] = [];
   const db = drizzleD1(binding as Parameters<typeof drizzleD1>[0], drizzleOptions(statements));
   const adapter = drizzleAdapter({ db, ...namespacedSqlite });

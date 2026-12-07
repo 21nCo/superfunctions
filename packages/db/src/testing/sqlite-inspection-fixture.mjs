@@ -31,11 +31,12 @@ export const seedStatements = [
   `CREATE TABLE no_references (
     entry_id INTEGER PRIMARY KEY, "references" TEXT DEFAULT 'REFERENCES', 例references TEXT, suffix\uFEFFreferences TEXT
   )`,
-  'CREATE VIRTUAL TABLE entry_search USING fts5(references, body)',
   `INSERT INTO ${table}(entry_id, target_a, target_b) VALUES (1, 20, 10)`,
   `INSERT INTO ${model}(entry_id) VALUES (50)`,
   'INSERT INTO no_references(entry_id) VALUES (100)',
 ];
+
+export const virtualTableStatement = 'CREATE VIRTUAL TABLE entry_search USING fts5(references, body)';
 
 export const expectedKeys = [
   { sourceColumns: ['restrict_parent'], targetColumns: ['entry_id'], onDelete: 'RESTRICT', onUpdate: 'NO ACTION' },
