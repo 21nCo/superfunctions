@@ -1,0 +1,348 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCli } from "../src/command.js";
+import type { IconFnConfig } from "../src/config.js";
+import { generatedBy } from "../src/generate/headers.js";
+import { aggregateFixtureSet, fixtureSet } from "./fixtures/icon-set.js";
+
+const require = createRequire(import.meta.url);
+const definition = { dir: "./icons", license: "LicenseRef-example", author: "Example Brand" };
+const io = { log: vi.fn(), error: vi.fn() };
+let project: string;
+let icons: string;
+let configPath: string;
+
+beforeEach(() => {
+  project = mkdtempSync(join(tmpdir(), "iconfn-custom-"));
+  icons = join(project, "icons");
+  configPath = join(project, "iconfn.config.json");
+  mkdirSync(icons);
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  rmSync(project, { recursive: true, force: true });
+});
+
+function linkTools(): void {
+  const link = join(project, "node_modules", "@iconify", "tools");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(dirname(require.resolve("@iconify/tools/package.json")), link, "junction");
+}
+
+function config(overrides: Partial<IconFnConfig> = {}): void {
+  writeFileSync(configPath, JSON.stringify({
+    icons: ["brand:mark"],
+    targets: [{ framework: "svg", outDir: "svg" }],
+    custom: { brand: definition },
+    ...overrides,
+  }));
+}
+
+function source(file: string, body: string, props = "", viewBox = "0 0 12 16"): void {
+  writeFileSync(join(icons, file), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" ${props}>${body}</svg>`);
+}
+
+function run(...args: string[]): Promise<number> {
+  return runCli(["generate", "--config", configPath, ...args], io);
+}
+
+function read(path: string): string {
+  return readFileSync(join(project, path), "utf8");
+}
+
+describe("local SVG sets", () => {
+  it("generates all shipped targets, tracks the declared license and reports skipped entries", async () => {
+    linkTools();
+    source("Mark.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/>');
+    source("multi.svg", '<path fill="#8c86ff" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    mkdirSync(join(icons, "nested"));
+    writeFileSync(join(icons, "README.txt"), "Fixture notes");
+    symlinkSync(join(icons, "Mark.svg"), join(icons, "linked.svg"), "file");
+    config({
+      icons: ["brand:mark", "brand:multi"],
+      targets: (["svg", "react", "svelte"] as const).map((framework) => ({ framework, outDir: framework })),
+      custom: { brand: { ...definition, monochrome: true } },
+    });
+    expect(await run()).toBe(0);
+    expect(io.error.mock.calls.flat()).toEqual([
+      expect.stringMatching(/Skipping non-SVG file.*README\.txt/),
+      expect.stringMatching(/Skipping symbolic link.*linked\.svg/),
+      expect.stringMatching(/Skipping subdirectory.*nested/),
+    ]);
+    expect(JSON.parse(read("svg/iconfn-licenses.json")).icons).toEqual([
+      expect.objectContaining({ icon: "brand:mark", spdx: "LicenseRef-example", author: "Example Brand", attributionRequired: true }),
+      expect.objectContaining({ icon: "brand:multi", spdx: "LicenseRef-example", author: "Example Brand", attributionRequired: true }),
+    ]);
+    expect(read("svg/ICON-NOTICES.txt")).toContain("License: LicenseRef-example");
+    const outputs = ["svg/BrandMark.svg", "svg/BrandMulti.svg", "react/BrandMark.tsx", "svelte/BrandMark.svelte"];
+    expect(Object.fromEntries(outputs.map((path) => [path, read(path)]))).toMatchSnapshot();
+    expect(read("svg/BrandMark.svg")).toContain('fill="currentColor"');
+    expect(read("svg/BrandMulti.svg")).toContain('fill="#5368ff"');
+    expect(read("svg/BrandMulti.svg")).toContain('fill="#8c86ff"');
+    expect(await run("--check")).toBe(0);
+  });
+
+  it("counts an implicit SVG fill as black when comparing colors", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    config({ custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="#5368ff"');
+    expect(read("svg/BrandMark.svg")).not.toContain("currentColor");
+  });
+
+  it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
+    linkTools();
+    source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');
+    source("Line.svg", '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>'
+      + '<line fill="#8c86ff" stroke="#5368ff" x1="1" y1="0" x2="9" y2="8"/>');
+    source("Gradient.svg", '<defs><linearGradient id="paint"><stop offset="0"/><stop offset="1" stop-color="#5368ff"/></linearGradient></defs>'
+      + '<path fill="url(#paint)" d="M0 0h10v10z"/><path fill="#5368ff" d="M1 1h8v8z"/>');
+    config({ icons: ["brand:mark", "brand:line", "brand:gradient"], custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="currentColor" stroke="currentColor"');
+    expect(read("svg/BrandLine.svg").match(/stroke="currentColor"/g)).toHaveLength(2);
+    expect(read("svg/BrandGradient.svg")).not.toContain("currentColor");
+    expect(read("svg/BrandGradient.svg")).toContain('stop-color="#5368ff"');
+  });
+
+  it("only counts a group fill when a descendant can paint it", async () => {
+    linkTools();
+    const line = '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>';
+    source("Mark.svg", `<g fill="#8c86ff">${line}</g>`);
+    source("Mixed.svg", `<g fill="#8c86ff">${line}<rect width="5" height="5"/></g>`);
+    const blackLine = line.replace("#5368ff", "#000");
+    source("Inherited.svg", `<g fill="#8c86ff">${blackLine}<rect fill=" InHeRiT " width="5" height="5"/></g>`);
+    config({ icons: ["brand:mark", "brand:mixed", "brand:inherited"], custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('stroke="currentColor"');
+    expect(read("svg/BrandMixed.svg")).toContain('fill="#8c86ff"');
+    expect(read("svg/BrandMixed.svg")).not.toContain("currentColor");
+    expect(read("svg/BrandInherited.svg")).toContain('fill="#8c86ff"');
+    expect(read("svg/BrandInherited.svg")).toContain('stroke="#000"');
+    expect(read("svg/BrandInherited.svg")).not.toContain("currentColor");
+  });
+
+  it.each([
+    ["script", '<script type="application/json">{}</script>', "", "unsupported element"],
+    ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],
+    ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
+    ["image", '<image href="#shape"/>', "", "unsupported element"],
+    ["an escaped CSS property", String.raw`<path style="f\69ll:red" d="M1 1L10 1L10 10z"/>`, "", "CSS escapes are unsupported"],
+    ["the CSS all reset", '<path style="all:initial" d="M1 1L10 1L10 10z"/>', "", 'CSS "all" reset is unsupported'],
+    ["inline CSS priority", '<path style="fill:red !important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
+    ["inline CSS priority separated by a comment", '<path style="fill:red ! /* priority */ important; fill:blue" d="M1 1L10 1L10 10z"/>', "", "CSS !important is unsupported"],
+    ["inline paint order", '<path fill="#f00" stroke="#00f" style="paint-order:stroke" d="M1 1L10 1L10 10z"/>', "", 'unsupported inline SVG property "paint-order" on <path>'],
+    ["inline blend mode", '<path style="mix-blend-mode:multiply" d="M1 1L10 1L10 10z"/>', "", 'unsupported inline SVG property "mix-blend-mode" on <path>'],
+    ["colour substitution", '<path style="fill:var(--example-color)" d="M1 1L10 1L10 10z"/>', "", "unsupported function var in fill"],
+    ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
+  ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    source("Unsafe.svg", body, props);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("Unsafe.svg"));
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it.each([
+    ...["path", ".mark", ".İcon", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"]
+      .map((selector) => [`plain selector ${selector}`, selector]),
+    ["attribute selector", ".mark[fill]"],
+    ["attribute selector containing a brace", '.mark[data-placeholder="{"]'],
+    ["attribute selector with a comment and quoted brace", '.mark/* note */[data-placeholder="{"]'],
+    ["pseudo-class", ".mark:hover"],
+    ["functional pseudo-class", ":is(.mark, path)"],
+    ["pseudo-element", ".mark::before"],
+    ["child combinator", "g > .mark"],
+    ["adjacent sibling combinator", "path + .mark"],
+    ["general sibling combinator", "path ~ .mark"],
+    ["column combinator", "path || .mark"],
+    ["namespace selector", "svg|path"],
+    ["universal selector", "*"],
+    ["nesting selector", "&"],
+    ["escaped selector", String.raw`.\6dark`],
+    ["escaped brace in a selector", String.raw`.mark\{other`],
+    ["comment within a selector", ".ma/**/rk"],
+    ["empty selector list entry", ".mark,"],
+  ])("refuses an embedded stylesheet with %s", async (_form, selector) => {
+    linkTools();
+    source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path id="shape" class="mark" fill="red" d="M1 1L10 1L10 10z"/>`);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*embedded SVG stylesheets.*Inline the styles/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it.each([
+    ["overlapping class selectors", '<style>.a { fill: red } .a.b { stroke: blue }</style>'
+      + '<path class="a b" d="M1 1L10 1L10 7z"/><path class="a" d="M1 9L10 9L10 15z"/>', ""],
+    ["nested rules", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>', ""],
+    ["an at-rule", '<style>@media (prefers-color-scheme: dark) { .mark { fill: white } }</style><circle class="mark"/>', ""],
+    ["an inline declaration for the same property", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', ""],
+    ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
+    ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
+  ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    source("Artwork.svg", body, props);
+    config({
+      targets: [{ framework: "svg", outDir: "svg" }, { framework: "react", outDir: "react" }],
+    });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Artwork\.svg.*embedded SVG stylesheets.*Inline the styles/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+    expect(existsSync(join(project, "react"))).toBe(false);
+  });
+
+  it("imports colours declared as inline styles", async () => {
+    linkTools();
+    source("Mark.svg", '<path paint-order="stroke" style="fill:blue;stroke:red" d="M1 1L10 1L10 10z"/>');
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="blue"');
+    expect(read("svg/BrandMark.svg")).toContain('stroke="red"');
+    expect(read("svg/BrandMark.svg")).toContain('paint-order="stroke"');
+  });
+
+  const maskBody = (paint = "") => `<mask id="stencil"><rect width="12" height="12"${paint}/></mask>`
+    + '<path mask="url(#stencil)" fill="red" d="M1 1L10 1L10 10z"/>';
+
+  it.each(['fill="white"', 'style="fill:white"'])("refuses a direct mask inheriting root %s before writing", async (rootPaint) => {
+    linkTools();
+    source("Mark.svg", maskBody(), rootPaint);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*root SVG paint.*<mask>.*Put the paint on the affected SVG elements/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it.each([
+    ["paint-order", 'paint-order="stroke"'],
+    ["transform-origin", 'transform="rotate(90)" transform-origin="6 8"'],
+  ])("refuses %s that cleanup would discard from the root", async (property, attrs) => {
+    linkTools();
+    source("Mark.svg", '<path fill="red" stroke="blue" stroke-width="2" d="M1 1L10 1L10 10z"/>', attrs);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`unsupported root SVG attribute "${property}"`));
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*Put presentation attributes on the affected SVG elements/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("refuses inherited root colour in a direct gradient", async () => {
+    linkTools();
+    source("Mark.svg", '<linearGradient id="paint"><stop stop-color="currentColor"/></linearGradient>'
+      + '<path fill="url(#paint)" d="M1 1L10 1L10 10z"/>', 'color="red"');
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Mark\.svg.*root SVG paint.*<linearGradient>/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("preserves the explicit paint of a direct mask", async () => {
+    linkTools();
+    source("Mark.svg", maskBody(' fill="white"'));
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('<mask id="iconfn-BrandMark-1"><rect width="12" height="12" fill="white"/>');
+    expect(read("svg/BrandMark.svg")).toContain('mask="url(#iconfn-BrandMark-1)" fill="red"');
+  });
+
+  it("keeps root paint when all artwork stays within the generated wrapper", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M1 1L10 1L10 10z"/>', 'style="fill:red" width="12" height="16" role="img" aria-label="Test mark"');
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('<g fill="red"><path');
+  });
+
+  it("reports the original filename when Iconify rejects a source", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>', "", "wrong-box");
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Cannot import custom SVG.*Mark\.svg.*bad viewBox/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("reports a rename for a filename outside the icon name grammar", async () => {
+    linkTools();
+    source("Brand Logo.svg", '<path d="M0 0h10v10z"/>');
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining('"Brand Logo.svg". Rename it to "brand-logo.svg"'));
+  });
+
+  it("refuses a custom set shadowing an installed Iconify package", async () => {
+    fixtureSet(project, "lucide", "ISC", { icons: {} });
+    config({ custom: { lucide: definition } });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify-json/lucide"));
+  });
+
+  it("refuses a custom set shadowing a set inside the aggregate Iconify package", async () => {
+    aggregateFixtureSet(project, "brand", { icons: { mark: { body: "<circle/>" } } });
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("would shadow installed package @iconify/json"));
+  });
+
+  it.each(["svg", "react", "svelte"] as const)("protects custom inputs from the %s output target", async (framework) => {
+    linkTools();
+    const sourceName = join(icons, "Mark.svg");
+    const original = `<!-- ${generatedBy}\n-->\n<svg viewBox="0 0 12 16"><path d="M0 0h10v10z"/></svg>`;
+    writeFileSync(sourceName, original);
+    config({ targets: [{ framework, outDir: "./icons" }] });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("shares its source directory with an output target"));
+    expect(readFileSync(sourceName, "utf8")).toBe(original);
+  });
+
+  it("records an opaque local LicenseRef containing NC without interpreting the identifier", async () => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    const license = "LicenseRef-NC-ExampleBrand";
+    config({ custom: { brand: { ...definition, license } } });
+    expect(await run()).toBe(0);
+    expect(JSON.parse(read("svg/iconfn-licenses.json")).icons[0]).toMatchObject({ spdx: license, attributionRequired: true });
+  });
+
+  it("requires the optional tooling only for custom sets", async () => {
+    fixtureSet(project, "fixture", "MIT", { icons: { mark: { body: "<circle/>" } } });
+    config({ icons: ["fixture:mark"], custom: {} });
+    expect(await run()).toBe(0);
+    config();
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("need @iconify/tools"));
+  });
+
+  it("refuses a custom directory symlink to a location outside the config directory", async () => {
+    linkTools();
+    const outside = mkdtempSync(join(tmpdir(), "iconfn-custom-outside-"));
+    try {
+      symlinkSync(outside, join(project, "outside"), "junction");
+      config({ custom: { brand: { ...definition, dir: "outside" } } });
+      expect(await run()).toBe(2);
+      expect(io.error).toHaveBeenCalledWith(expect.stringContaining("must stay inside the config directory"));
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, "CC-BY-NC-4.0", "Example-Unknown"])("refuses an undeclared or disallowed license (%s)", async (license) => {
+    linkTools();
+    source("Mark.svg", '<path d="M0 0h10v10z"/>');
+    const invalid = { ...definition, license } as typeof definition;
+    config({ custom: { brand: invalid } });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/license|License/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+});

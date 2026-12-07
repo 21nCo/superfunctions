@@ -33,3 +33,17 @@ export function writeFrameworkFixture(project: string, framework: "react" | "sve
   }));
   return configFile;
 }
+
+export function aggregateFixtureSet(project: string, prefix: string, data: Record<string, unknown>): string {
+  const directory = join(project, "node_modules", "@iconify", "json");
+  mkdirSync(join(directory, "json"), { recursive: true });
+  writeFileSync(join(directory, "package.json"), JSON.stringify({
+    name: "@iconify/json", version: "1.0.0", license: "MIT", exports: { "./*": "./*" },
+  }));
+  writeFileSync(join(directory, "collections.json"), JSON.stringify({
+    [prefix]: { name: "Fixture icons", license: { title: "CC BY", spdx: "CC-BY-4.0" }, author: { name: "Example" } },
+  }));
+  const icons = join(directory, "json", `${prefix}.json`);
+  writeFileSync(icons, JSON.stringify({ prefix, width: 16, height: 24, ...data }));
+  return icons;
+}
