@@ -1,0 +1,21 @@
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_0b69746b0c6e0a::t_32266f215ca9ea 169-170,172,174-176
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_0b69746b0c6e0a::t_ad009698b814f4 161-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b109fe605afa5204ca4b99e891d7c5cc5e566887",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
