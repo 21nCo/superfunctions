@@ -12,6 +12,7 @@ import {
   getSpv2MigrationRuntimeConfig,
   mirrorGrantToLegacyV1,
   removeLegacyV1Grant,
+  resolveAccessLevelFromLegacyV1,
 } from "../migration/spv2.js";
 import {
   deleteDatafnPermissionGrant,
@@ -524,7 +525,13 @@ async function ensureOwnerAccess(
       (!directGrantOnly || entry.grantKind === (entry.resourceId === null ? "scope" : "record")),
   );
 
-  if (!ownerPermission) {
+  // Record sharing checks the active read policy before verifying canonical
+  // ownership. Relation expansion also needs both checks in legacy read mode.
+  if (
+    !ownerPermission ||
+    (directGrantOnly && getSpv2MigrationRuntimeConfig().readMode === "v1" &&
+      (await resolveAccessLevelFromLegacyV1({ db, namespace, resource, recordId, actorId })) !== "owner")
+  ) {
     return {
       ok: false,
       code: "FORBIDDEN",

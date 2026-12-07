@@ -440,7 +440,7 @@ export async function removeLegacyV1Grant(params: {
 }
 
 export async function resolveAccessLevelFromLegacyV1(params: {
-  db: Adapter;
+  db: Pick<Adapter, "findMany">;
   namespace: string;
   resource: string;
   recordId: string;

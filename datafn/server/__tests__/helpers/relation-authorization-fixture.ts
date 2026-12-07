@@ -21,7 +21,7 @@ export const schema: DatafnSchema = {
 
 export const alice = {
   actorId: "alice",
-  source: { ...source, permissions: { link: true, unlink: true } },
+  source: { ...source, permissions: { link: true, unlink: true, editJoinMetadata: true } },
   target: { ...target, permissions: { link: true, editJoinMetadata: true } },
 };
 export const link = { operation: "link", grantChanges: [] } as const;
