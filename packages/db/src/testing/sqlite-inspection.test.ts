@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
-import { CamelCasePlugin, Kysely, SqliteDialect } from 'kysely';
+import { CamelCasePlugin, Kysely, ParseJSONResultsPlugin, SqliteDialect } from 'kysely';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
 import { AdapterErrorCode, type Adapter, type InspectSqliteModelParams, type SqliteModelInspection } from '../index.js';
@@ -86,7 +86,7 @@ async function openKysely(): Promise<Driver> {
   const statements: Statement[] = [];
   const db = new Kysely({
     dialect: new SqliteDialect({ database }),
-    plugins: [new CamelCasePlugin()],
+    plugins: [new CamelCasePlugin(), new ParseJSONResultsPlugin()],
     log(event) {
       if (event.level === 'query') statements.push({ sql: event.query.sql, params: event.query.parameters });
     },
@@ -103,7 +103,7 @@ async function openKysely(): Promise<Driver> {
   });
   return {
     adapter, query, statements,
-    fields: { entryId: 'entry_id', restrictParent: 'restrict_parent', passiveParent: 'passive_parent' },
+    fields: { entryId: 'entry_id', restrictParent: 'restrict_parent', passiveParent: 'passive_parent', '[]': '[]' },
     idField: 'entryId',
     parentField: 'restrictParent',
   };

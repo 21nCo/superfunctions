@@ -22,10 +22,14 @@ function inspectionStatement(platform: 'sqlite' | 'd1'): string {
     ORDER BY CASE WHEN t.schema = 'temp' THEN -1 ELSE ${databaseOrder} END
     LIMIT 1
   )
-  SELECT t.name, t.schema, t.type,
-    (SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c) AS columns,
-    (SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
-      FROM pragma_foreign_key_list(t.name, t.schema) AS f) AS foreignkeys
+  SELECT ' ' || json_object(
+    'name', t.name,
+    'schema', t.schema,
+    'type', t.type,
+    'columns', json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c)),
+    'foreignKeys', json((SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
+      FROM pragma_foreign_key_list(t.name, t.schema) AS f))
+  ) AS metadata
   FROM resolved AS t
   `;
 }
@@ -43,15 +47,25 @@ export async function readSqliteModel(
   const schema = mapping.schema ?? null;
   const [row] = await query(inspectionStatement(platform), [mapping.table, schema, schema]);
   if (!row) return { status: 'missing-table' };
-  if (!isName(row.name) || !isName(row.schema) ||
-    (row.type !== 'table' && row.type !== 'virtual' && row.type !== 'shadow')) {
+
+  // The leading JSON whitespace keeps Kysely's eager JSON result plugin from
+  // decoding identifiers that themselves look like JSON arrays or objects.
+  const metadata: unknown = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    throw new Error('Invalid SQLite metadata result');
+  }
+  const { name, schema: schemaName, type, columns: storedColumns, foreignKeys: storedKeys } =
+    metadata as Record<string, unknown>;
+  if (!isName(name) || !isName(schemaName) ||
+    (type !== 'table' && type !== 'virtual' && type !== 'shadow') ||
+    !Array.isArray(storedColumns) || !Array.isArray(storedKeys)) {
     throw new Error('SQLite metadata did not describe a table');
   }
 
   const physicalColumns = new Map<string, string>();
-  for (const name of parseArray(row.columns)) {
-    if (!isName(name)) throw new Error('Invalid SQLite column metadata');
-    physicalColumns.set(foldIdentifier(name), name);
+  for (const column of storedColumns) {
+    if (!isName(column)) throw new Error('Invalid SQLite column metadata');
+    physicalColumns.set(foldIdentifier(column), column);
   }
   if (physicalColumns.size === 0) throw new Error('SQLite returned no column metadata for the table');
 
@@ -62,21 +76,15 @@ export async function readSqliteModel(
     columns.push([field, physicalName]);
   }
 
-  const foreignKeys = groupForeignKeys(row.name, physicalColumns, parseArray(row.foreignkeys));
+  const foreignKeys = groupForeignKeys(name, physicalColumns, storedKeys);
   return {
     status: 'ok',
-    inspection: { table: row.name, schema: row.schema, columns: Object.fromEntries(columns), foreignKeys },
+    inspection: { table: name, schema: schemaName, columns: Object.fromEntries(columns), foreignKeys },
   };
 }
 
 function foldIdentifier(name: string): string {
   return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-
-function parseArray(value: unknown): unknown[] {
-  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : undefined;
-  if (!Array.isArray(parsed)) throw new Error('Invalid SQLite metadata result');
-  return parsed;
 }
 
 function isName(value: unknown): value is string {

@@ -18,6 +18,7 @@ export const seedStatements = [
     right_ref INTEGER,
     target_a INTEGER,
     target_b INTEGER,
+    "[]" INTEGER,
     implicit_parent INTEGER REFERENCES ${table},
     UNIQUE (target_b, target_a),
     FOREIGN KEY (right_ref, left_ref) REFERENCES ${table}(target_b, target_a)
