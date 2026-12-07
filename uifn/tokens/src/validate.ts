@@ -218,7 +218,12 @@ export function assertSemanticStylesUseTokens(styles: Record<string, string | nu
   }
 }
 
-export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidationResult {
+export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidationResult;
+export function validateTokenTheme(theme: DesignTokenThemeInput, options: { exactContrast?: boolean }): TokenValidationResult;
+export function validateTokenTheme(
+  theme: DesignTokenThemeInput,
+  { exactContrast = false }: { exactContrast?: boolean } = {}
+): TokenValidationResult {
   const flattened = flattenTokens(theme.tokens);
 
   flattened.forEach(({ path, token }) => {
@@ -246,7 +251,7 @@ export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidatio
 
   const resolved = resolveTokenReferences(theme);
   const motionAlternatives = validateMotionAlternatives(theme);
-  validateThemeContrast(resolved.theme);
+  validateThemeContrast(resolved.theme, { exactContrast });
 
   return {
     ok: true,

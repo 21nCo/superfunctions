@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.10
+
+- Update exact UIfn package versions for brand palette support.
+
 ## 0.0.9
 
 - Keep the front-door package aligned with UIfn core and the registry CLI.
