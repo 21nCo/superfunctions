@@ -77,6 +77,8 @@ export function installFakeOpenSearch(): FakeOpenSearch {
   };
 
   function applyBulkItem(kind: string, action: BulkAction, body?: Record<string, unknown>) {
+    // Like the engine, a delete never auto-creates its index; index and update do.
+    if (kind === "delete" && !indices.has(action._index)) return { status: 404 };
     const index = getIndex(action._index);
     const stored = index.docs.get(action._id);
     if (kind === "index") {

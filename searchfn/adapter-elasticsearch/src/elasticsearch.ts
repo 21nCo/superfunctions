@@ -396,19 +396,20 @@ export class ElasticsearchAdapter implements SearchAdapter {
 
     const indexName = this.indexName(resource);
     const payload: string[] = [];
-    // A scripted remove would auto-create a missing index, which a plain delete never did. Only a
-    // versioned remove needs to write there (its tombstone); without a version there is nothing to do.
-    const skipUnversioned =
-      this.versionedWrites &&
-      ids.some((id) => removeVersionFor(versions, id) === undefined) &&
-      !(await this.indexExists(indexName, signal));
+    // A scripted remove would auto-create a missing index, which a plain delete never does. Only a
+    // versioned remove needs to write there (its tombstone); a remove without a version is skipped for
+    // a missing index, and sent as a plain delete when the index cannot be checked.
+    const unversionedIndex =
+      this.versionedWrites && ids.some((id) => removeVersionFor(versions, id) === undefined)
+        ? await this.indexState(indexName, signal)
+        : "exists";
     for (const id of ids) {
-      if (this.versionedWrites) {
-        const version = removeVersionFor(versions, id);
-        if (version === undefined && skipUnversioned) continue;
+      const version = this.versionedWrites ? removeVersionFor(versions, id) : undefined;
+      if (version !== undefined || (this.versionedWrites && unversionedIndex === "exists")) {
         payload.push(...versionedRemoveLines(indexName, id, version));
         continue;
       }
+      if (this.versionedWrites && unversionedIndex === "missing") continue;
       payload.push(JSON.stringify({ delete: { _index: indexName, _id: String(id) } }));
     }
     if (payload.length === 0) return;
@@ -426,15 +427,15 @@ export class ElasticsearchAdapter implements SearchAdapter {
     }
   }
 
-  /** False only when the index is known to be missing; a role that may not check it assumes it exists. */
-  private async indexExists(indexName: string, signal?: AbortSignal): Promise<boolean> {
+  private async indexState(indexName: string, signal?: AbortSignal): Promise<"exists" | "missing" | "unknown"> {
     const response = await this.client.request({
       method: "HEAD",
       path: `/${indexName}`,
       signal,
       ignoreStatuses: [403, 404],
     });
-    return response.status !== 404;
+    if (response.status === 404) return "missing";
+    return response.status === 403 ? "unknown" : "exists";
   }
 
   async clear(resource: string, signal?: AbortSignal): Promise<void> {
