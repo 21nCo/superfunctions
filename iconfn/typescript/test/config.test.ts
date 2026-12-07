@@ -39,6 +39,7 @@ describe("loadConfig", () => {
     [{ targets: valid.targets }, "$/icons"],
     [{ ...valid, icons: ["Lucide:house"] }, "$/icons/0"],
     [{ ...valid, icons: [{ icon: "lucide:house" }] }, "$/icons/0/name"],
+    [{ ...valid, icons: [{ icon: "lucide:house", name: "Nested/Icon" }] }, "$/icons/0/name"],
     [{ ...valid, targets: [{ framework: "vue", outDir: "icons" }] }, "$/targets/0/framework"],
     [{ ...valid, targets: [{ framework: "svg", outDir: "" }] }, "$/targets/0/outDir"],
     [{ ...valid, custom: { brand: { dir: "brand" } } }, "$/custom/brand/license"],

@@ -74,6 +74,36 @@ describe('semantic token validation', () => {
     expect(result.motionAlternatives).toBe(3);
   });
 
+  it('accepts optional scrim, focus ring and info roles', () => {
+    const theme = completeTheme();
+    const color = ($value: string) => ({ $type: 'color' as const, $value });
+
+    expect(validateTokenTheme(theme).publicNames).not.toContain('overlay.scrim');
+    Object.assign(theme.tokens.color, {
+      overlay: { scrim: color('rgb(15 23 42 / 56%)') },
+      focus: { ring: color('#2563eb') },
+      info: { solid: color('#000'), subtle: color('#eef'), contrast: color('#fff') },
+    });
+    expect(validateTokenTheme(theme).publicNames).toEqual(expect.arrayContaining([
+      'overlay.scrim', 'focus.ring', 'info.solid', 'info.subtle', 'info.contrast',
+    ]));
+
+    Object.assign(theme.tokens.color, { info: { solid: color('#fff'), contrast: color('#fff') } });
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({ code: 'UIFN_CONTRAST_BUDGET' }));
+  });
+
+  it.each([
+    ['overlay', 'scrim'], ['focus', 'ring'], ['info', 'solid'], ['info', 'subtle'], ['info', 'contrast'],
+  ])('requires color tokens at color.%s.%s', (group, name) => {
+    const theme = completeTheme();
+    Object.assign(theme.tokens.color, { [group]: { [name]: { $type: 'number', $value: 1 } } });
+
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: expect.objectContaining({ path: `color.${group}.${name}` }),
+    }));
+  });
+
   it('TV-STYLE-001 negative rejects cryptic public aliases', () => {
     const theme = cloneTheme(completeTheme());
     (theme.tokens.color as Record<string, Record<string, unknown>>).surface.bgs1 = {

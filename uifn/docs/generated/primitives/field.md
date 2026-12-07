@@ -115,6 +115,7 @@ Stable data attributes:
 
 CSS variables:
 
+- `--uifn-color-focus-ring` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
 - `--uifn-component-bg` (shared)

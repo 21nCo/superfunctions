@@ -318,10 +318,8 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
   const highContrastDark = provided.get('highContrastDark') ?? (provided.has('dark') ? dark : highContrastLight);
   const colors = { light, dark, highContrastLight, highContrastDark };
 
-  // Every variant must define exactly the light theme's colors so none is
-  // dropped or guessed. The emitted non-color tokens are appearance-independent
-  // in Swift, so their normalized values must match; tokens Swift does not
-  // emit (font families, shadows, control, icon, border and density) may differ.
+  // Every variant must define the same colors that Swift emits. Its emitted
+  // non-color values are appearance-independent, so those must match as well.
   const lightColors = colorPaths(light);
   const values = emittedValues(light, 'light');
   for (const [appearance, tokens] of provided) {
@@ -331,8 +329,8 @@ function resolveAppearances(themes: SwiftThemeSet): ResolvedAppearances {
         throw invalid('Variant theme is missing a color the light theme defines.', { appearance, path });
       }
     }
-    for (const path of tokens.keys()) {
-      if (path.startsWith('color.') && !lightColors.includes(path)) {
+    for (const path of colorPaths(tokens)) {
+      if (!lightColors.includes(path)) {
         throw invalid('Variant theme defines a color the light theme does not.', { appearance, path });
       }
     }
@@ -387,9 +385,10 @@ function validateEmittedContrast(appearances: Record<SwiftAppearance, Map<string
     const tokens = appearances[appearance];
     if (checked.has(tokens)) continue;
     checked.add(tokens);
-    for (const [foreground, background] of themeContrastPairs(tokens)) {
-      const foregroundValue = colorValue(tokens.get(foreground)!, foreground);
-      const backgroundValue = colorValue(tokens.get(background)!, background);
+    const emitted = new Map(colorPaths(tokens).map((path) => [path, tokens.get(path)!]));
+    for (const [foreground, background] of themeContrastPairs(emitted)) {
+      const foregroundValue = colorValue(emitted.get(foreground)!, foreground);
+      const backgroundValue = colorValue(emitted.get(background)!, background);
       for (const [key, gamut] of EMITTED_GAMUTS) {
         const ratio = luminanceContrastRatio(
           serializedLuminance(foregroundValue[key], gamut),
