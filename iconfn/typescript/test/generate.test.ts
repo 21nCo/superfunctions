@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generate } from "../src/generate/core.js";
+import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -25,34 +26,18 @@ const outputs = ["FixtureShape.svg", "FixtureTurned.svg", "ICON-NOTICES.txt", "P
 const io = { log: vi.fn(), error: vi.fn() };
 const run = (...flags: string[]) => runCli(["generate", "--config", configPath, ...flags], io);
 
-function setFiles(prefix: string) {
-  return join(project, "node_modules", "@iconify-json", prefix);
-}
-
-function fixtureSet(prefix: string, spdx: string, data: Record<string, unknown>): void {
-  const directory = setFiles(prefix);
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: `@iconify-json/${prefix}`, version: "1.0.0" }));
-  writeFileSync(join(directory, "icons.json"), JSON.stringify({ prefix, width: 16, height: 24, ...data }));
-  writeFileSync(join(directory, "info.json"), JSON.stringify({
-    name: `Example ${prefix}`,
-    author: { name: "Example Author", url: "https://example.com/author" },
-    license: { spdx, title: spdx, url: "https://example.com/license" },
-  }));
-}
-
 beforeEach(() => {
   project = mkdtempSync(join(tmpdir(), "iconfn-generate-"));
   out = join(project, "output");
   configPath = join(project, "iconfn.config.json");
-  fixtureSet("fixture", "CC-BY-4.0", {
+  fixtureSet(project, "fixture", "CC-BY-4.0", {
     icons: {
       shape: { body: '<defs><path id="shape"/></defs><use href="#shape"/>' },
       arrow: { body: '<path d="M0 0"/>' },
     },
     aliases: { turned: { parent: "arrow", rotate: 1 } },
   });
-  fixtureSet("plain", "MIT", { icons: { mark: { body: "<circle/>" } } });
+  fixtureSet(project, "plain", "MIT", { icons: { mark: { body: "<circle/>" } } });
   config();
 });
 
@@ -281,7 +266,7 @@ describe("iconfn generate", () => {
   });
 
   it("keeps attribution with unsupported XML characters parseable", () => {
-    writeFileSync(join(setFiles("plain"), "info.json"), JSON.stringify({
+    writeFileSync(join(setFiles(project, "plain"), "info.json"), JSON.stringify({
       name: "Example\fPlain", license: { spdx: "MIT", title: "MIT" },
     }));
     expect(run()).toBe(0);
@@ -302,7 +287,7 @@ describe("iconfn generate", () => {
     ["GPL-3.0", "<path/>", "allowLicenses"],
     ["MIT", "<script/>", "Unsafe SVG body"],
   ])("returns 2 without writing for %s and body %s when validation fails", (spdx, body, diagnostic) => {
-    fixtureSet("blocked", spdx, { icons: { entry: { body } } });
+    fixtureSet(project, "blocked", spdx, { icons: { entry: { body } } });
     config([...refs, "blocked:entry"]);
     expect(run()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));

@@ -2,7 +2,7 @@ import { resolveTokenReferences, type DesignTokenTheme } from '@uifn/tokens';
 import { themeToVars } from './mount';
 import { createPreferenceMedia } from './preference-media';
 import type { ThemeDensity, ThemeDirection, ThemePreference, ThemePreferenceEnvironment } from './preferences';
-import { FIRST_PARTY_THEMES } from './provider';
+import { createAppearanceRegistry } from './appearance-registry';
 
 export interface AppearanceScheme {
   mode: ThemePreference;
@@ -87,33 +87,6 @@ export interface AppearanceController {
 }
 
 const FIRST_PARTY_SCHEME = { light: 'uifn-light', dark: 'uifn-dark' };
-const FIRST_PARTY_APPEARANCE_THEMES: Record<string, AppearanceTheme> = {
-  'uifn-light': { theme: FIRST_PARTY_THEMES['uifn-light'], highContrast: FIRST_PARTY_THEMES['uifn-high-contrast-light'] },
-  'uifn-dark': { theme: FIRST_PARTY_THEMES['uifn-dark'], highContrast: FIRST_PARTY_THEMES['uifn-high-contrast-dark'] },
-  'uifn-high-contrast-light': { theme: FIRST_PARTY_THEMES['uifn-high-contrast-light'] },
-  'uifn-high-contrast-dark': { theme: FIRST_PARTY_THEMES['uifn-high-contrast-dark'] },
-};
-
-const SHAPES: Record<string, AppearanceShape> = {
-  square: {
-    '--uifn-shape-control-radius': '0',
-    '--uifn-shape-panel-radius': '0',
-    '--uifn-shape-tab-radius': '0',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-2, .5rem)',
-  },
-  soft: {
-    '--uifn-shape-control-radius': 'var(--uifn-radius-md)',
-    '--uifn-shape-panel-radius': 'var(--uifn-radius-lg)',
-    '--uifn-shape-tab-radius': 'var(--uifn-radius-sm)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-3, .75rem)',
-  },
-  round: {
-    '--uifn-shape-control-radius': 'var(--uifn-radius-full)',
-    '--uifn-shape-panel-radius': 'var(--uifn-radius-xl)',
-    '--uifn-shape-tab-radius': 'var(--uifn-radius-full)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-4, 1rem)',
-  },
-};
 
 function defaultId<T>(registry: Map<string, T>, fallback: string | undefined, builtin?: string) {
   return fallback !== undefined && registry.has(fallback) ? fallback : builtin;
@@ -140,9 +113,7 @@ function prepareTheme(input: DesignTokenTheme) {
 }
 
 export function createAppearance(options: CreateAppearanceOptions = {}): AppearanceController {
-  const themes = new Map(Object.entries({ ...FIRST_PARTY_APPEARANCE_THEMES, ...options.themes }));
-  const shapes = new Map(Object.entries({ ...SHAPES, ...options.shapes }));
-  const typefaces = new Map(options.typefaces?.map((typeface) => [typeface.id, typeface]));
+  const { themes, shapes, typefaces } = createAppearanceRegistry(options);
   const fallbacks: AppearanceFallback[] = [];
   function choice<T extends string | number>(axis: AppearanceFallback['axis'], requested: T | undefined, allowed: readonly T[], fallback: T) {
     if (requested === undefined) return fallback;

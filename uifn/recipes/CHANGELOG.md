@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.6
+## 0.0.7
 
 - Update exact UIfn package versions for brand palette support.
+
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6.
 
 ## 0.0.5
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.8
+## 0.0.9
 
 - Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/recipes` to 0.0.6, `@uifn/components` to 0.0.6 and `@uifn/svelte` to 0.0.10.
 
 ## 0.0.7
 

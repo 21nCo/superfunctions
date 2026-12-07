@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.10
+## 0.0.11
 
 - Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/theme` to 0.0.6 and `@uifn/registry` to 0.0.9, and regenerate the story metadata for the new Registry catalog.
 
 ## 0.0.9
 

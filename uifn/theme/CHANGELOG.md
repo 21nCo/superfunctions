@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.6
+## 0.0.7
 
 - Generate light and dark themes from supplied brand colors and validate text contrast.
+
+## 0.0.6
+
+- Add per-product appearance policies: `definePolicy` fixes or limits each appearance setting, `resolveAppearance` applies a policy to a saved appearance, and `editableAxes` lists the settings users may change.
 
 ## 0.0.5
 

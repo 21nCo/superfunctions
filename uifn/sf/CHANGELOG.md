@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.1.0-experimental.4
+
+- Update the exact patterns dependency for brand palette support.
+
 ## 0.1.0-experimental.3
 
-- Update the `@uifn/patterns` pin to 0.2.0-experimental.4 for brand palette support.
+- Update the `@uifn/patterns` pin to 0.2.0-experimental.4.
 
 ## 0.1.0-experimental.2
 

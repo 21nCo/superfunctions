@@ -23,11 +23,11 @@
     "sourcePolicy": "clean-room"
   },
   "dependencies": {
-    "@uifn/registry": "0.0.9",
-    "@uifn/components-react": "0.0.8",
-    "@uifn/components": "0.0.6",
+    "@uifn/registry": "0.0.10",
+    "@uifn/components-react": "0.0.9",
+    "@uifn/components": "0.0.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "@uifn/react": "0.0.10"
+    "@uifn/react": "0.0.11"
   }
 }
