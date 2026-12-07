@@ -1737,34 +1737,33 @@ describe('objects a file deletion could not delete', () => {
     expect(new TextDecoder().decode(await app.artifactBytes('owner', url))).toBe('server-small');
   });
 
-  it('wait for the file row to go when a deletion fails part way, so a retry finishes it', async () => {
+  it("wait while a row of their own file still names them, when a deletion fails part way, and a retry finishes it", async () => {
     const app = await createApp({ processors: [thumbnailProcessor([])] });
     await app.drainJobs();
-    const before = await storedObjects(app.root);
     app.storageControl.failDeletes = () => true;
-    // The deletion fails once its version rows and objects are handled, before the file row goes.
-    let failed = false;
+    // The deletion fails right after it recorded its last object, before the artifact rows go.
+    let thumbRecords = 0;
     app.databaseControl.beforeCreate = async (data) => {
-      if (!failed && (data.metadata as any)?.processing?.fileDeletion === true && String(data.storageKey).includes('-thumb-')) {
-        failed = true;
-        throw new Error('database unavailable');
+      if ((data.metadata as any)?.processing?.fileDeletion === true && String(data.storageKey).includes('-thumb-') && ++thumbRecords === 2) {
+        app.databaseControl.down = true;
       }
     };
     await expect(app.clientFor('owner').deleteFile(app.fileId)).rejects.toBeDefined();
     app.databaseControl.beforeCreate = null;
+    app.databaseControl.down = false;
     app.storageControl.failDeletes = null;
-    expect(await deletionRecords(app)).toHaveLength(1);
+    expect(await deletionRecords(app)).toHaveLength(3);
 
-    // The file row is still there, so the cleanup leaves its objects alone.
-    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
-    expect((await storedObjects(app.root)).filter((path) => path.includes('-thumb-'))).toHaveLength(2);
-
-    // A retry deletes the rest; the cleanup then deletes the version object.
-    await app.clientFor('owner').deleteFile(app.fileId);
-    expect((await storedObjects(app.root)).filter((path) => path.includes('-thumb-'))).toEqual([]);
+    // The version object no row names any more is deleted; the thumbnails
+    // their own file's rows still name wait, with their records.
     expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 1, keptRecords: 0 });
+    expect(await storedObjects(app.root)).toHaveLength(2);
+    expect(await deletionRecords(app)).toHaveLength(2);
+
+    // A retry deletes the rest and retires their records.
+    await app.clientFor('owner').deleteFile(app.fileId);
     expect(await storedObjects(app.root)).toEqual([]);
-    expect(before).toHaveLength(3);
     expect(await app.displacedRecords()).toEqual([]);
+    expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
   });
 });

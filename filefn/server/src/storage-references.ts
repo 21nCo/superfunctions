@@ -20,16 +20,15 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
   return { target: ref.slice(0, split), key: ref.slice(split + 1) };
 }
 
-/** True when storage reports that the object does not exist. */
-export function isStorageNotFound(error: unknown): boolean {
-  const err = error as { code?: unknown; name?: unknown; statusCode?: unknown; $metadata?: { httpStatusCode?: unknown } } | null;
+/**
+ * True when a delete failed only because the object is already gone. Only an
+ * object-specific answer counts: a bare HTTP 404 may come from a missing
+ * bucket or a proxy route, with the object still stored.
+ */
+export function isObjectAlreadyDeleted(error: unknown): boolean {
+  const err = error as { code?: unknown; name?: unknown } | null;
   if (!err || typeof err !== 'object') return false;
-  return err.code === 'STORAGE_NOT_FOUND'
-    || err.code === 'ENOENT'
-    || err.name === 'NotFound'
-    || err.name === 'NoSuchKey'
-    || err.statusCode === 404
-    || err.$metadata?.httpStatusCode === 404;
+  return err.code === 'STORAGE_NOT_FOUND' || err.code === 'ENOENT' || err.name === 'NoSuchKey' || err.name === 'NotFound';
 }
 
 export interface StorageReferenceLookup {

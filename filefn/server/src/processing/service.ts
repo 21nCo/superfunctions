@@ -9,7 +9,7 @@ import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
 import { signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
-import { findReferencedStorageRefs, isStorageNotFound, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
 import {
   CLIENT_ARTIFACT_KINDS,
   MAX_CLIENT_PROCESSING_DURATION_MS,
@@ -166,8 +166,9 @@ export const DISPLACED_OBJECT_KIND = 'filefn.displaced-object';
  * of another file named. File deletion writes it before the rows naming the
  * object go and retires it once storage confirms the delete, so a failed
  * delete leaves it for `cleanupOrphanedArtifacts`, which deletes the object
- * once the file is gone, unless a row names the object again by then. Every
- * other path keeps it, as it keeps other server records.
+ * once no row names it, or retires the record when a row of another file
+ * names the object by then. Every other path keeps it, as it keeps other
+ * server records.
  */
 export function isFileDeletionRecord(row: { kind: string; metadata?: Record<string, unknown> }): boolean {
   return row.kind === DISPLACED_OBJECT_KIND
@@ -185,6 +186,14 @@ export async function recordFileDeletionObject(
   target: string,
 ): Promise<string> {
   const artifactId = derivedId('dsp', [DISPLACED_OBJECT_KIND, 'file-deletion', object.fileId, object.versionId, target, object.storageKey]);
+  const find = () => store.db.findOne<FileArtifactRecord>({
+    model: 'fileArtifacts',
+    where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
+    namespace: store.namespace,
+  });
+  // A retried deletion finds its record: an adapter without a unique
+  // `artifactId` would otherwise keep two.
+  if (await find()) return artifactId;
   try {
     await store.db.create({
       model: 'fileArtifacts',
@@ -202,12 +211,7 @@ export async function recordFileDeletionObject(
       namespace: store.namespace,
     });
   } catch (error) {
-    const existing = await store.db.findOne<FileArtifactRecord>({
-      model: 'fileArtifacts',
-      where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
-      namespace: store.namespace,
-    });
-    if (!existing) throw error;
+    if (!(await find())) throw error;
   }
   return artifactId;
 }
@@ -1589,15 +1593,20 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       .map((version) => version.versionId));
   }
 
-  /** The IDs of the files among `records`' that still have a file row. */
-  async function findLiveFileIds(records: FileArtifactRecord[]): Promise<Set<string>> {
-    if (records.length === 0) return new Set();
-    const files = await db.findMany<FileRecord>({
-      model: 'files',
-      where: [{ field: 'fileId', operator: 'in', value: [...new Set(records.map((record) => record.fileId))] }],
-      namespace,
-    });
-    return new Set(files.map((file) => file.fileId));
+  /**
+   * Which row, if any, names the object of a file deletion's record, checked
+   * right before the sweep deletes it. A row of another file now owns the
+   * object, so the record is retired and the object kept. A row of the
+   * record's own file means the deletion has not removed that row yet (or
+   * the file ID was claimed again and names the key once more), so the
+   * record waits.
+   */
+  async function fileDeletionObjectOwner(record: FileArtifactRecord, target: string): Promise<'other-file' | 'own-file' | null> {
+    const ref = new Set([storageRef(target, record.storageKey)]);
+    const lookup = { db, namespace, policies };
+    if ((await findReferencedStorageRefs(lookup, ref, { fileId: record.fileId })).size > 0) return 'other-file';
+    if ((await findReferencedStorageRefs(lookup, ref)).size > 0) return 'own-file';
+    return null;
   }
 
   async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: FileVersionRecord } | null> {
@@ -2134,10 +2143,13 @@ export function createProcessingService(config: ProcessingServiceConfig) {
      * `discardDisplacedObject`): a processor of another file may publish the
      * same key at any moment, so this sweep never deletes it. The one
      * exception is an object a file deletion recorded and could not delete
-     * (see `isFileDeletionRecord`): once its file is gone, the sweep deletes
-     * it, unless a row names the object again, in which case the record is
-     * retired and the object kept. A failed delete keeps its record for the
-     * next run; an object storage reports missing counts as deleted.
+     * (see `isFileDeletionRecord`): once its version is gone, the sweep
+     * checks right before the delete that no row names the object (see
+     * `fileDeletionObjectOwner`), as the deletion itself did, and deletes it.
+     * A publish landing between that check and the delete is the same race
+     * the deletion's own delete has; reclaiming shared server keys safely
+     * needs coordination with publishers (FILE-14). A failed delete keeps its
+     * record for the next run; an object already gone counts as deleted.
      * `deletedObjects` counts confirmed deletes. Call it from a scheduled
      * job; FileFn does not run it on its own.
      */
@@ -2163,33 +2175,30 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           const since = Math.max(new Date(record.createdAt).getTime(), typeof heldAt === 'string' ? new Date(heldAt).getTime() : 0);
           return record.kind === UPLOAD_INTENT_KIND && since < expiredBefore;
         };
-        const targetOf = (record: FileArtifactRecord) => recordedStorageTarget(record) ?? getArtifactStorageTarget({ policy: '' });
-        // A file deletion's record waits for its file row to go, the last
-        // step of the deletion, so no row of that file names the object any
-        // more and a row that does belongs to another file.
-        const deletions = records.filter((record) => isFileDeletionRecord(record) && !live.has(record.versionId));
-        const liveFiles = await findLiveFileIds(deletions);
-        const settledDeletions = deletions.filter((record) => !liveFiles.has(record.fileId));
-        const named = await findReferencedStorageRefs(
-          { db, namespace, policies },
-          new Set(settledDeletions.map((record) => storageRef(targetOf(record), record.storageKey))),
-        );
         for (const record of records) {
           const intent = record.kind === UPLOAD_INTENT_KIND;
-          const due = settledDeletions.includes(record)
-            || (artifactSourceOf(record) === 'client' && !live.has(record.versionId) && (!intent || expired(record)));
+          const deletion = isFileDeletionRecord(record);
+          const due = !live.has(record.versionId)
+            && (deletion || (artifactSourceOf(record) === 'client' && (!intent || expired(record))));
           if (!due) {
             offset += 1;
             continue;
           }
-          const target = targetOf(record);
+          const target = recordedStorageTarget(record) ?? getArtifactStorageTarget({ policy: '' });
           try {
-            if (isFileDeletionRecord(record) && named.has(storageRef(target, record.storageKey))) {
-              await removeDisplacedRecord(record.artifactId);
-              continue;
+            if (deletion) {
+              const owner = await fileDeletionObjectOwner(record, target);
+              if (owner === 'own-file') {
+                offset += 1;
+                continue;
+              }
+              if (owner === 'other-file') {
+                await removeDisplacedRecord(record.artifactId);
+                continue;
+              }
             }
             await storage.deleteObject({ key: record.storageKey, target }).catch((error: unknown) => {
-              if (!isStorageNotFound(error)) throw error;
+              if (!isObjectAlreadyDeleted(error)) throw error;
             });
             result.deletedObjects += 1;
             await removeDisplacedRecord(record.artifactId);

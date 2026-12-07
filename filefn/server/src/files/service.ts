@@ -16,7 +16,7 @@ import {
   recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, isStorageNotFound, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
@@ -308,7 +308,7 @@ export function createFileService(config: FileServiceConfig) {
     try {
       await storage.deleteObject(parseStorageRef(ref));
     } catch (error) {
-      if (!isStorageNotFound(error)) {
+      if (!isObjectAlreadyDeleted(error)) {
         logger?.warn('deleted file object not deleted; left for cleanupOrphanedArtifacts', {
           fileId,
           error: error instanceof Error ? error.message : String(error),
