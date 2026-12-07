@@ -1,0 +1,16 @@
+packages/cli/src/__tests__/authfn-marker-migration.test.ts
+  h_bdc5b81c173ee9 338-353,362-364,368
+packages/cli/src/utils/introspection.ts
+  h_bdc5b81c173ee9 330-342,344-345,351,353-354,357-360,380-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "090c585cfb8504ac3453dc2f74fbe629f101df76",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_fd24769d0aae4e::t_54401cb922af0f 839-845,852,1075,1080,1203,1214
+billfn/provider-dodo/src/__tests__/provider.test.ts
+  s_fd24769d0aae4e::t_54401cb922af0f 338
+billfn/provider-dodo/src/index.ts
+  s_fd24769d0aae4e::t_b1f7e3635f2191 13,598,600-602,619-620,622
+billfn/core/src/service.ts
+  s_fd24769d0aae4e::t_b1f7e3635f2191 64,1598,5482-5487,5492,5498,5500
+billfn/core/src/types.ts
+  s_fd24769d0aae4e::t_e82f96f30d991d 494-498,715
+billfn/docs/content/docs/server/setup.mdx
+  s_fd24769d0aae4e::t_b1f7e3635f2191 450-454
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_fd24769d0aae4e::t_54401cb922af0f 12,48,205,207,211,263,265,321-349,2466,2891,2958,3056,3092,3412,3477,3530,3552,3718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8d9317834bfd786c7e5c3659347121880c7b19bd",
+  "prompts": {},
+  "sessions": {
+    "s_fd24769d0aae4e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-493b-7941-bb10-fa6f33d40d7c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

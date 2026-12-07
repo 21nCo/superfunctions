@@ -1,0 +1,22 @@
+mcpfn/auth/README.md
+  h_bdc5b81c173ee9 247-252
+mcpfn/auth/src/oauth-client.ts
+  h_bdc5b81c173ee9 422,459,501,510,515,519-521,578,581,612,615
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  h_bdc5b81c173ee9 2545,2552-2558,2738-2741
+mcpfn/docs/content/docs/reference/auth.md
+  h_bdc5b81c173ee9 161-166
+mcpfn/docs/static/llms-full.txt
+  h_bdc5b81c173ee9 596-601
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6ec5e1638b09a9b3073eaa41e3e1cca84a8d530",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

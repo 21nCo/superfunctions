@@ -1,0 +1,27 @@
+authfn/docs/content/docs/reference/changelog.md
+  s_629e99c638f250::t_3f554a00700a71 25
+authfn/docs/content/docs/reference/schema.md
+  s_629e99c638f250::t_52b2eee5fa0d88 218
+authfn/docs/static/llms-full.txt
+  s_629e99c638f250::t_c93558d0300fd5 10061,10889
+authfn/oauth-provider/README.md
+  s_629e99c638f250::t_77093bf8ecd171 139
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_629e99c638f250::t_4022b520afd22c 1059,1064,1066-1067
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e4cb5d9460cabffbc7c0be7c2b49c38b463cb05",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
