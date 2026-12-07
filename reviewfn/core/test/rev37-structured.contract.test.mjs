@@ -20,7 +20,7 @@ const harness = {
   },
 };
 
-for (const credential of ["findings", "title", "kind", "data", "sequence", "completed", "new", "high", "inferred", "mandatory", "implemented", ...fixture.evidence.map(item => item.kind)]) {
+for (const credential of ["findings", "title", "kind", "data", "sequence", "completed", "new", "high", "inferred", "behavior", "mandatory", "implemented", ...fixture.evidence.map(item => item.kind)]) {
   test(`redacts ${credential} in text and free-form data while preserving structured fields`, async () => {
     const raw = await harness.run(credential);
     const output = redactHarnessOutput(raw, [credential]);
@@ -78,6 +78,57 @@ test("handles absent collections and redacts malformed collection entries as fre
   });
 });
 
+test("only verified identity leaves can retain the fixture credential", async () => {
+  const raw = JSON.parse(readFileSync(new URL("./fixtures/rev37-redaction.json", import.meta.url), "utf8"));
+  const [source] = context.sources;
+  const { code, receiptId, artifactDigest } = raw.evidence[0];
+  const [inspectedPath] = raw.inspectedPaths;
+  const [{ scope }] = raw.uninspected;
+  const secrets = ["fixture"];
+  const verified = await verifyHarnessReferences(raw, secrets, {
+    anchor: async anchor => anchor.commit === code.commit && anchor.path === code.path && anchor.startLine === 1
+      && (anchor.symbol === undefined || anchor.symbol === code.symbol),
+    path: async path => path === inspectedPath,
+  });
+  const output = redactHarnessOutput(raw, secrets, {
+    ...verified,
+    source: sourceReferenceChecker(context, DEFAULT_POLICY),
+    sourceContent: id => id === source.id ? source.content : undefined,
+    scopes: new Set([scope]),
+    receiptIds: new Set([receiptId]),
+    artifactDigests: new Set([artifactDigest]),
+  });
+  const retained = new Map(Object.entries({
+    "requirements.0.sources.0.sourceId": source.id,
+    "assessments.0.waiverReference.sourceId": source.id,
+    "evidence.0.source.sourceId": source.id,
+    "evidence.0.code.commit": code.commit,
+    "evidence.0.code.path": code.path,
+    "evidence.0.receiptId": receiptId,
+    "evidence.0.artifactDigest": artifactDigest,
+    "findings.0.anchor.commit": code.commit,
+    "findings.0.anchor.path": code.path,
+    "inspectedPaths.0": inspectedPath,
+    "uninspected.0.scope": scope,
+  }));
+  function checkLeaves(value, path = []) {
+    if (typeof value === "string") {
+      if (secrets.some(credential => value.includes(credential))) {
+        const field = path.join(".");
+        assert.equal(value, retained.get(field), field);
+        retained.delete(field);
+      }
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) checkLeaves(child, [...path, key]);
+    }
+  }
+  checkLeaves(output);
+  assert.equal(retained.size, 0);
+  assert.deepEqual(output.events[0].data, { "[REDACTED]": ["[REDACTED]"] });
+  assert.equal(output.assessments[0].requirementId, output.requirements[0].id);
+  assert.deepEqual(output.findings[0].evidenceIds, [output.evidence[0].id]);
+});
+
 test("keeps known references in their typed fields and redacts unknown references and credential echoes", async () => {
   const raw = await harness.run("diff");
   const [code, diff, source, receipt, artifact] = raw.evidence;
@@ -95,6 +146,7 @@ test("keeps known references in their typed fields and redacts unknown reference
   const badSymbol = { ...code.code, path: unchanged, symbol: "diffMissing" };
   diff.code.path = changed;
   code.code = { ...code.code, path: unchanged, symbol: "diffLines" };
+  const { symbol: _symbol, ...lineAnchor } = code.code;
   source.source = ref;
   receipt.receiptId = receiptId;
   artifact.artifactDigest = artifactDigest;
@@ -102,6 +154,9 @@ test("keeps known references in their typed fields and redacts unknown reference
     { ...artifact, id: "E6", artifactDigest: "face" + "00".repeat(30) },
     { ...code, id: "E7", code: badSymbol },
     { ...code, id: "E8", code: { ...code.code, path: missing } },
+    { ...code, id: "E9", code: { path: unchanged, commit: code.code.commit, symbol: "diffLines" } },
+    { ...code, id: "E10", code: { ...code.code, symbol: "unchangedSymbol" } },
+    { ...code, id: "E11", code: { ...code.code, endLine: 2 } },
   );
   const cleanExcerpt = { ...ref, anchor: "test label", excerpt: "Fixture heading" };
   raw.requirements[0].sources = [
@@ -115,9 +170,10 @@ test("keeps known references in their typed fields and redacts unknown reference
   raw.uninspected = [{ scope: unchanged, reason: "diff" }];
 
   const secrets = ["diff", "test", "source", "L12", "face"];
-  const files = new Map([[changed, "changed"], [unchanged, "function diffLines() {}"]]);
+  const files = new Map([[changed, "changed"], [unchanged, "function diffLines() { unchangedSymbol(); }"]]);
   const verified = await verifyHarnessReferences(raw, secrets, {
-    anchor: async ({ commit, path, symbol }) => commit === "fixture-head" && files.has(path) && (!symbol || files.get(path).includes(symbol)),
+    anchor: async ({ commit, path, startLine, endLine, symbol }) => commit === "fixture-head" && files.has(path)
+      && (symbol ? files.get(path).includes(symbol) : startLine !== undefined && endLine === undefined),
     path: async path => files.has(path),
   });
   const sourceValid = sourceReferenceChecker(context, DEFAULT_POLICY);
@@ -128,7 +184,7 @@ test("keeps known references in their typed fields and redacts unknown reference
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
-  assert.deepEqual(output.evidence[0].code, code.code);
+  assert.deepEqual(output.evidence[0].code, lineAnchor);
   assert.equal(output.evidence[1].code.path, changed);
   const firstPassage = { sourceId, anchor: "L2-L3" };
   assert.deepEqual(output.evidence[2].source, firstPassage);
@@ -137,6 +193,9 @@ test("keeps known references in their typed fields and redacts unknown reference
   assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
   assert.equal(output.evidence[6].code.symbol, "[REDACTED]Missing");
   assert.equal(output.evidence[7].code.path, "[REDACTED]/missing.[REDACTED].ts");
+  assert.deepEqual(output.evidence[8].code, { path: "[REDACTED]/value.[REDACTED].ts", commit: code.code.commit, symbol: "[REDACTED]Lines" });
+  assert.deepEqual(output.evidence[9].code, raw.evidence[9].code);
+  assert.deepEqual(output.evidence[10].code, { ...output.evidence[8].code, startLine: 1, endLine: 2 });
   assert.deepEqual(output.requirements[0].sources, [
     firstPassage, { sourceId, anchor: "L4-6" }, firstPassage,
     { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
@@ -152,7 +211,7 @@ test("keeps known references in their typed fields and redacts unknown reference
       sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Add a [REDACTED]\r\nKeep the fixture",
     });
   }
-  assert.deepEqual(output.findings[0].anchor, code.code);
+  assert.deepEqual(output.findings[0].anchor, lineAnchor);
   assert.deepEqual(output.inspectedPaths, [changed, unchanged, "[REDACTED]/missing.[REDACTED].ts"]);
   assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
   assert.deepEqual(output.events[0].data, { nested: [{ "[REDACTED]": "Echo [REDACTED]" }] });

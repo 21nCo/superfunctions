@@ -1008,7 +1008,9 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const redacted = credentials.map(() => "echo [REDACTED]").join(" / ");
     const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
-    const anchor = { ...evidence().code!, path: unchangedPath, symbol: "diffLines" };
+    const symbol = "diffLines";
+    const lineAnchor = { ...evidence().code!, path: unchangedPath };
+    const anchor = { ...lineAnchor, symbol };
     const source = { sourceId: frozenSource.id, anchor: "L1", excerpt: frozenSource.content };
     const sourceLocation = { sourceId: source.sourceId, anchor: "L2" };
     const receiptId = "test-receipt";
@@ -1050,11 +1052,15 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const findingFromA = result.report.findings.find(finding => finding.title === redacted)!;
     const storedIds = findingFromA.evidenceIds.map(id => id.replace(/^a\//, ""));
     expect(new Set(storedIds).size).toBe(evidenceItems.length);
-    const redactedEvidence = evidenceItems.map((item, index) => ({ ...item, id: storedIds[index], description: redacted, ...(item.kind === "source" ? { source: sourceLocation } : {}) }));
+    const redactedEvidence = evidenceItems.map((item, index) => ({
+      ...item, id: storedIds[index], description: redacted,
+      ...(item.kind === "source" ? { source: sourceLocation } : {}),
+      ...(item.kind === "code" ? { code: lineAnchor } : {}),
+    }));
     expect(result.report.evidence).toEqual(expect.arrayContaining(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` }))));
     const document = await slotDocument(setup, run.outputArtifact);
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
-      findings: [{ title: redacted, fingerprint: findingFromA.fingerprint, evidenceIds: storedIds, anchor }],
+      findings: [{ title: redacted, fingerprint: findingFromA.fingerprint, evidenceIds: storedIds, anchor: lineAnchor }],
       evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
       inspectedPaths, events,
     } });
@@ -1071,7 +1077,11 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       const eventArtifact = requirementsReport.normalizedEventArtifact!;
       expect(JSON.parse(Buffer.from((await setup.artifacts.get(eventArtifact))!).toString("utf8"))).toEqual(events);
     }
-    for (const output of [document, persisted]) expect(JSON.stringify(output)).not.toContain(source.excerpt);
+    for (const output of [document, persisted]) {
+      const json = JSON.stringify(output);
+      expect(json).not.toContain(source.excerpt);
+      expect(json).not.toMatch(/"symbol"\s*:/);
+    }
     await expectValid({ ...result, report: persisted }, setup, panelPolicy);
   });
 

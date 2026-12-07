@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, type HarnessOutput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, validateReport, type HarnessOutput } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
@@ -18,12 +18,17 @@ describe("ReviewCoordinator", () => {
     const payload = structuredClone(output);
     const [source] = manifest.sources;
     payload.requirements[0].sources[0].excerpt = source.content;
+    const symbol = "valueSymbol";
+    payload.evidence[0].code!.symbol = symbol;
     const context = { ...manifest, sources: [{ ...source, content: `Fixture heading\n${source.content}` }] };
-    const coordinator = new ReviewCoordinator({ sourceControl: new FakeSourceControlAdapter(), contexts: [new FakeContextAdapter("fixture", context)], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(), publishers: [publisher] });
+    const sourceControl = new FakeSourceControlAdapter();
+    const artifacts = new MemoryArtifactStore();
+    const coordinator = new ReviewCoordinator({ sourceControl, contexts: [new FakeContextAdapter("fixture", context)], harness: new FakeHarnessAdapter(payload), execution: new FakeExecutionAdapter(), artifacts, publishers: [publisher] });
     vi.stubEnv("REVIEWFN_FIXTURE_CREDENTIAL", "value");
     try {
       const inference = { ...config.inference, credentialEnv: "REVIEWFN_FIXTURE_CREDENTIAL" };
-      const result = await coordinator.run({ root: ".", base: "base", head: "head", config: { ...config, inference }, policy: { ...DEFAULT_POLICY, requiredCategories: ["behavior"] }, issue: "ISS-1" });
+      const policy = { ...DEFAULT_POLICY, requiredCategories: ["behavior" as const] };
+      const result = await coordinator.run({ root: ".", base: "base", head: "head", config: { ...config, inference }, policy, issue: "ISS-1" });
       expect(result.report.verdict).toBe("ready");
       expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
       expect(result.report.evidence[0]).toMatchObject({ code: output.evidence[0].code, description: "[REDACTED]" });
@@ -31,6 +36,12 @@ describe("ReviewCoordinator", () => {
       expect(result.report.inspectedPaths).toEqual(output.inspectedPaths);
       expect(result.publications[0].status).toBe("published");
       expect(publisher.requests).toHaveLength(1);
+      const [published] = publisher.requests;
+      expect(published.report.evidence[0].code).toEqual(output.evidence[0].code);
+      expect(published.rendered).not.toContain(symbol);
+      expect(published.rendered).not.toContain(source.content);
+      const frozenContext = JSON.parse(Buffer.from((await artifacts.get(published.report.contextManifestArtifact))!).toString("utf8"));
+      expect(await validateReport(published.report, policy, sourceControl, ".", frozenContext, artifacts)).toMatchObject({ valid: true });
     } finally {
       vi.unstubAllEnvs();
     }
