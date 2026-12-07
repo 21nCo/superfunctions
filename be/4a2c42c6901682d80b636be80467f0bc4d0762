@@ -1,0 +1,85 @@
+flowfn/spec/cron-vectors.json
+  s_66616ea6613b1f::t_7f9372bb797c54 31,41-45
+flowfn/typescript/README.md
+  s_66616ea6613b1f::t_0e0a656eb24274 136-140
+flowfn/typescript/src/adapters/postgres/postgres.test.ts
+  s_66616ea6613b1f::t_3ddc924ac4e186 28,54
+flowfn/typescript/src/adapters/redis.test.ts
+  s_66616ea6613b1f::t_766a879724d38b 19,234
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_66616ea6613b1f::t_934c384872ce90 55-73,79,83,86-91
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_cbbc6d68a2a2cc::t_a2ec7b6514ea2b 1-251
+flowfn/typescript/src/core/scheduler.test.ts
+  s_66616ea6613b1f::t_3629f2b48687ab 162-177
+flowfn/typescript/src/cron/grammar.ts
+  s_66616ea6613b1f::t_c44cb7ee044865 87
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_66616ea6613b1f::t_a9f471159d27ed 1-118
+flowfn/typescript/src/storage/workflow-control.test.ts
+  s_66616ea6613b1f::t_f0126a2b3ba0b4 5,7
+probefn/docs/artifacts.md
+  s_66616ea6613b1f::t_621a1b8422bc4c 54-58,71-111
+probefn/packages/analyzers/src/correlation/root-cause.ts
+  s_66616ea6613b1f::t_895b615532d6be 1-2,63-68
+probefn/packages/browser-runner/src/browser-runner.ts
+  s_66616ea6613b1f::t_513f80262c632e 175-177,303,306,319-323
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_66616ea6613b1f::t_9a6f8eb563d624 1-439
+probefn/packages/browser-runner/src/event-capture.ts
+  s_66616ea6613b1f::t_1ab05f45c2eabe 3-7,10-11,62-70,81-82,99,117-121,133-165,168,172-175,180-198,201-202,205,220,224-241
+probefn/packages/browser-runner/src/playwright-chromium-protocol.ts
+  s_66616ea6613b1f::t_26522ac60061a7 1-69
+probefn/packages/browser-runner/test/action-settlement.test.ts
+  s_66616ea6613b1f::t_1e9cbdaa295b13 7-9,11,27,76-143
+probefn/packages/browser-runner/test/browser-runner.test.ts
+  s_66616ea6613b1f::t_a73d0f67d3eb7a 2,4,7,9-10,12,17-18,238-567
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_66616ea6613b1f::t_9d84c4649bc799 1-378
+probefn/packages/contracts/src/events.ts
+  s_66616ea6613b1f::t_bb1f0ab98fb562 1-52
+probefn/packages/contracts/src/index.ts
+  s_66616ea6613b1f::t_2a7731c7981c85 4
+probefn/packages/core/src/deltas.ts
+  s_66616ea6613b1f::t_c5fe633ccabc8f 1,29-33
+probefn/packages/core/test/checkpoints.test.ts
+  s_66616ea6613b1f::t_e98a8ed1a239d5 183-188,202-208
+probefn/packages/dev-server/src/cli.ts
+  s_66616ea6613b1f::t_6169f6c84771c0 48
+probefn/packages/mcp-server/src/server.ts
+  s_66616ea6613b1f::t_3076be36e77ac5 1661
+probefn/packages/mcp-server/test/mcp-server.test.ts
+  s_66616ea6613b1f::t_ad0f8418c9795e 93-101,106
+probefn/packages/session-reporter/src/report-json.ts
+  s_66616ea6613b1f::t_8248c6707f97f3 6-7,108-116,166-169,175-190,226-227,233,247-252,267-276,293,309,451,453,455,460-461
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_66616ea6613b1f::t_5982c4b732f037 1-2,6,19,21-24,26-41
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_66616ea6613b1f::t_39ecf061397121 10-12,28-56,64-84,94-114
+probefn/packages/session-reporter/test/reporter.test.ts
+  s_66616ea6613b1f::t_6d8c2198a44baf 10,133-135,168,177-194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "be4a2c42c6901682d80b636be80467f0bc4d0762",
+  "prompts": {},
+  "sessions": {
+    "s_66616ea6613b1f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2465d-4ac0-7c00-8101-c6e471e1d4fc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_cbbc6d68a2a2cc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2463f-fd69-7d23-9765-8f362cf5c20d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

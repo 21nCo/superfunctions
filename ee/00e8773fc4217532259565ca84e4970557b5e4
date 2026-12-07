@@ -1,0 +1,27 @@
+docs/adr/0001-bare-superfunctions-cli.md
+  s_1c160a24f7ee75::t_bd372b86a9634f 1-16
+docs/adr/0002-atomic-sql-key-value-writes.md
+  s_1c160a24f7ee75::t_ef9d018095d342 1-16
+docs/adr/0003-openapi-command-transport.md
+  s_1c160a24f7ee75::t_18a6f18b8db61c 1-16
+docs/adr/README.md
+  s_1c160a24f7ee75::t_773096f527e55b 1-22
+docs/quality.md
+  s_1c160a24f7ee75::t_b950880685d5a5 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ee00e8773fc4217532259565ca84e4970557b5e4",
+  "prompts": {},
+  "sessions": {
+    "s_1c160a24f7ee75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a248b9-de0a-7882-8b21-1267ce04cbf5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

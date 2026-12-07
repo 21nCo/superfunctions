@@ -1,0 +1,55 @@
+flowfn/python/tests/test_cron.py
+  s_726bc961d2c3d8::t_5c1d9209b2a2b1 72,122
+  s_960bd04ba07d2a::t_59d79c5791e58e 9,33,35,40-44,46
+  h_a39f9495f9ec1d 7,17,207-210,230-231,234-235,237-241,243,265-267,280
+  s_1b1b9ea6158368::t_8397252b98df53 223
+  s_960bd04ba07d2a::t_b8cc8cde05592c 47-48
+  s_027ffa810bdcb3::t_471a8e67478f3e 28-31
+flowfn/python/flowfn/scheduler/__init__.py
+  h_a39f9495f9ec1d 63-64,83,85-87,95,108,121,143,156,159-160,169,176-177,179,189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c363081001bdc075c1a8d518bb7e608d279a64ce",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_027ffa810bdcb3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24862-1261-7510-b595-890dc52940da",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_1b1b9ea6158368": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24842-ee7d-7fc2-9ce2-8178198908e9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_726bc961d2c3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2482c-ec0a-71b3-8a5a-e42521a222c4",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_960bd04ba07d2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a247d4-1cc2-7662-aac7-97ce554a1d4a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
