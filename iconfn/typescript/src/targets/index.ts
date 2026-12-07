@@ -3,6 +3,7 @@ import type { LicenseManifestEntry } from "../license.js";
 import type { ResolvedIcon } from "../resolve.js";
 import { emitReact } from "./react.js";
 import { emitSvg } from "./svg.js";
+import { emitSvelte } from "./svelte.js";
 
 export interface GeneratedFile {
   path: string;
@@ -19,4 +20,4 @@ export interface PreparedIcon {
 export type Emitter = (icons: readonly PreparedIcon[]) => GeneratedFile[];
 
 type Framework = IconFnConfig["targets"][number]["framework"];
-export const emitters: Partial<Record<Framework, Emitter>> = { react: emitReact, svg: emitSvg };
+export const emitters: Partial<Record<Framework, Emitter>> = { react: emitReact, svg: emitSvg, svelte: emitSvelte };
