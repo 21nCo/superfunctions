@@ -1,7 +1,7 @@
 // The DevFn test leak guard (devfn/test-support/leak-guard.mjs) fails a run that leaves a
 // process or temp directory behind, and still removes them. Each case runs a small guarded
 // Vitest project in a child process and checks its exit, its report and what is left.
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1541,9 +1541,11 @@ child.unref();
 process.stdout.write(String(child.pid));
 `);
 
-    // Testing's build graph includes processes via core. Use that workspace output from the
-    // temporary project, which has no package resolution back into the checkout.
-    const supervisorEntry = new URL("../../processes/dist/index.js", import.meta.url).href;
+    // Resolve the import-only export from @devfn/testing with native ESM resolution.
+    // The temporary project imports the resulting URL from outside this package.
+    const supervisorEntry = execFileSync(process.execPath, [
+      "--input-type=module", "--eval", 'process.stdout.write(import.meta.resolve("@devfn/processes"))',
+    ], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", timeout: 5_000 });
     const fixtureProject = (name: string, finish: string, timeout = 25_000) => project(`
 const { ProcessSupervisor } = await import(${JSON.stringify(supervisorEntry)});
 test("verifies the lifecycle and exact child environment", async () => {
