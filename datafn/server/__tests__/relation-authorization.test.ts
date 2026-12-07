@@ -157,10 +157,10 @@ it.skipIf(!postgresUrl)("reads grant authority in the supplied PostgreSQL transa
       await tx.create({ model: permissionsTable, namespace, data: ownerGrant });
       expect(await decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion)).toEqual({ ok: true });
       throw aborted;
-    }, { isolationLevel: "serializable" })).rejects.toThrow(aborted);
+    })).rejects.toThrow(aborted);
 
     const retried = await db.transaction((tx) =>
-      decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion), { isolationLevel: "serializable" });
+      decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion));
     expect(retried).toMatchObject({ ok: false, code: "FORBIDDEN" });
   } finally {
     try {
