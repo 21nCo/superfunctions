@@ -1,0 +1,21 @@
+uifn/core/src/parts.ts
+  s_369fb84590ffd6::t_05492d2ad35c1d 527-529,533,538-552,555-558,560-564,568-569
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_369fb84590ffd6::t_124f5d687f8446 109-111,123,131-137,145-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "153b721a681707f6b11acee6505f98a24e3b127e",
+  "prompts": {},
+  "sessions": {
+    "s_369fb84590ffd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5be80c81-6a54-4077-8f20-1b267411b338",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
