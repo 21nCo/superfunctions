@@ -8,7 +8,7 @@ function icon(prefix: string, spdx?: string, name = "example"): ResolvedIcon {
       name: `Example ${prefix}`,
       package: "@iconify/json",
       version: "1.0.0",
-      author: { name: "Example author" },
+      author: { name: "Example author", url: "https://example.com/artist" },
       license: spdx === undefined ? undefined : {
         title: `Example ${spdx} license`, spdx, url: "https://example.com/license",
       },
@@ -104,12 +104,14 @@ describe("license manifest and notices", () => {
     expect(manifest[0]).toEqual({
       icon: "credited:first", set: "Example credited", package: "@iconify/json", version: "1.0.0",
       spdx: "CC-BY-4.0", licenseTitle: "Example CC-BY-4.0 license", licenseUrl: "https://example.com/license",
-      author: "Example author", attributionRequired: true,
+      author: "Example author", authorUrl: "https://example.com/artist", attributionRequired: true,
     });
     expect(renderNotices(manifest)).toBe([
-      "Example credited", "Author: Example author", "License: Example CC-BY-4.0 license",
+      "Example credited", "Author: Example author", "Author URL: https://example.com/artist",
+      "License: Example CC-BY-4.0 license",
       "License URL: https://example.com/license", "Icons: credited:first, credited:second", "",
-      "Example fonts", "Author: Example author", "License: Example OFL-1.1 license",
+      "Example fonts", "Author: Example author", "Author URL: https://example.com/artist",
+      "License: Example OFL-1.1 license",
       "License URL: https://example.com/license", "Icons: fonts:example", "",
     ].join("\n"));
     expect(renderNotices(buildManifest([icon("permissive", "MIT")]))).toBe("");

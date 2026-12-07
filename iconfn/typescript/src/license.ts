@@ -19,6 +19,7 @@ export interface LicenseManifestEntry {
   licenseTitle: string | null;
   licenseUrl: string | null;
   author: string | null;
+  authorUrl: string | null;
   attributionRequired: boolean;
 }
 
@@ -112,6 +113,7 @@ export function buildManifest(
       licenseTitle: set.license?.title ?? null,
       licenseUrl: set.license?.url ?? null,
       author: set.author?.name ?? null,
+      authorUrl: set.author?.url ?? null,
       attributionRequired: category === "attribution" || needsNotice,
     };
   }).sort((left, right) => left.icon < right.icon ? -1 : Number(left.icon > right.icon));
@@ -132,6 +134,7 @@ export function renderNotices(manifest: readonly LicenseManifestEntry[]): string
   const blocks = Array.from(sets.values(), ({ entry, icons }) => [
     entry.set,
     `Author: ${entry.author ?? "Unspecified"}`,
+    ...(entry.authorUrl ? [`Author URL: ${entry.authorUrl}`] : []),
     `License: ${entry.licenseTitle ?? entry.spdx}`,
     ...(entry.licenseUrl ? [`License URL: ${entry.licenseUrl}`] : []),
     `Icons: ${icons.join(", ")}`,
