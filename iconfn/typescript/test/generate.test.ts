@@ -7,8 +7,8 @@ import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generate } from "../src/generate/core.js";
 
-vi.mock(import("node:fs"), async (original) => {
-  const fs = await original();
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
   return { ...fs, readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
