@@ -1,6 +1,6 @@
 {
   "name": "@datafn/server",
-  "version": "0.5.1",
+  "version": "0.6.1",
   "description": "DataFn server runtime - HTTP endpoints for DFQL query, mutations, and sync",
   "license": "MIT",
   "type": "module",
@@ -17,6 +17,11 @@
       "types": "./dist/placement.d.ts",
       "import": "./dist/placement.js",
       "require": "./dist/placement.cjs"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "require": "./dist/testing.cjs"
     }
   },
   "files": [
@@ -54,15 +59,15 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@datafn/core": "0.1.5",
+    "@datafn/core": "0.2.0",
     "@superfunctions/db": "0.3.4",
     "@superfunctions/http": "0.3.1",
     "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.10.4",
-    "@datafn/cli": "0.1.4",
-    "@datafn/client": "0.1.12",
+    "@datafn/cli": "0.1.5",
+    "@datafn/client": "0.1.13",
     "@electric-sql/pglite": "^0.3.0",
     "@superfunctions/http-hono": "0.2.3",
     "@types/better-sqlite3": "^7.6.13",
