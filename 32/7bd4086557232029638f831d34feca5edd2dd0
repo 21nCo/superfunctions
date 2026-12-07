@@ -1,0 +1,67 @@
+datafn/core/src/namespace-storage.ts
+  s_82bbbb966ee34d::t_ecbaf36d6fd97a 36-37,182-197
+datafn/server/src/execution/idempotency-db.ts
+  s_82bbbb966ee34d::t_88f356dfa6a0f2 152-158
+datafn/server/src/execution/internal-tables.ts
+  s_82bbbb966ee34d::t_2bc710a39b034f 78-111,122-124,133-134
+datafn/server/src/namespace-storage.ts
+  s_82bbbb966ee34d::t_ad1f8daa9338f6 58-59
+datafn/server/src/routes/sync.ts
+  s_82bbbb966ee34d::t_fa91ba8dea899e 25,484
+datafn/admin/package.json
+  s_c1e27eefbb3969::t_f61bfd26e40c2e 3,41
+datafn/cli/package.json
+  s_c1e27eefbb3969::t_53b657900909fb 3,30-31
+datafn/client/package.json
+  s_c1e27eefbb3969::t_feb1fb091a354e 3,23
+datafn/core/package.json
+  s_c1e27eefbb3969::t_8b899303693bd6 3
+datafn/extfn/package.json
+  s_c1e27eefbb3969::t_be5fd80484711c 3,34-35
+datafn/server/__tests__/commit-events.test.ts
+  s_c1e27eefbb3969::t_385fcc8328fd23 1-191
+datafn/server/package.json
+  s_c1e27eefbb3969::t_cc30532355af28 3,57-58,64-65
+datafn/server/src/execution/mutation/execute.ts
+  s_c1e27eefbb3969::t_26a0aa53661f1f 21,49-64,1002-1004,1020-1024,1214-1216,1345-1402,1411,1452-1477,1541-1559,1574-1580,1582,1621,1631,1633,1637,1669,1723-1729,1748,1756,1758,1762,1773,1798-1802,1891-1907
+datafn/server/src/execution/mutation/relations.ts
+  s_c1e27eefbb3969::t_9ce0eddc20ab58 26-33,521-543,628-636,759-760,776,824-834,836-851,859,877,880-881,885-901,985,1096,1150,1152-1155,1158-1164,1192,1214,1236
+datafn/server/src/execution/sync/push.ts
+  s_c1e27eefbb3969::t_6be47fe4190855 29,58-72,293-294,391,399-420,1236-1243,1246,1252,1259,1261-1268,1272-1297,1383-1385,1436,1454-1457,1459-1474,1476,1519-1532,1558-1574,1586-1590,1593,1596-1607,1609
+datafn/server/src/execution/transact.ts
+  s_c1e27eefbb3969::t_9dd3917f7e9934 11,18-29,97-109,313,315,317-319,370-400,405
+datafn/server/src/namespace-storage.test.ts
+  s_c1e27eefbb3969::t_95819f42804b94 122-123
+datafn/server/src/server.ts
+  s_c1e27eefbb3969::t_3a187db348e5ea 80,1088-1090
+datafn/svelte/package.json
+  s_c1e27eefbb3969::t_efc8441f963f33 3,22
+datafn/swift-bridge/package.json
+  s_c1e27eefbb3969::t_59cff624eeb891 3,26-27
+package-lock.json
+  s_c1e27eefbb3969::t_60e8707a3ee7f4 9393,9396,9491,9494-9495,9697,9700,9764,10747,10750-10751,10772,10775-10776,10782-10783,10836,10839,11071,11073-11074
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "327bd4086557232029638f831d34feca5edd2dd0",
+  "prompts": {},
+  "sessions": {
+    "s_82bbbb966ee34d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a450cfe2-f0ac-4718-b466-28c7523b15c9",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c1e27eefbb3969": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2406d-08c7-7522-b695-a1971ea9f219",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

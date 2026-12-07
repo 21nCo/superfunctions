@@ -1,0 +1,31 @@
+superfunctions.owners.json
+  s_1c160a24f7ee75::t_9bccbc8198561d 19
+docs/adr/README.md
+  s_1c160a24f7ee75::t_9bccbc8198561d 1-22
+docs/adr/0002-atomic-sql-key-value-writes.md
+  s_1c160a24f7ee75::t_9bccbc8198561d 1-16
+docs/adr/0001-bare-superfunctions-cli.md
+  s_1c160a24f7ee75::t_9bccbc8198561d 1-16
+docs/adr/0003-openapi-command-transport.md
+  s_1c160a24f7ee75::t_e857a579d2568c 12,16
+  s_1c160a24f7ee75::t_9bccbc8198561d 1-11,13-15
+docs/quality.md
+  s_1c160a24f7ee75::t_9bccbc8198561d 1-6,8,10-14,16-19,21-28,30-35,37
+  s_1c160a24f7ee75::t_e857a579d2568c 7,9,15,20,29,36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5501cb02add86916c9a0c8798dd3df10b6a64d89",
+  "prompts": {},
+  "sessions": {
+    "s_1c160a24f7ee75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a248b9-de0a-7882-8b21-1267ce04cbf5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    }
+  }
+}

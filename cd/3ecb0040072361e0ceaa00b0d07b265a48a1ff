@@ -1,0 +1,61 @@
+datafn/server/__tests__/workerd/d1.test.ts
+  s_16a84336f7feea::t_09a9851cfeedb6 11
+  s_a5a720bbfed645::t_5966da425aa317 116-121,124
+  s_c153bf047b3f9e::t_1ed6273c2ef74c 106-110,114-115,133,135-140,142-143
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_fdfccd5964e024::t_2b86e4a4de7fdf 1556-1560,1562,1566,1573-1584,1586-1587
+datafn/server/__tests__/namespace-erase.test.ts
+  s_39a868e1585a27::t_81d74a37d0ac4e 1303
+  s_a5a720bbfed645::t_37a064e9bd1740 1296,1300,1302,1327
+  s_c153bf047b3f9e::t_dc0b0df073df1a 27,1294-1295,1306-1312,1314-1315,1325,1328
+datafn/server/__tests__/drizzle-sqlite/fixture.ts
+  s_c153bf047b3f9e::t_67a0ffbdbd460d 180-207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd3ecb0040072361e0ceaa00b0d07b265a48a1ff",
+  "prompts": {},
+  "sessions": {
+    "s_16a84336f7feea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_16a84336f7feea",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a5a720bbfed645": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ee60844a-dec7-46bc-b672-a50a66596b35",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c153bf047b3f9e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "85afcd3d-7a3e-41cd-8703-1117d84c64bd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_fdfccd5964e024": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23e81-b7eb-77b2-bf8f-de7137ddcb08",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
