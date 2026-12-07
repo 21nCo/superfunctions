@@ -64,15 +64,17 @@ describe("checkLicenses", () => {
     expect(violations[1].message).not.toContain("allowLicenses");
   });
 
-  it.each(["GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example"])("allows an exact opt-in for %s", (spdx) => {
-    const icons = [icon("fixture", spdx)];
-    expect(checkLicenses(icons, { allowLicenses: [spdx.toLowerCase(), "MIT", "Apache-2.0"] })).toHaveLength(1);
-    expect(checkLicenses(icons, { allowLicenses: [spdx] })).toEqual([]);
-  });
+  it.each(["GPL-3.0", "MIT OR Apache-2.0", "LicenseRef-example", "DocumentRef-NC-Archive:LicenseRef-Permissive"])(
+    "allows an exact opt-in for %s", (spdx) => {
+      const icons = [icon("fixture", spdx)];
+      expect(checkLicenses(icons, { allowLicenses: [spdx.toLowerCase(), "MIT", "Apache-2.0"] })).toHaveLength(1);
+      expect(checkLicenses(icons, { allowLicenses: [spdx] })).toEqual([]);
+    },
+  );
 
   it.each([
     "CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "PolyForm-Noncommercial-1.0.0",
-    "MIT OR NCGL-UK-2.0", "NOASSERTION", "MIT OR NOASSERTION", " ",
+    "MIT OR NCGL-UK-2.0", "NOASSERTION", "MIT OR NOASSERTION", "UNLICENSED", "MIT AND UNLICENSED", " ",
   ])(
     "refuses %j even when listed",
     (spdx) => {
@@ -111,11 +113,11 @@ describe("license manifest and notices", () => {
   });
 
   it("keeps attribution for licenses explicitly accepted by the project", () => {
-    const allowLicenses = ["CC-BY-SA-4.0", "MIT AND CC-BY-4.0"];
+    const allowLicenses = ["CC-BY-SA-4.0", "MIT AND CC-BY-4.0", "CC0-1.0 OR Unlicense"];
     const icons = allowLicenses.map((spdx, index) => icon(`opted-in-${index}`, spdx));
     expect(checkLicenses(icons, { allowLicenses })).toEqual([]);
     const manifest = buildManifest(icons, { allowLicenses });
-    expect(manifest.map(({ attributionRequired }) => attributionRequired)).toEqual([true, true]);
+    expect(manifest.map(({ attributionRequired }) => attributionRequired)).toEqual([true, true, false]);
     expect(renderNotices(manifest)).toContain("Icons: opted-in-0:example");
     expect(renderNotices(manifest)).toContain("Icons: opted-in-1:example");
   });

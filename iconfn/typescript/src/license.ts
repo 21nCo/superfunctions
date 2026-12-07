@@ -36,15 +36,21 @@ const restricted = new Set([
   "GPL-2.0-with-font-exception", "GPL-2.0-with-GCC-exception",
   "GPL-3.0-with-autoconf-exception", "GPL-3.0-with-GCC-exception", "MPL-2.0",
 ]);
-const unavailable = new Set(["none", "noassertion", "unknown"]);
+const unavailable = new Set(["none", "noassertion", "unknown", "unlicensed"]);
 const nonCommercial = /(?:^|-)(?:nc|non-?commercial)(?:-|$)/i;
 
-function refusalReason(spdx: string | null): string | undefined {
-  const terms = spdx?.split(/[()\s+:]+/).filter(Boolean) ?? [];
-  if (terms.length === 0 || terms.some((term) => unavailable.has(term.toLowerCase()))) {
+function licenseTerms(spdx: string | null): string[] {
+  return spdx?.split(/[()\s]+/)
+    .filter((term) => term && term !== "AND" && term !== "OR" && term !== "WITH")
+    .map((term) => term.replace(/^DocumentRef-[A-Za-z0-9.-]+:(?=LicenseRef-)/, "")) ?? [];
+}
+
+function refusalReason(terms: readonly string[]): string | undefined {
+  const identifiers = terms.map((term) => term.replace(/\+$/, "").toLowerCase());
+  if (identifiers.length === 0 || identifiers.some((term) => unavailable.has(term))) {
     return "has no known SPDX license";
   }
-  if (terms.some((term) => nonCommercial.test(term) || term.toLowerCase() === "ncgl-uk-2.0")) {
+  if (identifiers.some((term) => nonCommercial.test(term) || term === "ncgl-uk-2.0")) {
     return "uses a non-commercial license";
   }
   return undefined;
@@ -68,7 +74,7 @@ export function checkLicenses(
     const icon = `${prefix}:${name}`;
     const spdx = set.license?.spdx || null;
     const subject = `${icon} (set ${JSON.stringify(set.name)}, SPDX ${spdx ? JSON.stringify(spdx) : "missing"})`;
-    const reason = refusalReason(spdx);
+    const reason = refusalReason(licenseTerms(spdx));
     let message: string;
     if (!spdx || reason) {
       message = `${subject} ${reason ?? "has no known SPDX license"}.`;
@@ -93,7 +99,9 @@ export function buildManifest(
     const category = classifyLicense(set.license?.spdx);
     // Keep attribution for explicitly allowed licenses without inferring the
     // terms of a custom identifier or choosing a branch of an SPDX expression.
-    const optedIn = spdx !== null && allowed.has(spdx) && !refusalReason(spdx);
+    const terms = licenseTerms(spdx);
+    const needsNotice = spdx !== null && allowed.has(spdx) && !refusalReason(terms)
+      && terms.some((term) => !permissive.has(term));
     return {
       icon: `${prefix}:${name}`,
       set: set.name,
@@ -103,7 +111,7 @@ export function buildManifest(
       licenseTitle: set.license?.title ?? null,
       licenseUrl: set.license?.url ?? null,
       author: set.author?.name ?? null,
-      attributionRequired: category === "attribution" || (category !== "permissive" && optedIn),
+      attributionRequired: category === "attribution" || needsNotice,
     };
   }).sort((left, right) => left.icon < right.icon ? -1 : Number(left.icon > right.icon));
 }
