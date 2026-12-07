@@ -226,17 +226,23 @@ test("records missing from the listing need a current matching identity", () => 
   assert.equal(classify(() => [], { onlyNamedPaths: true }).owned.length, 0);
 });
 
-test("a reused PID in the listing stays excluded when the identity recheck fails", () => {
-  const stale = snapshot(298, 1200);
-  const absent = snapshot(299, 1200);
-  const replacement = { ...stale, started: 1201 };
-  const launches = parseLaunchRecords(line(stale) + line(absent), run).records;
-  const result = classifyProcessSnapshot(() => [replacement], () => ({
-    roots: ["/run-a"], run, launches, readAncestry: () => new Map(),
-  }));
-  assert.deepEqual(result.owned, []);
-  assert.deepEqual(result.ambiguous.map(({ pid }) => pid), [absent.pid]);
-});
+for (const [format, olderStart, recordedStart, newerStart] of [
+  ["Linux ticks", 1199, 1200, 1201],
+  ["Darwin timestamps", "darwin-utc:Sun Dec 6 23:59:59 2026", "darwin-utc:Mon Dec 7 00:00:00 2026", "darwin-utc:Mon Dec 7 00:00:01 2026"],
+]) {
+  test(`only a newer listed start rules out an unreadable launch (${format})`, () => {
+    const replaced = snapshot(298, recordedStart);
+    const absent = snapshot(299, recordedStart);
+    const afterListing = snapshot(300, recordedStart);
+    const launches = parseLaunchRecords([replaced, absent, afterListing].map(line).join(""), run).records;
+    const listing = [{ ...replaced, started: newerStart }, { ...afterListing, started: olderStart }];
+    const result = classifyProcessSnapshot(() => listing, () => ({
+      roots: ["/run-a"], run, launches, readAncestry: () => new Map(),
+    }));
+    assert.deepEqual(result.owned, []);
+    assert.deepEqual(result.ambiguous.map(({ pid }) => pid), [absent.pid, afterListing.pid]);
+  });
+}
 
 test("an unfinished intent fails the check without attributing a child and a completion closes it", () => {
   const launchId = "0".repeat(16);

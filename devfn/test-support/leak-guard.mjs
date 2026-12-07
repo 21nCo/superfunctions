@@ -596,7 +596,10 @@ export function classifyProcessSnapshot(list, scope) {
   for (const record of missing) {
     const identity = identityOf(record, states);
     if (identity?.same) live.push(states.get(record.pid));
-    else if (!identity && !byPid.has(record.pid)) {
+    else if (!identity) {
+      const listed = byPid.get(record.pid);
+      // The listing can predate this launch, so an older occupant cannot rule it out.
+      if (listed && startOrder(listed.started) > startOrder(record.started)) continue;
       unresolved.push({ ...record, command: "Recorded launch: current identity could not be read." });
     }
   }
