@@ -63,7 +63,7 @@ test("standalone list: turbo.json excludes exactly the planner's standalone scri
   }
 });
 
-test("standalone list: every standalone glob names files directly under scripts/, never a directory", () => {
+test("standalone list: every standalone glob names files, never a directory", () => {
   for (const glob of standaloneGlobs) {
     assert.notDeepEqual(gitLines(["ls-files", "-z", "--", `:(glob)${glob}`]), [], `${glob} matches no tracked script`);
   }
