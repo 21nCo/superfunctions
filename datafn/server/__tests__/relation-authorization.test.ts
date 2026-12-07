@@ -1,7 +1,7 @@
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { validateSchema } from "@datafn/core";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
 import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { resolveAccessLevel } from "../src/validation/authz.js";
@@ -20,6 +20,11 @@ const bob = {
 
 describe("relation authorization decisions", () => {
   let db: Adapter;
+
+  async function expectAliceDecision(request: DecisionInput, allowed: boolean) {
+    const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, request);
+    expect(result.ok).toBe(allowed);
+  }
 
   beforeAll(() => {
     expect(validateSchema(schema)).toMatchObject({ ok: true });
@@ -64,8 +69,7 @@ describe("relation authorization decisions", () => {
   ] as const)("uses %s as destination grant authority only when applicable", async (_label, overrides, allowed) => {
     await seedOwnerGrant(db, overrides);
     const request = { ...linkWithExpansion, consent: true, grantAuthority: true, actorId: "bob" };
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, request);
-    expect(result.ok).toBe(allowed);
+    await expectAliceDecision(request, allowed);
   });
 
   it.each([
@@ -87,8 +91,7 @@ describe("relation authorization decisions", () => {
         data: { id: "test-legacy-owner", resourceId: target.id, userId: alice.actorId, level: "owner" },
       });
     }
-    const result = await decideRelationAuthorization({ db, schema, namespace, ...alice }, linkWithExpansion);
-    expect(result.ok).toBe(allowed);
+    await expectAliceDecision(linkWithExpansion, allowed);
   });
 
   const namespaceOwnerNoteId = "test-namespace-owner-note";
@@ -115,24 +118,31 @@ describe("relation authorization decisions", () => {
     expect(result.ok).toBe(allowed);
   });
 
-  it("propagates a legacy read failure from the relation decision for retry", async () => {
-    setSpv2MigrationRuntimeConfig({ readMode: "v1", writeMode: "dual" });
+  it.each(["v1", "dual"] as const)("handles a failed legacy read in %s mode", async (readMode) => {
+    setSpv2MigrationRuntimeConfig({ readMode, writeMode: "dual" });
     await seedOwnerGrant(db);
     const failure = Object.assign(new Error("test serialization failure"), { code: "40001" });
+    const readLegacy = vi.fn(() => { throw failure; });
     const failingDb: Adapter = {
       ...db,
       async findMany(params) {
-        if (params.model === getLegacyPermissionsTable(target.resource)) throw failure;
+        if (params.model === getLegacyPermissionsTable(target.resource)) return readLegacy();
         return db.findMany(params);
       },
     };
 
-    await expect(decideRelationAuthorization({
+    const decision = decideRelationAuthorization({
       db: failingDb, schema, namespace, ...alice,
-    }, linkWithExpansion)).rejects.toBe(failure);
+    }, linkWithExpansion);
+    if (readMode === "v1") {
+      await expect(decision).rejects.toBe(failure);
+    } else {
+      await expect(decision).resolves.toEqual({ ok: true });
+      expect(readLegacy).not.toHaveBeenCalled();
+    }
     await expect(resolveAccessLevel(
       failingDb, schema, target.resource, target.id, alice.actorId, namespace,
-    )).resolves.toBeNull();
+    )).resolves.toBe(readMode === "v1" ? null : "owner");
   });
 
   it.each([
@@ -160,9 +170,12 @@ describe("relation authorization decisions", () => {
   it.each([
     ["absent actor", { actorId: undefined }, {}],
     ["unsupported transactions", { db: { capabilities: { transactions: { supported: false } } } }, {}],
-    ["unknown action", {}, { operation: "constructor" }],
+    ["unknown action", {
+      source: { ...source, permissions: { constructor: true } },
+      target: { ...target, permissions: { constructor: true } },
+    }, { operation: "constructor" }],
     ["omitted grant plan", {}, { grantChanges: undefined }],
-    ["malformed expansion", {}, { grantChanges: [{ ...expansion, level: undefined }] }],
+    ["an expansion without an endpoint", {}, { grantChanges: [{ ...expansion, endpoint: undefined }] }],
     ["a grant removal bundled with metadata edits", {}, {
       operation: "editJoinMetadata", grantChanges: [{ ...expansion, level: null }],
     }],

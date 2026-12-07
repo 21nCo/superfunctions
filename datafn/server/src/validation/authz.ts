@@ -1250,7 +1250,9 @@ export async function resolveShareableRecordAccessLevel(input: {
     actorId,
     namespace,
   );
-  if (readMode === "v2") {
+  // In dual mode, an optional legacy query must not abort a transaction
+  // once v2 has established the highest access level.
+  if (readMode === "v2" || (throwOnLegacyReadError && v2Level === "owner")) {
     return v2Level;
   }
 
