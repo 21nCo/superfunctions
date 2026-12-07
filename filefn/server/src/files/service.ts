@@ -13,9 +13,10 @@ import {
   DISPLACED_OBJECT_KIND,
   PROCESSING_RUN_KIND,
   UPLOAD_INTENT_KIND,
+  recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isStorageNotFound, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
@@ -296,14 +297,37 @@ export function createFileService(config: FileServiceConfig) {
     return false;
   }
 
-  /** Deletes one stored object; a storage error (the object may already be gone) reports false. */
-  async function deleteObjectBestEffort(ref: string): Promise<boolean> {
+  /**
+   * Deletes one stored object a file deletion recorded (see
+   * `recordFileDeletionObject`) and then its record. An object storage
+   * reports missing counts as deleted. A failed delete is logged and keeps the
+   * record, so `cleanupOrphanedArtifacts` deletes the object later. Never
+   * throws: the file is already gone, so a retried call would not find it.
+   */
+  async function deleteRecordedObject(ref: string, recordId: string, fileId: string): Promise<void> {
     try {
       await storage.deleteObject(parseStorageRef(ref));
-      return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (!isStorageNotFound(error)) {
+        logger?.warn('deleted file object not deleted; left for cleanupOrphanedArtifacts', {
+          fileId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
     }
+    await db.delete({
+      model: 'fileArtifacts',
+      where: [{ field: 'artifactId', operator: 'eq', value: recordId }],
+      namespace,
+    }).catch(() => {
+      // The sweep deletes the object again, finds it gone and retires the record.
+    });
+  }
+
+  /** Deletes one stored object best effort; the object a client artifact row named stays recorded either way. */
+  async function deleteClientObject(ref: string): Promise<void> {
+    await storage.deleteObject(parseStorageRef(ref)).catch(() => undefined);
   }
 
   async function getVersionChecked(fileId: string, versionId: string): Promise<FileVersionRecord> {
@@ -801,6 +825,12 @@ export function createFileService(config: FileServiceConfig) {
       // A failure in any later step leaves the artifact rows and the file row in
       // place, so a retry still finds and removes them.
       //
+      // Each object this deletion removes is recorded (see
+      // `recordFileDeletionObject`) before the rows naming it go, and the
+      // record is retired once storage confirms the delete. A failed delete
+      // keeps it, so `cleanupOrphanedArtifacts` deletes the object later, and
+      // its bytes are released here all the same.
+      //
       // Versions go before artifacts are listed. A queued processing job checks
       // its version after writing, so an artifact it writes before the version
       // removal is in the list below, and one it writes later is removed by the job.
@@ -808,16 +838,28 @@ export function createFileService(config: FileServiceConfig) {
       const fileStorageTarget = resolveStorageTarget(filePolicy);
       const artifactStorageTarget = resolveArtifactStorageTarget(filePolicy);
       const versionBytesByStorageRef = new Map<string, number>();
+      const versionIdByStorageRef = new Map<string, string>();
       for (const version of versions) {
         const ref = storageRef(fileStorageTarget, version.storageKey);
         const existing = versionBytesByStorageRef.get(ref) ?? 0;
         versionBytesByStorageRef.set(ref, Math.max(existing, version.size));
+        versionIdByStorageRef.set(ref, version.versionId);
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
         { db, namespace, policies },
         new Set(versionBytesByStorageRef.keys()),
         { fileId },
       );
+      const versionRecordIds = new Map<string, string>();
+      for (const ref of versionBytesByStorageRef.keys()) {
+        if (versionRefsReferencedElsewhere.has(ref)) continue;
+        const { key } = parseStorageRef(ref);
+        versionRecordIds.set(ref, await recordFileDeletionObject(
+          { db, namespace },
+          { fileId, versionId: versionIdByStorageRef.get(ref)!, storageKey: key },
+          fileStorageTarget,
+        ));
+      }
 
       await db.deleteMany({
         model: 'fileVersions',
@@ -826,13 +868,9 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       let totalBytesFreed = 0;
-      for (const [ref, bytes] of versionBytesByStorageRef) {
-        if (versionRefsReferencedElsewhere.has(ref)) {
-          continue;
-        }
-        if (await deleteObjectBestEffort(ref)) {
-          totalBytesFreed += bytes;
-        }
+      for (const [ref, recordId] of versionRecordIds) {
+        totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        await deleteRecordedObject(ref, recordId, fileId);
       }
 
       if (quota && totalBytesFreed > 0) {
@@ -864,9 +902,13 @@ export function createFileService(config: FileServiceConfig) {
         artifact.storageKey,
       );
       const artifactStorageRefs = new Set<string>();
+      const serverArtifactByRef = new Map<string, FileArtifactRecord>();
       for (const artifact of artifacts) {
         if (artifact.kind !== PROCESSING_RUN_KIND && !displacedServerObject(artifact)) {
           artifactStorageRefs.add(refOf(artifact));
+          if (artifactSourceOf(artifact) !== 'client' && !RECORD_KINDS.includes(artifact.kind)) {
+            serverArtifactByRef.set(refOf(artifact), artifact);
+          }
         }
       }
 
@@ -875,6 +917,11 @@ export function createFileService(config: FileServiceConfig) {
         artifactStorageRefs,
         { fileId },
       );
+      const artifactRecordIds = new Map<string, string>();
+      for (const [ref, artifact] of serverArtifactByRef) {
+        if (artifactRefsReferencedElsewhere.has(ref)) continue;
+        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, artifactStorageTarget));
+      }
 
       // A client object's key is its upload's alone, so the record of one
       // stays until `cleanupOrphanedArtifacts` confirms its delete, whatever
@@ -924,9 +971,9 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       for (const ref of artifactStorageRefs) {
-        if (!artifactRefsReferencedElsewhere.has(ref)) {
-          await deleteObjectBestEffort(ref);
-        }
+        if (artifactRefsReferencedElsewhere.has(ref)) continue;
+        const recordId = artifactRecordIds.get(ref);
+        await (recordId ? deleteRecordedObject(ref, recordId, fileId) : deleteClientObject(ref));
       }
 
       events.emit('file:deleted', createFileDeletedEvent({

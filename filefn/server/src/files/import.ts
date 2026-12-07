@@ -6,7 +6,7 @@ import type { Logger } from '../observability/logger.js';
 import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
-import { storageRef } from '../storage-references.js';
+import { isStorageNotFound, storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
 
@@ -139,17 +139,6 @@ function parseImportInput(input: ImportObjectInput): ParsedImport {
     metadata: input.metadata ?? {},
     policy,
   };
-}
-
-function isStorageNotFound(error: unknown): boolean {
-  const err = error as { code?: unknown; name?: unknown; statusCode?: unknown; $metadata?: { httpStatusCode?: unknown } } | null;
-  if (!err || typeof err !== 'object') return false;
-  return err.code === 'STORAGE_NOT_FOUND'
-    || err.code === 'ENOENT'
-    || err.name === 'NotFound'
-    || err.name === 'NoSuchKey'
-    || err.statusCode === 404
-    || err.$metadata?.httpStatusCode === 404;
 }
 
 const DUPLICATE_KEY_CODES = new Set<unknown>([

@@ -20,6 +20,18 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
   return { target: ref.slice(0, split), key: ref.slice(split + 1) };
 }
 
+/** True when storage reports that the object does not exist. */
+export function isStorageNotFound(error: unknown): boolean {
+  const err = error as { code?: unknown; name?: unknown; statusCode?: unknown; $metadata?: { httpStatusCode?: unknown } } | null;
+  if (!err || typeof err !== 'object') return false;
+  return err.code === 'STORAGE_NOT_FOUND'
+    || err.code === 'ENOENT'
+    || err.name === 'NotFound'
+    || err.name === 'NoSuchKey'
+    || err.statusCode === 404
+    || err.$metadata?.httpStatusCode === 404;
+}
+
 export interface StorageReferenceLookup {
   db: Adapter;
   namespace: string;
