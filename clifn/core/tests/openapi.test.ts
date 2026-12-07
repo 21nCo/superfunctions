@@ -2294,10 +2294,14 @@ describe("commandsFromOpenApi: cursor paging", () => {
 
   async function runPagingFixture(
     flags: string[],
-    scenario: "default" | "default-worker-stderr" | "backpressure" | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
+    scenario: "default" | "default-worker-stderr" | "corked-worker-stderr" | "shared-worker-stderr" | "worker-origin-stderr"
+      | "backpressure" | "queued-stderr" | "corked-stderr"
+      | "queued-corked-stderr" | "uncork-stderr" | "uncork-on-idle" | "stalled-stderr" | "active-corked-stderr" | "active-stalled-stderr"
+      | "early-uncork-on-idle" | "late-uncork-on-idle" | "explicit-continuous-stderr" | "explicit-periodic-stderr" | "short-write"
+      | "independent-default" | "independent-custom" | "stalled" | "formatting-failure",
     closeStderr: boolean,
     runs = 1,
-  ): Promise<{ stdout: string; stderr: string; exit: unknown[] }> {
+  ): Promise<{ stdout: string; stderr: string; exit: unknown[]; warningWhileProducing?: true }> {
     const args = [fileURLToPath(pagingFixture), scenario, String(runs), ...cappedPageArgs, ...flags];
     const child = spawn(process.execPath, args, {
       stdio: ["pipe", "pipe", "pipe", "ipc"],
@@ -2306,22 +2310,36 @@ describe("commandsFromOpenApi: cursor paging", () => {
     const exited = once(child, "close");
     let stdout = "";
     let stderr = "";
+    let warningWhileProducing: true | undefined;
+    if (scenario === "explicit-continuous-stderr") {
+      child.once("message", (message: { warningWritten?: boolean }) => {
+        if (message.warningWritten) {
+          warningWhileProducing = true;
+          child.send("stop");
+        }
+      });
+    }
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
-    if (closeStderr) {
+    const pausedStderr = scenario === "backpressure" || scenario === "queued-stderr"
+      || scenario === "queued-corked-stderr" || scenario === "uncork-on-idle";
+    if (closeStderr && !pausedStderr) {
       const stderrClosed = once(child.stderr, "close");
       child.stderr.destroy();
       await stderrClosed;
     } else {
-      if (scenario === "backpressure") {
+      if (pausedStderr) {
         child.stderr.pause();
-        // Give the warning a chance to hit the full descriptor before draining it.
-        child.once("message", () => setTimeout(() => child.stderr.resume(), 200));
+        // Let the command reach the full pipe before resuming or closing the reader.
+        child.once("message", () => setTimeout(() => {
+          if (closeStderr) child.stderr.destroy();
+          else child.stderr.resume();
+        }, 200));
       }
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     }
     child.stdin.end();
     const exit = await exited;
-    return { stdout, stderr, exit };
+    return warningWhileProducing ? { stdout, stderr, exit, warningWhileProducing } : { stdout, stderr, exit };
   }
 
   const capOutput = [
@@ -2329,51 +2347,68 @@ describe("commandsFromOpenApi: cursor paging", () => {
     { flags: ["--json"], stdout: '{"ok":true,"data":[{"id":1}]}\n', stderr: pageCapWarning(1) },
   ];
 
-  it.each(capOutput)("writes the cap notice to inherited stderr and preserves success if it closes ($flags)", async ({ flags, stdout, stderr }) => {
-    for (const scenario of ["default", "default-worker-stderr"] as const) {
+  it.each(capOutput)("delivers complete cap notices without disturbing stderr owners ($flags)", async ({ flags, stdout, stderr }) => {
+    for (const scenario of ["default", "default-worker-stderr", "corked-worker-stderr"] as const) {
       const open = await runPagingFixture(flags, scenario, false);
       const closed = await runPagingFixture(flags, scenario, true);
       expect(open, scenario).toEqual({ stdout, stderr, exit: [0, null] });
       expect(closed, scenario).toEqual({ stdout, stderr: "", exit: [0, null] });
     }
-  }, 25_000);
 
-  // The saturation fixture fills a nonblocking POSIX descriptor before it starts the command.
-  it.skipIf(process.platform === "win32").each(capOutput)("delivers the whole warning after a full stderr pipe drains ($flags)", async ({ flags, stdout, stderr }) => {
-    const result = await runPagingFixture(flags, "backpressure", false);
-    expect(result.exit).toEqual([0, null]);
-    expect(result.stdout).toBe(stdout);
-    expect(result.stderr).toMatch(/^x+/);
-    expect(result.stderr.replace(/^x+/, "")).toBe(stderr);
-  }, 10_000);
+    const shortWrite = await runPagingFixture(flags, "short-write", false, 2);
+    expect(shortWrite).toEqual({ stdout: stdout.repeat(2), stderr: stderr.repeat(2), exit: [0, null] });
 
-  it.each(capOutput)("leaves unrelated stderr failures visible ($flags)", async ({ flags, stdout }) => {
-    for (const scenario of ["independent-default", "independent-custom"] as const) {
-      const result = await runPagingFixture(flags, scenario, true);
-      expect(result, scenario).toEqual({ stdout, stderr: "", exit: [1, null] });
+    // Filling the inherited descriptor directly requires a nonblocking POSIX pipe.
+    if (process.platform !== "win32") {
+      const fullPipe = await runPagingFixture(flags, "backpressure", false);
+      expect(fullPipe.exit).toEqual([0, null]);
+      expect(fullPipe.stdout).toBe(stdout);
+      expect(fullPipe.stderr).toMatch(/^x+/);
+      expect(fullPipe.stderr.replace(/^x+/, "")).toBe(stderr);
     }
-  }, 15_000);
 
-  it("writes one structured cap notice per overlapping run", async () => {
+    // Cork before the handshake so a paused Windows pipe can drain once the reader resumes.
+    const queue = process.platform === "win32" ? "queued-corked-stderr" : "queued-stderr";
+    const record = `${JSON.stringify({ level: "info", message: "queued", pad: "x".repeat(1024 * 1024) })}\n`;
+    for (const scenario of new Set([queue, "queued-corked-stderr", "uncork-on-idle"] as const)) {
+      const open = await runPagingFixture(flags, scenario, false);
+      expect(open.exit, scenario).toEqual([0, null]);
+      expect(open.stdout, scenario).toBe(stdout);
+      expect(open.stderr.startsWith(record), scenario).toBe(true);
+      expect(open.stderr.slice(record.length), scenario).toBe(stderr);
+    }
+    const closedQueue = await runPagingFixture(flags, queue, true);
+    expect(closedQueue).toEqual({ stdout, stderr: "", exit: [0, null] });
+
+    const periodic = await runPagingFixture(flags, "explicit-periodic-stderr", false);
+    const hostRecord = (sequence: number) => `${JSON.stringify({ kind: "host", sequence })}\n`;
+    expect(periodic).toEqual({
+      stdout,
+      stderr: hostRecord(1) + hostRecord(2) + stderr + hostRecord(3) + hostRecord(4),
+      exit: [0, null],
+    });
+
+    const idleRecord = '{"kind":"record","message":"host"}\n';
+    const scenarios = [
+      ["shared-worker-stderr", idleRecord + stderr],
+      ["worker-origin-stderr", idleRecord + stderr],
+      ["early-uncork-on-idle", idleRecord + stderr],
+      ["late-uncork-on-idle", idleRecord + stderr],
+      ["corked-stderr", ""],
+      ["stalled-stderr", ""],
+    ] as const;
+    for (const [scenario, expectedStderr] of scenarios) {
+      const result = await runPagingFixture(flags, scenario, false);
+      expect(result, scenario).toEqual({ stdout, stderr: expectedStderr, exit: [0, null] });
+    }
+
     const runs = 12;
-    const result = await runPagingFixture(["--json"], "default", false, runs);
-    expect(result).toEqual({
-      stdout: '{"ok":true,"data":[{"id":1}]}\n'.repeat(runs),
-      stderr: pageCapWarning(1).repeat(runs),
-      exit: [0, null],
-    });
-  }, 10_000);
+    for (const scenario of ["default", "uncork-stderr"] as const) {
+      const result = await runPagingFixture(flags, scenario, false, runs);
+      const prefix = scenario === "uncork-stderr" ? '{"level":"info","message":"corked"}\n' : "";
+      expect(result, scenario).toEqual({ stdout: stdout.repeat(runs), stderr: prefix + stderr.repeat(runs), exit: [0, null] });
+    }
 
-  it("exits without leaving a stderr listener when a custom writer stalls", async () => {
-    const result = await runPagingFixture(["--json"], "stalled", false);
-    expect(result).toEqual({
-      stdout: '{"ok":true,"data":[{"id":1}]}\n',
-      stderr: "",
-      exit: [0, null],
-    });
-  }, 10_000);
-
-  it.each(capOutput)("captures the cap notice through an explicit worker stderr writer ($flags)", async ({ flags, stdout, stderr }) => {
     const worker = new Worker(pagingFixture, {
       argv: ["explicit-worker-stderr", "1", ...cappedPageArgs, ...flags],
       stdin: true,
@@ -2393,7 +2428,45 @@ describe("commandsFromOpenApi: cursor paging", () => {
     } finally {
       await worker.terminate();
     }
+  }, 35_000);
+
+  it.each(capOutput)("uses an explicit writer while the host stderr queue is stalled ($flags)", async ({ flags, stdout, stderr }) => {
+    for (const scenario of ["active-corked-stderr", "active-stalled-stderr"] as const) {
+      const result = await runPagingFixture(flags, scenario, false);
+      expect(result, scenario).toEqual({ stdout, stderr, exit: [0, null] });
+    }
   }, 15_000);
+
+  it.each(capOutput)("uses an explicit writer while the host continues producing stderr records ($flags)", async ({ flags, stdout, stderr }) => {
+    const result = await runPagingFixture(flags, "explicit-continuous-stderr", false);
+    expect(result.exit).toEqual([0, null]);
+    expect(result.stdout).toBe(stdout);
+    expect(result.warningWhileProducing).toBe(true);
+    const lines = result.stderr.trimEnd().split("\n");
+    expect(lines[2] + "\n").toBe(stderr);
+    expect(lines.filter((line) => line + "\n" === stderr)).toHaveLength(1);
+    const records = lines.filter((_, index) => index !== 2);
+    expect(records.length).toBeGreaterThanOrEqual(2);
+    for (const [index, line] of records.entries()) {
+      expect(JSON.parse(line)).toEqual({ kind: "record", index: index + 1, pad: "x".repeat(16 * 1024) });
+    }
+  }, 15_000);
+
+  it.each(capOutput)("leaves unrelated stderr failures visible ($flags)", async ({ flags, stdout }) => {
+    for (const scenario of ["independent-default", "independent-custom"] as const) {
+      const result = await runPagingFixture(flags, scenario, true);
+      expect(result, scenario).toEqual({ stdout, stderr: "", exit: [1, null] });
+    }
+  }, 15_000);
+
+  it("exits without leaving a stderr listener when a custom writer stalls", async () => {
+    const result = await runPagingFixture(["--json"], "stalled", false);
+    expect(result).toEqual({
+      stdout: '{"ok":true,"data":[{"id":1}]}\n',
+      stderr: "",
+      exit: [0, null],
+    });
+  }, 10_000);
 
   it("preserves the successful JSON result if formatting the cap notice throws", async () => {
     const result = await runPagingFixture(["--json"], "formatting-failure", false);

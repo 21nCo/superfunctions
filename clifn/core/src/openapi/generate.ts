@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { write } from "node:fs";
+import { write, writeSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
 import { classifyRunnerError } from "../errors.js";
 import { serializeJson } from "../output-json.js";
 import { runAction, type RunnerOptions } from "../runner.js";
@@ -547,24 +548,86 @@ async function writeUpdateNotice(updateCheck: UpdateCheckOption, stderr: (text: 
   }
 }
 
-function writeInheritedStderr(text: string): void {
+function hasQueuedStderr(stderr: typeof process.stderr): boolean {
+  return stderr.writableLength > 0 && !stderr.destroyed && !stderr.errored;
+}
+
+function waitForStderrQueue(stderr: typeof process.stderr, retry: () => void): void {
+  let waiting = true;
+  let idleRecheck: NodeJS.Immediate | undefined;
+  const cleanup = () => {
+    waiting = false;
+    clearInterval(timer);
+    if (idleRecheck !== undefined) clearImmediate(idleRecheck);
+    process.off("beforeExit", onIdle);
+    process.off("exit", cleanup);
+  };
+  const resume = () => {
+    if (!waiting || hasQueuedStderr(stderr)) return;
+    cleanup();
+    retry();
+  };
+  const onIdle = () => {
+    // Let other beforeExit listeners uncork or schedule a flush first.
+    // Give an abandoned queue only one extra turn.
+    queueMicrotask(resume);
+    idleRecheck ??= setImmediate(resume);
+  };
+  const timer = setInterval(resume, 10).unref();
+  process.on("beforeExit", onIdle);
+  process.once("exit", cleanup);
+}
+
+function writeStderrRecord(text: string, done: () => void): void {
   const buffer = Buffer.from(text);
+  // Workers forward stream writes through a message channel. Hosts with queued records supply a shared writer.
+  const stderr = isMainThread ? process.stderr : undefined;
   let offset = 0;
   const writeRemaining = () => {
-    write(2, buffer, offset, buffer.length - offset, null, (error, bytesWritten) => {
+    if (offset === 0 && stderr !== undefined && stderr.writableLength > 0) {
+      if (hasQueuedStderr(stderr)) waitForStderrQueue(stderr, writeRemaining);
+      else done();
+      return;
+    }
+    const completeWrite = (error: NodeJS.ErrnoException | null, bytesWritten: number) => {
       if (error) {
         if (error.code === "EAGAIN" || error.code === "EWOULDBLOCK" || error.code === "EINTR") {
           setTimeout(writeRemaining, 10);
+          return;
         }
-        return;
+      } else if (bytesWritten > 0) {
+        offset += bytesWritten;
+        if (offset < buffer.length) {
+          writeRemaining();
+          return;
+        }
       }
-      offset += bytesWritten;
-      if (bytesWritten > 0 && offset < buffer.length) {
-        writeRemaining();
-      }
-    });
+      done();
+    };
+    if (stderr === undefined) {
+      write(2, buffer, offset, buffer.length - offset, null, completeWrite);
+      return;
+    }
+    // Start the descriptor write in the same turn as the queue check.
+    let bytesWritten: number;
+    try {
+      bytesWritten = writeSync(2, buffer, offset, buffer.length - offset, null);
+    } catch (error) {
+      completeWrite(error as NodeJS.ErrnoException, 0);
+      return;
+    }
+    completeWrite(null, bytesWritten);
   };
   writeRemaining();
+}
+
+let inheritedStderrDelivery = Promise.resolve();
+
+function writeInheritedStderr(text: string): void {
+  // Keep another capped run from writing into a notice that is still being retried.
+  inheritedStderrDelivery = inheritedStderrDelivery
+    .then(() => new Promise<void>((done) => writeStderrRecord(text, done)))
+    .catch(() => undefined);
 }
 
 function writePageLimitWarning(maxPages: number, json: boolean, stderr?: (text: string) => void | PromiseLike<void>): void {
