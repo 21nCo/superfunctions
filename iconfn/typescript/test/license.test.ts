@@ -29,6 +29,9 @@ describe("classifyLicense", () => {
     ["CC-BY-4.0", "attribution"],
     ["OFL-1.1", "attribution"],
     ["CC-BY-SA-4.0", "restricted"],
+    ["CC-BY-SA-3.0-IGO", "restricted"],
+    ["CC-BY-SA-2.0-UK", "restricted"],
+    ["CC-BY-SA-99.99", "refused"],
     ["GPL-3.0", "restricted"],
     ["GPL-3.0-only", "restricted"],
     ["LGPL-2.1-or-later", "restricted"],
@@ -67,7 +70,10 @@ describe("checkLicenses", () => {
     expect(checkLicenses(icons, { allowLicenses: [spdx] })).toEqual([]);
   });
 
-  it.each(["CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "NOASSERTION", " "])(
+  it.each([
+    "CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "PolyForm-Noncommercial-1.0.0",
+    "MIT OR NCGL-UK-2.0", "NOASSERTION", "MIT OR NOASSERTION", " ",
+  ])(
     "refuses %j even when listed",
     (spdx) => {
       const violations = checkLicenses([icon("fixture", spdx)], { allowLicenses: [spdx] });
@@ -102,5 +108,15 @@ describe("license manifest and notices", () => {
       "License URL: https://example.com/license", "Icons: fonts:example", "",
     ].join("\n"));
     expect(renderNotices(buildManifest([icon("permissive", "MIT")]))).toBe("");
+  });
+
+  it("keeps attribution for licenses explicitly accepted by the project", () => {
+    const allowLicenses = ["CC-BY-SA-4.0", "MIT AND CC-BY-4.0"];
+    const icons = allowLicenses.map((spdx, index) => icon(`opted-in-${index}`, spdx));
+    expect(checkLicenses(icons, { allowLicenses })).toEqual([]);
+    const manifest = buildManifest(icons, { allowLicenses });
+    expect(manifest.map(({ attributionRequired }) => attributionRequired)).toEqual([true, true]);
+    expect(renderNotices(manifest)).toContain("Icons: opted-in-0:example");
+    expect(renderNotices(manifest)).toContain("Icons: opted-in-1:example");
   });
 });

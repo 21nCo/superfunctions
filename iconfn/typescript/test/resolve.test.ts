@@ -111,14 +111,16 @@ describe("resolveIcon", () => {
 
   it("keeps package metadata and icons from the same installation", () => {
     const { cwd } = aggregateFixture();
-    const ancestor = dedicatedFixture(cwd, { version: "1.0.0" });
+    const ancestor = dedicatedFixture(cwd, { name: "@example/fixture-fork", version: "1.0.0" });
     writeFileSync(join(ancestor, "icons.json"), JSON.stringify({
       prefix: "fixture", icons: { base: { body: "<circle/>" } },
     }));
     writeFileSync(join(ancestor, "info.json"), JSON.stringify({ name: "Dedicated icons" }));
     const local = join(cwd, "app");
     dedicatedFixture(local, { version: "2.0.0" });
-    expect(resolveIcon("fixture:base", { cwd })).toMatchObject({ body: "<circle/>", set: { name: "Dedicated icons" } });
+    expect(resolveIcon("fixture:base", { cwd })).toMatchObject({
+      body: "<circle/>", set: { name: "Dedicated icons", package: "@example/fixture-fork", version: "1.0.0" },
+    });
     expect(resolveIcon("fixture:base", { cwd: local }).set).toMatchObject({ name: "Fixture icons", version: "1.0.0" });
   });
 

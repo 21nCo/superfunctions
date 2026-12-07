@@ -154,12 +154,14 @@ function loadSet(files: PackageFiles, prefix: string): CachedSet {
   }
 
   const info = readInfo(files, prefix);
-  const version = readJson<{ version?: string }>(files.manifest)?.version;
+  const manifest = readJson<{ name?: unknown; version?: unknown } | null>(files.manifest);
+  const version = manifest?.version;
   if (typeof version !== "string" || !version) {
     throw new Error(`Missing Iconify package version at ${files.manifest}`);
   }
 
-  const result = { data, metadata: { ...info, package: files.package, version } };
+  const packageName = typeof manifest?.name === "string" && manifest.name ? manifest.name : files.package;
+  const result = { data, metadata: { ...info, package: packageName, version } };
   sets.set(cacheKey, result);
   return result;
 }
