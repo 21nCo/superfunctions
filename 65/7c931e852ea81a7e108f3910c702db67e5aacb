@@ -1,0 +1,29 @@
+uifn/tokens/src/__tests__/dtcg.test.ts
+  s_0b69746b0c6e0a::t_c6ea409347fa98 26
+  s_0b69746b0c6e0a::t_92f3ac4219715d 126
+  s_0b69746b0c6e0a::t_2301cc1d89edf6 28,112-125
+  s_0b69746b0c6e0a::t_fb11b832e663df 127-128
+uifn/tokens/src/dtcg.ts
+  s_0b69746b0c6e0a::t_7e1fb7bb495d2b 26,290-295,299
+  s_0b69746b0c6e0a::t_c6ea409347fa98 31-34,91-98,100-102,104
+uifn/tokens/src/oklch.ts
+  s_0b69746b0c6e0a::t_7e1fb7bb495d2b 18,40-43
+uifn/tokens/src/__tests__/tokens.test.ts
+  s_0b69746b0c6e0a::t_2301cc1d89edf6 155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "657c931e852ea81a7e108f3910c702db67e5aacb",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
