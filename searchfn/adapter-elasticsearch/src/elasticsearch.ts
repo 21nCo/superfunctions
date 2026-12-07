@@ -95,6 +95,9 @@ function getBulkFailureMessage(response: ElasticBulkResponse | undefined): strin
   return `Bulk operation failed for ${failure._index ?? "unknown-index"}/${failure._id ?? "unknown-id"}: ${JSON.stringify(failure.error)}`;
 }
 
+/** Delete-by-query passes a versioned clear makes while documents keep changing under it. */
+const CLEAR_ATTEMPTS = 3;
+
 export class ElasticsearchAdapter implements SearchAdapter {
   readonly name: string = "elastic-compatible";
   readonly capabilities: SearchAdapterCapabilities = {
@@ -148,12 +151,16 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return this.capabilities.versionedWrites === true;
   }
 
-  private mappingProperties(fields: string[]): Record<string, unknown> {
+  /**
+   * The bookkeeping mappings go only on indexes this adapter creates: an index that writes created
+   * first has them mapped dynamically, and changing those mappings would fail.
+   */
+  private mappingProperties(fields: string[], creating: boolean): Record<string, unknown> {
     return {
       ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
       __ns: { type: "keyword" },
       __region: { type: "keyword" },
-      ...(this.versionedWrites ? VERSIONED_MAPPING_PROPERTIES : {}),
+      ...(this.versionedWrites && creating ? VERSIONED_MAPPING_PROPERTIES : {}),
     };
   }
 
@@ -258,7 +265,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
             },
             mappings: {
               dynamic: true,
-              properties: this.mappingProperties(fields),
+              properties: this.mappingProperties(fields, true),
             },
           },
           ignoreStatuses: [400],
@@ -268,7 +275,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
           method: "PUT",
           path: `/${indexName}/_mapping`,
           body: {
-            properties: this.mappingProperties(fields),
+            properties: this.mappingProperties(fields, false),
           },
         });
       }
@@ -461,13 +468,24 @@ export class ElasticsearchAdapter implements SearchAdapter {
         );
       }
     }
-    await this.client.request({
-      method: "POST",
-      path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
-      body: { query: { match_all: {} } },
-      signal,
-      ignoreStatuses: [404],
-    });
+    for (let attempt = 1; ; attempt++) {
+      const response = await this.client.request<{ version_conflicts?: number }>({
+        method: "POST",
+        path: `/${indexName}/_delete_by_query?refresh=true&conflicts=proceed`,
+        body: { query: { match_all: {} } },
+        signal,
+        ignoreStatuses: [404],
+      });
+      // A document rewritten while the query ran (such as a tombstone) is skipped as a version
+      // conflict; with versioned writes it would block the rebuild, so delete again.
+      if (!this.versionedWrites || !response.body?.version_conflicts) return;
+      if (attempt >= CLEAR_ATTEMPTS) {
+        throw new SearchAdapterError(
+          "INTERNAL",
+          `Clearing ${indexName} left documents that changed during the clear; retry the clear`,
+        );
+      }
+    }
   }
 
   async dispose(): Promise<void> {

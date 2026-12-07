@@ -100,6 +100,15 @@ describe("OpenSearchAdapter integration", () => {
     expect(await adapter.search({ resource: "docs", query: "incident", fields: ["*"], limit: 5 })).toEqual(["d1"]);
   });
 
+  it("initializes a resource whose index a versioned write created first", async () => {
+    if (!available) return;
+
+    const early = new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix: `searchfn_os_early_${++testCounter}` });
+    await early.remove({ resource: "docs", ids: ["d1"], versions: { d1: 2 } });
+    await expect(early.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] })).resolves.toBeUndefined();
+    await fetch(`${OPENSEARCH_URL}/searchfn_os_early_${testCounter}_docs`, { method: "DELETE" });
+  });
+
   it("removes a document indexed without fields", async () => {
     if (!available) return;
 
