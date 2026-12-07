@@ -110,6 +110,18 @@ describe("local SVG sets", () => {
     expect(read("svg/BrandGradient.svg")).toContain('stop-color="#5368ff"');
   });
 
+  it("only counts a group fill when a descendant can paint it", async () => {
+    linkTools();
+    const line = '<line stroke="#5368ff" x1="0" y1="0" x2="8" y2="8"/>';
+    source("Mark.svg", `<g fill="#8c86ff">${line}</g>`);
+    source("Mixed.svg", `<g fill="#8c86ff">${line}<rect width="5" height="5"/></g>`);
+    config({ icons: ["brand:mark", "brand:mixed"], custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('stroke="currentColor"');
+    expect(read("svg/BrandMixed.svg")).toContain('fill="#8c86ff"');
+    expect(read("svg/BrandMixed.svg")).not.toContain("currentColor");
+  });
+
   it.each([
     ["script", '<script type="application/json">{}</script>', "", "unsupported element"],
     ["event attribute", "<circle/>", 'onload=""', "unsupported attribute"],

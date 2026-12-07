@@ -11,11 +11,13 @@ import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.j
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
 type Tools = typeof import("@iconify/tools") & { getCssTokens: CssTokens };
+type SvgElement = InstanceType<Tools["SVG"]>["$svg"];
 const iconName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const svgNamespace = "http://www.w3.org/2000/svg";
 const xmlnsNamespace = "http://www.w3.org/2000/xmlns/";
 const defaultFill = { type: "rgb", r: 0, g: 0, b: 0, alpha: 1 } as const;
 const blockedElements = new Set(["script", "image", "foreignobject"]);
+const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -112,21 +114,29 @@ function invalidFile(file: string, error: unknown): Error {
   return new Error(`Cannot import custom SVG ${JSON.stringify(file)}: ${details}`, { cause: error });
 }
 
+function paintsFill(element: SvgElement): boolean {
+  if (fillable.has(element.tag)) return true;
+  return element.children.some((child) => child.type === "tag" &&
+    (child.attribs.fill === undefined || child.attribs.fill === "inherit") && paintsFill(child));
+}
+
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   // Preserve gradients, including SVG’s implicit black stops.
   if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
-  // Resolve implicit black fills on a copy. Lines cannot paint their fill.
+  // Resolve implicit black fills on a copy. Ignore fills with no painted shape.
   const copy = new tools.SVG(svg.toString());
   const { colors } = tools.parseColors(copy, {
     defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
-    callback: (attribute, original, _parsed, tag) => attribute === "fill" && tag === "line" ? "unset" : original,
+    callback: (attribute, original, _parsed, _tag, element) => {
+      return attribute === "fill" && element && !paintsFill(element) ? "unset" : original;
+    },
   });
   const visible = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
   if (visible.length > 1 || typeof visible[0] === "string") return;
   tools.parseColors(svg, {
     defaultColor: (_property, element) => ({ type: element.tag === "line" ? "none" : "current" }),
-    callback: (attribute, original, parsed, tag) => {
-      if (attribute === "fill" && tag === "line") return original;
+    callback: (attribute, original, parsed, _tag, element) => {
+      if (attribute === "fill" && element && !paintsFill(element)) return original;
       return parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original;
     },
   });
