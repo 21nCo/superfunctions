@@ -12,7 +12,6 @@ export interface DesignToken {
   $value: string | number;
   $description?: string;
   $extensions?: {
-    [vendor: string]: unknown;
     uifn?: {
       decorativeOnly?: boolean;
       contrastAgainst?: string;
