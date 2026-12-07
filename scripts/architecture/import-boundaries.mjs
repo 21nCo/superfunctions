@@ -60,7 +60,7 @@ for (const [dir, manifest] of packages) {
   }
 }
 
-const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|fixtures)\/|\.(?:test|spec)\.[^.]+$/;
+const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|type-tests?|e2e|fixtures)\/|\.(?:test|spec)\.[^.]+$/;
 const testTool = /^(?:vitest|playwright|jest)\.(?:config|global-setup|setup)(?:\.[^/]+)?$/;
 // The DOM workspace keeps its Playwright page harnesses in browser/.
 const browserHarness = "uifn/dom/browser/";
