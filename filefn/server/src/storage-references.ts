@@ -53,26 +53,55 @@ export async function findReferencedStorageRefs(
   candidates: ReadonlySet<string>,
   exclude?: { fileId: string; versionId?: string },
 ): Promise<Set<string>> {
-  const { db, namespace, policies } = lookup;
-  const referenced = new Set<string>();
-  if (candidates.size === 0) {
-    return referenced;
-  }
-
   const isExcluded = (row: { fileId: string; versionId: string }) =>
     exclude !== undefined &&
     row.fileId === exclude.fileId &&
     (exclude.versionId === undefined || row.versionId === exclude.versionId);
+  const references = await findReferences(lookup, candidates);
+  return new Set(references.filter((reference) => !isExcluded(reference)).map((reference) => reference.ref));
+}
+
+/**
+ * The IDs of the files whose `fileVersions` or `fileArtifacts` rows reference
+ * the one object `ref`, by the rules of `findReferencedStorageRefs`. Only
+ * rows with the object's key are read.
+ */
+export async function findFilesReferencing(lookup: StorageReferenceLookup, ref: string): Promise<Set<string>> {
+  const references = await findReferences(lookup, new Set([ref]), parseStorageRef(ref).key);
+  return new Set(references.map((reference) => reference.fileId));
+}
+
+/** Every row reference to one of `candidates`; with `storageKey`, only rows with that key are read. */
+async function findReferences(
+  lookup: StorageReferenceLookup,
+  candidates: ReadonlySet<string>,
+  storageKey?: string,
+): Promise<Array<{ ref: string; fileId: string; versionId: string }>> {
+  const { db, namespace, policies } = lookup;
+  const references: Array<{ ref: string; fileId: string; versionId: string }> = [];
+  if (candidates.size === 0) {
+    return references;
+  }
+  const byKey = storageKey === undefined ? [] : [{ field: 'storageKey', operator: 'eq' as const, value: storageKey }];
 
   const allVersions = await db.findMany<{ fileId: string; versionId: string; storageKey: string }>({
     model: 'fileVersions',
-    where: [],
+    where: byKey,
     select: ['fileId', 'versionId', 'storageKey'],
     namespace,
   });
-  const allFiles = await db.findMany<{ fileId: string; policy: string }>({
+  const allArtifacts = await db.findMany<{
+    fileId: string; versionId: string; kind: string; storageKey: string; metadata?: Record<string, unknown>;
+  }>({
+    model: 'fileArtifacts',
+    where: byKey,
+    select: ['fileId', 'versionId', 'kind', 'storageKey', 'metadata'],
+    namespace,
+  });
+  const fileIds = [...new Set([...allVersions, ...allArtifacts].map((row) => row.fileId))];
+  const allFiles = storageKey !== undefined && fileIds.length === 0 ? [] : await db.findMany<{ fileId: string; policy: string }>({
     model: 'files',
-    where: [],
+    where: storageKey === undefined ? [] : [{ field: 'fileId', operator: 'in', value: fileIds }],
     select: ['fileId', 'policy'],
     namespace,
   });
@@ -81,29 +110,21 @@ export async function findReferencedStorageRefs(
 
   for (const version of allVersions) {
     const ref = storageRef(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
-    if (!isExcluded(version) && candidates.has(ref)) {
-      referenced.add(ref);
+    if (candidates.has(ref)) {
+      references.push({ ref, fileId: version.fileId, versionId: version.versionId });
     }
   }
 
-  const allArtifacts = await db.findMany<{
-    fileId: string; versionId: string; kind: string; storageKey: string; metadata?: Record<string, unknown>;
-  }>({
-    model: 'fileArtifacts',
-    where: [],
-    select: ['fileId', 'versionId', 'kind', 'storageKey', 'metadata'],
-    namespace,
-  });
   for (const artifact of allArtifacts) {
-    if (referencesNothing(artifact.kind) || isExcluded(artifact)) continue;
+    if (referencesNothing(artifact.kind)) continue;
     const targets = [resolveArtifactStorageTarget(policyFor(artifact.fileId)), recordedStorageTarget(artifact)];
     for (const target of targets) {
       const ref = target === undefined ? '' : storageRef(target, artifact.storageKey);
       if (candidates.has(ref)) {
-        referenced.add(ref);
+        references.push({ ref, fileId: artifact.fileId, versionId: artifact.versionId });
       }
     }
   }
 
-  return referenced;
+  return references;
 }

@@ -9,7 +9,7 @@ import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
 import { signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
+import { findFilesReferencing, findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
 import {
   CLIENT_ARTIFACT_KINDS,
   MAX_CLIENT_PROCESSING_DURATION_MS,
@@ -1602,11 +1602,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * record waits.
    */
   async function fileDeletionObjectOwner(record: FileArtifactRecord, target: string): Promise<'other-file' | 'own-file' | null> {
-    const ref = new Set([storageRef(target, record.storageKey)]);
-    const lookup = { db, namespace, policies };
-    if ((await findReferencedStorageRefs(lookup, ref, { fileId: record.fileId })).size > 0) return 'other-file';
-    if ((await findReferencedStorageRefs(lookup, ref)).size > 0) return 'own-file';
-    return null;
+    const files = await findFilesReferencing({ db, namespace, policies }, storageRef(target, record.storageKey));
+    if ([...files].some((fileId) => fileId !== record.fileId)) return 'other-file';
+    return files.size > 0 ? 'own-file' : null;
   }
 
   async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: FileVersionRecord } | null> {
