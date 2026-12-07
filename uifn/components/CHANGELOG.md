@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6, `@uifn/recipes` to 0.0.6.
+
 ## 0.0.5
 
 - Read the modal scrim and focus ring from public theme tokens.
