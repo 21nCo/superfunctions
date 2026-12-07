@@ -9,18 +9,23 @@ const props = { title, size: 24, className: "icon" };
 const firstBody = render(ServerApp, { props }).body;
 const output = render(ServerApp, { props });
 assert.equal(output.body, firstBody);
-const { window } = new JSDOM('<div id="app"></div>');
+const sidebarProps = { ...props, idNamespace: "sidebar root" };
+const sidebarOutput = render(ServerApp, { props: sidebarProps });
+const { window } = new JSDOM('<div id="app"></div><div id="sidebar"></div>');
 for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "Text", "Comment"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? window : window[key] });
 }
 const app = document.querySelector("#app");
+const sidebar = document.querySelector("#sidebar");
 app.innerHTML = output.body;
+sidebar.innerHTML = sidebarOutput.body;
 
 const [titled, plain] = app.querySelectorAll("svg");
 assert.equal(titled.getAttribute("width"), "24");
 assert.equal(titled.getAttribute("height"), "24");
 assert.equal(titled.getAttribute("role"), "img");
 assert.equal(titled.getAttribute("class"), "icon");
+assert.equal(titled.hasAttribute("classname"), false);
 assert.equal(titled.getAttribute("data-example"), "passed");
 assert.equal(titled.getAttribute("aria-hidden"), null);
 assert.equal(titled.querySelector("title").textContent, title);
@@ -30,37 +35,41 @@ assert.equal(plain.getAttribute("height"), "1em");
 assert.equal(plain.getAttribute("aria-hidden"), "true");
 assert.equal(plain.getAttribute("focusable"), "false");
 assert.equal(plain.getAttribute("tabindex"), null);
+assert.equal(plain.getAttribute("class"), "native");
+assert.equal(plain.hasAttribute("classname"), false);
 
 function readReferences() {
-  return Array.from(app.querySelectorAll("svg:has(defs)"), (icon) => {
+  return Array.from(document.querySelectorAll("svg:has(defs)"), (icon) => {
     const id = icon.querySelector("defs path").id;
     const use = icon.querySelector("use");
     const href = use.getAttribute("href");
     const fill = use.getAttribute("fill");
-    assert.ok(id);
+    assert.match(id, /^[a-zA-Z0-9_-]+$/);
+    assert.equal(document.getElementById(id), icon.querySelector("defs path"));
     assert.equal(href, `#${id}`);
     assert.equal(fill, `url(#${id})`);
     return { id, href, fill };
   });
 }
 const before = readReferences();
-assert.equal(before.length, 2);
-assert.notEqual(before[0].id, before[1].id);
+assert.equal(before.length, 4);
+assert.equal(new Set(before.map(({ id }) => id)).size, 4);
 
 const { flushSync, hydrate, unmount } = await import("svelte");
 const { default: ClientApp } = await import("./client/App.mjs");
 const warnings = [];
 const originalWarn = console.warn;
-let client;
+const clients = [];
 try {
   console.warn = (...args) => warnings.push(args.join(" "));
-  client = hydrate(ClientApp, { target: app, props, recover: false });
+  clients.push(hydrate(ClientApp, { target: app, props, recover: false }));
+  clients.push(hydrate(ClientApp, { target: sidebar, props: sidebarProps, recover: false }));
   flushSync();
   assert.deepEqual(readReferences(), before);
   assert.equal(app.querySelector("svg"), titled);
   assert.deepEqual(warnings, []);
 } finally {
   console.warn = originalWarn;
-  if (client) await unmount(client);
+  for (const client of clients) await unmount(client);
   window.close();
 }

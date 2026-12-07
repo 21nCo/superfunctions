@@ -3,6 +3,7 @@ import type { Emitter, PreparedIcon } from "./index.js";
 
 function component({ name, icon, license, instanceParts }: PreparedIcon): string {
   const details = attribution(license).replace(/-(?=-)/g, "- ");
+  const hasIds = instanceParts.length > 1;
   return [
     `<!-- ${generatedBy}\n${details}\n-->`,
     '<script lang="ts">',
@@ -11,14 +12,17 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     '  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "children"> & {',
     "    size?: string | number;",
     "    title?: string;",
+    ...(hasIds ? ["    idNamespace?: string;"] : []),
     "    children?: never;",
     "  };",
     "",
-    '  let { size = "1em", title, class: className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();',
-    ...(instanceParts.length > 1 ? [
+    `  let { size = "1em", title, class: classValue, className, width, height, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
+    ...(hasIds ? [
+      '  const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       "  const instanceId = $props.id();",
-      '  const instance = instanceId.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
-      `  const body = ${JSON.stringify(instanceParts)}.join("iconfn-${name}-" + instance + "-");`,
+      "  const instance = encode(instanceId);",
+      '  const namespace = $derived(idNamespace ? encode(idNamespace) + "-" : "");',
+      `  const body = $derived(${JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
     ] : [`  const body = ${JSON.stringify(icon.body)};`]),
     "</script>",
     "",
@@ -26,7 +30,7 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     "  {...{ ...rest, tabindex: title ? tabindex : undefined }}",
     '  xmlns="http://www.w3.org/2000/svg"',
     ...(icon.body.includes("xlink:href=") ? ['  xmlns:xlink="http://www.w3.org/1999/xlink"'] : []),
-    "  class={className}",
+    "  class={classValue ?? className}",
     `  viewBox={rest.viewBox ?? "0 0 ${icon.width} ${icon.height}"}`,
     "  width={width ?? size}",
     "  height={height ?? size}",

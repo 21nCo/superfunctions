@@ -63,7 +63,7 @@ describe("Svelte target", () => {
       '  const name: IconName = "PlainMark";',
       "</script>",
       '<PlainMark size={24} title="Plain marker" data-icon={name} />',
-      '<FixtureShape class="outline" />',
+      '<FixtureShape class="outline" idNamespace="example" />',
     ].join("\n"));
     const config = join(project, "tsconfig.json");
     writeFileSync(config, JSON.stringify({
@@ -79,7 +79,7 @@ describe("Svelte target", () => {
     expect(diagnostics).toContain("found 0 errors and 0 warnings");
   }, 30_000);
 
-  it("renders and hydrates two instances with matching SVG IDs and references", () => {
+  it("renders and hydrates matching SVG IDs and references across instances and roots", () => {
     expect(generate()).toBe(0);
     for (const name of ["svelte", "jsdom"]) linkPackage(name);
     for (const target of ["server", "client"] as const) {
@@ -95,12 +95,12 @@ describe("Svelte target", () => {
         "<script>",
         '  import PlainMark from "./PlainMark.mjs";',
         '  import FixtureShape from "./FixtureShape.mjs";',
-        "  let { size, title, className } = $props();",
+        "  let { size, title, className, idNamespace } = $props();",
         "</script>",
-        '<PlainMark {size} {title} class={className} data-example="passed" />',
-        "<PlainMark tabindex={0} />",
-        "<FixtureShape />",
-        "<FixtureShape />",
+        '<PlainMark {size} {title} {className} data-example="passed" />',
+        '<PlainMark tabindex={0} class="native" className="alias" />',
+        "<FixtureShape {idNamespace} />",
+        "<FixtureShape {idNamespace} />",
       ].join("\n");
       const { js, warnings } = compile(app, { filename: "App.svelte", generate: target, dev: true });
       expect(warnings).toEqual([]);

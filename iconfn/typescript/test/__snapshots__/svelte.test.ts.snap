@@ -11,19 +11,22 @@ fixture:shape | Example fixture | CC-BY-4.0 | Example Author
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "children"> & {
     size?: string | number;
     title?: string;
+    idNamespace?: string;
     children?: never;
   };
 
-  let { size = "1em", title, class: className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
+  let { size = "1em", title, class: classValue, className, width, height, tabindex, idNamespace, children: _children, ...rest }: IconProps = $props();
+  const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");
   const instanceId = $props.id();
-  const instance = instanceId.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");
-  const body = ["<defs><path id=\\"","1\\"/></defs><use href=\\"#","1\\" fill=\\"url(#","1)\\"/>"].join("iconfn-FixtureShape-" + instance + "-");
+  const instance = encode(instanceId);
+  const namespace = $derived(idNamespace ? encode(idNamespace) + "-" : "");
+  const body = $derived(["<defs><path id=\\"","1\\"/></defs><use href=\\"#","1\\" fill=\\"url(#","1)\\"/>"].join("iconfn-FixtureShape-" + namespace + instance + "-"));
 </script>
 
 <svg
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
-  class={className}
+  class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 16 24"}
   width={width ?? size}
   height={height ?? size}
@@ -47,14 +50,14 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
     children?: never;
   };
 
-  let { size = "1em", title, class: className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
+  let { size = "1em", title, class: classValue, className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
   const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0\\"/></g>";
 </script>
 
 <svg
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
-  class={className}
+  class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 24 16"}
   width={width ?? size}
   height={height ?? size}
@@ -78,14 +81,14 @@ plain:mark | Example plain | MIT | Example Author
     children?: never;
   };
 
-  let { size = "1em", title, class: className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
+  let { size = "1em", title, class: classValue, className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
   const body = "<circle/>";
 </script>
 
 <svg
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
-  class={className}
+  class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 16 24"}
   width={width ?? size}
   height={height ?? size}
