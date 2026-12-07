@@ -1,0 +1,19 @@
+packages/cli/src/utils/introspection.ts
+  s_c97c96736e6e2a::t_19d7ebd877171e 125-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "763668dea7df6677da5c2ba751e343f610e9c00e",
+  "prompts": {},
+  "sessions": {
+    "s_c97c96736e6e2a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251ef-dee0-7cc0-a969-28affb18fb8d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
