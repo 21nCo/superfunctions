@@ -133,6 +133,7 @@ describe("local SVG sets", () => {
     ["external reference", '<use href="https://example.invalid/asset.svg#shape"/>', "", "local fragment"],
     ["image", '<image href="#shape"/>', "", "unsupported element"],
     ["CSS at-rule", '<style><![CDATA[@media (prefers-color-scheme: dark) { .mark { fill: white } }]]></style><circle class="mark"/>', "", "unsupported CSS at-rule @media"],
+    ["conflicting CSS declarations", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', "", 'stylesheet and inline style both declare "fill"'],
     ["prefixed geometry", '<draw:rect width="5" height="5"/>', 'xmlns:draw="http://www.w3.org/2000/svg"', "unsupported prefixed SVG element"],
   ])("refuses a source with %s before writing any targets", async (_kind, body, props, diagnostic) => {
     linkTools();
@@ -143,6 +144,15 @@ describe("local SVG sets", () => {
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("Unsafe.svg"));
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
     expect(existsSync(join(project, "svg"))).toBe(false);
+  });
+
+  it("imports a stylesheet and inline style that set different properties", async () => {
+    linkTools();
+    source("Mark.svg", '<style>.mark { fill: blue }</style><path class="mark" style="stroke:red" d="M1 1L10 1L10 10z"/>');
+    config();
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="blue"');
+    expect(read("svg/BrandMark.svg")).toContain('stroke="red"');
   });
 
   it("reports the original filename when Iconify rejects a source", async () => {

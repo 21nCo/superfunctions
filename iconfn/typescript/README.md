@@ -51,7 +51,9 @@ Choose a prefix that is unused by your installed `@iconify-json` sets and
 directory. Use a separate folder for generated output. Icon names come from
 filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names
 and reports filenames that need renaming. It reports and skips symlinks,
-subdirectories and other file types.
+subdirectories and other file types. If an SVG stylesheet and an inline style
+set the same property, generation stops and names the file and property. Use
+one declaration form for that property.
 
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set
