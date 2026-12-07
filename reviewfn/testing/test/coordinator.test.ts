@@ -25,7 +25,7 @@ describe("ReviewCoordinator", () => {
       expect(result.report.verdict).toBe("ready");
       expect(result.report.contextManifestArtifact).toMatch(/^context-manifest-/);
       expect(result.report.evidence[0]).toMatchObject({ code: output.evidence[0].code, description: "[REDACTED]" });
-      expect(result.report.requirements[0].sources).toEqual(payload.requirements[0].sources);
+      expect(result.report.requirements[0].sources).toEqual(output.requirements[0].sources);
       expect(result.report.inspectedPaths).toEqual(output.inspectedPaths);
       expect(result.publications[0].status).toBe("published");
       expect(publisher.requests).toHaveLength(1);
