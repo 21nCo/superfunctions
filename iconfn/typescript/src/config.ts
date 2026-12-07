@@ -78,7 +78,11 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
 }
 
 function validateOutDir(base: string, outDir: string, location: string): void {
-  const rawPath = isAbsolute(outDir) ? outDir : `${base}${sep}${outDir}`;
+  const absolute = isAbsolute(outDir);
+  if (!absolute && parse(outDir).root) {
+    throw new Error(`${location}: drive-relative output paths are ambiguous; use a relative or absolute path`);
+  }
+  const rawPath = absolute ? outDir : `${base}${sep}${outDir}`;
   const normalizedPath = resolve(rawPath);
   const escape = `${location}: output directory must stay inside the config directory`;
   // Resolve components as the filesystem would if missing directories were

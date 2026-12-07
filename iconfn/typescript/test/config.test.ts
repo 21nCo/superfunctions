@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/index.js";
 
@@ -74,6 +74,17 @@ describe("loadConfig", () => {
     expect(loadConfig(configPath).config.targets[0].outDir).toBe(outDir);
   });
 
+  it("rejects an ambiguous drive-relative path on Windows", () => {
+    const outDir = "D:icons";
+    write({ ...valid, targets: [{ framework: "svg", outDir }] });
+    const load = () => loadConfig(configPath);
+    if (process.platform === "win32") {
+      expect(load).toThrow("$/targets/0/outDir: drive-relative output paths");
+    } else {
+      expect(load().config.targets[0].outDir).toBe(outDir);
+    }
+  });
+
   it("refuses paths that leave the project lexically or through a symlink", () => {
     const outside = join(root, "outside");
     mkdirSync(outside);
@@ -105,10 +116,12 @@ describe("loadConfig", () => {
     mkdirSync(nested, { recursive: true });
     symlinkSync(nested, join(project, "linked"), "junction");
     const outDir = join(outside, "output");
+    write(valid);
     writeFileSync(join(outside, "iconfn.config.json"), JSON.stringify({ ...valid, targets: [{ framework: "svg", outDir }] }));
-    const configViaLink = `${join(project, "linked")}/../iconfn.config.json`;
-    expect(loadConfig(configViaLink)).toMatchObject({
-      config: { targets: [{ outDir }] }, configDir: realpathSync.native(outside),
+    const configViaLink = [join(project, "linked"), "..", "iconfn.config.json"].join(sep);
+    const resolved = realpathSync.native(configViaLink);
+    expect(loadConfig(configViaLink)).toEqual({
+      config: JSON.parse(readFileSync(resolved, "utf8")), configDir: dirname(resolved),
     });
   });
 
