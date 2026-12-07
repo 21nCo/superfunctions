@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { Indexer } from "@searchfn/core";
 import { MemoryAdapter } from "../src/index";
 import { SearchAdapterError } from "@searchfn/adapter-contracts";
 
@@ -434,5 +435,24 @@ describe("MemoryAdapter — abort signal support", () => {
     ).rejects.toMatchObject({ code: "DFQL_ABORTED" });
 
     await adapter.dispose();
+  });
+});
+
+describe("MemoryAdapter versioned writes", () => {
+  it("keeps the stored document and version when analyzing a newer write fails", async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.index({ resource: "tasks", documents: [{ id: "t1", fields: { title: "alpha" }, version: 1 }] });
+
+    const ingest = vi.spyOn(Indexer.prototype, "ingest").mockImplementationOnce(() => {
+      throw new Error("pipeline failed");
+    });
+    await expect(
+      adapter.index({ resource: "tasks", documents: [{ id: "t1", fields: { title: "beta" }, version: 2 }] }),
+    ).rejects.toThrow("pipeline failed");
+    ingest.mockRestore();
+
+    expect(await adapter.search({ resource: "tasks", query: "alpha" })).toEqual(["t1"]);
+    await adapter.index({ resource: "tasks", documents: [{ id: "t1", fields: { title: "beta" }, version: 2 }] });
+    expect(await adapter.search({ resource: "tasks", query: "beta" })).toEqual(["t1"]);
   });
 });

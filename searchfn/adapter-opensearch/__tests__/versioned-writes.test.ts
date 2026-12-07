@@ -117,11 +117,23 @@ describe("OpenSearchAdapter against the OpenSearch fake", () => {
       expect(fake.bulkItems.map(({ action }) => action._id)).toEqual(["d2"]);
     });
 
-    it("clears without the refresh when the role may not refresh", async () => {
+    it("fails a clear it cannot refresh instead of leaving tombstones behind", async () => {
       await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" } }] });
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 403 }));
-      await adapter.clear("docs");
-      expect(fake.indices.get(INDEX)?.docs.size).toBe(0);
+      await expect(adapter.clear("docs")).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("indices:admin/refresh"),
+      });
+      expect(fake.indices.get(INDEX)?.docs.size).toBe(1);
+    });
+
+    it("still removes when the role may not check whether the index exists", async () => {
+      await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "alpha" } }] });
+      fake.bulkItems.length = 0;
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 403 }));
+      await adapter.remove({ resource: "docs", ids: ["d1"] });
+      expect(fake.bulkItems.map(({ action }) => action._id)).toEqual(["d1"]);
+      expect(fake.indices.get(INDEX)?.docs.has("d1")).toBe(false);
     });
 
     it("refreshes before clearing so delete-by-query sees every tombstone", async () => {

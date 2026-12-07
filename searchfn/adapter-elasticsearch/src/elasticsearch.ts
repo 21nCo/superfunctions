@@ -426,8 +426,14 @@ export class ElasticsearchAdapter implements SearchAdapter {
     }
   }
 
+  /** False only when the index is known to be missing; a role that may not check it assumes it exists. */
   private async indexExists(indexName: string, signal?: AbortSignal): Promise<boolean> {
-    const response = await this.client.request({ method: "HEAD", path: `/${indexName}`, signal, ignoreStatuses: [404] });
+    const response = await this.client.request({
+      method: "HEAD",
+      path: `/${indexName}`,
+      signal,
+      ignoreStatuses: [403, 404],
+    });
     return response.status !== 404;
   }
 
@@ -436,13 +442,18 @@ export class ElasticsearchAdapter implements SearchAdapter {
     const indexName = this.indexName(resource);
     if (this.versionedWrites) {
       // Delete-by-query sees only refreshed documents; a tombstone it missed would block the rebuild.
-      // A role without refresh permission keeps the previous behaviour.
-      await this.client.request({
+      const refresh = await this.client.request({
         method: "POST",
         path: `/${indexName}/_refresh`,
         signal,
         ignoreStatuses: [403, 404],
       });
+      if (refresh.status === 403) {
+        throw new SearchAdapterError(
+          "FORBIDDEN",
+          `Clearing ${indexName} needs the indices:admin/refresh permission so every remove tombstone is deleted`,
+        );
+      }
     }
     await this.client.request({
       method: "POST",

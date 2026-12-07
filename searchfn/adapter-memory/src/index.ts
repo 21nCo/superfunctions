@@ -106,10 +106,9 @@ export class MemoryAdapter implements SearchAdapter {
   private addDocToEngine(
     engine: ResourceEngine,
     docId: DocId,
-    fields: Record<string, string>,
+    ingest: ReturnType<Indexer["ingest"]>,
     metadata?: Record<string, string | number | boolean | null>
   ): void {
-    const ingest = engine.indexer.ingest({ docId, fields });
     if (ingest.totalLength === 0) return;
 
     const docKey = this.toKey(docId);
@@ -407,8 +406,10 @@ export class MemoryAdapter implements SearchAdapter {
           this.assertNotAborted(signal, "Index operation");
           const version = normalizeWriteVersion(doc.version);
           if (!this.isNewer(engine, doc.id, version)) continue;
+          // Analyze first: a failing pipeline leaves the stored document and version untouched.
+          const ingest = engine.indexer.ingest({ docId: doc.id, fields: doc.fields });
           this.removeDocFromEngine(engine, doc.id);
-          this.addDocToEngine(engine, doc.id, doc.fields, doc.metadata);
+          this.addDocToEngine(engine, doc.id, ingest, doc.metadata);
           // Recorded only once the write applied, so a failed write can be retried at its version.
           if (version !== undefined) engine.versions.set(this.toKey(doc.id), version);
         }
