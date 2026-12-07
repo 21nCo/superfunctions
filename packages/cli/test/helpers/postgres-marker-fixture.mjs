@@ -32,26 +32,37 @@ export const incomingForeignKey = {
   constraint_table: 'test_child',
 };
 
-export function postgresMarkerFixture({ relation = {}, marker, dependencies = [], objects = [], indexes = [] } = {}) {
+export function postgresMarkerFixture({ relation = {}, marker, dependencies = [], objects = [], indexes = [], siblings = [] } = {}) {
+  const target = {
+    oid: '42', schema: 'Tenant.OAuth', creation_schema: 'Tenant.OAuth', relkind: 'r', relpersistence: 'p',
+    encoding: 'UTF8', identifier_limit: 63, attnum: marker ? 4 : null, ...relation,
+  };
+  const tables = [...siblings, ...(target.oid ? [{ schema: target.schema, name: tokenTable }] : [])];
   return async (sql, params) => {
-    if (sql.includes('pg_catalog.to_regclass')) {
-      return { rows: [{
-        oid: '42', schema: 'Tenant.OAuth', creation_schema: 'Tenant.OAuth', relkind: 'r', relpersistence: 'p',
-        encoding: 'UTF8', identifier_limit: 63, attnum: marker ? 4 : null, ...relation,
-      }] };
+    if (sql.includes('AS target(name)')) {
+      return { rows: tables.filter((table) => params[0].includes(table.name)) };
     }
-    if (sql.includes('information_schema.tables')) return { rows: [] };
+    if (sql.includes('pg_catalog.to_regclass')) {
+      return { rows: [target] };
+    }
+    if (sql.includes('information_schema.tables')) {
+      return { rows: tables.filter((table) => table.schema === params[0]).map(({ name }) => ({ table_name: name })) };
+    }
     if (sql.includes('information_schema.columns')) {
+      const id = textColumn('id', { is_primary_key: true, is_nullable: 'NO' });
+      if (params[1] !== tokenTable) return { rows: [id] };
       return { rows: [
-        textColumn('id', { is_primary_key: true, is_nullable: 'NO' }), textColumn('grant_id'), textColumn('legacy_id'),
+        id, textColumn('grant_id'), textColumn('legacy_id'),
         ...(marker ? [textColumn(markerColumn, marker)] : []),
       ] };
     }
-    if (sql.includes('FROM pg_catalog.pg_indexes')) return { rows: indexes };
+    if (sql.includes('FROM pg_catalog.pg_indexes')) {
+      return { rows: tables.find((table) => table.name === params[1])?.indexes ?? (params[1] === tokenTable ? indexes : []) };
+    }
     if (sql.includes('pg_catalog.pg_attrdef')) return { rows: dependencies };
     if (sql.includes('LEFT JOIN pg_catalog.pg_am')) {
       const [schema, names] = params;
-      return { rows: objects.filter((item) => names.includes(item.name) && (item.schema ?? 'Tenant.OAuth') === schema) };
+      return { rows: objects.filter((item) => names.includes(item.name) && (item.schema ?? target.schema) === schema) };
     }
     throw new Error(`Unexpected PostgreSQL query: ${sql}`);
   };

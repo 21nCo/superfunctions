@@ -15,11 +15,11 @@ export interface PostgresSchemaObject {
   constraint_type?: string | null;
   constraint_table?: string | null;
   complex_index?: boolean | null;
+  replica_identity?: boolean | null;
 }
 
 export interface PostgresMarkerCatalog {
   schema: string;
-  creationSchema: string | null;
   oid: string | null;
   encoding: string;
   identifierLimit: number;
@@ -31,7 +31,7 @@ export interface PostgresMarkerCatalog {
 export interface PostgresPlanClaim {
   kind: 'table' | 'index';
   name: string;
-  schema?: string;
+  schema: string;
   namespace: string;
 }
 
@@ -42,6 +42,7 @@ export function assertPostgresAuthFnMarker(
   required: TableSchema | undefined,
   diff: TableDiff | undefined,
   earlierClaims: readonly PostgresPlanClaim[],
+  indexId?: string | null,
 ): void {
   const target = `${catalog.schema}.${name}`;
   const refuse = (reason: string): never => {
@@ -55,6 +56,16 @@ export function assertPostgresAuthFnMarker(
   assertIdentifier(name);
   if (catalog.encoding !== 'UTF8') refuse(`unsupported PostgreSQL database encoding (${catalog.encoding ?? 'unknown'})`);
   const column = catalog.table?.columns.find((candidate) => candidate.columnName === OAUTH_MARKER_COLUMN);
+  if (indexId !== undefined) {
+    if (typeof indexId !== 'string' || !indexId.length || indexId.includes('\0') ||
+        Buffer.from(indexId, 'utf8').toString('utf8') !== indexId) {
+      refuse('credentialPlacement.indexId must be a statically known nonempty UTF-8 string without U+0000');
+    }
+    if (typeof indexId === 'string' && column?.dataType === 'character varying' &&
+        column.maxLength != null && [...indexId].length > column.maxLength) {
+      refuse(`credentialPlacement.indexId exceeds the marker capacity of ${column.maxLength} characters`);
+    }
+  }
   if (column) {
     const storesText = column.dataType === 'text' || (column.dataType === 'character varying' &&
       (column.maxLength === null || (column.maxLength ?? 0) >= INDEX_ID_LENGTH));
@@ -80,8 +91,7 @@ export function assertPostgresAuthFnMarker(
 
   const replacements = new Set(diff?.changedIndexes?.map((index) => index.name));
   const creates = new Set(diff?.missingIndexes?.map((index) => index.name));
-  const reserved = new Map(earlierClaims.filter((claim) =>
-    (claim.schema ?? catalog.creationSchema) === catalog.schema)
+  const reserved = new Map(earlierClaims.filter((claim) => claim.schema === catalog.schema)
     .map((claim) => [claim.name, `${claim.kind} ${claim.name} in the ${claim.namespace} migration plan`]));
   if (diff?.action === 'create') {
     if (reserved.has(name)) refuse(`table name ${target} is claimed by an earlier migration plan`);
@@ -105,6 +115,7 @@ export function assertPostgresAuthFnMarker(
     for (const object of objects) {
       const ownIndex = object.kind === 'index' && catalog.oid !== null && object.owner_oid === catalog.oid;
       if (creating || (replacing && !ownIndex)) refuse(`index name ${qualified} is occupied by ${object.kind} ${object.name}`);
+      if (ownIndex && replacing && object.replica_identity) refuse(`cannot replace replica identity index ${qualified}`);
       if (ownIndex && replacing && object.constraint_name) {
         const kind = object.constraint_type === 'f' ? 'foreign key' : 'constraint';
         refuse(`cannot replace index ${qualified} because ${kind} ${object.constraint_name} on ${object.constraint_table} depends on it`);

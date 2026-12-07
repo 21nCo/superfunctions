@@ -197,17 +197,24 @@ libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue
 
 ### AuthFn v4 token-table upgrades on PostgreSQL
 
-Set the CLI connection's `search_path` to the schema your application uses.
+Set the CLI connection's `search_path` so PostgreSQL resolves the AuthFn
+tables in one application schema. The CLI qualifies table and index changes
+with the resolved token schema. If a selected library resolves tables in
+another schema, generate that library separately.
 `superfunctions generate-migration` verifies the resolved OAuth token table
 before writing or previewing a v4 upgrade. The `placement_retired_index_id`
 column must accept nullable text of at least 255 characters, default to NULL,
-and use a UTF-8 database. The command preserves unrelated validated checks.
+and use a UTF-8 database. When the migration configuration declares
+`credentialPlacement`, provide `credentialPlacement.indexId` as a statically
+resolvable nonempty string without NUL characters that fits the marker.
+The command preserves unrelated validated checks.
 
 The CLI refuses restrictive markers, marker-dependent or unresolved catalog
 objects, expression indexes, unvalidated constraints, enabled write rules or
 triggers, and row security or policies on the token table. It also refuses
-index name collisions and replacements blocked by a constraint, including an
-incoming foreign key. Correct the named object in the resolved schema, then
+index name collisions and replacements of replica identity indexes or indexes
+that support constraints, including incoming foreign keys. Correct the named
+object in the resolved schema, then
 generate again. Coordinate any index or constraint changes with the owning
 application and apply the reviewed migration in a transaction without concurrent
 schema changes. Use the same schema version tracker for generation and apply.

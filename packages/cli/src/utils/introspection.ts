@@ -103,6 +103,26 @@ export async function introspectPostgres(
   return result;
 }
 
+/** Keep the entire upgrade in the resolved token schema, including sibling library plans. */
+export async function introspectPostgresMigrationTables(db: any, schema: string, names: string[]): Promise<DatabaseTable[]> {
+  const tables = await introspectPostgres(db, schema);
+  const { rows } = await postgresQuery(db, `
+    SELECT target.name, n.nspname::text AS schema
+    FROM pg_catalog.unnest($1::text[]) AS target(name)
+    JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  `, [names]);
+  const inspected = new Set(tables.map((table) => table.name));
+  for (const relation of rows) {
+    if (relation.schema !== schema || !inspected.has(relation.name)) {
+      throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
+        `${relation.schema}.${relation.name} resolves outside the introspected tables. ` +
+        'Set search_path to the application schema and check table visibility, or generate other libraries separately.');
+    }
+  }
+  return tables;
+}
+
 async function introspectPostgresTable(db: any, schema: string, table_name: string): Promise<DatabaseTable> {
   // Query columns
   const columnsQuery = `
@@ -209,7 +229,7 @@ export async function introspectPostgresMarker(
   const schema = relation?.schema ?? relation?.creation_schema;
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
   const target = `${schema}.${name}`;
-  const { oid, attnum, encoding, creation_schema, identifier_limit } = relation;
+  const { oid, attnum, encoding, identifier_limit } = relation;
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
   }
@@ -266,20 +286,20 @@ export async function introspectPostgresMarker(
         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k]
         LEFT JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k]
         WHERE i.indoption[k] <> 0 OR a.attcollation IS DISTINCT FROM i.indcollation[k] OR NOT op.opcdefault
-      ) AS complex_index
+      ) AS complex_index, i.indisreplident AS replica_identity
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
     LEFT JOIN pg_catalog.pg_constraint con ON con.conindid = c.oid
     WHERE n.nspname = $1 AND c.relname::text = ANY($2::text[])
     UNION ALL
-    SELECT t.tgname::text, 'trigger', NULL, NULL, NULL, NULL, NULL
+    SELECT t.tgname::text, 'trigger', NULL, NULL, NULL, NULL, NULL, NULL
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND t.tgname::text = ANY($2::text[]) AND NOT t.tgisinternal
   `, [schema, indexNames])).rows as PostgresSchemaObject[] : [];
 
-  return { schema, creationSchema: creation_schema, oid, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
+  return { schema, oid, encoding, identifierLimit: identifier_limit, table, dependencies, objects };
 }
 
 type MySqlQuery = (sql: string, params: unknown[]) => Promise<[any[], unknown?]>;

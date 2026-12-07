@@ -68,7 +68,7 @@ for (const kind of ['table', 'view', 'materialized view', 'index', 'sequence', '
 }
 
 test('refuses an earlier plan claiming the index name in its creation schema', async () => {
-  const claim = { kind: 'table', name: tokenIndex, namespace: 'sibling' };
+  const claim = { kind: 'table', name: tokenIndex, namespace: 'sibling', schema: 'Tenant.OAuth' };
   await assert.rejects(verify({}, addMarker, [claim]), /claimed by table test_token_lookup in the sibling migration plan/);
   await verify({}, addMarker, [{ ...claim, schema: 'other_schema' }]);
 });
@@ -78,6 +78,11 @@ test('refuses replacement of a unique index supporting an incoming foreign key o
     /cannot replace index Tenant\.OAuth\.test_token_lookup because foreign key test_token_parent_fk on test_child depends on it/);
   const correctedIndex = { kind: 'index', name: tokenIndex, owner_oid: '42' };
   await verify({ objects: [correctedIndex] }, replaceIndex);
+});
+
+test('refuses replacement of an index selected as replica identity', async () => {
+  const index = { kind: 'index', name: tokenIndex, owner_oid: '42', replica_identity: true };
+  await assert.rejects(verify({ objects: [index] }, replaceIndex), /cannot replace replica identity index Tenant\.OAuth\.test_token_lookup/);
 });
 
 test('refuses an index planned on the retirement marker itself', async () => {

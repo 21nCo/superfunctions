@@ -16,6 +16,7 @@ export interface ParsedLibraryInit {
   functionName: string;
   config: any;
   unresolvedPlugins?: string[];
+  placementIndexId?: string | null;
   location: { line: number; column: number };
 }
 
@@ -35,6 +36,16 @@ export function parseLibraryInitializations(
   );
   
   const results: ParsedLibraryInit[] = [];
+  let checker: ts.TypeChecker | undefined;
+  function getChecker(): ts.TypeChecker {
+    if (!checker) {
+      const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+      const host = ts.createCompilerHost(options);
+      host.getSourceFile = (name) => name === filePath ? sourceFile : undefined;
+      checker = ts.createProgram([filePath], options, host).getTypeChecker();
+    }
+    return checker;
+  }
   
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node)) {
@@ -62,7 +73,7 @@ export function parseLibraryInitializations(
               packageName,
               functionName,
               config,
-              ...(libraryName === 'authfn' && { unresolvedPlugins: authFnPluginDeclarations(configArg, sourceFile) }),
+              ...(libraryName === 'authfn' && authFnConfigFacts(configArg, getChecker())),
               location: { line: line + 1, column: character + 1 },
             });
           } catch (e: any) {
@@ -87,9 +98,48 @@ function unwrapExpression(node: ts.Node): ts.Node {
   return node;
 }
 
-function authFnPluginDeclarations(config: ts.Node, source: ts.SourceFile): string[] {
-  // Schema discovery cannot execute a declared plugin. Keep its name from the
-  // AST even when static config evaluation replaced the value with undefined.
+function authFnConfigFacts(config: ts.Node, checker: ts.TypeChecker) {
+  function dereference(node: ts.Node): ts.Node {
+    const seen = new Set<ts.Node>();
+    node = unwrapExpression(node);
+    while (ts.isIdentifier(node) && !seen.has(node)) {
+      seen.add(node);
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent)
+        : checker.getSymbolAtLocation(node);
+      const declaration = symbol?.valueDeclaration;
+      if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer ||
+          !(declaration.parent.flags & ts.NodeFlags.Const)) break;
+      node = unwrapExpression(declaration.initializer);
+    }
+    return node;
+  }
+  function property(node: ts.Node, key: string, seen = new Set<ts.Node>()): ts.Node | undefined {
+    node = dereference(node);
+    // Preserve unknown spreads and computed properties, since they might supply this key.
+    if (!ts.isObjectLiteralExpression(node) || seen.has(node)) return node;
+    seen.add(node);
+    for (const entry of [...node.properties].reverse()) {
+      if (ts.isSpreadAssignment(entry)) {
+        const result = property(entry.expression, key, seen);
+        if (result) return result;
+      } else if (entry.name) {
+        const name = getPropertyName(entry.name);
+        if (name === null || name === key) {
+          if (name === key && ts.isPropertyAssignment(entry)) return entry.initializer;
+          if (name === key && ts.isShorthandPropertyAssignment(entry)) return entry.name;
+          return entry;
+        }
+      }
+    }
+    seen.delete(node);
+    return undefined;
+  }
+  function literalString(node: ts.Node | undefined): string | undefined {
+    const value = node && dereference(node);
+    return value && ts.isStringLiteralLike(value) ? value.text : undefined;
+  }
+  // Keep declaration names even when static config evaluation dropped their values.
   const describe = (node: ts.Node): string => {
     node = unwrapExpression(node);
     if (ts.isCallExpression(node) || ts.isSpreadElement(node)) return describe(node.expression);
@@ -97,45 +147,32 @@ function authFnPluginDeclarations(config: ts.Node, source: ts.SourceFile): strin
     if (ts.isPropertyAccessExpression(node)) return `${describe(node.expression)}.${node.name.text}`;
     return ts.SyntaxKind[node.kind];
   };
-  const resolving = new Set<ts.Node>();
-  const resolve = (node: ts.Node, list: boolean): string[] | undefined => {
-    node = unwrapExpression(node);
-    if (resolving.has(node)) return [describe(node)];
-    resolving.add(node);
-    try {
-      if (ts.isIdentifier(node)) {
-        const declaration = resolveVariable(node.text, source);
-        return declaration ? resolve(declaration, list) : [describe(node)];
+  function unresolvedPlugins(list: ts.Node, seen = new Set<ts.Node>()): string[] {
+    const entries = dereference(list);
+    if (!ts.isArrayLiteralExpression(entries) || seen.has(entries)) return [describe(list)];
+    seen.add(entries);
+    const unresolved = entries.elements.flatMap((entry) => {
+      if (ts.isSpreadElement(entry)) return unresolvedPlugins(entry.expression, seen);
+      const plugin = dereference(entry);
+      if (ts.isObjectLiteralExpression(plugin)) {
+        if (!property(plugin, 'schema')) return [];
+        return [literalString(property(plugin, 'name')) ?? describe(entry)];
       }
-      if (list && ts.isArrayLiteralExpression(node)) {
-        return node.elements.flatMap((entry) => ts.isSpreadElement(entry) ? resolve(entry.expression, true) ?? [] : [describe(entry)]);
-      }
-      if (!list && ts.isObjectLiteralExpression(node)) {
-        for (const property of [...node.properties].reverse()) {
-          if (ts.isSpreadAssignment(property)) {
-            const declarations = resolve(property.expression, false);
-            if (declarations !== undefined) return declarations;
-            continue;
-          }
-          if (!property.name || getPropertyName(property.name) !== 'plugins') continue;
-          if (ts.isPropertyAssignment(property)) return resolve(property.initializer, true);
-          if (ts.isShorthandPropertyAssignment(property)) return resolve(property.name, true);
-          return [describe(property.name)];
-        }
-        return undefined;
-      }
-      return [describe(node)];
-    } finally {
-      resolving.delete(node);
-    }
+      return [describe(plugin)];
+    });
+    seen.delete(entries);
+    return unresolved;
+  }
+  const plugins = property(config, 'plugins');
+  const placement = property(config, 'credentialPlacement');
+  return {
+    unresolvedPlugins: plugins ? [...new Set(unresolvedPlugins(plugins))] : [],
+    placementIndexId: placement ? literalString(property(placement, 'indexId')) ?? null : undefined,
   };
-  return [...new Set(resolve(config, false) ?? [])];
 }
 
 function extractConfigObject(node: ts.Node, sourceFile: ts.SourceFile): any {
-  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node)) {
-    return extractConfigObject(node.expression, sourceFile);
-  }
+  node = unwrapExpression(node);
 
   // Handle direct object literals
   if (ts.isObjectLiteralExpression(node)) {
@@ -171,10 +208,7 @@ function parseObjectLiteral(node: ts.ObjectLiteralExpression, sourceFile: ts.Sou
         obj[key] = evaluateExpression(prop.initializer, sourceFile);
       }
     } else if (ts.isShorthandPropertyAssignment(prop)) {
-      const key = prop.name.text;
-      // For shorthand properties, we can't easily resolve the value
-      // Mark as undefined to indicate it needs runtime resolution
-      obj[key] = undefined;
+      obj[prop.name.text] = evaluateExpression(prop.name, sourceFile);
     } else if (ts.isSpreadAssignment(prop)) {
       // Handle spread in object literal
       const spreadValue = evaluateExpression(prop.expression, sourceFile);
@@ -188,6 +222,10 @@ function parseObjectLiteral(node: ts.ObjectLiteralExpression, sourceFile: ts.Sou
 }
 
 function getPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isComputedPropertyName(name)) {
+    const value = unwrapExpression(name.expression);
+    return ts.isStringLiteralLike(value) || ts.isNumericLiteral(value) ? value.text : null;
+  }
   if (ts.isIdentifier(name)) {
     return name.text;
   }
@@ -201,8 +239,9 @@ function getPropertyName(name: ts.PropertyName): string | null {
 }
 
 function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
+  node = unwrapExpression(node);
   // Primitives
-  if (ts.isStringLiteral(node)) {
+  if (ts.isStringLiteralLike(node)) {
     return node.text;
   }
   if (ts.isNumericLiteral(node)) {
@@ -228,7 +267,11 @@ function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
   
   // Arrays
   if (ts.isArrayLiteralExpression(node)) {
-    return node.elements.map(el => evaluateExpression(el, sourceFile));
+    return node.elements.flatMap((element) => {
+      if (!ts.isSpreadElement(element)) return [evaluateExpression(element, sourceFile)];
+      const spread = evaluateExpression(element.expression, sourceFile);
+      return Array.isArray(spread) ? spread : [undefined];
+    });
   }
   
   // Identifiers (variable references)
@@ -249,7 +292,7 @@ function evaluateExpression(node: ts.Node, sourceFile: ts.SourceFile): any {
   }
   
   // Template literals
-  if (ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+  if (ts.isTemplateExpression(node)) {
     // Cannot evaluate template literals statically
     return undefined;
   }
