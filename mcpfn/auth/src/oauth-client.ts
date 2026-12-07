@@ -394,7 +394,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // A caller that already aborted starts or joins nothing, so nothing is sent for it.
         if (init?.signal?.aborted) throw init.signal.reason;
         presented = grant.refreshToken;
-        // The SDK built the request with the session's registration. It goes out as built.
+        // The SDK built the request with the session's registration. It goes
+        // out as built, except that on a compare-and-set store the fetch
+        // itself never follows a redirect: the answer comes back to be kept.
+        if (this.versioned) init!.redirect = "manual";
         result = await this.sendRefresh(grant.refreshToken, send, target, init!);
       }
       this.recordResult(result, presented);
@@ -426,7 +429,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
-      const request = { ...init, body, signal };
+      const request: RequestInit = Object.assign(Object.create(Object.getPrototypeOf(init)), init, { body, signal });
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
@@ -1686,7 +1689,7 @@ function presentedClientId(init: RequestInit, hooked: boolean): string | null | 
     try {
       user = atob(basic).split(":")[0]!;
     } catch {
-      return undefined;
+      return null;
     }
     if (!hooked) return user;
     try {
@@ -1752,7 +1755,8 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
     statusText: response.statusText,
     headers: [...response.headers],
     body: await bodyText(response, signal),
-    ...(response.redirected ? { redirected: true } : {}),
+    // A browser answers a redirect sent with redirect "manual" as an opaque one.
+    ...(response.redirected || response.type === "opaqueredirect" ? { redirected: true } : {}),
   };
 }
 
@@ -1768,7 +1772,9 @@ const REQUEST_INIT_OPTIONS = [
  * them (streams) are kept as they are, as are other fetch options.
  */
 function frozenInit(init: RequestInit): RequestInit {
-  const copy: Record<string, unknown> = { ...init };
+  // The init's prototype is kept, so inherited fetch extensions (a Node dispatcher, say) still apply.
+  const copy: Record<PropertyKey, unknown> = Object.create(Object.getPrototypeOf(init));
+  for (const key of Reflect.ownKeys(init)) copy[key] = (init as Record<PropertyKey, unknown>)[key];
   // Fetch reads these by property access: inherited or getter-backed ones count too.
   for (const option of REQUEST_INIT_OPTIONS) {
     const value = (init as Record<string, unknown>)[option];
@@ -1791,13 +1797,14 @@ function frozenInit(init: RequestInit): RequestInit {
 
 /**
  * `snapshot` with an OAuth error the SDK answers by clearing every
- * credential (`invalid_client`, `unauthorized_client`) reported as a
+ * credential or token (`invalid_client`, `unauthorized_client`,
+ * `invalid_grant`) reported as a
  * `server_error` instead, status and headers kept: the refresh's outcome is
  * unknown, so the session keeps its tokens and pending authorizations.
  */
 function withoutClearingError(snapshot: TokenResponseSnapshot): TokenResponseSnapshot {
   const error = oauthErrorOf(snapshot);
-  if (error !== "invalid_client" && error !== "unauthorized_client") return snapshot;
+  if (error !== "invalid_client" && error !== "unauthorized_client" && error !== "invalid_grant") return snapshot;
   return {
     ...snapshot,
     headers: [
@@ -1993,20 +2000,25 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** RFC 6749 section 5.2: the characters of an error code, description and URI. */
+const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
+const OAUTH_ERROR_DESCRIPTION = /^[\x20\x21\x23-\x5B\x5D-\x7E]*$/;
+const OAUTH_ERROR_URI = /^[\x21\x23-\x5B\x5D-\x7E]*$/;
+
 /**
  * A well-formed OAuth error response from the token endpoint (RFC 6749
- * section 5.2: status 400, or 401 with `invalid_client`): the server refused
- * the request. A redirect, a gateway's error or another 401 is not one,
- * whatever its body.
+ * section 5.2: status 400, or 401 with `invalid_client`, each field of its
+ * characters): the server refused the request. A redirect, a gateway's error
+ * or another 401 is not one, whatever its body.
  */
-const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
 
 function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
   const error = oauthErrorOf(snapshot);
   // RFC 6749 section 5.2: an error code is one or more of its printable characters.
   if (!error || !OAUTH_ERROR_CODE.test(error) || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
   const body = parseBody(snapshot)!;
-  return [body.error_description, body.error_uri].every((value) => value === undefined || typeof value === "string");
+  const valid = (value: unknown, pattern: RegExp) => value === undefined || (typeof value === "string" && pattern.test(value));
+  return valid(body.error_description, OAUTH_ERROR_DESCRIPTION) && valid(body.error_uri, OAUTH_ERROR_URI);
 }
 
 function oauthErrorSnapshot(error: string, description: string): TokenResponseSnapshot {

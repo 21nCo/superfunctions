@@ -2480,6 +2480,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["a 401 invalid_grant", 401, { error: "invalid_grant" }],
     ["an error without an error code", 400, { error: "" }],
     ["an error code outside OAuth's characters", 400, { error: "invalid_grant\n" }],
+    ["an error description outside OAuth's characters", 400, { error: "invalid_grant", error_description: "test\nline" }],
+    ["an error URI outside OAuth's characters", 401, { error: "invalid_client", error_uri: "https://example.test/a b" }],
   ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2568,10 +2570,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       Object.create(options, { body: { value: body, enumerable: true } }) as RequestInit;
     const refresh = inherited({ method: "POST", signal: aborted }, refreshRequest("test-refresh-one").body!);
     await expect(provider.coordinateFetch(send)(TOKEN_URL, refresh)).rejects.toThrow("test-aborted");
-    const message = inherited({ method: "POST" }, "{}");
+    const dispatcher = { name: "test-dispatcher" };
+    const message = inherited({ method: "POST", dispatcher } as RequestInit, "{}");
     const response = await provider.coordinateFetch(send)("https://mcp.example.test/mcp", message);
     await expect(response.text()).resolves.toBe("POST");
     expect(send).toHaveBeenCalledTimes(1);
+    expect((send.mock.calls[0]![1] as { dispatcher?: unknown }).dispatcher).toBe(dispatcher);
   });
 
   it("presents the refresh token the request named when the caller edits its form while the claim is taken", async () => {
@@ -2641,35 +2645,30 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
-  it("keeps the dispatched claim, with a non-OAuth error, when a redirect the fetch itself followed ends in invalid_grant", async () => {
+  it("never lets the fetch itself follow a refresh redirect, so it keeps the dispatched claim with a non-OAuth error", async () => {
     const tokenServer = await redirectingTokenServer(400, { error: "invalid_grant" });
     try {
       const session = await authorized();
       const store = session();
       await expect(worker(store).coordinateFetch((url, init) => fetch(url, init))(tokenServer.url, refreshRequest("test-refresh-one")))
         .rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_REDIRECTED" });
-      expect(tokenServer.hits).toEqual(["/token", "/token-v2"]);
+      expect(tokenServer.hits).toEqual(["/token"]);
       await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
     } finally {
       await tokenServer.close();
     }
   });
 
-  it("stores the rotation a redirect the fetch itself followed answers", async () => {
-    const tokenServer = await redirectingTokenServer(200, {
-      access_token: "test-access-r2",
-      refresh_token: "test-refresh-r2",
-      token_type: "Bearer",
-    });
-    try {
-      const session = await authorized();
-      const response = await worker(session()).coordinateFetch((url, init) => fetch(url, init))(tokenServer.url, refreshRequest("test-refresh-one"));
-      expect(response.status).toBe(200);
-      expect(tokenServer.hits).toEqual(["/token", "/token-v2"]);
-      await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
-    } finally {
-      await tokenServer.close();
-    }
+  it("stores the rotation a fetch that follows a redirect anyway delivers", async () => {
+    const session = await authorized();
+    const followed: FetchLike = async () => {
+      const response = json(200, { access_token: "test-access-r2", refresh_token: "test-refresh-r2", token_type: "Bearer" });
+      Object.defineProperty(response, "redirected", { value: true });
+      return response;
+    };
+    const response = await worker(session()).coordinateFetch(followed)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(response.status).toBe(200);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
   it.each([
@@ -3767,7 +3766,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       state: string,
       options: {
         name?: string;
-        /** HTTP Basic, as the SDK builds it, or with the credentials an authentication hook sends. */
+        /** HTTP Basic, as the SDK builds it, or with the credentials (or whole header) a hook sends. */
         basic?: boolean | string;
         beforeExchange?: () => Promise<void>;
         duringExchange?: () => Promise<void>;
@@ -3781,7 +3780,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       const headers = new Headers();
       const body = new URLSearchParams({ grant_type: "authorization_code", code: "test-code", code_verifier: verifier });
       const credentials = typeof options.basic === "string" ? options.basic : `${read!.client_id}:${read!.client_secret}`;
-      if (options.basic) headers.set("authorization", `Basic ${btoa(credentials)}`);
+      if (options.basic) headers.set("authorization", credentials.startsWith("Basic ") ? credentials : `Basic ${btoa(credentials)}`);
       else if (read) body.set("client_id", read.client_id);
       let presented: string | undefined;
       const response = await callback.coordinateFetch(async (_url, init) => {
@@ -4002,6 +4001,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       ["unencoded, as the SDK sends it, for another client whose id decodes to the flow's", false, "alias", false],
       ["form-encoded by an authentication hook, for another client", true, "other", false],
       ["that an authentication hook sent undecodable", true, "undecodable", false],
+      ["in a header that is not Base64", false, "not-base64", false],
     ] as const)("reads an HTTP Basic client_id %s", async (_label, hooked, presents, accepted) => {
       const session = sharedSession(kind);
       const provider = worker(session());
@@ -4016,8 +4016,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         alias: formEncoded(flowClient),
         other: formEncoded("test-client-b"),
         undecodable: "test-client%zz",
+        "not-base64": "",
       }[presents];
-      const credentials = `${user}:${hooked ? formEncoded(secret) : secret}`;
+      const credentials = presents === "not-base64" ? "Basic test-not-base64!" : `${user}:${hooked ? formEncoded(secret) : secret}`;
       let sent = false;
       // With a hook, the SDK sends the header the hook builds instead of its own.
       const callback = sdkCallback(worker(session(), hooked ? { addClientAuthentication: async () => undefined } : {}), state, {
