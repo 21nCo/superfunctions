@@ -6,11 +6,12 @@ export function isWithinDirectory(directory: string, path: string): boolean {
   return path === directory || path.startsWith(prefix);
 }
 
-// Use the common byte limit and reject names Windows would refuse or rewrite.
+// Use a common component limit and reserve special device names. Preserve
+// path characters that the current platform treats as ordinary names.
 export function isPortableOutputName(name: string): boolean {
   const windowsDevice = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.|$)/i;
   return Buffer.byteLength(name) <= 255 &&
-    !/[<>:"/\\|?*\u0000-\u001f]/u.test(name) &&
+    (sep !== "\\" || !/[<>:"/\\|?*\u0000-\u001f]/u.test(name)) &&
     !/[. ]$/.test(name) &&
     !windowsDevice.test(name);
 }
