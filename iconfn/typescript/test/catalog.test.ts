@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -21,8 +21,11 @@ beforeEach(() => {
   writeConfig([]);
   fixtureSet(project, "sample", "MIT", {
     icons: { arrow: shape, "arrow-left": shape, "wide-arrow": shape, orbit: shape, planet: shape },
-    aliases: { pointer: { parent: "arrow" } },
+    aliases: { pointer: { parent: "arrow" }, "bad-alias": { parent: "arrow", height: 0 } },
   });
+  const infoPath = join(setFiles(project, "sample"), "info.json");
+  const info = JSON.parse(readFileSync(infoPath, "utf8"));
+  writeFileSync(infoPath, JSON.stringify({ ...info, tags: ["Uses Stroke"] }));
   writeFileSync(join(setFiles(project, "sample"), "metadata.json"), JSON.stringify({
     categories: { "Arrow shapes": ["orbit"] },
     tags: { space: ["planet"] },
@@ -71,6 +74,7 @@ describe("search and list", () => {
     ["arrow", "1", "sample:arrow"],
     ["pointer", "2", "sample:pointer"],
     ["space", "1", "sample:planet"],
+    ["Uses Stroke", "1", "sample:arrow"],
   ])("searches %s with a set filter and a limit of %s", async (query, limit, icon) => {
     expect(await run("search", query, "--set", "sample", "--limit", limit, "--json")).toBe(0);
     expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual([icon]);
@@ -91,6 +95,8 @@ describe("search and list", () => {
     collections.sample = collections.bundle;
     writeFileSync(collectionsPath, JSON.stringify(collections));
     writeFileSync(join(aggregate, "json", "sample.json"), JSON.stringify({ prefix: "sample", icons: { alternate: shape } }));
+    writeFileSync(join(aggregate, "json", "unindexed.json"), JSON.stringify({ prefix: "unindexed", icons: { sun: shape } }));
+    mkdirSync(setFiles(project, "incomplete"));
     writeConfig([{ icon: "sample:arrow", name: "Direction" }, "bundle:moon"]);
     expect(await run("list", "--json")).toBe(0);
     expect(output()).toEqual({
@@ -100,6 +106,7 @@ describe("search and list", () => {
         expect.objectContaining({ prefix: "locked", iconCount: 1, license: expect.objectContaining({ spdx: "GPL-3.0-only" }) }),
         expect.objectContaining({ prefix: "sample", package: "@iconify-json/sample", iconCount: 5,
           license: expect.objectContaining({ spdx: "MIT" }) }),
+        expect.objectContaining({ prefix: "unindexed", package: "@iconify/json", iconCount: 1, license: null }),
       ],
       configuredIcons: [
         { icon: "sample:arrow", componentName: "Direction" },
@@ -108,6 +115,11 @@ describe("search and list", () => {
     });
     expect(await run("search", "space", "--set", "bundle", "--json")).toBe(0);
     expect(output().results).toEqual([{ icon: "bundle:moon", set: "Fixture icons", licenseCategory: "attribution" }]);
+  });
+
+  it("omits icons whose alias overrides make their dimensions invalid", async () => {
+    expect(await run("search", "bad-alias", "--set", "sample", "--json")).toBe(0);
+    expect(output().results).toEqual([]);
   });
 
   it("keeps add, search and list offline", async () => {
@@ -141,6 +153,32 @@ describe("add", () => {
     });
     expect(io.error.mock.calls).toEqual([["Already configured: sample:arrow-left"], ["Already configured: sample:orbit"]]);
     expect(existsSync(join(project, "generated"))).toBe(false);
+  });
+
+  it("does not resolve an already configured reference when adding other icons", async () => {
+    writeConfig(["uninstalled:old"]);
+    expect(await run("add", "uninstalled:old", "sample:arrow")).toBe(0);
+    expect(io.error).toHaveBeenCalledWith("Already configured: uninstalled:old");
+    expect(JSON.parse(readFileSync(config, "utf8")).icons).toEqual(["sample:arrow", "uninstalled:old"]);
+  });
+
+  it("rejects a name reserved by the configured React target before saving", async () => {
+    const original = JSON.stringify({ icons: [], targets: [{ framework: "react", outDir: "generated" }] });
+    writeFileSync(config, original);
+    expect(await run("add", "sample:arrow", "--name", "Index")).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/React target reserves.*Index/));
+    expect(readFileSync(config, "utf8")).toBe(original);
+  });
+
+  it("updates a linked config in place and preserves its file permissions", async () => {
+    const canonical = join(project, "linked-config.json");
+    renameSync(config, canonical);
+    symlinkSync(canonical, config, "file");
+    chmodSync(canonical, 0o664);
+    expect(await run("add", "sample:arrow")).toBe(0);
+    expect(lstatSync(config).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(canonical, "utf8")).icons).toEqual(["sample:arrow"]);
+    if (process.platform !== "win32") expect(statSync(canonical).mode & 0o777).toBe(0o664);
   });
 
   it("can name one component and generate on request", async () => {

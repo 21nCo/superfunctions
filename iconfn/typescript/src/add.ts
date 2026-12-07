@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { iconReference, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
+import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
 import { loadCustomSets, resolveProjectIcon } from "./custom.js";
 import { checkLicenses } from "./license.js";
+import { validateReactComponentName } from "./targets/react.js";
 
 interface AddOptions {
   name?: string;
@@ -28,6 +29,7 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
     added.push(ref);
     items.push(name === undefined ? ref : { icon: ref, name });
   }
+  if (!added.length) return added;
   const icons = items.sort((left, right) => {
     const a = iconReference(left);
     const b = iconReference(right);
@@ -35,21 +37,24 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
   });
   const next = { ...config, icons };
   validateConfig(next, path, configDir);
+  if (config.targets.some(({ framework }) => framework === "react")) {
+    for (const item of next.icons) validateReactComponentName(componentName(item));
+  }
 
-  const requestedPrefixes = new Set(refs.map((ref) => ref.split(":")[0]));
+  const requestedPrefixes = new Set(added.map((ref) => ref.split(":")[0]));
   const definitions = Object.entries(config.custom ?? {}).filter(([prefix]) => requestedPrefixes.has(prefix));
   const outputDirs = new Set(config.targets.map(({ outDir }, index) =>
     resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`)));
   const custom = await loadCustomSets(configDir, Object.fromEntries(definitions), report, outputDirs);
-  const resolved = [...new Set(refs)].map((ref) => resolveProjectIcon(ref, configDir, custom));
+  const resolved = added.map((ref) => resolveProjectIcon(ref, configDir, custom));
   const violations = checkLicenses(resolved, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
-  if (!added.length) return added;
 
   const tempDir = mkdtempSync(join(configDir, ".iconfn-"));
   try {
     const pending = join(tempDir, "config.json");
-    writeFileSync(pending, `${JSON.stringify(next, null, 2)}\n`, { mode: statSync(file).mode & 0o777 });
+    writeFileSync(pending, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(pending, statSync(file).mode & 0o777);
     try {
       if (realpathSync.native(path) !== file || hash(readFileSync(file)) !== hash(contents)) {
         throw new Error("Configuration changed");

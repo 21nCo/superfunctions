@@ -38,6 +38,7 @@ interface PackageFiles {
 interface CachedSet {
   data: IconifyJSON;
   metadata: ResolvedIcon["set"];
+  tags: string[];
 }
 
 export const iconNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -82,23 +83,29 @@ export function findInstalledSet(require: NodeRequire, prefix: string): PackageF
     ?? locateData(require, "@iconify/json", `json/${prefix}.json`, "collections.json");
 }
 
+function directoryEntries(directory: string): string[] {
+  try {
+    return readdirSync(directory);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+    throw error;
+  }
+}
+
 function installedPrefixes(require: NodeRequire): string[] {
   const prefixes = new Set<string>();
   for (const directory of require.resolve.paths("@iconify-json") ?? []) {
-    let entries: string[];
-    try {
-      entries = readdirSync(join(directory, "@iconify-json"));
-    } catch (error) {
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-      throw error;
+    for (const name of directoryEntries(join(directory, "@iconify-json"))) {
+      if (iconNamePattern.test(name)) prefixes.add(name);
     }
-    for (const name of entries) if (iconNamePattern.test(name)) prefixes.add(name);
   }
-  const collections = resolveOptional(require, "@iconify/json/collections.json", "collections.json");
-  if (collections) {
-    const data = readJson<unknown>(collections);
-    if (!isRecord(data)) throw new Error(`Invalid Iconify collections at ${collections}`);
-    for (const name of Object.keys(data)) if (iconNamePattern.test(name)) prefixes.add(name);
+  const aggregate = resolveOptional(require, "@iconify/json/package.json");
+  if (aggregate) {
+    for (const filename of directoryEntries(join(dirname(aggregate), "json"))) {
+      if (!filename.endsWith(".json")) continue;
+      const prefix = filename.slice(0, -5);
+      if (iconNamePattern.test(prefix)) prefixes.add(prefix);
+    }
   }
   return [...prefixes].sort();
 }
@@ -133,7 +140,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"], "version" | "package"> {
+function readInfo(files: PackageFiles, prefix: string) {
   const value = readJson<unknown>(files.info);
   const invalid = () => new Error(`Invalid Iconify set metadata for "${prefix}" at ${files.info}`);
   if (!isRecord(value)) throw invalid();
@@ -142,7 +149,7 @@ function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"]
     : value;
   if (!isRecord(info)) throw invalid();
 
-  const { name = prefix, author, license } = info;
+  const { name = prefix, author, license, tags } = info;
   if (typeof name !== "string") throw invalid();
   const result: Omit<ResolvedIcon["set"], "version" | "package"> = { name, author: undefined, license: undefined };
   if (author !== undefined) {
@@ -155,7 +162,7 @@ function readInfo(files: PackageFiles, prefix: string): Omit<ResolvedIcon["set"]
       (license.url !== undefined && typeof license.url !== "string")) throw invalid();
     result.license = { title: license.title, spdx: license.spdx, url: license.url };
   }
-  return result;
+  return { info: result, tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [] };
 }
 
 function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
@@ -191,7 +198,7 @@ function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
     entry.rotate = rotate % 4;
   }
 
-  const info = readInfo(files, prefix);
+  const { info, tags } = readInfo(files, prefix);
   const manifest = readJson<{ name?: unknown; version?: unknown } | null>(files.manifest);
   const version = manifest?.version;
   if (typeof version !== "string" || !version) {
@@ -199,7 +206,7 @@ function loadSet(files: PackageFiles, prefix: string, cache = true): CachedSet {
   }
 
   const packageName = typeof manifest?.name === "string" && manifest.name ? manifest.name : files.package;
-  const result = { data, metadata: { ...info, package: packageName, version } };
+  const result = { data, metadata: { ...info, package: packageName, version }, tags };
   if (cache) sets.set(cacheKey, result);
   return result;
 }

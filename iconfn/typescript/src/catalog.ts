@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
+import { internalGetIconData } from "@iconify/utils/lib/icon-set/get-icon";
 import { componentName, iconReference, loadConfig } from "./config.js";
 import { classifyLicense, type LicenseClass } from "./license.js";
-import { aliasParents, iconNamePattern, installedIconSets } from "./resolve.js";
+import { aliasParents, iconNamePattern, installedIconSets, toResolvedIcon } from "./resolve.js";
 
 const defaultConfig = "iconfn.config.json";
 
@@ -35,11 +36,12 @@ export function searchIcons(query: string, { prefix: selectedPrefix, limit, conf
   const normalized = query.trim().toLowerCase();
   const cwd = optionalConfig(config)?.configDir ?? process.cwd();
   const matches: Array<{ rank: number; result: SearchResult }> = [];
-  for (const { prefix, data, metadata, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true })) {
+  for (const { prefix, data, metadata, tags, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true })) {
     const categoryMatches = new Set<string>();
     matchKeywords(data.categories, normalized, categoryMatches);
     matchKeywords(keywords?.categories, normalized, categoryMatches);
     matchKeywords(keywords?.tags, normalized, categoryMatches);
+    const matchesSetTag = tags.some((tag) => tag.toLowerCase().includes(normalized));
     const iconNames = new Set([...Object.keys(data.icons), ...Object.keys(data.aliases ?? {})]);
     const licenseCategory = classifyLicense(metadata.license?.spdx);
     for (const name of iconNames) {
@@ -50,8 +52,14 @@ export function searchIcons(query: string, { prefix: selectedPrefix, limit, conf
       if (name === normalized) rank = 0;
       else if (name.startsWith(normalized)) rank = 1;
       else if (name.includes(normalized)) rank = 2;
-      else if (categoryMatches.has(name) || path.some((parent) => categoryMatches.has(parent))) rank = 3;
+      else if (matchesSetTag || categoryMatches.has(name) || path.some((parent) => categoryMatches.has(parent))) rank = 3;
       else continue;
+      try {
+        toResolvedIcon(prefix, name, internalGetIconData(data, name, path), metadata);
+      } catch {
+        // The installed set can contain an icon with invalid dimensions.
+        continue;
+      }
       matches.push({ rank, result: { icon: `${prefix}:${name}`, set: metadata.name, licenseCategory } });
     }
   }

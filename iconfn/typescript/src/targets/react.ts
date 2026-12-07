@@ -59,12 +59,14 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
   ].join("\n");
 }
 
-export const emitReact: Emitter = (icons) => {
-  for (const { name } of icons) {
-    if (/^(?:index|types)$/i.test(name)) {
-      throw new Error(`React target reserves the component name "${name}". Use a different name in the config.`);
-    }
+export function validateReactComponentName(name: string): void {
+  if (/^(?:index|types)$/i.test(name)) {
+    throw new Error(`React target reserves the component name "${name}". Use a different name in the config.`);
   }
+}
+
+export const emitReact: Emitter = (icons) => {
+  for (const { name } of icons) validateReactComponentName(name);
 
   return [
     ...icons.map((icon) => ({ path: `${icon.name}.tsx`, contents: component(icon) })),

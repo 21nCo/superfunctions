@@ -33,6 +33,7 @@ Add checks the icon and its license, sorts the configured icons by reference
 and skips duplicates. It only generates files when you pass `--generate`.
 Use `--name` with one icon to set its component name. All three commands
 accept `--config path` to resolve sets and configured icons from that project.
+When the config path is a symlink, `add` updates the file it points to.
 
 The JSON contract for `search --json` and `list --json` is published as
 `@iconfn/core/schema/cli-output.schema.json`. Search returns `results` with
