@@ -102,7 +102,7 @@ function fontFamilyName(value: unknown, path: string): string {
 function fontFamily(value: unknown, path: string): string {
   if (typeof value === 'string') {
     if (FONT_FAMILY.test(value.trim())) return value.trim();
-    if (!value.includes(',')) return fontFamilyName(value, path);
+    return fontFamilyName(value, path);
   }
   if (Array.isArray(value) && value.length > 0) return Array.from(value, (entry) => fontFamilyName(entry, path)).join(', ');
   return invalid(path, 'Expected a font family or an array of font family names.');

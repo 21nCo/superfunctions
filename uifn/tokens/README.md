@@ -14,6 +14,7 @@ Status: `ga-candidate`.
 color, dimension, font family, duration, number and cubic Bézier tokens from the
 [DTCG 2025.10 format](https://www.designtokens.org/TR/2025.10/format/). It picks up
 `$type` from the nearest group when the token omits it.
+Color objects support `srgb`, `srgb-linear`, `display-p3`, and `oklch`.
 
 ```ts
 import { parseDtcgTokens } from '@uifn/tokens';
@@ -29,6 +30,8 @@ that group. A map imports only the named tokens and uses their full source paths
 Aliases follow the new paths and must target another token in the same import.
 An alias without an explicit type takes its target's type. The importer reports
 unsupported constructs such as `$extends`, `$root` and `$ref` at their source paths.
+Group descriptions and extensions travel with the group. Use `flattenTokens`
+to iterate its token leaves without treating metadata entries as tokens.
 
 UIfn's theme validator requires a complete set of public roles, an explicit `$extensions.uifn.fallbackValue`
 on each alias and a reduced-motion value for each motion duration. Contrast-checked
