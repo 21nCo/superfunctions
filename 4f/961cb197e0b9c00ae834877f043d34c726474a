@@ -1,0 +1,28 @@
+uifn/theme/src/appearance.ts
+  s_08314f7d0f536c::t_443b537575f066 142-152,154
+uifn/theme/src/index.ts
+  s_08314f7d0f536c::t_443b537575f066 6
+uifn/theme/src/__tests__/policy.test.ts
+  s_08314f7d0f536c::t_ba96e2c316f089 1-88,90-154
+  s_08314f7d0f536c::t_58fe391dcd333a 89
+uifn/theme/src/policy.ts
+  s_08314f7d0f536c::t_58fe391dcd333a 203,211
+  s_08314f7d0f536c::t_8582f8caa7d9ed 1-94,96,101-202,204-210,212-230
+  s_08314f7d0f536c::t_77a1e35118adda 95,97-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4f961cb197e0b9c00ae834877f043d34c726474a",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

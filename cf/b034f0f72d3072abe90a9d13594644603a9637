@@ -1,0 +1,29 @@
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_905391397c3004::t_8281fae941d9ff 676-712
+billfn/core/src/service.ts
+  s_8a25a8f273892b::t_8170bd1f72667b 3941,3994,4136,4487-4503,4510,4512,4516,4519-4520,4522-4524,4526,4553-4558,4565-4569,4585-4588
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cfb034f0f72d3072abe90a9d13594644603a9637",
+  "prompts": {},
+  "sessions": {
+    "s_8a25a8f273892b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24186-0363-7b53-bc4a-0a288fb08b68",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_905391397c3004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2411b-2606-7790-85a6-a549227f4d41",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

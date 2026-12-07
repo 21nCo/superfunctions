@@ -1,0 +1,19 @@
+filefn/server/src/files/service.ts
+  s_522ac9ee91ab35::t_51eb7accde0d84 849-851,916-918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9af7cda316436cfb17bb5a77859dcfb692a89305",
+  "prompts": {},
+  "sessions": {
+    "s_522ac9ee91ab35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9730e8d5-167c-4934-905e-9abc3ac55351",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

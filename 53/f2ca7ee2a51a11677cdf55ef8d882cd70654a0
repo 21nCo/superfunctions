@@ -1,0 +1,33 @@
+datafn/core/src/index.ts
+  s_61c7a4a87adb9d::t_f131a724d0158c 301
+datafn/core/src/search-provider.ts
+  s_61c7a4a87adb9d::t_f5e2e7cf3e986c 1-9,38
+datafn/docs/public/llms-full.txt
+  s_65aeaf8ed8604d::t_f23418355ea0a5 26541,26610-26611
+datafn/server/src/execution/mutation/execute.ts
+  s_61c7a4a87adb9d::t_c0ae41fb2ba55c 94,112-113,125,127-147,169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53f2ca7ee2a51a11677cdf55ef8d882cd70654a0",
+  "prompts": {},
+  "sessions": {
+    "s_61c7a4a87adb9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2cc580ed-3447-4e56-9056-4f6a176e585c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_65aeaf8ed8604d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a246aa-c8a7-7eb1-9207-f092a22aa59c",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

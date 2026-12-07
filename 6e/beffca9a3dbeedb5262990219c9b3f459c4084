@@ -1,0 +1,20 @@
+devfn/test-support/README.md
+  h_bdc5b81c173ee9 38-39,42
+devfn/test-support/leak-guard-ownership.test.mjs
+  h_bdc5b81c173ee9 233-255
+devfn/test-support/leak-guard.mjs
+  h_bdc5b81c173ee9 958-961,965-970,982-986,1041-1044,1048,1051,1057-1067,1110-1112,1139
+devfn/testing/test/leak-guard.test.ts
+  h_bdc5b81c173ee9 162-169,532,580,614,645-647,715-716,771,773-781,1454-1455,1480-1481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ebeffca9a3dbeedb5262990219c9b3f459c4084",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

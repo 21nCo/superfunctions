@@ -1,0 +1,23 @@
+datafn/admin/README.md
+  s_a6fa10039a6ac4::t_8d56a20fe5e96a 1-7
+datafn/admin/package.json
+  s_a6fa10039a6ac4::t_8d56a20fe5e96a 3
+package-lock.json
+  s_a6fa10039a6ac4::t_16fd590142f2d3 9415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4003e4a68b1d6fd9a906326a41eeca365b461c46",
+  "prompts": {},
+  "sessions": {
+    "s_a6fa10039a6ac4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a250a8-fef2-7fe2-a535-c18d3f1d2b60",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

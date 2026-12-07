@@ -1,0 +1,29 @@
+scripts/architecture/README.md
+  s_7bccdc008abed6::t_0df5466e8ca6fb 1-8
+scripts/verify-public-boundary.mjs
+  s_7bccdc008abed6::t_0df5466e8ca6fb 535,538-540,545-554,647,649,661-664,688,829,831,840-842
+scripts/architecture/public-api.mjs
+  s_7bccdc008abed6::t_0df5466e8ca6fb 1-151
+.github/workflows/architecture-report.yml
+  s_7bccdc008abed6::t_0df5466e8ca6fb 1-81
+scripts/architecture/package-exports.mjs
+  s_7bccdc008abed6::t_0df5466e8ca6fb 1-27
+scripts/architecture/import-boundaries.mjs
+  s_7bccdc008abed6::t_0df5466e8ca6fb 1-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d19c6806bd1548716e54b10f767b97602d37b384",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
