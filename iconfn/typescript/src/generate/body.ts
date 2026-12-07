@@ -65,8 +65,13 @@ function checkValue(name: string, value: string): void {
   }
 }
 
-/** Validate a local Iconify fragment and give its IDs a deterministic per-icon namespace. */
-export function prepareIconBody(body: string, ref: string, component: string): string {
+/** Validate an Iconify fragment and record its ID substitutions for the emitters. */
+export function prepareIconBody(body: string, ref: string, component: string): {
+  body: string;
+  instanceParts: string[];
+} {
+  // XML disallows this character, so it can only appear at a rewritten ID.
+  const instanceMarker = "\uFFFF";
   const chunks: Array<string | Start> = [];
   const ids = new Map<string, string>();
   const parser = new SaxesParser({ xmlns: true });
@@ -89,7 +94,7 @@ export function prepareIconBody(body: string, ref: string, component: string): s
         if (!value.startsWith("#") || !identifier.test(value.slice(1))) throw new Error(`${name} must be a local fragment`);
       } else if (name === "id") {
         if (!identifier.test(value) || ids.has(value)) throw new Error(`invalid or duplicate ID ${value}`);
-        ids.set(value, `iconfn-${component}-${ids.size + 1}`);
+        ids.set(value, `${instanceMarker}${ids.size + 1}`);
       } else {
         checkValue(name, value);
       }
@@ -119,9 +124,10 @@ export function prepareIconBody(body: string, ref: string, component: string): s
     return value.replace(localUrl, (match, _quote: string, id: string) => ids.has(id) ? `url(#${ids.get(id)})` : match);
   };
 
-  return chunks.map((chunk) => {
+  const instanceParts = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
     const attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
-  }).join("");
+  }).join("").split(instanceMarker);
+  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts };
 }
