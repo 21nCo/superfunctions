@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-experimental.4
+
+- Update `@uifn/components` to 0.0.6.
+
+## 0.2.0-experimental.3
+
+- Update exact UIfn package versions for the public color roles.
+
 ## 0.2.0-experimental.2
 
 - Update exact UIfn package versions for the token import.

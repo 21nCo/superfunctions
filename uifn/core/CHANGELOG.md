@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.9
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry` 0.0.9.
+
+## 0.0.8
+
+- Align the core version with `@uifn/registry` and the `uifn` front-door package.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for the token import.

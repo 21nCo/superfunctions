@@ -46,6 +46,17 @@
         "solid": { "$type": "color", "$value": "oklch(48% 0.14 145)" },
         "subtle": { "$type": "color", "$value": "oklch(93% 0.04 145)" },
         "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" }
+      },
+      "info": {
+        "solid": { "$type": "color", "$value": "oklch(55% 0.18 250)" },
+        "subtle": { "$type": "color", "$value": "oklch(92% 0.05 250)" },
+        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" }
+      },
+      "overlay": {
+        "scrim": { "$type": "color", "$value": "color-mix(in srgb, #0f172a 56%, transparent)" }
+      },
+      "focus": {
+        "ring": { "$type": "color", "$value": "initial" }
       }
     },
     "radius": {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6.
+
+## 0.0.5
+
+- Update exact UIfn package versions for the public color roles.
+
 ## 0.0.4
 
 - Update exact UIfn package versions for the token import.

@@ -42,6 +42,13 @@ describe('styled presentation contract', () => {
     expect(standard).toBeGreaterThan(prefixed);
   });
 
+  it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
+    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
+    expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
+    expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 28%, transparent))');
+    expect(sourceStyles).toContain('box-shadow: 0 0 0 .1875rem var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 18%, transparent))');
+  });
+
   it('sizes avatars through public UIFn size tokens', () => {
     expect(sourceStyles).toContain('--uifn-avatar-size: 4rem');
     expect(sourceStyles).toContain('inline-size: var(--uifn-avatar-size)');
