@@ -772,6 +772,44 @@ const client = createDatafnClient({
 
 When a user logs out and another logs in, create a new client instance. Each user's data remains isolated in their own IndexedDB database.
 
+## Password-wrapped E2EE keys
+
+`createPasswordWrappedKeyProvider` is an optional `DatafnE2eeProvider` for JavaScript-owned client E2EE. Use a stable namespace identifier for the same data on every device. Give each namespace its own provider and client configuration. The application chooses the envelope store and handles password prompts, account authorization, recovery, and local data policy.
+
+```typescript
+import { createPasswordWrappedKeyProvider } from "@datafn/client";
+
+const provider = createPasswordWrappedKeyProvider({ namespace, store });
+await provider.unlock(password);
+
+// Pass this config to createDatafnClient after unlocking.
+const e2ee = { enabled: true, provider };
+
+// In an unlocked session, change the wrapping password.
+await provider.rewrap(newPassword);
+
+// When signing out or retiring a device, stop its client and release its key.
+provider.dispose();
+```
+
+Call `create(password)` in place of `unlock(password)` when provisioning a new namespace. Provisioning requires an absent envelope. Keep the envelope accessible to other authorized devices for as long as the encrypted records exist. `unlock` reads and authenticates it without writing. `rewrap` uses the unlocked session and an atomic write against the revision that session opened. It preserves the data key and key reference, so existing records stay readable. After a conflict, open the latest envelope with its current password in a fresh provider before retrying. After a rejected write, the prior password and envelope still work.
+
+`getMetadata()` returns the authenticated `{ version, namespace, keyRef }` while unlocked and `null` while locked or disposed. Invalid transitions reject with a `PasswordWrappedKeyError` code such as `locked`, `conflict`, `disposed`, or `unlock-failed`. Keep a provider for the lifetime of its unlocked session. Each instance runs one lifecycle operation at a time. Disposal releases the in-memory key and prevents pending operations from restoring it. If a submitted write commits during disposal, the operation still resolves with the committed metadata. Use the password from that write to unlock a fresh provider. Other open sessions keep access to the same data key until they dispose. Anyone with an older envelope and its password can still open the same key.
+
+### Envelope storage
+
+Implement `PasswordWrappedKeyEnvelopeStore` in the application. `read(namespace)` returns a committed `{ revision, envelope }` or `null`. Store the envelope as an opaque JSON string. `compareAndSet(namespace, expectedRevision, envelope)` must atomically compare the current revision and write the entire new envelope with a fresh revision. It returns that revision on success and `null` on conflict. An expected `null` matches only an absent entry. Keep revisions unique within the namespace even across deletion and reinsertion. A thrown error must leave the write unapplied, so a store backed by a remote service must resolve ambiguous commit outcomes itself.
+
+The provider uses Web Crypto in secure browser contexts and Node runtimes with global Web Crypto enabled. Version 1 derives a wrapping key with PBKDF2-HMAC-SHA-256 at 600,000 iterations and a fresh 16-byte salt, then wraps a random 256-bit data key with AES-GCM and a fresh 12-byte IV. The wrap authenticates the namespace, version, and key reference. Fields use AES-GCM with a fresh 12-byte IV and authenticate the namespace, key reference, record coordinates, and DataFn's field AAD. Binary envelope fields use unpadded base64url. Namespace identifiers and key references are limited to 256 UTF-16 code units. Passwords contain 1–1024 UTF-16 code units of well-formed Unicode and are encoded as UTF-8 without normalization.
+
+### Legacy envelopes
+
+An application can expose a legacy value through its store as the JSON string `{ "version": 0, "namespace": "your-namespace", "payload": "app-owned serialized envelope" }`. The serialized envelope limit is 16,384 UTF-16 code units. DataFn calls the optional `legacyDecoder({ namespace, password, payload })` once per valid version-0 unlock, after checking the outer namespace. The decoder must authenticate the legacy payload and its namespace with the supplied password, then return the original `keyRef` and transfer a 32-byte `Uint8Array` as `dataKey`. DataFn accepts `Uint8Array` values across JavaScript realms and clears the returned view after use, including on validation failure. Malformed envelopes, unknown versions, and failed version-1 authentication never reach the decoder.
+
+Legacy unlock leaves storage intact. A successful `rewrap` replaces the version-0 envelope atomically with version 1. The hook upgrades key storage. Reading existing field ciphertext also requires the same key reference, field encoding, and authenticated data format as this provider.
+
+Install Playwright's bundled Chromium with `npm exec -w @datafn/client -- playwright install chromium --only-shell`. Run `npm run test:browser:e2ee -w @datafn/client` to exercise the provider and round-trip suites in Chromium.
+
 ---
 
 ## Date Codec

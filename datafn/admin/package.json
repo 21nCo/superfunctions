@@ -1,6 +1,6 @@
 {
   "name": "@datafn/admin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Function-owned Super Console administration capability for DataFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,7 +38,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@datafn/server": "0.6.0",
+    "@datafn/server": "0.6.1",
     "@superfunctions/admin": "0.1.0"
   },
   "devDependencies": {
