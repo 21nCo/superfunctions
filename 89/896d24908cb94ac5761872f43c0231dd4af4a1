@@ -1,0 +1,23 @@
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_06853c63957cc5::t_6c205cc09a8c5c 399-405,407-408,412,430,437-438
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_06853c63957cc5::t_36d7738c50b1f6 80-81
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_06853c63957cc5::t_e9ab90847d68b2 130-137,141-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "89896d24908cb94ac5761872f43c0231dd4af4a1",
+  "prompts": {},
+  "sessions": {
+    "s_06853c63957cc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f3c-8446-7bf3-bf90-0d577219911e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
