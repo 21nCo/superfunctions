@@ -28,6 +28,15 @@ const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as 
 type Statement = { sql: string; params: readonly unknown[] };
 type Query = (sql: string) => Promise<unknown[]>;
 
+function expectInspectionRejects(
+  adapter: Adapter,
+  params: InspectSqliteModelParams,
+  code: AdapterErrorCode,
+  details = {},
+) {
+  return expect(adapter.inspectSqliteModel!(params)).rejects.toMatchObject({ code, ...details });
+}
+
 interface Driver {
   adapter: Adapter;
   query: Query;
@@ -73,12 +82,12 @@ async function openDrizzleD1(): Promise<Driver> {
   return { adapter, query, statements, ...drizzleFields };
 }
 
-async function openDrizzleLocal(): Promise<Driver> {
+async function openDrizzleLocal() {
   const { database, query } = openLocalSqlite();
   const statements: Statement[] = [];
   const db = drizzleLocal(database, drizzleOptions(statements));
   const adapter = drizzleAdapter({ db, ...namespacedSqlite });
-  return { adapter, query, statements, ...drizzleFields };
+  return { adapter, query, statements, ...drizzleFields, db };
 }
 
 async function openKysely(): Promise<Driver> {
@@ -99,6 +108,7 @@ async function openKysely(): Promise<Driver> {
       empty: 'main.noReferences',
       missing: 'missingTable',
       invalid: 'storedEntries\0other',
+      attached: 'attached"?.noReferences',
     },
   });
   return {
@@ -135,8 +145,8 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   expect(result.foreignKeys).toHaveLength(expectedKeys.length);
   expect(statements.slice(firstStatement)).toEqual([
     {
-      sql: expect.stringContaining('pragma_table_list(?)'),
-      params: [table, null, null],
+      sql: expect.stringContaining('pragma_table_list(r.name)'),
+      params: [table, null],
     },
   ]);
   expect(statements[firstStatement].sql).not.toContain(table);
@@ -145,15 +155,9 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: [] })).resolves.toMatchObject({
     table: 'no_references', columns: {}, foreignKeys: [],
   });
-  await expect(adapter.inspectSqliteModel!({ model, fields: ['itemDoesNotExist'] })).rejects.toMatchObject({
-    code: AdapterErrorCode.SCHEMA_INVALID,
-  });
-  await expect(adapter.inspectSqliteModel!({ model: 'unknown', fields: [] })).rejects.toMatchObject({
-    code: AdapterErrorCode.SCHEMA_INVALID,
-  });
-  await expect(adapter.inspectSqliteModel!({ model: 'missing', fields: [] })).rejects.toMatchObject({
-    code: AdapterErrorCode.NOT_FOUND,
-  });
+  await expectInspectionRejects(adapter, { model, fields: ['itemDoesNotExist'] }, AdapterErrorCode.SCHEMA_INVALID);
+  await expectInspectionRejects(adapter, { model: 'unknown', fields: [] }, AdapterErrorCode.SCHEMA_INVALID);
+  await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
 
 it('keeps wrapped Kysely inspection on the transaction connection and scopes CRUD', async () => {
@@ -173,33 +177,34 @@ it('keeps wrapped Kysely inspection on the transaction connection and scopes CRU
     expect(await trx.count({ model, namespace: 'test-tenant-b' })).toBe(0);
     throw rollback;
   })).rejects.toBe(rollback);
-  await expect(wrapped.inspectSqliteModel!({ model, fields: ['tenantId'] })).rejects.toMatchObject({
-    code: AdapterErrorCode.SCHEMA_INVALID,
-  });
+  await expectInspectionRejects(wrapped, { model, fields: ['tenantId'] }, AdapterErrorCode.SCHEMA_INVALID);
   expect(await adapter.count({ model })).toBe(1);
 });
 
 it('rejects mapped names SQLite would truncate at NUL before querying', async () => {
   const { adapter, statements } = await openKysely();
-  await expect(adapter.inspectSqliteModel!({ model: 'invalid', fields: [] })).rejects.toMatchObject({
-    code: AdapterErrorCode.SCHEMA_INVALID,
-  });
+  await expectInspectionRejects(adapter, { model: 'invalid', fields: [] }, AdapterErrorCode.SCHEMA_INVALID);
   expect(statements).toEqual([]);
 });
 
+it('confirms empty metadata in the resolved attached catalog', async () => {
+  const { adapter } = await openKysely();
+  await adapter.rawSql!.execute(`ATTACH ':memory:' AS "attached""?"`);
+  await adapter.rawSql!.execute(`CREATE TABLE "attached""?".no_references (entry_id INTEGER)`);
+  await expect(adapter.inspectSqliteModel!({ model: 'attached', fields: ['entryId'] })).resolves.toEqual({
+    schema: 'attached"?',
+    table: 'no_references',
+    columns: { entryId: 'entry_id' },
+    foreignKeys: [],
+  });
+});
+
 it('reports unavailable metadata when the SQLite driver cannot read it', async () => {
-  const { database } = openLocalSqlite();
-  const db = drizzleLocal(database, drizzleOptions([]));
-  const adapter = drizzleAdapter({ db, ...namespacedSqlite });
+  const { adapter, db } = await openDrizzleLocal();
   const cause = new Error('test SQLite connection unavailable');
   db.all = () => { throw cause; };
-  await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: [] })).rejects.toMatchObject({
-    code: AdapterErrorCode.QUERY_FAILED,
-    cause,
-  });
-  await expect(adapter.inspectSqliteModel!({ model, fields: [''] })).rejects.toMatchObject({
-    code: AdapterErrorCode.INVALID_QUERY,
-  });
+  await expectInspectionRejects(adapter, { model: 'empty', fields: [] }, AdapterErrorCode.QUERY_FAILED, { cause });
+  await expectInspectionRejects(adapter, { model, fields: [''] }, AdapterErrorCode.INVALID_QUERY);
 });
 
 it('keeps CRUD on adapters without SQLite inspection', async () => {

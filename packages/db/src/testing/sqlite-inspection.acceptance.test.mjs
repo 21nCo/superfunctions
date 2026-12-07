@@ -63,3 +63,23 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   assert.equal(main.inspection.schema, 'main');
   assert.equal(main.inspection.foreignKeys[0].onDelete, 'NO ACTION');
 });
+
+test('rejects unavailable metadata when SQLite supplies no rows from a metadata source', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const sql of seedStatements) db.exec(sql);
+
+  const cases = [
+    ['table_list', /pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"],
+    ['table_list for the mapped table', /pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"],
+    ['table_xinfo', /pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"],
+    ['foreign_key_list', /pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"],
+    ['schema DDL', /SELECT sql FROM/g, 'SELECT NULL FROM'],
+  ];
+  for (const [source, expression, replacement] of cases) {
+    const query = async (sql, params) => db.prepare(sql.replace(expression, replacement)).all(...params);
+    const name = source === 'schema DDL' ? 'no_references' : table;
+    await assert.rejects(readSqliteModel(query, { table: name, columns: {} }), source);
+  }
+  await assert.rejects(readSqliteModel(async () => [], { table, columns: {} }), /Invalid SQLite metadata result/);
+});

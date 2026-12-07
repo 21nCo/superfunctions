@@ -293,6 +293,8 @@ the names from the declaration. The method reports the declared actions
 without checking whether enforcement is enabled.
 
 An empty `foreignKeys` array confirms that the table has no outgoing keys.
+Inspection verifies an empty result against the table definition so suppressed
+foreign-key rows cannot be mistaken for an empty list.
 Check for the method before calling it. An invalid request, unresolved mapping,
 missing table, or unavailable metadata rejects with an `AdapterError` code
 (`INVALID_QUERY`, `SCHEMA_INVALID`, `NOT_FOUND`, or `QUERY_FAILED`,

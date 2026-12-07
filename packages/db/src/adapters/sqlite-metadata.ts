@@ -9,16 +9,27 @@ export interface SqliteModelMapping {
 // Resolve unqualified names in SQLite's lookup order (temp, main, then attached
 // databases in attachment order). Read columns and outgoing keys in the same
 // statement so a concurrent DDL change cannot mix two versions of the table.
-function inspectionStatement(platform: 'sqlite' | 'd1'): string {
+function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchema?: string): string {
   // D1 supports temp and main and denies PRAGMA database_list.
   const join = platform === 'sqlite' ? 'JOIN pragma_database_list() AS d ON d.name = t.schema' : '';
   const databaseOrder = platform === 'sqlite' ? 'd.seq' : '0';
+  const catalog = (schema: string) => {
+    const identifier = '"' + schema.replace(/"/g, '""') + '"';
+    return `(SELECT sql FROM ${identifier}.sqlite_schema WHERE name = t.name AND type = 'table')`;
+  };
+  const attachedCatalog = attachedSchema === undefined ? '' : `WHEN ? THEN ${catalog(attachedSchema)}`;
+  // A usable catalog PRAGMA and no columns for the requested table together
+  // distinguish a missing table from a suppressed table-list result.
+  const databaseListAvailable = platform === 'sqlite'
+    ? "AND EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')"
+    : '';
   return `
-  WITH resolved AS (
-    SELECT t.name, t.schema, t.type
-    FROM pragma_table_list(?) AS t
+  WITH requested AS (SELECT ? AS name, ? AS schema),
+  resolved AS (
+    SELECT t.name, t.schema, t.type, t.ncol
+    FROM requested AS r CROSS JOIN pragma_table_list(r.name) AS t
     ${join}
-    WHERE (? IS NULL OR t.schema = ? COLLATE NOCASE)
+    WHERE (r.schema IS NULL OR t.schema = r.schema COLLATE NOCASE)
     ORDER BY CASE WHEN t.schema = 'temp' THEN -1 ELSE ${databaseOrder} END
     LIMIT 1
   )
@@ -26,11 +37,26 @@ function inspectionStatement(platform: 'sqlite' | 'd1'): string {
     'name', t.name,
     'schema', t.schema,
     'type', t.type,
-    'columns', json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c)),
-    'foreignKeys', json((SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
-      FROM pragma_foreign_key_list(t.name, t.schema) AS f))
+    'columnCount', t.ncol,
+    'ddl', CASE t.schema
+      WHEN 'main' THEN ${catalog('main')}
+      WHEN 'temp' THEN ${catalog('temp')}
+      ${attachedCatalog}
+    END,
+    'confirmedMissing', CASE WHEN t.name IS NULL THEN
+      EXISTS (SELECT 1 FROM pragma_table_list('sqlite_master') WHERE schema = 'main')
+      ${databaseListAvailable}
+      AND NOT EXISTS (SELECT 1 FROM pragma_table_xinfo(r.name, r.schema))
+    END,
+    'columns', CASE WHEN t.name IS NOT NULL THEN
+      json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c))
+    END,
+    'foreignKeys', CASE WHEN t.name IS NOT NULL THEN
+      json((SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
+        FROM pragma_foreign_key_list(t.name, t.schema) AS f))
+    END
   ) AS metadata
-  FROM resolved AS t
+  FROM requested AS r LEFT JOIN resolved AS t ON 1
   `;
 }
 
@@ -44,18 +70,18 @@ export async function readSqliteModel(
   mapping: SqliteModelMapping,
   platform: 'sqlite' | 'd1' = 'sqlite',
 ): Promise<InspectionResult> {
-  const schema = mapping.schema ?? null;
-  const [row] = await query(inspectionStatement(platform), [mapping.table, schema, schema]);
-  if (!row) return { status: 'missing-table' };
+  const initial = await readMetadata(query, mapping, platform);
+  if (initial.name === null && initial.confirmedMissing === 1) return { status: 'missing-table' };
 
-  // The leading JSON whitespace keeps Kysely's eager JSON result plugin from
-  // decoding identifiers that themselves look like JSON arrays or objects.
-  const metadata: unknown = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    throw new Error('Invalid SQLite metadata result');
+  // Qualifying an attached catalog requires its name up front. Read the full
+  // result again so the DDL and PRAGMAs describe the same schema snapshot.
+  let metadata = initial;
+  if (platform === 'sqlite' && isName(initial.schema) && initial.schema !== 'main' && initial.schema !== 'temp' &&
+    Array.isArray(initial.foreignKeys) && initial.foreignKeys.length === 0) {
+    metadata = await readMetadata(query, mapping, platform, initial.schema);
+    if (metadata.schema !== initial.schema) throw new Error('SQLite table resolution changed during inspection');
   }
-  const { name, schema: schemaName, type, columns: storedColumns, foreignKeys: storedKeys } =
-    metadata as Record<string, unknown>;
+  const { name, schema: schemaName, type, columnCount, ddl, columns: storedColumns, foreignKeys: storedKeys } = metadata;
   if (!isName(name) || !isName(schemaName) ||
     (type !== 'table' && type !== 'virtual' && type !== 'shadow') ||
     !Array.isArray(storedColumns) || !Array.isArray(storedKeys)) {
@@ -67,7 +93,12 @@ export async function readSqliteModel(
     if (!isName(column)) throw new Error('Invalid SQLite column metadata');
     physicalColumns.set(foldIdentifier(column), column);
   }
-  if (physicalColumns.size === 0) throw new Error('SQLite returned no column metadata for the table');
+  if (physicalColumns.size === 0 || physicalColumns.size !== columnCount) {
+    throw new Error('SQLite returned incomplete column metadata for the table');
+  }
+  if (storedKeys.length === 0 && (typeof ddl !== 'string' || !ddl.trim() || hasReferencesKeyword(ddl))) {
+    throw new Error('Could not confirm that the SQLite table has no foreign keys');
+  }
 
   const columns: [string, string][] = [];
   for (const [field, name] of Object.entries(mapping.columns)) {
@@ -81,6 +112,34 @@ export async function readSqliteModel(
     status: 'ok',
     inspection: { table: name, schema: schemaName, columns: Object.fromEntries(columns), foreignKeys },
   };
+}
+
+async function readMetadata(
+  query: RawSqlExecutor['query'],
+  mapping: SqliteModelMapping,
+  platform: 'sqlite' | 'd1',
+  attachedSchema?: string,
+): Promise<Record<string, unknown>> {
+  const params = [mapping.table, mapping.schema ?? null];
+  if (attachedSchema !== undefined) params.push(attachedSchema);
+  const [row] = await query(inspectionStatement(platform, attachedSchema), params);
+  // The leading JSON whitespace keeps Kysely's eager JSON result plugin from
+  // decoding identifiers that themselves look like JSON arrays or objects.
+  const metadata: unknown = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    throw new Error('Invalid SQLite metadata result');
+  }
+  return metadata as Record<string, unknown>;
+}
+
+function hasReferencesKeyword(ddl: string): boolean {
+  // SQLite can suppress PRAGMA rows through its authorizer. To verify an
+  // empty list, check for REFERENCES outside comments and quoted SQL tokens.
+  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$\u0080-\uFFFF]+/g;
+  for (const [token] of ddl.matchAll(tokens)) {
+    if (token.toUpperCase() === 'REFERENCES') return true;
+  }
+  return false;
 }
 
 function foldIdentifier(name: string): string {

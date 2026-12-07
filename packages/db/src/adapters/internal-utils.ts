@@ -106,15 +106,29 @@ export function normalizeInternalResultCount(result: any): number {
 export function splitRawSqlPlaceholders(
   sql: string,
   params: readonly unknown[],
+  dialect: InternalSqlDialect,
 ): string[] {
   if (typeof sql !== 'string' || sql.trim() === '') {
     throw new TypeError('rawSql: statement must be a non-empty string');
   }
-  const chunks = sql.split('?');
+  const chunks = dialect === 'sqlite' ? splitSqlitePlaceholders(sql) : sql.split('?');
   if (chunks.length - 1 !== params.length) {
     throw new RangeError(
       `rawSql: statement has ${chunks.length - 1} placeholders but ${params.length} params`,
     );
   }
+  return chunks;
+}
+
+function splitSqlitePlaceholders(sql: string): string[] {
+  const chunks: string[] = [];
+  let start = 0;
+  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|\?/g;
+  for (const match of sql.matchAll(tokens)) {
+    if (match[0] !== '?') continue;
+    chunks.push(sql.slice(start, match.index));
+    start = match.index + 1;
+  }
+  chunks.push(sql.slice(start));
   return chunks;
 }

@@ -266,7 +266,7 @@ export function createKyselyInternalCrud(db: any, dialect: KyselyDialect): Inter
 export function createKyselyRawSql(db: any, dialect: KyselyDialect): RawSqlExecutor {
   function build(text: string, params: readonly RawSqlValue[]): any {
     const sql = getKyselySql();
-    const chunks = splitRawSqlPlaceholders(text, params);
+    const chunks = splitRawSqlPlaceholders(text, params, dialect);
     let query = sql.raw(chunks[0]);
     params.forEach((param, index) => {
       query = sql`${query}${param}${sql.raw(chunks[index + 1])}`;
