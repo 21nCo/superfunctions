@@ -48,8 +48,12 @@ export function postgresMarkerFixture({
     if (sql.includes('AS tracker_columns')) {
       return { rows: [{ schema: params[0] ?? 'test_tracking', table: params[1], tracker_columns: ['namespace', 'version', 'updated_at'] }] };
     }
-    if (sql.includes('AS target(name)')) {
-      return { rows: tables.filter((table) => params[0].includes(table.name)).map((table) => ({ kind: 'table', ...table })) };
+    if (sql.includes('AS target(name, position)')) {
+      const names = params[0].length ? params[0] : [null];
+      return { rows: names.map((name) => {
+        const table = tables.find((entry) => entry.name === name);
+        return { name, schema: table?.schema, kind: table ? 'table' : null, creation_schema: target.creation_schema, identifier_limit: target.identifier_limit };
+      }) };
     }
     if (sql.includes('pg_catalog.to_regclass')) {
       return { rows: [target] };

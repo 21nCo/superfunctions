@@ -28,6 +28,7 @@ import {
   introspectPostgresMarker,
   introspectPostgresMigrationTables,
   introspectPostgresSchemaObjects,
+  resolvePostgresMigrationTarget,
   resolvePostgresVersionTracker,
   readPostgresTrackedVersion,
   introspectMySQL,
@@ -45,7 +46,6 @@ import {
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
 } from '../utils/authfn-marker-schema.js';
 import type { TableSchema } from '@superfunctions/db';
-import type { AdapterConfig } from '../index.js';
 
 interface LibrarySchema {
   libraryName?: string;
@@ -142,17 +142,11 @@ function oauthTokenTable(library: LibrarySchema) {
   return { name, required: indexPhysicalTables(library.namespace, library.tables, true).get(name) };
 }
 
-async function preflightPostgresAuthFnMarker(
-  connection: AdapterConnection, library: LibrarySchema, version: number, adapter: AdapterConfig,
-): Promise<PostgresMarkerCatalog | undefined> {
-  if (!needsPostgresAuthFnMarker(connection.dialect, library, version)) return;
+function assertResolvedAuthFnPlugins(library: LibrarySchema) {
   if (library.unresolvedPlugins?.length) {
     throw new Error(`Cannot resolve AuthFn plugin declarations (${library.unresolvedPlugins.join(', ')}). ` +
       'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
   }
-  const { name, required } = oauthTokenTable(library);
-  return introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
-    required?.indexes?.map((index) => index.name) ?? [], { adapter, namespace: library.namespace, required: Boolean(required) });
 }
 
 function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
@@ -480,7 +474,6 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
-    let postgresTarget: PostgresMarkerCatalog | undefined;
     for (const lib of librarySchemas) {
       const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
         connection.dialect,
@@ -492,14 +485,7 @@ export async function generateMigrations(
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
         const version = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         preflightVersions.set(lib, version);
-        const marker = await preflightPostgresAuthFnMarker(connection, lib, version, config.adapter); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
-        if (marker) {
-          if (postgresTarget && postgresTarget.schema !== marker.schema) {
-            throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${postgresTarget.schema}. Generate each namespace separately.`);
-          }
-          postgresTarget = marker;
-          markers.set(lib, marker);
-        }
+        if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) assertResolvedAuthFnPlugins(lib);
       }
       if (lib.pluginDiscoveryError !== undefined) {
         console.error(`   ❌ Error processing ${lib.libraryName}:`, lib.pluginDiscoveryError);
@@ -510,23 +496,41 @@ export async function generateMigrations(
 
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
-    const postgresSchema = postgresTarget?.schema;
     const db = getRawConnection(connection);
-    const tracker = postgresTarget ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
+    let postgresTarget: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>> | undefined;
+    let tracker: MigrationPlan['postgresTracker'];
     const plannedTables: PostgresMigrationTable[] = [];
-    if (tracker) {
+    if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
+      const tokenTargets = [];
       for (const lib of plannableLibraries) {
-        const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
-        if (preflightVersions.has(lib) && preflightVersions.get(lib) !== version) {
-          throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
-        }
+        const version = preflightVersions.get(lib) ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read the adapter's versions in order.
         preflightVersions.set(lib, version);
         if (version >= lib.version) continue;
+        if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });
         for (const [name, table] of indexPhysicalTables(lib.namespace, lib.tables, true)) {
           plannedTables.push({ name, model: table.modelName, namespace: lib.namespace });
         }
       }
+      if (plannableLibraries.some((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version)) {
+        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets, ...plannedTables].map(({ name }) => name));
+        for (const { lib, name, required } of tokenTargets) {
+          const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
+            required?.indexes?.map((index) => index.name) ?? [], {
+              adapter: config.adapter, namespace: lib.namespace, required: Boolean(required), creationSchema: postgresTarget.schema,
+            });
+          if (marker.schema !== postgresTarget.schema) throw new Error(`PostgreSQL token table ${marker.schema}.${name} moved outside ${postgresTarget.schema}. Recheck search_path and retry.`);
+          markers.set(lib, marker);
+        }
+        tracker = await resolvePostgresVersionTracker(db, config.adapter);
+        for (const lib of plannableLibraries) {
+          const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Verify the tracker in planning order.
+          if (preflightVersions.get(lib) !== version) {
+            throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
+          }
+        }
+      }
     }
+    const postgresSchema = postgresTarget?.schema;
     const currentTables = postgresSchema
       ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter)
       : await introspectCurrentTables(connection);

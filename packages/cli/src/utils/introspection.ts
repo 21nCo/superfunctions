@@ -314,24 +314,38 @@ export interface PostgresMigrationTable {
   namespace: string;
 }
 
-/** Keep the upgrade and sibling plans in the resolved application schema. */
-export async function introspectPostgresMigrationTables(
-  db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
-): Promise<DatabaseTable[]> {
-  if (targets.length === 0) return [];
+export async function resolvePostgresMigrationTarget(db: any, names: string[]) {
   const { rows } = await postgresQuery(db, `
-    SELECT target.name, n.nspname::text AS schema, ${postgresRelationKind} AS kind
-    FROM pg_catalog.unnest($1::text[]) AS target(name)
-    JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  `, [[...new Set(targets.map(({ name }) => name))]]);
+    SELECT target.name, n.nspname::text AS schema, ${postgresRelationKind} AS kind,
+      pg_catalog.current_schema()::text AS creation_schema,
+      pg_catalog.current_setting('max_identifier_length')::integer AS identifier_limit
+    FROM (SELECT 1) settings
+    LEFT JOIN pg_catalog.unnest($1::text[]) WITH ORDINALITY AS target(name, position) ON true
+    LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
+    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    ORDER BY target.position
+  `, [[...new Set(names)]]);
+  const firstTable = rows.find(({ kind }) => kind === 'table' || kind === 'partitioned table');
+  const schema: string | undefined = firstTable?.schema ?? rows[0]?.creation_schema;
+  if (!schema) throw new Error(`Cannot resolve a PostgreSQL application schema for the AuthFn upgrade (${names.join(', ')}). Check search_path and retry.`);
+  if (schema.startsWith('pg_temp_')) {
+    throw new Error(`Cannot plan the AuthFn upgrade in temporary PostgreSQL schema ${schema} (${names.join(', ')}). Set search_path to a persistent application schema and retry.`);
+  }
   for (const relation of rows) {
-    if (relation.schema !== schema) {
+    if (relation.schema && relation.schema !== schema) {
       throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
         `${relation.kind} ${relation.schema}.${relation.name} resolves outside the introspected schema. ` +
         'Set search_path to the application schema and check table visibility, or generate other libraries separately.');
     }
   }
+  return { schema, identifierLimit: Number(rows[0].identifier_limit) };
+}
+
+/** Keep the upgrade and sibling plans in the resolved application schema. */
+export async function introspectPostgresMigrationTables(
+  db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
+): Promise<DatabaseTable[]> {
+  if (targets.length === 0) return [];
   for (const target of targets) {
     await assertPostgresModelTarget(adapter, target, schema); // NOSONAR S9382: Report the first invalid mapping in planning order.
   }
@@ -339,13 +353,21 @@ export async function introspectPostgresMigrationTables(
 }
 
 async function drizzlePostgresModel(
-  registry: Record<string, unknown>, { name, model, namespace }: PostgresMigrationTable, required: boolean, token: boolean,
+  registry: Record<string, unknown>, { name, model, namespace }: PostgresMigrationTable, schema: string, required: boolean, token: boolean,
 ) {
   const { is } = await import('drizzle-orm');
   const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
   const definition = registry[model];
   if (Object.hasOwn(registry, model) && is(definition, PgTable)) {
     const table = getTableConfig(definition);
+    // Drizzle's factory uses the library namespace "default" when namespacing is enabled.
+    for (const [key, entry] of Object.entries(registry)) {
+      if (!key.endsWith(model) || !key.slice(0, -model.length).includes('default') || !is(entry, PgTable)) continue;
+      const alternative = getTableConfig(entry);
+      if ((alternative.schema ?? schema) !== (table.schema ?? schema) || alternative.name !== table.name) {
+        throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${model} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);
+      }
+    }
     return { table: table.name, schema: table.schema };
   }
   const candidates = token ? Object.keys(registry).filter((key) => {
@@ -374,7 +396,7 @@ async function assertPostgresModelTarget(
     const delegate = adapter.prisma.modelMap?.[model];
     if (token?.required || delegate) verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
-    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, token?.required ?? false, Boolean(token));
+    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
     if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
   }
 }
@@ -382,7 +404,7 @@ async function assertPostgresModelTarget(
 /** Resolve the same relation the application would use, including search_path shadowing. */
 export async function introspectPostgresMarker(
   db: any, name: string, marker: string, indexNames: string[],
-  options?: { adapter: AdapterConfig; namespace: string; required: boolean },
+  options?: { adapter: AdapterConfig; namespace: string; required: boolean; creationSchema?: string },
 ): Promise<PostgresMarkerCatalog> {
   const { rows: [relation] } = await postgresQuery(db, `
     SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
@@ -396,7 +418,7 @@ export async function introspectPostgresMarker(
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
   `, [name, marker]);
-  const schema = relation?.schema ?? relation?.creation_schema;
+  const schema = relation?.schema ?? options?.creationSchema ?? relation?.creation_schema;
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
   const target = `${schema}.${name}`;
   const { oid, attnum, encoding, identifier_limit } = relation;
