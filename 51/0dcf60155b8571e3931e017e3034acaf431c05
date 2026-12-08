@@ -1,0 +1,37 @@
+flowfn/typescript/src/adapters/postgres/postgres.test.ts
+  s_4d907289e3c17a::t_8cc059158a32e2 27,54
+flowfn/typescript/src/adapters/redis.test.ts
+  s_4d907289e3c17a::t_e06ae3330d0c47 18,234
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_6034d053320271::t_c84f538f43df52 268,284-287,292
+flowfn/typescript/src/core/scheduler-miss-retry.test.ts
+  s_4d907289e3c17a::t_aeebb88eab9046 5-10,18,20-29,31,33,40,53-54,60-104
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_6034d053320271::t_77f7d12c64c216 8,44,554,561-683
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_4d907289e3c17a::t_536fe244fe3356 16,24,27,51,56-59,65,68,72,74-75,77-78,80,109-112,128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "510dcf60155b8571e3931e017e3034acaf431c05",
+  "prompts": {},
+  "sessions": {
+    "s_4d907289e3c17a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2519b-4207-7bf0-b705-a9becab725bd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_6034d053320271": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a254e3-bf3a-7dd0-b5a8-6e99a2a1d47d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
