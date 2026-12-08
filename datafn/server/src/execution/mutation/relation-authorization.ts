@@ -37,9 +37,12 @@ function isNonEmptyString(value: unknown): value is string {
  * Include every grant upsert, even if some other grant already covers its level:
  * a new inheritance path can outlive the existing grant.
  * A link upsert that also edits existing join metadata needs both decisions.
- * The executor must derive the plan, call this with the write transaction's
- * adapter, and recompute it on retry. An adapter capability declares support;
- * the executor still owns transaction isolation and the eventual writes.
+ * The executor must derive the plan and check both endpoints and all grant
+ * authority against one consistent snapshot in the transaction that performs
+ * the writes. Use isolation that provides a stable snapshot (such as Postgres
+ * REPEATABLE READ) or lock the relevant authorization state. Recompute the
+ * entire plan on retry. Adapter transaction support alone does not ensure
+ * this consistency.
  */
 export async function decideRelationAuthorization(
   context: {

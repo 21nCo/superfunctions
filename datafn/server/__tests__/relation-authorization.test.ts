@@ -41,9 +41,9 @@ describe("relation authorization decisions", () => {
     await seedFixture(db, {
       records: {
         [source.resource]: [{ id: source.id, createdBy: "alice" }],
-        [target.resource]: [{ id: target.id, createdBy: "bob" }],
       },
     });
+    await seedTargetNote(db, { namespace, id: target.id });
   });
 
   afterEach(async () => {
