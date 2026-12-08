@@ -86,6 +86,7 @@ try {
     scripts: {
       "version:iconfn": "iconfn --version",
       "generate:iconfn": "iconfn generate && iconfn generate --check",
+      "check:iconfn": "iconfn check --json",
     },
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
@@ -112,10 +113,15 @@ try {
   const cliVersion = runNpm(["run", "--silent", "version:iconfn"], temp);
   assert.equal(cliVersion, manifest.version);
   writeFileSync(join(temp, "iconfn.config.json"), JSON.stringify({
-    icons: [], targets: [{ framework: "svg", outDir: "generated" }],
+    icons: [], targets: [{ framework: "svg", outDir: "generated", importPath: "./icons" }],
   }));
   runNpm(["run", "--silent", "generate:iconfn"], temp);
   assert.match(readFileSync(join(temp, "generated", "index.ts"), "utf8"), /export type IconName = never/);
+  mkdirSync(join(temp, "src"));
+  writeFileSync(join(temp, "src", "app.tsx"), 'const app = <div title="nothing to check" />;');
+  assert.deepEqual(JSON.parse(runNpm(["run", "--silent", "check:iconfn"], temp)), {
+    missing: [], unused: [], unknown: [],
+  });
   console.log(`Checked ${pack.filename}: ESM, CommonJS, declarations, schema and CLI ${cliVersion}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
