@@ -97,7 +97,7 @@ Use `--config` to select a different file, `--help` for command syntax and
 | MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0, Unlicense | Allowed by default. |
 | CC-BY-3.0, CC-BY-4.0, OFL-1.1 | Allowed by default with attribution recorded. |
 | CC-BY-SA, GPL, LGPL, MPL-2.0 and other declared terms | Require an exact `allowLicenses` entry. Compound expressions are matched as published. |
-| Missing or unknown metadata and non-commercial terms | Always refused. |
+| Missing license identifiers, `NONE`, `NOASSERTION`, `unknown`, `unlicensed`, and non-commercial terms | Always refused. |
 | Declared `LicenseRef-*` on a local set | Accepted with the declared author and attribution recorded. |
 
 Each output directory contains `iconfn-licenses.json`, with one entry per icon
