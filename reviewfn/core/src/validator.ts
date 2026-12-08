@@ -72,22 +72,22 @@ export function verifiedDeltaOf(report: Pick<ReviewReport, "change" | "changeDet
  * so without source control and a nonempty root only head anchors pass, and source control is never called. This checks
  * the commit only; `verifyAnchor` checks the lines.
  */
-export function anchorCommitChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl?: SourceControlAdapter, root?: string): (anchor: CodeAnchor) => Promise<boolean> {
+export function anchorCommitChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl?: SourceControlAdapter, root?: string, signal?: AbortSignal): (anchor: CodeAnchor) => Promise<boolean> {
   const since = report.changeDetail?.since;
   const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
-  const absentAtHead = async (path: string): Promise<boolean> => !!sourceControl?.pathExists && !!root && !(await sourceControl.pathExists(root, report.change.headCommit, path));
-  return async (anchor: CodeAnchor): Promise<boolean> => anchor.commit === report.change.headCommit
+  const absentAtHead = async (path: string): Promise<boolean> => !signal?.aborted && !!sourceControl?.pathExists && !!root && !(await sourceControl.pathExists(root, report.change.headCommit, path));
+  return async (anchor: CodeAnchor): Promise<boolean> => !signal?.aborted && (anchor.commit === report.change.headCommit
     || (anchor.commit === report.change.mergeBaseCommit && report.change.changedPaths.includes(anchor.path) && await absentAtHead(anchor.path))
-    || (verifiedDelta !== undefined && anchor.commit === since && deltaRemoved.has(anchor.path) && await absentAtHead(anchor.path));
+    || (verifiedDelta !== undefined && anchor.commit === since && deltaRemoved.has(anchor.path) && await absentAtHead(anchor.path)));
 }
 
 /** Inspected paths can exist at head or in an earlier tree when the reviewed change removed them. */
-export function inspectedPathChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl: SourceControlAdapter, root: string): (path: string) => Promise<boolean> {
+export function inspectedPathChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl: SourceControlAdapter, root: string, signal?: AbortSignal): (path: string) => Promise<boolean> {
   const { change } = report;
   const since = report.changeDetail?.since;
   const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
   const changedPaths = new Set(change.changedPaths);
-  const exists = (commit: string, path: string) => sourceControl.verifyAnchor(root, { commit, path, startLine: 1 });
+  const exists = async (commit: string, path: string) => !signal?.aborted && await sourceControl.verifyAnchor(root, { commit, path, startLine: 1 });
   return async path => await exists(change.headCommit, path)
     || (changedPaths.has(path) && await exists(change.mergeBaseCommit, path))
     || (since !== undefined && deltaRemoved.has(path) && await exists(since, path));

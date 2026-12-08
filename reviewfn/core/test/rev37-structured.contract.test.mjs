@@ -92,8 +92,7 @@ test("only verified identity leaves can retain the fixture credential", async ()
   const secrets = ["fixture"];
   const { signal } = new AbortController();
   const verified = await verifyHarnessReferences(raw, secrets, {
-    anchor: async anchor => anchor.commit === code.commit && anchor.path === code.path && anchor.startLine === 1
-      && (anchor.symbol === undefined || anchor.symbol === code.symbol),
+    anchor: async anchor => anchor.commit === code.commit && anchor.path === code.path && anchor.startLine === 1,
     path: async path => path === inspectedPath,
   }, signal);
   assert.deepEqual(getEventListeners(signal, "abort"), []);
@@ -109,12 +108,8 @@ test("only verified identity leaves can retain the fixture credential", async ()
     "requirements.0.sources.0.sourceId": source.id,
     "assessments.0.waiverReference.sourceId": source.id,
     "evidence.0.source.sourceId": source.id,
-    "evidence.0.code.commit": code.commit,
-    "evidence.0.code.path": code.path,
     "evidence.0.receiptId": receiptId,
     "evidence.0.artifactDigest": artifactDigest,
-    "findings.0.anchor.commit": code.commit,
-    "findings.0.anchor.path": code.path,
     "inspectedPaths.0": inspectedPath,
     "uninspected.0.scope": scope,
   }));
@@ -153,7 +148,6 @@ test("keeps known references in their typed fields and redacts unknown reference
   const badSymbol = { ...code.code, path: unchanged, symbol: "diffMissing" };
   diff.code.path = changed;
   code.code = { ...code.code, path: unchanged, symbol: "diffLines" };
-  const { symbol: _symbol, ...lineAnchor } = code.code;
   source.source = ref;
   receipt.receiptId = receiptId;
   artifact.artifactDigest = artifactDigest;
@@ -177,10 +171,13 @@ test("keeps known references in their typed fields and redacts unknown reference
   raw.uninspected = [{ scope: unchanged, reason: "diff" }];
 
   const secrets = ["diff", "test", "source", "L12", "face"];
-  const files = new Map([[changed, "changed"], [unchanged, "function diffLines() { unchangedSymbol(); }"]]);
+  // The adapter checks for the symbol anywhere in the file, while the harness cites line 1.
+  const files = new Map([[changed, "changed"], [unchanged, "unchangedSymbol();\nfunction diffLines() {}"]]);
+  const verifyAnchor = async ({ commit, path, startLine, endLine, symbol }) => commit === "fixture-head" && files.has(path)
+    && (symbol ? files.get(path).includes(symbol) : startLine !== undefined && endLine === undefined);
+  assert.equal(await verifyAnchor(code.code), true);
   const verified = await verifyHarnessReferences(raw, secrets, {
-    anchor: async ({ commit, path, startLine, endLine, symbol }) => commit === "fixture-head" && files.has(path)
-      && (symbol ? files.get(path).includes(symbol) : startLine !== undefined && endLine === undefined),
+    anchor: verifyAnchor,
     path: async path => files.has(path),
   });
   const sourceValid = sourceReferenceChecker(context, DEFAULT_POLICY);
@@ -191,7 +188,10 @@ test("keeps known references in their typed fields and redacts unknown reference
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
-  assert.deepEqual(output.evidence[0].code, lineAnchor);
+  const storedAnchor = output.evidence[0].code;
+  assert.equal(await verifyAnchor(storedAnchor), false);
+  assert.match(storedAnchor.commit, maskedIdPattern);
+  assert.equal(storedAnchor.symbol, "[REDACTED]Lines");
   assert.equal(output.evidence[1].code.path, changed);
   const firstPassage = { sourceId, anchor: "L2-L3" };
   assert.deepEqual(output.evidence[2].source, firstPassage);
@@ -223,7 +223,9 @@ test("keeps known references in their typed fields and redacts unknown reference
     assert.equal(rejected.excerpt, undefined);
     assert.equal(sourceValid(rejected), false);
   }
-  assert.deepEqual(output.findings[0].anchor, lineAnchor);
+  assert.equal(output.findings.length, raw.findings.length);
+  assert.deepEqual(output.findings[0].anchor, storedAnchor);
+  assert.deepEqual(output.findings[0].evidenceIds, raw.findings[0].evidenceIds);
   assert.deepEqual(output.inspectedPaths, [changed, unchanged, output.evidence[7].code.path]);
   assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
   assert.deepEqual(output.events[0].data, { nested: [{ "[REDACTED]": "Echo [REDACTED]" }] });

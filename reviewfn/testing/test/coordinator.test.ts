@@ -1,5 +1,6 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, prepareReview, validateLensPayload, validateReport, type ContextManifest, type HarnessOutput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, normalizeReviewOutput, prepareReview, validateLensPayload, validateReport, type ContextManifest, type HarnessOutput } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
@@ -18,8 +19,6 @@ describe("ReviewCoordinator", () => {
     const payload = structuredClone(output);
     const [source] = manifest.sources;
     payload.requirements[0].sources[0].excerpt = source.content;
-    const symbol = "valueSymbol";
-    payload.evidence[0].code!.symbol = symbol;
     const [inspectedPath] = payload.inspectedPaths;
     const missingPath = "src/value-missing.ts";
     if (coverage !== "complete") payload.uninspected = [{ scope: inspectedPath, reason: "More checks are needed." }];
@@ -46,7 +45,6 @@ describe("ReviewCoordinator", () => {
       expect(publisher.requests).toHaveLength(1);
       const [published] = publisher.requests;
       expect(published.report.evidence[0].code).toEqual(output.evidence[0].code);
-      expect(published.rendered).not.toContain(symbol);
       expect(published.rendered).not.toContain(source.content);
       const reportKey = [...artifacts.values.keys()].find(key => key.startsWith("review-report-"))!;
       const stored = await artifacts.readJson<typeof result.report>(reportKey);
@@ -124,6 +122,37 @@ it("stops a canceled run while source control is still verifying a raw anchor", 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+it.each(["anchor", "inspected path"])("starts no follow-up read when the first %s probe returns after abort", async reference => {
+  const controller = new AbortController();
+  const firstRead = Promise.withResolvers<boolean>();
+  const pauseRead = () => {
+    queueMicrotask(() => controller.abort());
+    return firstRead.promise;
+  };
+  const isAnchor = reference === "anchor";
+  const raw = structuredClone(output);
+  const path = "src/removed.ts";
+  const verifyAnchor = vi.fn(async () => true);
+  const sourceControl = Object.assign(new FakeSourceControlAdapter({ changedPaths: [path] }), {
+    pathExists: vi.fn(isAnchor ? pauseRead : async () => false),
+    verifyAnchor: isAnchor ? verifyAnchor : verifyAnchor.mockImplementationOnce(pauseRead),
+  });
+  const request = { root: ".", base: "base", head: "head", config, policy: DEFAULT_POLICY };
+  const prepared = await prepareReview({
+    sourceControl, contexts: [new FakeContextAdapter("fixture", manifest)], execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(),
+  }, request);
+  if (isAnchor) raw.evidence[0].code = { ...raw.evidence[0].code!, commit: prepared.change.mergeBaseCommit, path };
+  else raw.inspectedPaths = [path];
+
+  const normalized = await normalizeReviewOutput(raw, prepared, request, sourceControl, { secrets: ["removed"], signal: controller.signal });
+  expect(normalized.terminal).toBe("canceled");
+  const masked = isAnchor ? normalized.evidence[0].code?.path : normalized.inspectedPaths[0];
+  expect(masked).toMatch(/^\/\[REDACTED\]~/);
+  firstRead.resolve(false);
+  await setImmediate();
+  expect(sourceControl.pathExists).toHaveBeenCalledTimes(isAnchor ? 1 : 0);
+  expect(verifyAnchor).toHaveBeenCalledTimes(isAnchor ? 0 : 1);
 });
 it.each([null, undefined, { ...output, findings: undefined }])("writes an incomplete artifact for invalid harness output %s", async value => {
   const invalid = value as unknown as HarnessOutput;

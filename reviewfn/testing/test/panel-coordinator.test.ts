@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, combineContextManifests, contextLimits, renderPanelMarkdownReport, sha256, slotConfiguration, validatePanelReport,
+  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, combineContextManifests, contextLimits, findingFingerprint, renderPanelMarkdownReport, sha256, slotConfiguration, validatePanelReport,
   type ChangeHunks, type Evidence, type Finding, type HarnessOutput, type PanelCoordinatorDependencies, type PanelHarnessAdapter, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput, type SlotWorkspace, type WorkspaceCheck,
 } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../src/index.js";
@@ -995,10 +995,10 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
   it.each([
-    { requirementsSlot: null, missingInRequirements: false },
-    { requirementsSlot: "a", missingInRequirements: false },
-    { requirementsSlot: "a", missingInRequirements: true },
-  ])("redacts retained findings and report prose (requirements slot $requirementsSlot, missing path $missingInRequirements)", async ({ requirementsSlot, missingInRequirements }) => {
+    { requirementsSlot: null, missingInRequirements: false, sensitiveSymbol: true },
+    { requirementsSlot: "a", missingInRequirements: false, sensitiveSymbol: false },
+    { requirementsSlot: "a", missingInRequirements: true, sensitiveSymbol: true },
+  ])("redacts retained findings and report prose (requirements slot $requirementsSlot, missing path $missingInRequirements, sensitive symbol $sensitiveSymbol)", async ({ requirementsSlot, missingInRequirements, sensitiveSymbol }) => {
     const [frozenSource] = manifest.sources;
     const citationContext = { ...manifest, sources: [{ ...frozenSource, content: `Fixture heading\n${frozenSource.content}` }] };
     const frozen = combineContextManifests([citationContext], contextLimits(policy));
@@ -1018,7 +1018,13 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
     const symbol = "diffLines";
     const lineAnchor = { ...evidence().code!, path: unchangedPath };
-    const anchor = { ...lineAnchor, symbol };
+    const anchor = sensitiveSymbol ? { ...lineAnchor, symbol } : lineAnchor;
+    const storedAnchor = sensitiveSymbol ? {
+      ...lineAnchor,
+      commit: expect.stringMatching(/^\[REDACTED\]~/),
+      path: expect.stringMatching(/^\/\[REDACTED\]~/),
+      symbol: "[REDACTED]Lines",
+    } : lineAnchor;
     const source = { sourceId: frozenSource.id, anchor: "L1", excerpt: frozenSource.content };
     const sourceLocation = { sourceId: source.sourceId, anchor: "L2" };
     const receiptId = "test-receipt";
@@ -1036,9 +1042,10 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     }]);
     const linkedTitle = "Incorrect return";
     const linkedRequirementId = "R-title";
+    const reportedFinding = { ...finding(original), anchor, evidenceIds, requirementIds: requirementsSlot ? [linkedRequirementId] : [] };
     const harness = new FakePanelHarness({ behaviors: {
       a: () => {
-        const raw = requirementsHarnessOutput([{ ...finding(original), anchor, evidenceIds }]);
+        const raw = requirementsHarnessOutput([reportedFinding]);
         const requirement = { ...raw.requirements[0], sources: [source] };
         raw.requirements = [{ ...requirement, id: "R-diff" }, { ...requirement, id: linkedRequirementId, statement: "Keep the fixture stable" }];
         raw.assessments = raw.requirements.map(({ id }) => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [evidenceIds[1], contextEvidence.id] }));
@@ -1056,23 +1063,26 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     setup.source.verifyAnchor = async (_root, raw) => {
       const ref = raw as typeof anchor;
       return ref.commit === head && (changedPaths.includes(ref.path) || ref.path === unchangedPath)
-        && (!ref.symbol || (ref.path === unchangedPath && "function diffLines() {}".includes(ref.symbol)));
+        && (!ref.symbol || (ref.path === unchangedPath && "fixture();\nfunction diffLines() {}".includes(ref.symbol)));
     };
     const result = await setup.coordinator.run(request(panelPolicy));
     const [run] = result.report.slotRuns;
     expect(result.report.slotRuns.every(slotRun => slotRun.terminal === "completed")).toBe(true);
-    const findingFromA = result.report.findings.find(finding => finding.title === redacted)!;
-    const storedIds = findingFromA.evidenceIds.map(id => id.replace(/^a\//, ""));
+    const document = await slotDocument(setup, run.outputArtifact);
+    const savedOutput = document.output as HarnessOutput;
+    const storedIds = savedOutput.findings[0].evidenceIds;
+    const fingerprint = findingFingerprint(reportedFinding);
     expect(new Set(storedIds).size).toBe(evidenceItems.length);
     const redactedEvidence = evidenceItems.map((item, index) => ({
       ...item, id: storedIds[index], description: redacted,
       ...(item.kind === "source" ? { source: sourceLocation } : {}),
-      ...(item.kind === "code" ? { code: lineAnchor } : {}),
+      ...(item.kind === "code" ? { code: storedAnchor } : {}),
     }));
-    expect(result.report.evidence).toEqual(expect.arrayContaining(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` }))));
-    const document = await slotDocument(setup, run.outputArtifact);
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
-      findings: [{ title: redacted, fingerprint: findingFromA.fingerprint, evidenceIds: storedIds, anchor: lineAnchor }],
+      findings: [{
+        title: redacted, fingerprint, evidenceIds: storedIds, anchor: storedAnchor,
+        requirementIds: requirementsSlot ? [savedOutput.requirements[1].id] : [],
+      }],
       evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
       inspectedPaths: missingInRequirements ? [...inspectedPaths, expect.any(String)] : inspectedPaths, uninspected, events,
     } });
@@ -1080,17 +1090,23 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       expect(slotRun.outputDigest).toBe(sha256((await setup.artifacts.get(slotRun.outputArtifact!))!));
     }
     const persisted = await slotDocument(setup, result.reportArtifact) as unknown as typeof result.report;
+    if (sensitiveSymbol) {
+      expect(await setup.source.verifyAnchor(repo, savedOutput.evidence[1].code!)).toBe(false);
+      expect(await setup.source.verifyAnchor(repo, savedOutput.findings[0].anchor!)).toBe(false);
+      expect(persisted.findings.map(finding => finding.fingerprint)).not.toContain(fingerprint);
+      expect(persisted.coverageReasons).toContainEqual(expect.stringMatching(/Slot a finding .* was excluded: Anchor .* does not reference the reviewed head/));
+    } else {
+      expect(persisted.findings.map(finding => finding.fingerprint)).toContain(fingerprint);
+      expect(persisted.evidence).toEqual(expect.arrayContaining(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` }))));
+    }
     if (missingInRequirements) {
-      const slotPaths = (document.output as HarnessOutput).inspectedPaths;
+      const slotPaths = savedOutput.inspectedPaths;
       const missingReason = `Changed path ${missingPath} has no inspected or explicitly uninspected scope.`;
       expect(slotPaths).not.toContain(missingPath);
       expect(slotPaths).not.toContain(unverifiedPath);
       expect(persisted.requirementsReport?.inspectedPaths).toEqual(slotPaths);
       expect(persisted.coverageReasons).toContain(`REVIEWFN_REPORT_INVALID /requirementsReport: ${missingReason}`);
       expect(result.validation.issues.map(issue => issue.message)).toContain(missingReason);
-      expect(await validatePanelReport(persisted, policy, {
-        sourceControl: setup.source, root: repo, context: frozen, artifacts: setup.artifacts, panelPolicy,
-      })).toEqual(result.validation);
     }
     expect(persisted.coverageReasons).toContain("Slot a did not inspect src/[REDACTED].ts: More checks are needed.");
     expect(persisted.coverageReasons.join("\n")).not.toContain("src/diff");
@@ -1102,6 +1118,7 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
       const requirementsReport = persisted.requirementsReport!;
       const requirementsArtifact = [...setup.artifacts.values.keys()].find(key => key.startsWith("review-report-"));
       expect(await slotDocument(setup, requirementsArtifact)).toEqual(requirementsReport);
+      expect(requirementsReport.findings).toEqual(savedOutput.findings);
       expect(requirementsReport.uninspected).toEqual(uninspected);
       expect(requirementsReport.coverageReasons).toContain("Uninspected src/[REDACTED].ts: More checks are needed.");
       expect(requirementsReport.coverageReasons.join("\n")).not.toContain("src/diff");
@@ -1114,9 +1131,13 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     for (const output of [document, persisted]) {
       const json = JSON.stringify(output);
       expect(json).not.toContain(source.excerpt);
-      expect(json).not.toMatch(/"symbol"\s*:/);
+      expect(json).not.toContain(symbol);
     }
-    if (!missingInRequirements) await expectValid({ ...result, report: persisted }, setup, panelPolicy);
+    const validation = await validatePanelReport(persisted, policy, {
+      sourceControl: setup.source, root: repo, context: frozen, artifacts: setup.artifacts, panelPolicy,
+    });
+    expect(validation).toEqual(result.validation);
+    expect(validation.valid).toBe(!missingInRequirements);
   });
 
   it("stores an output artifact with the final terminal and reasons for every slot run, however it ended", async () => {

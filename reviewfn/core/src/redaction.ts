@@ -195,13 +195,6 @@ function anchorKey(anchor: CodeAnchor): string {
   return JSON.stringify([anchor.commit, anchor.path, anchor.startLine, anchor.endLine, anchor.symbol]);
 }
 
-function withoutSensitiveSymbol(anchor: CodeAnchor, secrets: readonly string[]): CodeAnchor | undefined {
-  if (!changesUnderRedaction(anchor.symbol, secrets)) return anchor;
-  if (!anchor.startLine) return undefined;
-  const { symbol: _symbol, ...lineAnchor } = anchor;
-  return lineAnchor;
-}
-
 /** Capture the anchors and inspected paths verified by the run's own source-control checks. */
 export async function verifyHarnessReferences(
   output: HarnessOutput, secrets: readonly string[],
@@ -225,17 +218,11 @@ export async function verifyHarnessReferences(
     }
   };
   const verified = new Map<string, boolean>();
-  const checkAnchor = async (anchor: CodeAnchor) => {
-    const key = anchorKey(anchor);
-    const valid = verified.get(key) ?? await checked(checks.anchor, anchor);
-    verified.set(key, valid);
-    return valid;
-  };
   for (const anchor of [...output.evidence.map(item => item.code), ...output.findings.map(finding => finding.anchor)]) {
-    if (!anchor || ![anchor.path, anchor.commit, anchor.symbol].some(value => changesUnderRedaction(value, secrets))) continue;
-    const publishableAnchor = withoutSensitiveSymbol(anchor, secrets);
-    if (!publishableAnchor || !await checkAnchor(anchor)) continue;
-    if (publishableAnchor !== anchor) await checkAnchor(publishableAnchor);
+    if (!anchor || changesUnderRedaction(anchor.symbol, secrets)
+      || ![anchor.path, anchor.commit].some(value => changesUnderRedaction(value, secrets))) continue;
+    const key = anchorKey(anchor);
+    if (!verified.has(key)) verified.set(key, await checked(checks.anchor, anchor));
   }
   for (const path of new Set([...output.inspectedPaths, ...output.uninspected.map(item => item.scope)])) {
     if (changesUnderRedaction(path, secrets) && await checked(checks.path, path)) paths.add(path);
@@ -263,11 +250,11 @@ interface VerifiedReference {
 /** Resolve sensitive locator text to a verified location before any identity fields are kept. */
 function verifyReference(kind: ReferenceKind, value: ReferenceRecord, secrets: readonly string[], known: KnownHarnessReferences): VerifiedReference | undefined {
   if (kind === "code") {
-    if (typeof value.commit !== "string" || typeof value.path !== "string") return undefined;
+    // A blob-wide symbol check cannot prove that the cited lines contain the symbol.
+    if (typeof value.commit !== "string" || typeof value.path !== "string" || changesUnderRedaction(value.symbol, secrets)) return undefined;
     const anchor = value as unknown as CodeAnchor;
-    const publishableAnchor = withoutSensitiveSymbol(anchor, secrets);
-    if (publishableAnchor && known.codeAnchor?.(anchor) && (publishableAnchor === anchor || known.codeAnchor(publishableAnchor))) {
-      return { record: { ...publishableAnchor }, identities: { commit: anchor.commit, path: anchor.path } };
+    if (known.codeAnchor?.(anchor)) {
+      return { record: value, identities: { commit: anchor.commit, path: anchor.path } };
     }
     return undefined;
   }

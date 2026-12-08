@@ -250,10 +250,10 @@ export async function normalizeReviewOutput(
   const knownReferences = knownReviewReferences(prepared, policy);
   if (rawErrors.length === 0 && raw?.terminal === "completed" && root && !signal?.aborted) {
     const report = { change, changeDetail: changeDetail.detail };
-    const allowedCommit = anchorCommitChecker(report, changeDetail.delta, sourceControl, root);
+    const allowedCommit = anchorCommitChecker(report, changeDetail.delta, sourceControl, root, signal);
     Object.assign(knownReferences, await verifyHarnessReferences(raw, secrets, {
-      anchor: async anchor => await allowedCommit(anchor) && await sourceControl.verifyAnchor(root, anchor),
-      path: inspectedPathChecker(report, changeDetail.delta, sourceControl, root),
+      anchor: async anchor => await allowedCommit(anchor) && !signal?.aborted && await sourceControl.verifyAnchor(root, anchor),
+      path: inspectedPathChecker(report, changeDetail.delta, sourceControl, root, signal),
     }, signal));
   }
   return normalizeCheckedHarnessOutput(raw, { ...options, aborted: signal?.aborted ?? false, knownReferences }, rawErrors);
