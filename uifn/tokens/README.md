@@ -8,6 +8,8 @@ Public tokens are semantic W3C Design Tokens-style entries such as `color.surfac
 
 `color.text.subtle` and the accent roles `hover`, `hover-contrast`, and `text` are optional. Subtle text supports body copy and must reach 4.5:1 against the canvas. `color.accent.text` labels `color.accent.subtle`. `color.accent.hover-contrast` labels `color.accent.hover`. When `color.accent.hover-contrast` is absent, `color.accent.contrast` labels the hover fill. The optional text pairings must reach 4.5:1 even when a token in the pair carries `decorativeOnly`.
 
+Accent, danger, warning, success, info, and custom tones can supply optional `emphasis` and `border` colors for decorative fills and tinted borders. To declare a tone border as a control edge, set its `$extensions.uifn.contrastAgainst` to `color.surface.raised`. That pairing must reach 3:1, including when a theme retains the default `decorativeOnly` metadata.
+
 Status: `ga-candidate`.
 
 ## Import design tokens

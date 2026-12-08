@@ -1,4 +1,4 @@
-import { UIFnTokenError, type DesignToken, type DesignTokenThemeInput, flattenTokens } from './schema';
+import { UIFnTokenError, type DesignToken, type DesignTokenThemeInput, flattenTokens, PUBLIC_TOKEN_GROUPS } from './schema';
 import { oklchToClippedRgb, oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbTriple } from './gamut';
 
 export interface OklchColor {
@@ -219,7 +219,7 @@ export function contrastRatio(foreground: string, background: string): number {
   return Math.round(measureContrastRatio(foreground, background) * 100) / 100;
 }
 
-/** The minimum contrast ratio of every theme contrast pair (WCAG AA body text). */
+/** The minimum contrast ratio for readable theme text (WCAG AA body text). */
 export const CONTRAST_MINIMUM = 4.5;
 
 const OPTIONAL_TEXT_CONTRAST_PAIRS: Array<[string, string]> = [
@@ -231,6 +231,19 @@ const OPTIONAL_TEXT_CONTRAST_PAIRS: Array<[string, string]> = [
 
 function isOptionalTextContrastPair(foreground: string, background: string): boolean {
   return OPTIONAL_TEXT_CONTRAST_PAIRS.some(([text, surface]) => text === foreground && surface === background);
+}
+
+function toneStep(path: string): 'emphasis' | 'border' | undefined {
+  const [group, tone, step, extra] = path.split('.');
+  if (group !== 'color' || extra !== undefined || (step !== 'emphasis' && step !== 'border') ||
+      !Object.hasOwn(PUBLIC_TOKEN_GROUPS.color, tone)) return undefined;
+  const roles: readonly string[] = PUBLIC_TOKEN_GROUPS.color[tone as keyof typeof PUBLIC_TOKEN_GROUPS.color];
+  return roles.includes('emphasis') ? step : undefined;
+}
+
+function isControlBorderPair(path: string, background: string, token: DesignToken): boolean {
+  return background === 'color.surface.raised' &&
+    token.$extensions?.uifn?.contrastAgainst === background && toneStep(path) === 'border';
 }
 
 export function validateContrastPair(
@@ -281,8 +294,9 @@ export function createCustomSurface(options: {
 
 /**
  * The foreground and background token paths a theme's contrast budget covers:
- * the built-in text and tone pairs plus each token's declared targets,
- * skipping pairs with a missing or decorative-only token.
+ * the built-in text and tone pairs plus each token's declared targets.
+ * Decorative steps are skipped unless a tone border declares the raised
+ * surface as its control-edge contrast target.
  */
 export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Array<[string, string]> {
   const pairs: Array<[string, string]> = [
@@ -318,8 +332,12 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
   return uniquePairs.filter(([foregroundPath, backgroundPath]) => {
     const foreground = tokens.get(foregroundPath);
     const background = tokens.get(backgroundPath);
-    return foreground && background && (isOptionalTextContrastPair(foregroundPath, backgroundPath) ||
-      (!foreground.$extensions?.uifn?.decorativeOnly && !background.$extensions?.uifn?.decorativeOnly));
+    return foreground && background && (
+      isOptionalTextContrastPair(foregroundPath, backgroundPath) ||
+      isControlBorderPair(foregroundPath, backgroundPath, foreground) ||
+      (!toneStep(foregroundPath) && !toneStep(backgroundPath) &&
+        !foreground.$extensions?.uifn?.decorativeOnly && !background.$extensions?.uifn?.decorativeOnly)
+    );
   });
 }
 
@@ -340,7 +358,8 @@ export function validateThemeContrast(
     const foreground = String(foregroundToken.$value);
     const background = String(byPath.get(backgroundPath)!.$value);
     const additionalTarget = foregroundToken.$extensions?.uifn?.additionalContrastAgainst?.includes(backgroundPath);
-    if (!exactContrast && !additionalTarget && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
+    const controlBorder = isControlBorderPair(foregroundPath, backgroundPath, foregroundToken);
+    if (!exactContrast && !additionalTarget && !controlBorder && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
       validateContrastPair(foreground, background);
       return;
     }
@@ -352,11 +371,12 @@ export function validateThemeContrast(
       if (!(error instanceof UIFnTokenError)) throw error;
       throw new UIFnTokenError(error.code, error.message, { ...error.details, ...paths });
     }
-    if (ratio < CONTRAST_MINIMUM) {
+    const minimum = controlBorder ? 3 : CONTRAST_MINIMUM;
+    if (ratio < minimum) {
       throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Token contrast is below the required minimum.', {
         ...paths,
         contrastRatio: ratio,
-        minimum: CONTRAST_MINIMUM,
+        minimum,
       });
     }
   });

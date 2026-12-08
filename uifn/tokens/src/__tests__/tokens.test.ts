@@ -94,6 +94,58 @@ describe('semantic token validation', () => {
     }));
   });
 
+  it.each(['accent', 'danger', 'warning', 'success', 'info', 'custom'])(
+    'accepts optional decorative steps for the %s tone and requires color values',
+    tone => {
+      const theme = completeTheme();
+      const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+      const legacyNames = validateTokenTheme(theme).publicNames;
+      expect(legacyNames).not.toContain(`${tone}.emphasis`);
+      expect(legacyNames).not.toContain(`${tone}.border`);
+      const steps: Record<string, DesignToken> = {
+        emphasis: { $type: 'color', $value: '#eee', $extensions: { uifn: { contrastAgainst: 'color.surface.raised' } } },
+        border: { $type: 'color', $value: '#eee' },
+      };
+      colors[tone] = { ...colors[tone], ...steps };
+      expect(validateTokenTheme(theme).publicNames).toEqual(expect.arrayContaining([
+        `${tone}.emphasis`, `${tone}.border`,
+      ]));
+
+      for (const step of ['emphasis', 'border']) {
+        const valid = colors[tone][step];
+        colors[tone][step] = { $type: 'dimension', $value: '1px' };
+        expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+          code: 'UIFN_TOKEN_TYPE_INVALID',
+          details: expect.objectContaining({ path: `color.${tone}.${step}`, expected: 'color' }),
+        }));
+        colors[tone][step] = valid;
+      }
+    },
+  );
+
+  it('checks a declared tone control border against the raised surface at 3:1', () => {
+    const theme = completeTheme();
+    const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+    colors.surface.raised = { $type: 'color', $value: '#fff' };
+    const border: DesignToken = {
+      $type: 'color',
+      $value: '#888',
+      $extensions: { uifn: { decorativeOnly: true, contrastAgainst: 'color.surface.raised' } },
+    };
+    colors.danger.border = border;
+    expect(validateTokenTheme(theme).ok).toBe(true);
+
+    border.$value = '#aaa';
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: expect.objectContaining({
+        foreground: 'color.danger.border',
+        background: 'color.surface.raised',
+        minimum: 3,
+      }),
+    }));
+  });
+
   it('accepts optional scrim, focus ring and info roles', () => {
     const theme = completeTheme();
     const color = ($value: string) => ({ $type: 'color' as const, $value });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.14
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.0.13
 
 - Update exact UIfn package versions for the coarse-pointer control size tokens.

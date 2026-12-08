@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Accept optional tone emphasis and border colors and validate declared control borders at 3:1.
+
 ## 0.0.7
 
 - Accept optional control.coarseSize dimension tokens.

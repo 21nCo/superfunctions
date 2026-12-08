@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.20
+
+- Regenerate the catalog for the new theme color roles.
+
 ## 0.0.19
 
 - Regenerate the catalog for the coarse-pointer control size tokens.
