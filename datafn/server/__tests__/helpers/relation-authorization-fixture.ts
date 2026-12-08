@@ -28,6 +28,18 @@ export const alice = {
 export const link = { operation: "link", grantChanges: [] } as const;
 export const expansion = { endpoint: "target", principalId: "datafn:reader", level: "viewer" } as const;
 export const linkWithExpansion = { ...link, grantChanges: [expansion] };
+
+export async function seedTargetNote(
+  db: Pick<Adapter, "create">,
+  options: { namespace: string; id: string },
+): Promise<void> {
+  await db.create({
+    model: target.resource,
+    namespace: options.namespace,
+    data: { id: options.id, createdBy: "bob" },
+  });
+}
+
 export async function seedOwnerGrant(
   db: Pick<Adapter, "create">,
   overrides: Partial<{

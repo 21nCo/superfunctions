@@ -213,7 +213,7 @@ describe.skipIf(!url)("DATA-41 overlapping deletes on a PostgreSQL server", { ti
 // Keep the live relation authorization case in this suite so the DataFn
 // Postgres Integration workflow executes it with its PostgreSQL service.
 it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction and after rollback", async () => {
-  const { alice, linkWithExpansion, namespace, permissionsTable, schema, seedOwnerGrant, target } = relationFixture;
+  const { alice, linkWithExpansion, namespace, permissionsTable, schema, seedOwnerGrant, seedTargetNote, target } = relationFixture;
   const run = `data72_${process.pid}_${Date.now()}`;
   const kysely = createPostgresKysely(url, 2);
   const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {
@@ -229,7 +229,7 @@ it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction an
       id text PRIMARY KEY, "resourceType" text, "resourceNs" text, "resourceId" text,
       "principalId" text, level text, "grantKind" text, "revokedAt" bigint
     )`);
-    await db.create({ model: target.resource, namespace, data: { id: target.id, createdBy: "bob" } });
+    await seedTargetNote(db, { namespace, id: target.id });
     const request = { schema, namespace, ...alice };
     const aborted = new Error("abort test write");
 

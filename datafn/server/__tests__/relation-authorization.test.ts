@@ -6,7 +6,7 @@ import { getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src
 import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { resolveAccessLevel } from "../src/validation/authz.js";
 import {
-  alice, expansion, link, linkWithExpansion, namespace, schema, seedOwnerGrant, source, target,
+  alice, expansion, link, linkWithExpansion, namespace, schema, seedOwnerGrant, seedTargetNote, source, target,
 } from "./helpers/relation-authorization-fixture.js";
 import { seedFixture } from "./helpers/seed-fixture.js";
 
@@ -110,11 +110,7 @@ describe("relation authorization decisions", () => {
   ] as const)("checks a namespace owner with %s in v1 read mode", async (_label, grant, allowed) => {
     const ownerNamespace = "user:alice";
     setSpv2MigrationRuntimeConfig({ readMode: "v1", writeMode: "dual" });
-    await db.create({
-      model: target.resource,
-      namespace: ownerNamespace,
-      data: { id: namespaceOwnerNoteId, createdBy: "bob" },
-    });
+    await seedTargetNote(db, { namespace: ownerNamespace, id: namespaceOwnerNoteId });
     if (grant) {
       await seedOwnerGrant(db, { ...grant, resourceNs: ownerNamespace, principalId: ownerNamespace });
     }
