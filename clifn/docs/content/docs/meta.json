@@ -1,14 +1,21 @@
 {
-  "title": "CliFn",
+  "title": "cliFn",
   "pages": [
     "index",
     "getting-started",
     "cli-builder",
+    "openapi",
+    "json-output",
+    "terminal",
+    "completion",
+    "update-checks",
+    "app-directories",
     "output-and-diagnostics",
     "configuration",
     "credentials-and-client",
     "automation",
     "interaction-and-stdio",
+    "built-with-clifn",
     "reference"
   ]
 }

@@ -2,24 +2,29 @@ import { parseArgs } from "node:util";
 import { version } from "../package.json";
 import { addIcons } from "./add.js";
 import { listIcons, searchIcons } from "./catalog.js";
+import { diffIcons } from "./diff.js";
 import { generate } from "./generate/core.js";
 
 const defaultConfig = "iconfn.config.json";
-const usage = `Usage: iconfn generate [--config path] [--check]
+const usage = `Usage: iconfn generate [--config path] [--check | --update-lock]
        iconfn add <prefix:name>… [--name Component] [--generate] [--config path]
        iconfn search <query> [--set prefix] [--limit n] [--json] [--config path]
        iconfn list [--json] [--config path]
+       iconfn diff [--json] [--config path]
+       iconfn check [--json] [--unused-fail] [--config path]
        iconfn --version`;
 
 const commandFlags = {
   add: ["config", "name", "generate"],
   search: ["config", "set", "limit", "json"],
   list: ["config", "json"],
+  diff: ["config", "json"],
+  check: ["config", "json", "unused-fail"],
 } satisfies Record<string, readonly string[]>;
 
 type CliIO = Pick<Console, "log" | "error">;
 
-async function runSelectionCommand(command: keyof typeof commandFlags, args: string[], io: CliIO): Promise<void> {
+async function runSelectionCommand(command: keyof typeof commandFlags, args: string[], io: CliIO): Promise<number> {
   const { values, positionals, tokens } = parseArgs({
     args,
     options: {
@@ -29,6 +34,7 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
       set: { type: "string" },
       limit: { type: "string" },
       json: { type: "boolean" },
+      "unused-fail": { type: "boolean" },
     },
     allowPositionals: true,
     tokens: true,
@@ -44,6 +50,34 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
   if (values.config === "") throw new Error("Provide a path for --config.");
   const report = (message: string) => io.error(message);
   switch (command) {
+    case "check": {
+      if (positionals.length) throw new Error("Check does not take positional arguments.");
+      const { checkIcons } = await import("./check.js");
+      const output = checkIcons(values.config ?? defaultConfig);
+      if (values.json) {
+        io.log(JSON.stringify(output));
+      } else {
+        for (const { file, line, kind, name } of output.missing) io.error(`${file}:${line}: missing ${kind} icon "${name}".`);
+        for (const { file, line, kind } of output.unknown) io.error(`${file}:${line}: cannot resolve dynamic ${kind} icon.`);
+        if (output.unused.length) io.error(`Unused icons: ${output.unused.join(", ")}.`);
+        if (!output.missing.length && !output.unused.length && !output.unknown.length) io.log("No missing or unused icons.");
+      }
+      return output.missing.length || (values["unused-fail"] && output.unused.length) ? 1 : 0;
+    }
+    case "diff": {
+      if (positionals.length) throw new Error("Diff does not take positional arguments.");
+      const output = await diffIcons(values.config ?? defaultConfig, report);
+      if (values.json) {
+        io.log(JSON.stringify(output));
+      } else if (!Object.values(output).some((refs) => refs.length)) {
+        io.log("No icon changes.");
+      } else {
+        for (const [label, refs] of Object.entries(output)) {
+          for (const ref of refs) io.log(`${label}\t${ref}`);
+        }
+      }
+      break;
+    }
     case "add": {
       if (!positionals.length) throw new Error("Provide at least one prefix:name to add.");
       if (values.name !== undefined && positionals.length !== 1) throw new Error("--name requires exactly one icon.");
@@ -82,11 +116,12 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
       break;
     }
   }
+  return 0;
 }
 
-export async function runCli(args: string[], io: CliIO = console): Promise<number> {
+export async function runCli(args: string[], io: CliIO = console, cliVersion = version): Promise<number> {
   if (args.length === 1 && args[0] === "--version") {
-    io.log(version);
+    io.log(cliVersion);
     return 0;
   }
   if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
@@ -95,9 +130,8 @@ export async function runCli(args: string[], io: CliIO = console): Promise<numbe
   }
   try {
     const command = args[0];
-    if (command === "add" || command === "search" || command === "list") {
-      await runSelectionCommand(command, args.slice(1), io);
-      return 0;
+    if (command === "add" || command === "search" || command === "list" || command === "diff" || command === "check") {
+      return await runSelectionCommand(command, args.slice(1), io);
     }
     if (command !== "generate") {
       io.error(usage);
@@ -105,17 +139,20 @@ export async function runCli(args: string[], io: CliIO = console): Promise<numbe
     }
     let path: string | undefined;
     let check = false;
+    let updateLock = false;
     for (let index = 1; index < args.length; index++) {
       const flag = args[index];
       if (flag === "--config" && path === undefined && args[index + 1] && !args[index + 1].startsWith("--")) {
         path = args[++index];
       } else if (flag === "--check" && !check) {
         check = true;
+      } else if (flag === "--update-lock" && !updateLock) {
+        updateLock = true;
       } else {
         throw new Error(`Invalid option "${flag}"\n${usage}`);
       }
     }
-    const changed = await generate(path ?? defaultConfig, { check, report: (message) => io.error(message) });
+    const changed = await generate(path ?? defaultConfig, { check, updateLock, report: (message) => io.error(message) });
     if (check && changed.length) {
       io.error(`IconFn output is stale:\n${changed.join("\n")}`);
       return 1;

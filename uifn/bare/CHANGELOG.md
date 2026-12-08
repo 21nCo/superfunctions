@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.13
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
+## 0.0.11
+
+- Update `@uifn/registry`.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for brand palette support.

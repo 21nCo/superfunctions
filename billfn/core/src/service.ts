@@ -7,6 +7,7 @@ import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import {
   applyGrants,
   insertGrant,
+  listGrants,
   listRepairedGrants,
   readCreateGrantInput,
   repairGrantEvents,
@@ -135,6 +136,7 @@ const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStarted
 const PENDING_REPLACED_REFERENCES_METADATA_KEY = 'billfnPendingReplacedReferences';
 const WEBHOOK_RECEIPT_CLAIM_LEASE_MS = 15 * 60 * 1000;
 const RECONCILIATION_JOB_CLAIM_LEASE_MS = 15 * 60 * 1000;
+const ENTITLEMENT_EVENT_GRANT_READ_TIMEOUT_MS = 500;
 /** Unlinked webhook events are kept this long for a later link to replay them. */
 const UNLINKED_WEBHOOK_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const UNLINKED_WEBHOOK_EVENT_REPLAY_LEASE_MS = 15 * 60 * 1000;
@@ -4399,7 +4401,7 @@ async function upsertEntitlements(
     };
 
     // The `entitlement.changed` this write makes commits with it.
-    const events = entitlementChangeEvents(existing, snapshot, subscription);
+    const events = await entitlementChangeEvents(deps, existing, snapshot, subscription);
     if (existing) {
       const updated = await writeWithLifecycleEvents(deps, events, existing, async (db, marker) => {
         const count = await db.updateMany({
@@ -4449,19 +4451,27 @@ async function upsertEntitlements(
 }
 
 /**
- * The `entitlement.changed` of a snapshot write that changes the paid snapshot's plan, status, features or
- * limits. Keyed by the subscription version it derives from and the entitlements it replaces and writes, so a
- * retry of the write (also after a lost race that kept those entitlements) and a racing write of the same change
- * share its id.
+ * Compare effective entitlements using one grant view per write attempt. The paid snapshot and its
+ * outbox event can still commit during a grant store outage. Later reads derive their own grant view.
  */
-function entitlementChangeEvents(
-  previous: BillFnEntitlementSnapshot | null,
-  next: BillFnEntitlementSnapshot,
+async function entitlementChangeEvents(
+  deps: ServiceDeps,
+  previousPaid: BillFnEntitlementSnapshot | null,
+  paid: BillFnEntitlementSnapshot,
   subscription: BillFnSubscription
-): LifecycleEventInput[] {
+): Promise<LifecycleEventInput[]> {
+  if (!deps.lifecycle.enabled) {
+    return [];
+  }
+  const grants = !previousPaid || previousPaid.status === 'inactive' || paid.status === 'inactive'
+    ? await listGrantsForEntitlementEvent(deps, paid.billingAccountId)
+    : [];
+  const previous = await applyGrants(deps, paid.billingAccountId, previousPaid, grants);
+  const next = (await applyGrants(deps, paid.billingAccountId, paid, grants)) ?? paid;
   if (
     previous?.planKey === next.planKey &&
     previous.status === next.status &&
+    previous.grant?.id === next.grant?.id &&
     sameJson(previous.features, next.features) &&
     sameJson(previous.limits, next.limits)
   ) {
@@ -4469,8 +4479,9 @@ function entitlementChangeEvents(
   }
   const replaced = previous ? entitlementsFingerprint(previous) : 'none';
   const data = {
-    cause: 'subscription' as const,
-    subscriptionId: subscription.id,
+    ...(next.grant
+      ? { cause: 'projection' as const, grantId: next.grant.id }
+      : { cause: 'subscription' as const, subscriptionId: subscription.id }),
     planKey: next.planKey,
     status: next.status,
     features: next.features,
@@ -4480,13 +4491,34 @@ function entitlementChangeEvents(
   };
   return [
     {
-      id: payloadEventId('entitlement.changed', `subscription\n${next.billingAccountId}\n${next.sourceEventId ?? ''}\n${replaced}`, data),
+      id: payloadEventId('entitlement.changed', `subscription\n${paid.billingAccountId}\n${paid.sourceEventId ?? ''}\n${replaced}`, data),
       type: 'entitlement.changed',
       billingAccountId: next.billingAccountId,
-      occurredAt: next.updatedAt,
+      occurredAt: paid.updatedAt,
       data
     }
   ];
+}
+
+/** Bound the grant lookup before a paid snapshot write. The race observes late read failures too. */
+async function listGrantsForEntitlementEvent(deps: ServiceDeps, billingAccountId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      listGrants(deps, billingAccountId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Entitlement event grant read timed out')),
+          ENTITLEMENT_EVENT_GRANT_READ_TIMEOUT_MS
+        );
+      })
+    ]);
+  } catch {
+    deps.metrics.track('entitlement.event_grants_unavailable');
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

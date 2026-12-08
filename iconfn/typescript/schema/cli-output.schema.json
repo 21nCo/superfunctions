@@ -4,6 +4,51 @@
   "oneOf": [
     {
       "type": "object",
+      "required": ["missing", "unused", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "line", "kind", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "$ref": "#/definitions/sourceFile" },
+              "line": { "$ref": "#/definitions/sourceLine" },
+              "kind": { "$ref": "#/definitions/sourceKind" },
+              "name": { "type": "string" }
+            }
+          }
+        },
+        "unused": { "$ref": "#/definitions/iconList" },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "line", "kind"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "$ref": "#/definitions/sourceFile" },
+              "line": { "$ref": "#/definitions/sourceLine" },
+              "kind": { "$ref": "#/definitions/sourceKind" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["added", "removed", "changed"],
+      "additionalProperties": false,
+      "properties": {
+        "added": { "$ref": "#/definitions/iconList" },
+        "removed": { "$ref": "#/definitions/iconList" },
+        "changed": { "$ref": "#/definitions/iconList" }
+      }
+    },
+    {
+      "type": "object",
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
@@ -68,6 +113,14 @@
     }
   ],
   "definitions": {
+    "sourceFile": { "type": "string", "minLength": 1 },
+    "sourceLine": { "type": "integer", "minimum": 1 },
+    "sourceKind": { "enum": ["import", "sprite", "prop"] },
+    "iconList": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/icon" },
+      "uniqueItems": true
+    },
     "icon": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$" }
   }
 }

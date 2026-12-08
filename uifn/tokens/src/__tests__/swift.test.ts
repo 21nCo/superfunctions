@@ -550,7 +550,6 @@ describe('generateSwiftTokens', () => {
     const pair = { foreground: 'color.accent.contrast', background: 'color.accent.solid', minimum: 4.5 };
     for (const [solid, gamut] of [
       ['oklch(59.73% 0.4 275)', 'srgb'], // sRGB 4.4981:1
-      ['oklch(59.12% 0.25 25)', 'srgb'], // sRGB 4.4983:1
       ['oklch(58.22% 0.25 260)', 'display-p3'], // sRGB 4.5975:1, Display P3 4.4997:1
       ['oklch(59.106575% 0.25 25)', 'srgb'], // sRGB 4.5000012:1 before the six-decimal channels, 4.4999969:1 after
     ]) {

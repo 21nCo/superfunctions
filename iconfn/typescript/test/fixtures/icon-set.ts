@@ -6,10 +6,12 @@ export function setFiles(project: string, prefix: string) {
   return join(project, "node_modules", "@iconify-json", prefix);
 }
 
-export function fixtureSet(project: string, prefix: string, spdx: string, data: Record<string, unknown>): void {
+export function fixtureSet(
+  project: string, prefix: string, spdx: string, data: Record<string, unknown>, version = "1.0.0",
+): void {
   const directory = setFiles(project, prefix);
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: `@iconify-json/${prefix}`, version: "1.0.0" }));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: `@iconify-json/${prefix}`, version }));
   writeFileSync(join(directory, "icons.json"), JSON.stringify({ prefix, width: 16, height: 24, ...data }));
   writeFileSync(join(directory, "info.json"), JSON.stringify({
     name: `Example ${prefix}`,
@@ -18,11 +20,11 @@ export function fixtureSet(project: string, prefix: string, spdx: string, data: 
   }));
 }
 
-export function writeFrameworkFixture(project: string, framework: "react" | "svelte"): string {
+export function writeFrameworkFixture(project: string, framework: "react" | "svelte", sprite = false): string {
   fixtureSet(project, "fixture", "CC-BY-4.0", {
     icons: {
       shape: { body: '<defs><path id="shape"/></defs><use href="#shape" fill="url(#shape)"/>' },
-      arrow: { body: '<path d="M0 0"/>' },
+      arrow: { body: '<path d="M0 0h8" stroke="currentColor" stroke-width="2"/>' },
     },
     aliases: { turned: { parent: "arrow", rotate: 1 } },
   });
@@ -30,7 +32,8 @@ export function writeFrameworkFixture(project: string, framework: "react" | "sve
   const configFile = join(project, "iconfn.config.json");
   writeFileSync(configFile, JSON.stringify({
     icons: ["plain:mark", "fixture:turned", "fixture:shape"],
-    targets: [{ framework, outDir: "generated" }],
+    targets: [{ framework, outDir: "generated" }, ...(sprite ? [{ framework: "sprite", outDir: "sprite" }] : [])],
+    ...(sprite ? { spriteUrl: "/assets/icons.svg?v=2" } : {}),
   }));
   return configFile;
 }
@@ -49,9 +52,14 @@ export function aggregateFixtureSet(project: string, prefix: string, data: Recor
   return icons;
 }
 
-export function linkIconifyTools(project: string): void {
-  const require = createRequire(import.meta.url);
-  const link = join(project, "node_modules", "@iconify", "tools");
+const require = createRequire(import.meta.url);
+
+export function linkFixturePackage(project: string, name: string, resolver: NodeRequire = require): void {
+  const link = join(project, "node_modules", name);
   mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(dirname(require.resolve("@iconify/tools/package.json")), link, "junction");
+  symlinkSync(dirname(resolver.resolve(`${name}/package.json`)), link, "junction");
+}
+
+export function linkIconifyTools(project: string): void {
+  linkFixturePackage(project, "@iconify/tools");
 }
