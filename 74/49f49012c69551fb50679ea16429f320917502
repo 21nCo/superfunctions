@@ -1,0 +1,22 @@
+uifn/theme/src/control-sizes.ts
+  s_0b69746b0c6e0a::t_ea36440341463f 8-13,16-17,39-51,97-98,104-105,115-122,125,140-144,146-150
+  s_0b69746b0c6e0a::t_b891b4e766dd3f 99,124,135
+superconsole/src/lib/components/OperatorShell.svelte
+  s_0b69746b0c6e0a::t_ea36440341463f 76,99-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7449f49012c69551fb50679ea16429f320917502",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
