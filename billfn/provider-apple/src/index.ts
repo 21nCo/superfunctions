@@ -139,6 +139,10 @@ interface AppleTransactionExpectation {
   /** Null when any product is accepted; BillFn checks an imported subscription's product against the plan. */
   productId: string | null;
   reference: string;
+  /** A linked one-time purchase is read by the exact transaction that paid for it. */
+  matchCharge?: boolean;
+  /** An authoritative read needs an explicit StoreKit status and transaction identifier. */
+  requireState?: boolean;
   /** Null for a subscription an operator imported: its binding is the operator's, not the purchase token's. */
   appAccountToken: string | null;
   /** The app the price is sold in, which the signed transaction must name; null when the price names none. */
@@ -156,6 +160,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       verifyCheckout: true,
       cancelSubscription: true,
       syncSubscription: true,
+      syncLinkedSubscription: true,
       restorePurchases: true,
       webhookIngestion: true,
       changeSubscription: true,
@@ -202,7 +207,9 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       return mapAppleHistoryResponse(response.payload, expectation, config.catalogPriceIdFor, input.price.priceId);
     },
     async fetchSubscription(input: BillFnSyncSubscriptionInput) {
-      const transactionId = input.subscription.providerSubscriptionId ?? input.subscription.providerChargeId;
+      const { providerSubscriptionId, providerChargeId } = input.subscription;
+      let history = input.priceKind === 'one_time';
+      let transactionId = history ? providerChargeId : providerSubscriptionId ?? providerChargeId;
       if (!transactionId) {
         throw createBillFnError({
           code: 'BILLFN_VALIDATION_ERROR',
@@ -215,21 +222,34 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       // A deployment that no longer accepts the sandbox still reads it here, in the same order as before, so a
       // subscription accepted from the sandbox earlier is found and can end; what the sandbox reports never grants
       // access (see below).
-      const response = await requestStoreKitForTransaction(
-        fetchImpl,
-        config,
-        `/inApps/v1/subscriptions/${encodeStoreKitPathSegment(transactionId)}`,
-        {},
-        { sandboxForRevocation: true }
+      const read = (reference: string, history: boolean) => requestStoreKitForTransaction(
+        fetchImpl, config,
+        `${history ? '/inApps/v2/history' : '/inApps/v1/subscriptions'}/${encodeStoreKitPathSegment(reference)}`,
+        {}, { sandboxForRevocation: true }
       );
+      let response;
+      try {
+        response = await read(transactionId, history);
+      } catch (error) {
+        // Legacy one-time purchases lack a kind stamp. Only a definitive subscription miss permits a charge lookup.
+        if (input.price || input.priceKind || !providerChargeId || !isStoreKitNotFound(error)) throw error;
+        transactionId = providerChargeId;
+        history = true;
+        response = await read(transactionId, history);
+      }
       // An imported purchase was made outside BillFn, so its token is not derived from the billing account.
       const imported = typeof input.subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY] === 'string';
-      const state = mapAppleSubscriptionResponse(response.payload, {
-        productId: input.price.providerProductId,
+      const expectation = {
+        productId: input.price?.providerProductId ?? null,
         reference: transactionId,
+        matchCharge: history,
+        requireState: !input.price,
         appAccountToken: imported ? null : createAppleAppAccountToken(input.subscription.billingAccountId),
-        bundleId: null
-      }, config.catalogPriceIdFor, input.price.priceId);
+        bundleId: input.price ? null : response.bundleId ?? null
+      };
+      const state = history
+        ? mapAppleHistoryResponse(response.payload, expectation, config.catalogPriceIdFor)
+        : mapAppleSubscriptionResponse(response.payload, expectation, config.catalogPriceIdFor, input.price?.priceId);
       if (response.environment === 'sandbox' && !acceptsSandbox(config)) {
         // A sandbox subscription has no access in this deployment: it is expired unless it already ended.
         return TERMINAL_APPLE_STATES.has(state.subscriptionStatus)
@@ -1342,13 +1362,17 @@ function mapAppleSubscriptionResponse(
 ): BillFnVerifiedBillingState {
   const { record: lastTransaction, transaction } = selectAppleLastTransaction(payload, expectation);
   const renewalInfo = decodeSignedPayload(lastTransaction, 'signedRenewalInfo');
-  const statusCode = readNumber(lastTransaction ?? {}, ['status']) ?? readNumber(transaction, ['status']) ?? 1;
-  const subscriptionStatus = normalizeAppleStatus(statusCode);
+  const statusCode = readNumber(lastTransaction ?? {}, ['status']) ?? readNumber(transaction, ['status']);
+  const providerChargeId = readString(transaction, ['transactionId']) ?? undefined;
+  if (expectation.requireState && (!providerChargeId || ![1, 2, 3, 4, 5].includes(statusCode ?? 0))) {
+    throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Apple did not confirm the linked transaction state' });
+  }
+  const subscriptionStatus = normalizeAppleStatus(statusCode ?? 1);
   return {
     subscriptionStatus,
     checkoutStatus: subscriptionStatus === 'failed' || subscriptionStatus === 'expired' ? 'failed' : 'succeeded',
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
-    providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
+    providerChargeId,
     // The product is only inside the signed transaction, which BillFn core does not decode.
     providerProductId: readString(transaction ?? {}, ['productId']) ?? undefined,
     currentPeriodStart: millisToIso(readTimestamp(transaction, ['purchaseDate'])) ?? undefined,
@@ -1470,7 +1494,7 @@ function appleTransactionMatches(
     (expectation.productId === null || productId === expectation.productId) &&
     (expectation.appAccountToken === null ||
       appAccountToken?.toLowerCase() === expectation.appAccountToken.toLowerCase()) &&
-    (transactionId === expectation.reference || originalTransactionId === expectation.reference)
+    (transactionId === expectation.reference || (!expectation.matchCharge && originalTransactionId === expectation.reference))
   );
 }
 

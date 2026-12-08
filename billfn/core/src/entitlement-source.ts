@@ -45,7 +45,7 @@ function periodEnd(value?: string) {
   return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
 }
 
-function entitlementStatus(status: SubscriptionStatus): EntitlementStatus {
+export function entitlementStatus(status: SubscriptionStatus): EntitlementStatus {
   switch (status) {
     case 'trialing':
       return 'trialing';

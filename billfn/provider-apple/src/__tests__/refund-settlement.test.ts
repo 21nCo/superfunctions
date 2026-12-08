@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { createBillFn, type BillFnRefund } from '@billfn/core';
+import { createBillFn, type BillFnPriceDefinition, type BillFnRefund } from '@billfn/core';
 import { createAppleProvider } from '../index.js';
 
 // BF-06: an Apple REFUND notification settles the refund BillFn recorded when Apple left it to the customer.
@@ -21,6 +21,7 @@ interface SubscribedOptions {
 
 async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
+  const live: { status: number; appAccountToken?: string; transactionId?: string } = { status: 1 };
   const transaction = () => ({
     originalTransactionId: 'orig_refund',
     transactionId: 'txn_refund',
@@ -39,8 +40,12 @@ async function subscribed(options: SubscribedOptions = {}) {
           {
             lastTransactions: [
               {
-                status: 1,
-                signedTransactionInfo: encodePayload(transaction()),
+                status: live.status,
+                signedTransactionInfo: encodePayload({
+                  ...transaction(),
+                  appAccountToken: live.appAccountToken ?? appAccountToken,
+                  transactionId: live.transactionId ?? 'txn_refund'
+                }),
                 signedRenewalInfo: encodePayload({ autoRenewStatus: 1 })
               }
             ]
@@ -52,6 +57,15 @@ async function subscribed(options: SubscribedOptions = {}) {
   }) as unknown as typeof fetch;
   let notification: Record<string, unknown> = {};
   const db = memoryAdapter({ debug: false });
+  const prices: BillFnPriceDefinition[] = [{
+    priceId: 'price_apple_pro_month',
+    provider: 'apple',
+    providerProductId: 'apple.pro.month',
+    currency: 'USD',
+    amount: 1200,
+    kind: 'subscription',
+    interval: 'month'
+  }];
   const billfn = createBillFn({
     db,
     catalog: {
@@ -62,17 +76,7 @@ async function subscribed(options: SubscribedOptions = {}) {
           displayName: 'Pro',
           features: {},
           limits: {},
-          prices: [
-            {
-              priceId: 'price_apple_pro_month',
-              provider: 'apple',
-              providerProductId: 'apple.pro.month',
-              currency: 'USD',
-              amount: 1200,
-              kind: 'subscription',
-              interval: 'month'
-            }
-          ]
+          prices
         }
       ]
     },
@@ -141,10 +145,47 @@ async function subscribed(options: SubscribedOptions = {}) {
   const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
   const revokes = () =>
     fetchMock.mock.calls.filter(([url]) => String(url).includes('/subscription/revoke/')).length;
-  return { billfn, db, subject, deliver, refunds, revokes, verified: verified.data };
+  return { billfn, db, subject, deliver, refunds, revokes, verified: verified.data, prices, live };
 }
 
 describe('Apple refund settlement', () => {
+  it.each([false, true])('revokes only the current Apple charge (price retired: %s)', async (retired) => {
+    const env = await subscribed();
+    if (retired) env.prices.length = 0;
+    const accountId = env.verified.subscription.billingAccountId;
+
+    expect((await env.deliver('notif_prior_charge', 'REFUND', 'txn_previous')).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'active' });
+
+    expect((await env.deliver('notif_current_charge', 'REFUND')).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'inactive' });
+  });
+
+  it('uses the linked StoreKit record after price retirement and still validates its account token', async () => {
+    const env = await subscribed();
+    env.prices.length = 0;
+    env.live.status = 5;
+    const request = { subject: env.subject, subscriptionId: env.verified.subscription.id };
+    env.live.appAccountToken = 'test-another-account';
+    await expect(env.billfn.syncSubscription(request)).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+
+    env.live.appAccountToken = undefined;
+    env.live.transactionId = 'txn_later';
+    expect(await env.billfn.syncSubscription(request)).toMatchObject({
+      ok: true, data: { subscription: { status: 'active', providerChargeId: 'txn_refund' }, entitlements: { status: 'active' } }
+    });
+
+    env.live.transactionId = undefined;
+    expect(await env.billfn.syncSubscription(request)).toMatchObject({
+      ok: true, data: { subscription: { status: 'canceled', providerChargeId: 'txn_refund' }, entitlements: { status: 'inactive' } }
+    });
+
+    env.live.status = 1;
+    expect(await env.billfn.syncSubscription(request)).toMatchObject({
+      ok: true, data: { subscription: { status: 'canceled' }, entitlements: { status: 'inactive' } }
+    });
+  });
+
   it('settles the refund Apple left to the customer when its REFUND notification arrives', async () => {
     const env = await subscribed();
 

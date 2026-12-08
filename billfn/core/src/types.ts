@@ -439,6 +439,8 @@ export interface BillFnProviderCapabilities {
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
+  /** The adapter can read an existing provider binding without a catalog price. */
+  syncLinkedSubscription?: boolean;
   restorePurchases: boolean;
   webhookIngestion: boolean;
   changeSubscription?: boolean;
@@ -603,11 +605,12 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
-export interface BillFnSyncSubscriptionInput {
+export type BillFnSyncSubscriptionInput = {
   subscription: BillFnSubscription;
-  plan: BillFnPlanDefinition;
-  price: BillFnPriceDefinition;
-}
+} & (
+  | { plan: BillFnPlanDefinition; price: BillFnPriceDefinition; priceKind?: undefined }
+  | { plan?: undefined; price?: undefined; priceKind?: BillingPriceKind }
+);
 
 export interface BillFnCancelSubscriptionInput {
   subscription: BillFnSubscription;

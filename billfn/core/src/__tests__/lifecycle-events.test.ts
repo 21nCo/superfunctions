@@ -104,12 +104,13 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
         status: SubscriptionStatus;
         occurredAt: string;
         type: FixtureEventType;
+        signatureVerified: boolean;
       };
       const state = billingState(event.providerSubscriptionId, event.status);
       return [{
         providerEventId: event.id,
         type: event.type,
-        signatureVerified: true,
+        signatureVerified: event.signatureVerified,
         occurredAt: event.occurredAt,
         ...(event.type === 'refund.succeeded' ? {
           providerChargeId: state.providerChargeId,
@@ -173,11 +174,11 @@ function setup(options: {
       const subscription = verified.data.subscription;
       return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
     },
-    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus, type: FixtureEventType = 'subscription.updated') {
+    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus, type: FixtureEventType = 'subscription.updated', signatureVerified = true) {
       return billfn.handleWebhook({
         provider: 'dodo',
         headers: new Headers(),
-        rawBody: JSON.stringify({ id, providerSubscriptionId, status, type, occurredAt: clock.current.toISOString() })
+        rawBody: JSON.stringify({ id, providerSubscriptionId, status, type, signatureVerified, occurredAt: clock.current.toISOString() })
       });
     },
     snapshot() {
@@ -361,7 +362,10 @@ describe('account paid entitlements', () => {
     expect(env.ofType('entitlement.changed')).toHaveLength(count);
   });
 
-  it('revokes a linked lifetime purchase after its price is retired and projects the remaining paid source', async () => {
+  it.each([
+    ['refund.succeeded', 'canceled'],
+    ['subscription.updated', 'paused']
+  ] as const)('applies %s (%s) after price retirement and projects the remaining paid source', async (type, status) => {
     const prices = paidCatalog();
     const env = setup({ catalog: prices });
     const lifetime = await env.subscribe('nucleus', 'lifetime');
@@ -370,8 +374,15 @@ describe('account paid entitlements', () => {
 
     prices.plans[1]!.prices.pop();
     env.advance(MINUTE);
-    await expect(env.providerEvent('event_full_refund', lifetime.providerSubscriptionId, 'canceled', 'refund.succeeded'))
-      .resolves.toMatchObject({ ok: true });
+    await expect(env.providerEvent('event_unverified', lifetime.providerSubscriptionId, status, type, false))
+      .rejects.toMatchObject({ code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID' });
+    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    await expect(env.providerEvent('event_unlinked', 'sub_unlinked', status, type)).resolves.toMatchObject({ ok: true });
+    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(env.providerEvent('event_retired_price', lifetime.providerSubscriptionId, status, type))
+        .resolves.toMatchObject({ ok: true });
+    }
     const monthly = {
       planKey: 'premium', status: 'active', features: { premium: true },
       limits: { storage: 9000 }, expiresAt: env.providerState.periodEnd
@@ -383,6 +394,27 @@ describe('account paid entitlements', () => {
     await expect(env.providerEvent('event_later_activation', lifetime.providerSubscriptionId, 'active'))
       .rejects.toMatchObject({ code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' });
     expect(await env.snapshot()).toMatchObject(monthly);
+  });
+
+  it('rechecks the refunded charge after a subscription compare-and-set loses', async () => {
+    const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
+    const prices = paidCatalog();
+    const env = setup({ db, catalog: prices });
+    const purchase = await env.subscribe('nucleus', 'lifetime');
+    prices.plans[1]!.prices.pop();
+    env.advance(MINUTE);
+    faults.raceSubscription = async () => {
+      await db.updateMany({
+        model: 'subscriptions', namespace: 'billfn',
+        where: [{ field: 'id', operator: 'eq', value: purchase.subscriptionId }],
+        data: { providerChargeId: 'charge_replacement', updatedAt: env.clock.current.toISOString() }
+      });
+    };
+
+    await expect(env.providerEvent('event_raced_refund', purchase.providerSubscriptionId, 'canceled', 'refund.succeeded'))
+      .resolves.toMatchObject({ ok: true });
+    expect(faults.raceSubscription).toBeNull();
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject({ planKey: 'nucleus', status: 'active' });
   });
 
   it.each([['premium', 'nucleus'], ['nucleus', 'premium']])('uses catalog priority when %s activates before %s', async (first, second) => {

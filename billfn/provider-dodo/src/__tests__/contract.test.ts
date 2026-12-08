@@ -492,6 +492,15 @@ describe('fetchSubscription -> GET /subscriptions/{id}', () => {
 
     expect(state).toMatchObject({ subscriptionStatus, checkoutStatus, autoRenew, providerSubscriptionId: SUBSCRIPTION_ID });
   });
+
+  it('reads a hold by its linked reference and rejects a response for another subscription', async () => {
+    const read = (id: string) => provider(dodoApi({
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: { ...recorded.getSubscription.response, status: 'on_hold', subscription_id: id }
+    }).fetchMock).fetchSubscription!({ subscription: subscription() });
+
+    await expect(read(SUBSCRIPTION_ID)).resolves.toMatchObject({ subscriptionStatus: 'paused', providerSubscriptionId: SUBSCRIPTION_ID });
+    await expect(read('test-other-subscription')).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
 });
 
 describe('cancelSubscription and resumeSubscription -> PATCH /subscriptions/{id}', () => {
