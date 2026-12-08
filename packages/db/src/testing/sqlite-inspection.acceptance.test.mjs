@@ -8,6 +8,7 @@ import {
 
 const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
 const unverifiedForeignKeys = 'Could not confirm that the SQLite table has no foreign keys';
+const unverifiedCatalogOrder = 'Could not verify the SQLite catalog lookup order';
 
 function openNodeSqlite(t, seed = seedStatements) {
   const db = new DatabaseSync(':memory:');
@@ -82,6 +83,7 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   const { query } = openNodeSqlite(t, [`
     CREATE TABLE "${name}" (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES "${name}"(id));
     CREATE TEMP TABLE "${name}" (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES "${name}"(id) ON DELETE RESTRICT);
+    ATTACH ':memory:' AS aux;
   `]);
   const temp = await readSqliteModel(query, { table: name.toUpperCase(), columns: { id: 'ID' } });
   assert.equal(temp.status, 'ok');
@@ -93,6 +95,17 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   assert.equal(main.status, 'ok');
   assert.equal(main.inspection.schema, 'main');
   assert.equal(main.inspection.foreignKeys[0].onDelete, 'NO ACTION');
+
+  const hiddenCatalogs = [
+    ['main sequence', "SELECT name, CASE WHEN name <> 'main' THEN seq END AS seq"],
+    ['attached name', "SELECT CASE WHEN name <> 'aux' THEN name END AS name, seq"],
+  ];
+  for (const [source, projection] of hiddenCatalogs) {
+    const suppressed = (sql, params) => query(sql.replace(/pragma_database_list\(\)/g,
+      `(${projection} FROM pragma_database_list())`), params);
+    await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }),
+      { message: unverifiedCatalogOrder }, source);
+  }
 });
 
 test('rejects missing SQLite metadata and keeps hidden target columns unresolved', async (t) => {
@@ -126,7 +139,7 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     ['schema DDL', 'no_references', unverifiedForeignKeys, hideDdl],
     ['schema names', 'missing', unverifiedAbsence, [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
       'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema) WHERE name IS NULL']],
-    ['database_list', 'attached_only', unverifiedAbsence,
+    ['database_list', 'attached_only', unverifiedCatalogOrder,
       [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
   ];
   for (const [source, name, message, ...replacements] of cases) {

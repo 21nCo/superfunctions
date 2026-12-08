@@ -24,10 +24,12 @@ function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchemas: readonl
     WHERE name IS NULL OR (name = r.name COLLATE NOCASE AND COALESCE(type, 'table') IN ('table', 'view'))
   )`;
   const attachedCatalogChecks = attachedSchemas.map((schema) => `AND ${noCatalogMatch(schema)}`).join('\n');
-  const databaseListAvailable = platform === 'sqlite'
-    ? `AND EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')
-       AND NOT EXISTS (SELECT 1 FROM pragma_database_list() WHERE name IS NULL)`
-    : '';
+  // A redacted name can hide a candidate, and a NULL sequence sorts before
+  // every real sequence, including the override for temp.
+  const catalogLookupVerified = platform === 'sqlite'
+    ? `EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')
+       AND NOT EXISTS (SELECT 1 FROM pragma_database_list() WHERE name IS NULL OR seq IS NULL)`
+    : '1';
   const attachments = platform === 'sqlite'
     ? `json((SELECT json_group_array(d.name) FROM pragma_database_list() AS d
         WHERE d.name NOT IN ('main', 'temp') AND (r.schema IS NULL OR d.name = r.schema COLLATE NOCASE)))`
@@ -43,6 +45,7 @@ function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchemas: readonl
     LIMIT 1
   )
   SELECT ' ' || json_object(
+    'catalogLookupVerified', ${catalogLookupVerified},
     'name', t.name,
     'schema', t.schema,
     'type', t.type,
@@ -57,7 +60,6 @@ function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchemas: readonl
       r.name COLLATE NOCASE NOT IN ('sqlite_schema', 'sqlite_master', 'sqlite_temp_schema', 'sqlite_temp_master')
       AND (COALESCE(r.schema <> 'main' COLLATE NOCASE, 0) OR ${noCatalogMatch('main')})
       AND (COALESCE(r.schema <> 'temp' COLLATE NOCASE, 0) OR ${noCatalogMatch('temp')})
-      ${databaseListAvailable}
       ${attachedCatalogChecks}
     END,
     'columns', CASE WHEN t.name IS NOT NULL THEN
@@ -157,7 +159,9 @@ async function readMetadata(
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
     throw new Error('Invalid SQLite metadata result');
   }
-  return metadata as Record<string, unknown>;
+  const result = metadata as Record<string, unknown>;
+  if (result.catalogLookupVerified !== 1) throw new Error('Could not verify the SQLite catalog lookup order');
+  return result;
 }
 
 function hasReferencesKeyword(ddl: string): boolean {
