@@ -110,6 +110,17 @@ describe('brand palettes', () => {
     );
   });
 
+  it('derives distinct decorative steps when the supplied tone colors differ only in hue', () => {
+    const accent = 'oklch(80% 0.1 250)';
+    const accentSoft = 'oklch(80% 0.1 30)';
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, accent, accentSoft } });
+    const vars = mountTheme(theme).vars;
+    expect(vars['--uifn-color-accent-solid']).toBe(accent);
+    expect(vars['--uifn-color-accent-subtle']).toBe(accentSoft);
+    expect(parseColorToOklch(vars['--uifn-color-accent-emphasis']).h).toBe(306);
+    expect(parseColorToOklch(vars['--uifn-color-accent-border']).h).toBe(355);
+  });
+
   it.each([
     [undefined, '#0000ff', '#fff'],
     ['#000', '#fff', '#000'],
