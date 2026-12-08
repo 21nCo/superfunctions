@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Update exact UIfn package versions for saved appearance profiles.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for token and registry hardening.

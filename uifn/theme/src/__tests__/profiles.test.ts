@@ -90,6 +90,9 @@ describe('appearance profile store', () => {
     expect(reloaded.active).toEqual(second);
     expect(reloaded.rename(second.id, '  For work ')).toMatchObject({ name: 'For work', appearance: defaultAppearance });
     expect(reloaded.active?.name).toBe('For work');
+    expect(reloaded.select(null)).toBeUndefined();
+    expect(createProfileStore(storage, options).active).toBeUndefined();
+    reloaded.select(second.id);
     expect(reloaded.remove(second.id)).toBe(true);
     expect(reloaded.active).toBeUndefined();
     reloaded.remove(first.id);
@@ -137,6 +140,19 @@ describe('appearance profile store', () => {
     expect(store.active?.appearance).toEqual(night);
     expect(store.remove(profile.id)).toBe(true);
     expect(store.active).toBeUndefined();
+  });
+
+  it('restores the selected profile through a working browser storage adapter', () => {
+    const backing = createMemoryProfileStorage();
+    const storage = createLocalStorageProfileStorage({
+      getItem: key => backing.get(key) ?? null,
+      setItem: backing.set,
+      removeItem: backing.remove,
+    });
+    const store = createProfileStore(storage, { createId: () => 'test-profile-id' });
+    const profile = store.save('Night', night);
+    store.select(profile.id);
+    expect(createProfileStore(storage).active).toEqual(profile);
   });
 
   it('opens an in-memory session when localStorage is missing', () => {
