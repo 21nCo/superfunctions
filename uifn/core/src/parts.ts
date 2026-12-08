@@ -555,7 +555,7 @@ export function syncUIFnNativeSelectOptions(
  */
 export function observeUIFnNativeSelectOptions(element: unknown, onChange: () => void): () => void {
   interface OptionObserver {
-    observe(target: unknown, options: { childList: boolean; subtree: boolean; attributes: boolean; attributeFilter: string[] }): void;
+    observe(target: unknown, options: { childList: boolean; subtree: boolean; characterData: boolean; attributes: boolean; attributeFilter: string[] }): void;
     disconnect(): void;
   }
   interface ListenerTarget {
@@ -630,8 +630,9 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
     run();
   }));
   // `id` and `aria-labelledby` keep the label link current, and `form` the
-  // reset listener, when any of them changes.
-  observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['value', 'data-uifn-key', 'id', 'aria-labelledby', 'form'] });
+  // reset listener, when any of them changes. Text changes count too: an
+  // option without a `value` attribute submits its text.
+  observer.observe(element, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['value', 'data-uifn-key', 'id', 'aria-labelledby', 'form'] });
   const rebindEvents = ['change', 'focusin', 'pointerdown'] as const;
   for (const type of rebindEvents) select.addEventListener(type, bindForm);
   select.addEventListener('change', onChangeSettled);

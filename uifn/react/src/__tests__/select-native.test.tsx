@@ -143,4 +143,53 @@ describe('React Select.Native', () => {
     });
     expect((screen.getByTestId('native') as HTMLSelectElement).value).toBe('pear');
   });
+
+  it('lets a form that submits on change read the choice of a controlled select', async () => {
+    const submitted: string[][] = [];
+    function Controlled() {
+      const [value, setValue] = React.useState<string | null>('30');
+      return (
+        <form
+          data-testid="form"
+          onChange={(event) => submitted.push(new FormData(event.currentTarget).getAll('duration') as string[])}
+        >
+          <Select groups={groups} value={value} onValueChange={setValue} name="duration">
+            <Select.Native data-testid="native" />
+          </Select>
+        </form>
+      );
+    }
+    render(<Controlled />);
+    const select = screen.getByTestId('native') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '60' } });
+    expect(submitted).toEqual([['60']]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(select.value).toBe('60');
+  });
+
+  it('follows an option whose text, its submitted value, changes later', async () => {
+    let rename: (() => void) | undefined;
+    function LateLabel() {
+      const [text, setText] = React.useState('Loading');
+      rename = () => setText('pear');
+      return <option>{text}</option>;
+    }
+    render(
+      <form data-testid="form">
+        <Select items={[{ value: 'apple', label: 'Apple' }, { value: 'pear', label: 'Pear' }]} defaultValue="pear" name="fruit">
+          <Select.Native data-testid="native"><option value="">Choose</option><option value="apple">Apple</option><LateLabel /></Select.Native>
+        </Select>
+      </form>,
+    );
+    await act(async () => {
+      rename?.();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect((screen.getByTestId('native') as HTMLSelectElement).value).toBe('pear');
+    expect(new FormData(screen.getByTestId('form') as HTMLFormElement).getAll('fruit')).toEqual(['pear']);
+  });
 });

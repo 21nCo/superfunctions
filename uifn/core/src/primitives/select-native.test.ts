@@ -83,6 +83,23 @@ describe('Select native part', () => {
     expect(target.options.map((option) => option.selected)).toEqual([true, false, false]);
   });
 
+  it('leaves the choice on the element until the change event ends while a controlled value is pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const onValueChange = vi.fn();
+      const select = createSelectController({ items: durations, value: '15', onValueChange }, { scopeId: 'sel-p' });
+      const target = nativeSelect(['15', '30', '60'], ['30']);
+      select.parts.native.getProps().on?.change?.(changeEvent(target) as never);
+      expect(onValueChange).toHaveBeenCalledWith('30');
+      expect(target.options.map((option) => option.selected)).toEqual([false, true, false]);
+      vi.runAllTimers();
+      // The app kept its value: the element goes back to it.
+      expect(target.options.map((option) => option.selected)).toEqual([true, false, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lists one option per item, an optgroup per group and an empty option while nothing is chosen', () => {
     const select = createSelectController({
       groups: [

@@ -1044,9 +1044,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
               const keys = resolveUIFnNativeOptionKeys(chosen, current as unknown as Readonly<Record<string, unknown>>);
               actions.setValue(mode === 'multiple' ? keys : keys[0] ?? null);
             }
-            // Keep the element on the committed selection (read-only, a
-            // refused change, or a controlled value the app kept).
-            syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>);
+            const sync = (): void => syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>);
+            // Keep the element on the committed selection. A controlled value
+            // now waits on the app: put the element back only once the event
+            // has finished, so handlers further up (a form that submits on
+            // change) still read the user's choice and a value the app
+            // accepts is in place by then. Otherwise (read-only, disabled, a
+            // refused change, or an uncontrolled commit) do it now.
+            if (target && store.getState().pendingSequence !== current.pendingSequence) setTimeout(sync, 0);
+            else sync();
           },
         },
       };
