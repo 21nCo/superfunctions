@@ -10,6 +10,11 @@ export const initialRefreshToken = "test-refresh-token-0";
 const deviceCode = "test-device-grant";
 const authorizationCode = "test-authorization-code";
 
+interface TestGrant {
+  refreshToken: string;
+  revoked: boolean;
+}
+
 export async function startAuthProvider() {
   const state = {
     polls: [] as number[],
@@ -20,13 +25,14 @@ export async function startAuthProvider() {
     refreshError: undefined as "expired" | "revoked" | undefined,
     beforeRefreshResponse: undefined as (() => Promise<void>) | undefined,
     loseRefreshResponse: false,
-    failRevocation: false,
-    accessToken: initialAccessToken,
-    refreshToken: initialRefreshToken,
+    failRevocation: false as boolean | string,
+    firstRefreshToken: initialRefreshToken,
     revocations: [] as string[],
-    grantRevoked: false,
     codeExchanges: 0,
   };
+  const accessGrants = new Map<string, TestGrant>();
+  const refreshGrants = new Map<string, TestGrant>();
+  let logins = 0;
   let issuer = "";
   let redirectUri: string | null = null;
   let challenge: string | null = null;
@@ -38,10 +44,20 @@ export async function startAuthProvider() {
     const grantError = (error = "invalid_grant", status = 400) => {
       json({ error, error_description: initialRefreshToken }, status);
     };
-    const tokens = () => json({
-      access_token: state.accessToken, refresh_token: state.refreshToken,
-      expires_in: 60, token_type: "Bearer", scope: "memotron:read",
-    });
+    const tokens = (accessToken: string, grant: TestGrant) => {
+      accessGrants.set(accessToken, grant);
+      refreshGrants.set(grant.refreshToken, grant);
+      json({
+        access_token: accessToken, refresh_token: grant.refreshToken,
+        expires_in: 60, token_type: "Bearer", scope: "memotron:read",
+      });
+    };
+    const newGrant = () => {
+      const number = logins++;
+      const accessToken = number === 0 ? initialAccessToken : `test-login-access-token-${number}`;
+      const refreshToken = number === 0 ? state.firstRefreshToken : `test-login-refresh-token-${number}`;
+      tokens(accessToken, { refreshToken, revoked: false });
+    };
     if (url.pathname === "/.well-known/oauth-authorization-server/tenant") {
       json({
         issuer,
@@ -55,8 +71,9 @@ export async function startAuthProvider() {
     }
     if (url.pathname === "/tenant/api") {
       state.resourceRequests++;
-      const active = !state.grantRevoked && request.headers.authorization === `Bearer ${state.accessToken}`;
-      response.writeHead(active ? 204 : 401).end();
+      const token = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
+      const grant = accessGrants.get(token);
+      response.writeHead(grant && !grant.revoked ? 204 : 401).end();
       return;
     }
     if (url.pathname === "/tenant/authorize") {
@@ -82,13 +99,15 @@ export async function startAuthProvider() {
       return;
     }
     if (url.pathname === "/tenant/revoke") {
-      if (state.failRevocation) {
+      const token = form.get("token") ?? "";
+      if (state.failRevocation === true || state.failRevocation === token) {
         grantError("temporarily_unavailable", 503);
         return;
       }
-      const token = form.get("token") ?? "";
       state.revocations.push(token);
-      if (token === state.refreshToken || token === initialRefreshToken) state.grantRevoked = true;
+      const grant = refreshGrants.get(token);
+      if (grant) grant.revoked = true;
+      else accessGrants.delete(token);
       response.writeHead(200).end();
       return;
     }
@@ -112,7 +131,7 @@ export async function startAuthProvider() {
         state.polls.push(performance.now());
         const error = state.pollErrors.shift();
         if (form.get("device_code") !== deviceCode || error) grantError(error);
-        else tokens();
+        else newGrant();
         return;
       }
       case "authorization_code": {
@@ -122,21 +141,22 @@ export async function startAuthProvider() {
             createHash("sha256").update(verifier).digest("base64url") !== challenge) {
           grantError();
         } else {
-          tokens();
+          newGrant();
         }
         return;
       }
       case "refresh_token": {
         state.refreshRequests++;
-        if (state.grantRevoked || state.refreshError || form.get("refresh_token") !== state.refreshToken) {
+        const refreshToken = form.get("refresh_token") ?? "";
+        const grant = refreshGrants.get(refreshToken);
+        if (!grant || grant.revoked || state.refreshError || refreshToken !== grant.refreshToken) {
           grantError();
           return;
         }
-        state.accessToken = `test-access-token-${state.refreshRequests}`;
-        state.refreshToken = `test-refresh-token-${state.refreshRequests}`;
+        grant.refreshToken = `test-refresh-token-${state.refreshRequests}`;
         await state.beforeRefreshResponse?.();
         if (state.loseRefreshResponse) response.destroy();
-        else tokens();
+        else tokens(`test-access-token-${state.refreshRequests}`, grant);
         return;
       }
       default:
@@ -152,6 +172,10 @@ export async function startAuthProvider() {
   return {
     issuer,
     state,
+    async tokenStatus(accessToken: string) {
+      const response = await fetch(`${issuer}/api`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      return response.status;
+    },
     async callbackFor(authorizationUrl: string): Promise<URL> {
       const response = await fetch(authorizationUrl, { redirect: "manual" });
       if (response.status !== 302) throw new Error("Fixture authorization request failed");

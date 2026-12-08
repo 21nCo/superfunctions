@@ -5,7 +5,7 @@ import { CliAuthError, isBearer, isOpaqueCredential, isScopes, requireObject, ty
 import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
-const fileBackend = "clifn-oauth-file-v1";
+const fileBackend = "clifn-oauth-file-base64-v1";
 const keychainBackend = "clifn-oauth-keychain-v1";
 
 export interface CliAuthKeychain {
@@ -16,20 +16,33 @@ export interface CliAuthKeychain {
 
 export interface Session extends OAuthClient, OAuthTokens {
   account: string | null;
+  previousAccessTokenHash?: string;
   refreshPending?: true;
+}
+
+function fileProfile(value: string): CredentialProfile {
+  return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
 }
 
 function storedSession(value: string): Session {
   try {
     const data = requireObject(JSON.parse(value));
-    const { issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account, refreshPending } = data;
+    const {
+      issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
+      previousAccessTokenHash, refreshPending,
+    } = data;
     if (typeof issuer === "string" && typeof clientId === "string" &&
         (resource === undefined || typeof resource === "string") && isBearer(accessToken) &&
         (refreshToken === undefined || isOpaqueCredential(refreshToken)) &&
         typeof refreshAfter === "number" && Number.isFinite(refreshAfter) &&
         isScopes(scopes) && (account === null || typeof account === "string") &&
+        (previousAccessTokenHash === undefined ||
+          (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
         (refreshPending === undefined || refreshPending === true)) {
-      return { issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account, refreshPending };
+      return {
+        issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
+        previousAccessTokenHash, refreshPending,
+      };
     }
   } catch {
     // A corrupt JSON parser error can include the stored token.
@@ -78,13 +91,15 @@ export function createSessionStore(
   }
 
   function readProfile(): CredentialProfile | undefined {
+    let profile: CredentialProfile;
     try {
-      const profile = credentials.getProfile(profileName);
-      if (profile.backend === fileBackend || profile.backend === keychainBackend) return profile;
+      profile = credentials.getProfile(profileName);
     } catch (error) {
       if (error instanceof MissingProfileError) return;
+      throw storeError();
     }
-    throw storeError();
+    if (profile.backend === fileBackend || profile.backend === keychainBackend) return profile;
+    throw new CliAuthError("credential_profile_conflict", 'The "clifn-oauth" profile is reserved for CLI OAuth.');
   }
 
   async function useKeychain<T>(operation: (backend: CliAuthKeychain) => Promise<T>): Promise<T> {
@@ -101,10 +116,11 @@ export function createSessionStore(
     // CLI-13 locks individual file mutations. OAuth also serializes the
     // complete transaction, including keychain and remote grant operations.
     lock: <T>(operation: () => Promise<T>) => withSessionLock(`${credentials.path}.oauth.lock`, operation),
+    checkProfile() { readProfile(); },
     async load() {
       const profile = readProfile();
       if (!profile) return;
-      const value = profile.backend === fileBackend ? profile.key :
+      const value = profile.backend === fileBackend ? Buffer.from(profile.key, "base64url").toString("utf8") :
         await useKeychain((backend) => backend.get(service, profile.key));
       if (value === null) {
         await write();
@@ -116,7 +132,7 @@ export function createSessionStore(
       const previous = readProfile();
       const value = JSON.stringify(session);
       const backend = await resolveKeychain();
-      let profile = { backend: fileBackend, key: value };
+      let profile = fileProfile(value);
       if (backend) {
         const key = randomUUID();
         try {
@@ -136,7 +152,7 @@ export function createSessionStore(
     },
     async update(profile: CredentialProfile, session: Session) {
       const value = JSON.stringify(session);
-      if (profile.backend === fileBackend) await write({ backend: fileBackend, key: value });
+      if (profile.backend === fileBackend) await write(fileProfile(value));
       else await useKeychain((backend) => backend.set(service, profile.key, value));
     },
     async clear(profile: CredentialProfile) {

@@ -65,7 +65,7 @@ export async function discover(fetcher: typeof fetch, issuer: string, signal?: A
   }
   const path = url.pathname.replace(/\/$/u, "");
   const metadataUrl = new URL(`/.well-known/oauth-authorization-server${path}`, url);
-  const data = await readJson(await request(fetcher, metadataUrl, undefined, signal));
+  const data = await request(fetcher, metadataUrl, readJson, undefined, signal);
   if (data.issuer !== issuer) {
     throw new CliAuthError("issuer_mismatch", "OAuth metadata belongs to a different issuer.");
   }
@@ -85,18 +85,51 @@ function retryAfter(value: string | null): number | undefined {
   return Number.isFinite(delay) && delay >= 0 ? delay : undefined;
 }
 
-async function request(fetcher: typeof fetch, url: URL, body?: URLSearchParams, signal?: AbortSignal): Promise<Response> {
+/** Compose deadlines and caller cancellation on all supported Node 20 versions. */
+export function composeAbortSignal(signal: AbortSignal | undefined, deadline: AbortSignal) {
+  if (!signal) return { signal: deadline, dispose: () => {} };
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.aborted ? signal.reason : deadline.reason);
+  const dispose = () => {
+    signal.removeEventListener("abort", abort);
+    deadline.removeEventListener("abort", abort);
+  };
+  if (signal.aborted || deadline.aborted) abort();
+  else {
+    signal.addEventListener("abort", abort, { once: true });
+    deadline.addEventListener("abort", abort, { once: true });
+  }
+  return { signal: controller.signal, dispose };
+}
+
+async function request<T>(
+  fetcher: typeof fetch,
+  url: URL,
+  read: (response: Response) => Promise<T>,
+  body?: URLSearchParams,
+  signal?: AbortSignal,
+): Promise<T> {
   const timeout = AbortSignal.timeout(requestTimeoutMs);
+  const pending = composeAbortSignal(signal, timeout);
   try {
-    return await fetcher(url, {
-      method: body ? "POST" : "GET",
-      body,
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-  } catch {
+    pending.signal.throwIfAborted();
+    let response: Response;
+    try {
+      response = await fetcher(url, {
+        method: body ? "POST" : "GET", body, redirect: "error", signal: pending.signal,
+      });
+    } catch {
+      throw new OAuthRequestError("network_error");
+    }
+    const result = await read(response);
+    pending.signal.throwIfAborted();
+    return result;
+  } catch (error) {
     if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth request cancelled.");
-    throw new OAuthRequestError(timeout.aborted ? "request_timeout" : "network_error");
+    if (timeout.aborted) throw new OAuthRequestError("request_timeout");
+    throw error;
+  } finally {
+    pending.dispose();
   }
 }
 
@@ -116,7 +149,7 @@ export function postForm(
   body: URLSearchParams,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  return request(fetcher, url, body, signal).then(readJson);
+  return request(fetcher, url, readJson, body, signal);
 }
 
 export interface OAuthTokens {
@@ -178,9 +211,10 @@ export async function revokeToken(
   token: string,
   hint: "refresh_token" | "access_token",
 ): Promise<void> {
-  const response = await request(fetcher, url, new URLSearchParams({
+  await request(fetcher, url, async (response) => {
+    if (!response.ok) await readJson(response);
+    else await response.body?.cancel().catch(() => undefined);
+  }, new URLSearchParams({
     client_id: clientId, token, token_type_hint: hint,
   }));
-  if (!response.ok) await readJson(response);
-  else await response.body?.cancel().catch(() => undefined);
 }

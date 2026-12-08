@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { browserGrant, openSystemBrowser } from "./browser.js";
 import { deviceGrant, type DevicePrompt, type GrantOptions } from "./device.js";
 import {
-  CliAuthError, OAuthRequestError, clientForm, discover, isScopes, postForm, revokeToken, tokenResponse,
+  CliAuthError, OAuthRequestError, clientForm, discover, isBearer, isScopes, postForm, revokeToken, tokenResponse,
   type OAuthClient, type OAuthEndpoints,
 } from "./oauth.js";
 import { createSessionStore, type CliAuthKeychain, type Session } from "./session-store.js";
@@ -46,7 +47,8 @@ export interface CliAuth {
   /** The result is safe to serialize for --json output. */
   login(options: CliLoginOptions): Promise<CliLoginResult>;
   /** Keep the returned token private and use it only for authentication.
-   * After a 401, supply the rejected token to refresh before one retry. */
+   * After a 401, supply the rejected token to refresh before one retry.
+   * A token outside the current session's latest rotation yields session_changed. */
   getAccessToken(options?: { rejectedToken?: string }): Promise<string>;
   /** Revoke the grant and clear its saved credentials. Safe to call again. */
   logout(): Promise<void>;
@@ -58,6 +60,17 @@ function loginRequired(): CliAuthError {
 
 function writeDevicePrompt({ verificationUri, userCode }: DevicePrompt): void {
   process.stderr.write(`Open ${verificationUri} and enter the code ${userCode}.\n`);
+}
+
+function tokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("base64url");
+}
+
+function sameGrant(previous: Session, next: Session): boolean {
+  if (previous.issuer !== next.issuer || previous.clientId !== next.clientId) return false;
+  return previous.refreshToken !== undefined
+    ? previous.refreshToken === next.refreshToken
+    : previous.accessToken === next.accessToken;
 }
 
 async function revokeSession(fetcher: typeof fetch, endpoints: OAuthEndpoints, session: Session): Promise<void> {
@@ -92,6 +105,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           !isScopes(scopes) || !scopes.length || (flow !== "device" && flow !== "browser")) {
         throw new CliAuthError("invalid_login_options", "Invalid OAuth login options.");
       }
+      store.checkProfile();
       const client = { issuer, clientId, resource };
       const endpoints = await discover(fetcher, issuer, signal);
       const grant: GrantOptions = { client, scopes: [...new Set(scopes)], fetcher, endpoints, signal };
@@ -109,9 +123,17 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             throw new CliAuthError("account_lookup_failed", "Could not resolve the CLI OAuth account.");
           }
         }
-        await store.lock(() => {
+        await store.lock(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
-          return store.replace(session);
+          const previous = await store.load();
+          if (previous && !sameGrant(previous.session, session)) {
+            const previousEndpoints = previous.session.issuer === issuer
+              ? endpoints : await discover(fetcher, previous.session.issuer);
+            // Keep the previous session reachable until both revocations have
+            // succeeded. A failed replacement can then be retried or logged out.
+            await revokeSession(fetcher, previousEndpoints, previous.session);
+          }
+          await store.replace(session);
         });
       } catch (error) {
         // A grant whose credentials could not be installed should not stay active.
@@ -126,6 +148,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         const stored = await store.load();
         if (!stored || stored.session.refreshPending) throw loginRequired();
         const { session, profile } = stored;
+        if (rejectedToken !== undefined && rejectedToken !== session.accessToken &&
+            (!isBearer(rejectedToken) || tokenHash(rejectedToken) !== session.previousAccessTokenHash)) {
+          throw new CliAuthError("session_changed", "The rejected token no longer matches the saved OAuth session.");
+        }
         if (Date.now() < session.refreshAfter && session.accessToken !== rejectedToken) return session.accessToken;
         if (!session.refreshToken) {
           await store.clear(profile);
@@ -150,7 +176,9 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           throw error;
         }
         const tokens = tokenResponse(data, session.scopes, requestedAt, session.refreshToken);
-        await store.update(profile, { ...session, ...tokens });
+        const previousAccessTokenHash = tokens.accessToken === session.accessToken
+          ? session.previousAccessTokenHash : tokenHash(session.accessToken);
+        await store.update(profile, { ...session, ...tokens, previousAccessTokenHash });
         return tokens.accessToken;
       });
     },

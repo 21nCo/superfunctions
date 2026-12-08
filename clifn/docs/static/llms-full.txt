@@ -864,7 +864,11 @@ const result = await auth.login({
 
 Emit `result` from your JSON login command. It contains `account` and `scopes`. Supply `resolveAccount` to look up the account with your API. The account is `null` without a resolver. Device instructions go to stderr. For browser login, use `flow: "browser"` and register `http://127.0.0.1/oauth/callback` for your public client. The CLI selects the port. Use the API's resource identifier for AuthFn providers.
 
-Call `auth.getAccessToken()` before an authenticated request so it can refresh near expiry. After a 401, pass `{ rejectedToken: token }` to `getAccessToken()` before retrying the request once. Keep tokens private. The app stores one OAuth session under `clifn:<appName>` in the OS keychain, with file storage in the app's private `credentials` file when the keychain is unavailable at login. `auth.logout()` revokes the saved credentials and clears the session. A rejected or ambiguous refresh can require a new login.
+Call `auth.getAccessToken()` before an authenticated request so it can refresh near expiry. After a 401, pass `{ rejectedToken: token }` to `getAccessToken()` before retrying once. The retry accepts the current token or the token from the latest rotation of that session. If it throws `session_changed`, stop the retry because the saved token no longer matches. Keep tokens private.
+
+The app stores one OAuth session under `clifn:<appName>` in the OS keychain, with file storage in the app's private `credentials` file when the keychain is unavailable at login. The credential profile name `clifn-oauth` is reserved. If a legacy profile uses that name, move it to another name before signing in.
+
+Re-login revokes the superseded grant before installing the new session. `auth.logout()` revokes the saved credentials and clears the session. A rejected or ambiguous refresh can require a new login.
 
 See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/package.json), [source files](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src), and the task-oriented guides for behavior, defaults, and failure modes.
 

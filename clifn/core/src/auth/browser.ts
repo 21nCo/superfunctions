@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import type { GrantOptions } from "./device.js";
-import { CliAuthError, clientForm, postForm, tokenResponse, type OAuthTokens } from "./oauth.js";
+import { CliAuthError, clientForm, composeAbortSignal, postForm, tokenResponse, type OAuthTokens } from "./oauth.js";
 
 export const loopbackPath = "/oauth/callback";
 
@@ -32,7 +32,7 @@ export async function browserGrant(
     throw new CliAuthError("unsupported_flow", "The OAuth issuer does not support browser login.");
   }
   const timeout = AbortSignal.timeout(browserTimeoutMs);
-  const waitSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const { signal: waitSignal, dispose } = composeAbortSignal(signal, timeout);
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   let redirectUri = "";
@@ -120,6 +120,7 @@ export async function browserGrant(
     return tokenResponse(data, scopes, requestedAt);
   } finally {
     waitSignal.removeEventListener("abort", cancel);
+    dispose();
     server.close();
     server.closeAllConnections();
   }

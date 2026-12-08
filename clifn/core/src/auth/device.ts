@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  CliAuthError, OAuthRequestError, clientForm, isOpaqueCredential, oauthUrl, postForm, tokenResponse,
+  CliAuthError, OAuthRequestError, clientForm, composeAbortSignal, isOpaqueCredential, oauthUrl, postForm, tokenResponse,
   type OAuthClient, type OAuthEndpoints, type OAuthTokens,
 } from "./oauth.js";
 
@@ -54,11 +54,11 @@ export async function deviceGrant(options: GrantOptions, prompt: (details: Devic
     if (wait >= remaining || performance.now() >= deadline) {
       throw new CliAuthError("expired_token", "The OAuth device code expired.");
     }
+    const expires = AbortSignal.timeout(Math.min(Math.max(0, Math.ceil(deadline - performance.now())), 2_147_483_647));
+    const poll = composeAbortSignal(signal, expires);
     try {
       const requestedAt = Date.now();
-      const expires = AbortSignal.timeout(Math.min(Math.ceil(deadline - performance.now()), 2_147_483_647));
-      const pollSignal = signal ? AbortSignal.any([signal, expires]) : expires;
-      const result = await postForm(fetcher, endpoints.token, form, pollSignal);
+      const result = await postForm(fetcher, endpoints.token, form, poll.signal);
       return tokenResponse(result, scopes, requestedAt);
     } catch (error) {
       if (performance.now() >= deadline) throw new CliAuthError("expired_token", "The OAuth device code expired.");
@@ -67,6 +67,8 @@ export async function deviceGrant(options: GrantOptions, prompt: (details: Devic
       else if (error.code === "request_timeout") pollInterval *= 2;
       else if (error.code !== "authorization_pending") throw error;
       nextDelay = Math.max(pollInterval, error.retryAfterMs ?? 0);
+    } finally {
+      poll.dispose();
     }
   }
 }
