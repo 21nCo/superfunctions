@@ -96,8 +96,8 @@
   }
 
   function syncCatalogTheme(activeTheme: string) {
-    if (!shape) return;
     const url = new URL(window.location.href);
+    if (!shape && !url.searchParams.has("theme")) return;
     if (url.searchParams.get("theme") === activeTheme) return;
     url.searchParams.set("theme", activeTheme);
     window.history.replaceState(window.history.state, "", url);
