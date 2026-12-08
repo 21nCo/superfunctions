@@ -151,6 +151,8 @@ describe("fumadocs-static-seo", () => {
     assert.equal(read(dir, "public/docs/llms-full.txt"), "full");
     fs.rmSync(path.join(dir, "public/llms-full.txt"));
     assert.throws(() => writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev", llms: "public" }), /missing/);
+    // The earlier output stays in place when an input is missing.
+    assert.equal(read(dir, "public/docs/llms.txt"), "outline");
   });
 
   it("parses arguments, with NEXT_PUBLIC_SITE_URL taking precedence", () => {

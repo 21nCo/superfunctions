@@ -199,6 +199,11 @@ export function writeStaticSeo({ appDir, name, origin, llms, trailingSlash = fal
   const publicDir = path.join(appDir, "public");
   const outDir = path.join(publicDir, "docs");
   const pages = collectPages(path.join(appDir, "content", "docs"));
+  const llmsSources = llms === "public" ? ["llms.txt", "llms-full.txt"].map((file) => path.join(publicDir, file)) : [];
+  // Check every input before removing the previous output.
+  for (const source of llmsSources) {
+    if (!fs.existsSync(source)) throw new Error(`--llms-from public: missing ${source}`);
+  }
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.rmSync(path.join(publicDir, "docs.md"), { force: true });
   fs.mkdirSync(outDir, { recursive: true });
@@ -211,12 +216,8 @@ export function writeStaticSeo({ appDir, name, origin, llms, trailingSlash = fal
   if (llms === "generate") {
     fs.writeFileSync(path.join(outDir, "llms.txt"), llmsTxt(name, origin, pages));
     fs.writeFileSync(path.join(outDir, "llms-full.txt"), llmsFullTxt(name, pages));
-  } else if (llms === "public") {
-    for (const file of ["llms.txt", "llms-full.txt"]) {
-      const source = path.join(publicDir, file);
-      if (!fs.existsSync(source)) throw new Error(`--llms-from public: missing ${source}`);
-      fs.copyFileSync(source, path.join(outDir, file));
-    }
+  } else {
+    for (const source of llmsSources) fs.copyFileSync(source, path.join(outDir, path.basename(source)));
   }
   return pages.length;
 }
