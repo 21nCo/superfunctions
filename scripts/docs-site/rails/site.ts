@@ -158,9 +158,18 @@ function sourceDirectory(id: string): string {
 /**
  * Relative links in the source resolve against its file, as on the HTML page; a
  * Markdown copy is read on its own, so write them as absolute docs paths.
- * Code fences and inline code are left alone.
+ * Covers inline links (`](dest)` and `](<dest>)`) and reference definitions
+ * (`[id]: dest`); code fences and inline code are left alone.
  */
 export function absoluteLinks(markdown: string, base: string): string {
+  const resolve = (href: string): string => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) return href;
+    const url = new URL(href, `https://docs.invalid${base}`);
+    const path = url.pathname.replace(/\.mdx?$/, "").replace(/\/index$/, "").replace(/(.)\/$/, "$1");
+    return `${path}${url.search}${url.hash}`;
+  };
+  const destination = (raw: string): string =>
+    raw.startsWith("<") ? `<${resolve(raw.slice(1, -1))}>` : resolve(raw);
   let fence: string | undefined;
   return markdown
     .split("\n")
@@ -172,14 +181,14 @@ export function absoluteLinks(markdown: string, base: string): string {
         return line;
       }
       if (fence) return line;
+      const definition = /^( {0,3}\[[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
+      if (definition) return `${definition[1]}${destination(definition[2])}${definition[3]}`;
       return line
         .split(/(`[^`]*`)/)
-        .map((part) => (part.startsWith("`") ? part : part.replace(/\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g, (match, href: string, title: string) => {
-          if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) return match;
-          const url = new URL(href, `https://docs.invalid${base}`);
-          const path = url.pathname.replace(/\.mdx?$/, "").replace(/\/index$/, "").replace(/(.)\/$/, "$1");
-          return `](${path}${url.search}${url.hash}${title})`;
-        })))
+        .map((part) => (part.startsWith("`") ? part : part.replace(
+          /\]\((<[^>\n]*>|[^)\s]+)((?:\s+"[^"]*")?)\)/g,
+          (_match, href: string, title: string) => `](${destination(href)}${title})`,
+        )))
         .join("");
     })
     .join("\n");

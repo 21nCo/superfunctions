@@ -7,6 +7,7 @@ import { createDocsSiteRuntime } from "./runtime";
 import { railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
 import {
+  absoluteLinks,
   canonicalUrl,
   defineRailsSite,
   docsHasApi,
@@ -88,6 +89,12 @@ describe("Rails docs helpers", () => {
     expect(docsPageMarkdown(manifest, "/docs/getting-started")).toBeUndefined();
   });
 
+  it("resolves angle-bracket destinations and reference definitions", () => {
+    expect(absoluteLinks("[A](<./a b>) and [B][b]\n\n[b]: ../top.md \"Top\"", "/docs/guides/")).toBe(
+      "[A](</docs/guides/a%20b>) and [B][b]\n\n[b]: /docs/top \"Top\"",
+    );
+  });
+
   it("lists every page in the sitemap, escaped, under the build's origin", async () => {
     const source = await runtime().loadDocsSiteSource();
     const xml = docsSitemapXml(site, source);
@@ -117,11 +124,12 @@ describe("Rails docs helpers", () => {
 });
 
 describe("Rails docs request hook", () => {
-  async function call(pathname: string, indexable: boolean, isDataRequest = false) {
+  async function call(pathname: string, indexable: boolean, isDataRequest = false, method = "GET") {
     const docs = runtime();
     const handle = railsDocsHandle(site, docs.loadDocsSiteSource, indexable);
+    const url = new URL(`https://example.21n.site${pathname}`);
     return handle({
-      event: { url: new URL(`https://example.21n.site${pathname}`), isDataRequest } as never,
+      event: { url, isDataRequest, request: new Request(url, { method }) } as never,
       resolve: async () => new Response("<html></html>", { headers: { "content-type": "text/html" } }),
     });
   }
@@ -141,6 +149,13 @@ describe("Rails docs request hook", () => {
     expect((await call("/docs/guides%2Fone.md", true)).headers.get("content-type")).toBe("text/html");
     expect((await call("/docs/%E0%A4%A.md", true)).headers.get("content-type")).toBe("text/html");
     expect((await call("/docs/getting-started.md", true, true)).headers.get("content-type")).toBe("text/html");
+  });
+
+  it("answers GET and bodyless HEAD, and leaves other methods to SvelteKit", async () => {
+    const head = await call("/docs/getting-started.md", true, false, "HEAD");
+    expect(head.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await head.text()).toBe("");
+    expect((await call("/docs/sitemap.xml", true, false, "POST")).headers.get("content-type")).toBe("text/html");
   });
 
   it("marks every response noindex on non-live builds only", async () => {

@@ -521,3 +521,8 @@ body {
     transition: none !important;
   }
 }
+
+/* The skip link's target takes focus without drawing a ring around the article. */
+#rails-content:focus {
+  outline: none;
+}

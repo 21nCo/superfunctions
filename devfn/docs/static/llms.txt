@@ -4,24 +4,24 @@
 
 ## Documentation
 
-- [Configuration](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/configuration.md) — Declare project identity, ports, processes, Compose services, and profiles.
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/getting-started.md) — Initialize, trust, inspect, and start a local profile.
-- [DevFn](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/index.md) — Trusted lifecycle orchestration for local development.
-- [Lifecycle and diagnostics](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/lifecycle.md) — Start, inspect, stop, and recover one worktree instance.
-- [Migrating a project](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/migration.md) — Adopt DevFn while preserving existing startup and data paths.
-- [Packages](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/packages.md) — Map DevFn's eight packages to their responsibilities.
-- [Ports and localhost routes](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/ports-and-proxy.md) — Allocate per-worktree ports and publish concrete local URLs.
-- [Processes and Compose](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/processes-and-compose.md) — Run native applications and worktree-scoped infrastructure.
-- [@devfn/cli](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/cli.md) — Source package guide for @devfn/cli.
-- [@devfn/compose](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/compose.md) — Source package guide for @devfn/compose.
-- [@devfn/config](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/config.md) — Source package guide for @devfn/config.
-- [Configuration contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md) — Manifest fields, ports, processes, services, profiles, and policy.
-- [@devfn/core](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/core.md) — Source package guide for @devfn/core.
-- [Reference](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/index.md) — DevFn configuration, security, migration, and package guides.
-- [Migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/migration.md) — Adopt DevFn without losing existing scripts, outputs, or Compose data.
-- [@devfn/ports](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/ports.md) — Source package guide for @devfn/ports.
-- [@devfn/processes](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/processes.md) — Source package guide for @devfn/processes.
-- [@devfn/proxy](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/proxy.md) — Source package guide for @devfn/proxy.
-- [Security contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/security.md) — Manifest trust, secret handling, local exposure, and ownership.
-- [@devfn/testing](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/testing.md) — Source package guide for @devfn/testing.
-- [Trust and secret handling](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/security.md) — Review manifests, isolate secrets, and confirm public exposure.
+- [Configuration](https://devfn.21n.site/docs/configuration) — Declare project identity, ports, processes, Compose services, and profiles.
+- [Getting started](https://devfn.21n.site/docs/getting-started) — Initialize, trust, inspect, and start a local profile.
+- [DevFn](https://devfn.21n.site/docs) — Trusted lifecycle orchestration for local development.
+- [Lifecycle and diagnostics](https://devfn.21n.site/docs/lifecycle) — Start, inspect, stop, and recover one worktree instance.
+- [Migrating a project](https://devfn.21n.site/docs/migration) — Adopt DevFn while preserving existing startup and data paths.
+- [Packages](https://devfn.21n.site/docs/packages) — Map DevFn's eight packages to their responsibilities.
+- [Ports and localhost routes](https://devfn.21n.site/docs/ports-and-proxy) — Allocate per-worktree ports and publish concrete local URLs.
+- [Processes and Compose](https://devfn.21n.site/docs/processes-and-compose) — Run native applications and worktree-scoped infrastructure.
+- [@devfn/cli](https://devfn.21n.site/docs/reference/cli) — Source package guide for @devfn/cli.
+- [@devfn/compose](https://devfn.21n.site/docs/reference/compose) — Source package guide for @devfn/compose.
+- [@devfn/config](https://devfn.21n.site/docs/reference/config) — Source package guide for @devfn/config.
+- [Configuration contract](https://devfn.21n.site/docs/reference/configuration) — Manifest fields, ports, processes, services, profiles, and policy.
+- [@devfn/core](https://devfn.21n.site/docs/reference/core) — Source package guide for @devfn/core.
+- [Reference](https://devfn.21n.site/docs/reference) — DevFn configuration, security, migration, and package guides.
+- [Migration guide](https://devfn.21n.site/docs/reference/migration) — Adopt DevFn without losing existing scripts, outputs, or Compose data.
+- [@devfn/ports](https://devfn.21n.site/docs/reference/ports) — Source package guide for @devfn/ports.
+- [@devfn/processes](https://devfn.21n.site/docs/reference/processes) — Source package guide for @devfn/processes.
+- [@devfn/proxy](https://devfn.21n.site/docs/reference/proxy) — Source package guide for @devfn/proxy.
+- [Security contract](https://devfn.21n.site/docs/reference/security) — Manifest trust, secret handling, local exposure, and ownership.
+- [@devfn/testing](https://devfn.21n.site/docs/reference/testing) — Source package guide for @devfn/testing.
+- [Trust and secret handling](https://devfn.21n.site/docs/security) — Review manifests, isolate secrets, and confirm public exposure.

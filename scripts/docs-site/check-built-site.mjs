@@ -10,6 +10,7 @@ if (!["/docs/search.json", "/search.json"].includes(searchPath)) {
 
 // Run from a consuming workspace after its production build. Exercise the
 // actual generated SvelteKit server; a successful build alone is not SSR proof.
+const expectedEnvironment = process.env.DOCS_SITE_ENVIRONMENT;
 const output = path.resolve(".svelte-kit/output/server");
 const { Server } = await import(pathToFileURL(path.join(output, "index.js")));
 const { manifest } = await import(pathToFileURL(path.join(output, "manifest.js")));
@@ -25,6 +26,14 @@ for (const [route, status] of [["/", 200], ["/docs", 200], ["/docs/__missing_doc
     continue;
   }
   assert.equal(response.status, status, route);
+  // Rails sites bake the indexing policy into the build; make sure it is this environment's.
+  if (route === "/docs" && expectedEnvironment && html.includes('class="rails-docs')) {
+    assert.equal(
+      response.headers.get("x-robots-tag"),
+      expectedEnvironment === "live" ? null : "noindex, nofollow",
+      `/docs indexing policy does not match a ${expectedEnvironment} build`,
+    );
+  }
   const titles = [...html.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/g)].map((match) => match[1].trim());
   assert.equal(titles.length, 1, `${route} must have exactly one title`);
   assert(titles[0], `${route} title must not be empty`);

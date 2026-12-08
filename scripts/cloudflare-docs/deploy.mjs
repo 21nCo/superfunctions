@@ -48,7 +48,10 @@ for (const productId of products) {
     buildDocs(product, docsDir, environment);
     if (product.kind === "sveltekit-cloudflare" && !dryRun) {
       // Exercise the generated SvelteKit server before uploading it.
-      run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], { cwd: docsDir });
+      run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], {
+        cwd: docsDir,
+        env: { DOCS_SITE_ENVIRONMENT: environment },
+      });
     }
     fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
   } else {
@@ -74,14 +77,15 @@ function environmentMarker(product, docsDir) {
 }
 
 // Only live docs may be indexed. Static assets skip the Worker (and its
-// X-Robots-Tag), so non-live uploads also carry a Cloudflare _headers rule.
+// X-Robots-Tag), so non-live uploads add a noindex rule to the Cloudflare
+// _headers file, keeping whatever the build wrote there (SvelteKit's asset caching).
 function writeIndexingHeaders(assetsDir) {
+  if (environment === "live") return;
+  const noindexRule = "/*\n  X-Robots-Tag: noindex, nofollow\n";
   const file = path.join(assetsDir, "_headers");
-  if (environment === "live") {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.writeFileSync(file, "/*\n  X-Robots-Tag: noindex, nofollow\n");
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  if (existing.includes(noindexRule)) return;
+  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${noindexRule}`);
 }
 
 function buildDocs(product, docsDir, environment) {

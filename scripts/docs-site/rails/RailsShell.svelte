@@ -40,7 +40,7 @@
   {/if}
 </svelte:head>
 
-<a class="rails-skip-link" href="#rails-main">Skip to content</a>
+<a class="rails-skip-link" href="#rails-content">Skip to content</a>
 <div class="rails-docs">
   <header class="rails-header" bind:this={header}>
     <div class="sf-frame sf-row">

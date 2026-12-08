@@ -31,7 +31,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"]
     },
     "lint": {
       "dependsOn": ["^build"]
@@ -107,7 +107,7 @@
     "@devfn/testing#lint": { "dependsOn": ["^build"], "cache": false },
     "@uifn/core#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json"
@@ -137,7 +137,7 @@
     },
     "@uifn/react#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -183,7 +183,7 @@
     },
     "@uifn/solid#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -229,7 +229,7 @@
     },
     "@uifn/svelte#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -275,7 +275,7 @@
     },
     "@uifn/registry#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
@@ -313,7 +313,7 @@
     },
     "@uifn/tokens#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/swift/Sources/UIFnSwiftUI/Tokens/UIFnTheme+UIFn.swift"

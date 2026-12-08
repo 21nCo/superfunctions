@@ -31,7 +31,7 @@ test("declared search endpoints reach native artifact loading instead of argumen
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-function fakeBuiltSite(dir, { rootRedirect, childTitle }) {
+function fakeBuiltSite(dir, { rootRedirect, childTitle, robots = null }) {
   const output = join(dir, ".svelte-kit/output/server");
   mkdirSync(output, { recursive: true });
   writeFileSync(join(output, "manifest.js"), "export const manifest = {};\n");
@@ -42,7 +42,11 @@ export class Server {
   async respond(request) {
     const path = new URL(request.url).pathname;
     if (path === "/") return ${rootRedirect ? 'new Response(null, { status: 307, headers: { location: "/docs" } })' : 'page("Home")'};
-    if (path === "/docs") return page("Example docs");
+    if (path === "/docs") {
+      const response = new Response('<div class="rails-docs"><title>Example docs</title></div>', { headers: { "content-type": "text/html" } });
+      ${robots ? `response.headers.set("x-robots-tag", ${JSON.stringify(robots)});` : ""}
+      return response;
+    }
     if (path === "/docs/search.json") return Response.json({ documents: [{ path: "/docs/start", title: "Start" }] });
     if (path === "/docs/start") return page(${JSON.stringify(childTitle)});
     return page("Not found", 404);
@@ -68,5 +72,17 @@ test("still rejects a child page that keeps the layout title", () => {
     const result = spawnSync(process.execPath, [checker], { cwd: dir, encoding: "utf8" });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Child title must override the layout fallback/);
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("rejects a Rails build whose indexing policy belongs to another environment", () => {
+  const dir = mkdtempSync(join(tmpdir(), "docs-built-env-"));
+  try {
+    fakeBuiltSite(dir, { rootRedirect: true, childTitle: "Start: Example docs" });
+    const asDev = spawnSync(process.execPath, [checker], { cwd: dir, encoding: "utf8", env: { ...process.env, DOCS_SITE_ENVIRONMENT: "dev" } });
+    assert.notEqual(asDev.status, 0);
+    assert.match(asDev.stderr, /indexing policy does not match a dev build/);
+    const asLive = spawnSync(process.execPath, [checker], { cwd: dir, encoding: "utf8", env: { ...process.env, DOCS_SITE_ENVIRONMENT: "live" } });
+    assert.equal(asLive.status, 0, asLive.stderr);
   } finally { rmSync(dir, { recursive: true }); }
 });

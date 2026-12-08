@@ -23,8 +23,9 @@ export function railsDocsHandle(
   return async ({ event, resolve }) => {
     const pathname = decodePath(event.url.pathname);
     let response: Response | undefined;
-    if (event.isDataRequest || pathname === undefined) {
-      // Client navigation data and malformed paths go to SvelteKit as they are.
+    const method = event.request?.method ?? "GET";
+    if (event.isDataRequest || pathname === undefined || (method !== "GET" && method !== "HEAD")) {
+      // Client navigation data, malformed paths and other methods go to SvelteKit as they are.
     } else if (pathname === "/docs/sitemap.xml") {
       response = new Response(docsSitemapXml(site, await loadSource()), { headers: xmlHeaders });
     } else if ((pathname === "/docs.md" || pathname.startsWith("/docs/")) && pathname.endsWith(".md")) {
@@ -33,6 +34,7 @@ export function railsDocsHandle(
         ? new Response("Not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } })
         : new Response(markdown, { headers: markdownHeaders });
     }
+    if (response && method === "HEAD") response = new Response(null, response);
     response ??= await resolve(event);
     if (!indexable) {
       response = new Response(response.body, response);

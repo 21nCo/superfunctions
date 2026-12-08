@@ -56,7 +56,7 @@
 </svelte:head>
 
 {#if rails.isHome}
-  <main class="rails-home">
+  <main class="rails-home" id="rails-content" tabindex="-1">
     <section class="sf-frame sf-row">
       <div class="sf-rail" aria-hidden="true"></div>
       <div class="sf-body rails-hero sf-dots">
@@ -95,7 +95,7 @@
           {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath} data-sveltekit-reload>View as Markdown</a>{/if}
         </div>
         {#if data.routeEntry.kind === "page" && data.compiled}
-          <article>
+          <article id="rails-content" tabindex="-1">
             {#if rails.showTitle}
               <header class="rails-page-head">
                 <h1>{rails.title}</h1>
@@ -105,7 +105,7 @@
             <DocsContent compiled={data.compiled} />
           </article>
         {:else if data.routeEntry.kind === "api"}
-          <article><ApiReferenceRenderer api={data.routeEntry.api} /></article>
+          <article id="rails-content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
         {/if}
         <Pagination surface={data.surface} />
       </DocsLayout>
