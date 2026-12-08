@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Track `@uifn/core` 0.0.11.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for brand palette support.

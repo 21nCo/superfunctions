@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- `Toast.Action` and `Toast.Close` render as `type="button"` without a redundant `role`, so a toast inside a form no longer submits it.
+
 ## 0.0.10
 
 - Align the core version with the registry and the UIfn front-door package.
