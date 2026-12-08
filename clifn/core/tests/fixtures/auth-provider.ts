@@ -28,12 +28,14 @@ export async function startAuthProvider() {
     failRevocation: false as boolean | string,
     accessRevocationError: undefined as "unsupported_token_type" | "temporarily_unavailable" | undefined,
     accessOnly: false,
+    firstAccessToken: initialAccessToken,
     firstRefreshToken: initialRefreshToken,
     responseScope: "memotron:read",
     loginResponseOverrides: {} as Record<string, unknown>,
     refreshResponseOverrides: {} as Record<string, unknown>,
     independentRevocation: false,
     rotateRefreshToken: true,
+    revocationAttempts: [] as string[],
     revocations: [] as string[],
     codeExchanges: 0,
   };
@@ -61,7 +63,7 @@ export async function startAuthProvider() {
     };
     const newGrant = () => {
       const number = logins++;
-      const accessToken = number === 0 ? initialAccessToken : `test-login-access-token-${number}`;
+      const accessToken = number === 0 ? state.firstAccessToken : `test-login-access-token-${number}`;
       const refreshToken = number === 0 ? state.firstRefreshToken : `test-login-refresh-token-${number}`;
       tokens(accessToken, { refreshToken: state.accessOnly ? undefined : refreshToken, revoked: false }, true, state.loginResponseOverrides);
     };
@@ -107,6 +109,7 @@ export async function startAuthProvider() {
     }
     if (url.pathname === "/tenant/revoke") {
       const token = form.get("token") ?? "";
+      state.revocationAttempts.push(token);
       if (state.accessRevocationError && form.get("token_type_hint") === "access_token") {
         grantError(state.accessRevocationError, state.accessRevocationError === "unsupported_token_type" ? 400 : 503);
         return;

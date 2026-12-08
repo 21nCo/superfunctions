@@ -126,6 +126,11 @@ describe("CLI OAuth authentication", () => {
     expect(provider.state.refreshRequests).toBe(1);
   }
 
+  function expectLocalProfileRemovedWithoutRevocation() {
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(provider.state.revocations).toEqual([]);
+  }
+
   function failProfileWrite(operation: "setProfile" | "removeProfile", call: number, afterCommit = false) {
     const file = credentials();
     let writes = 0;
@@ -347,6 +352,41 @@ describe("CLI OAuth authentication", () => {
     await expectUninstalledGrant(createCliAuth(options).login(login), "invalid_response", revocations);
   });
 
+  it.each([
+    ["device", "invalid_response"],
+    ["browser", "invalid_response"],
+    ["browser", "account_lookup_failed"],
+    ["browser", "credential_store_error"],
+  ] as const)("warns of failed revocation after %s login returns %s", async (flow, code) => {
+    provider.state.independentRevocation = true;
+    provider.state.failRevocation = true;
+    if (code === "invalid_response") provider.state.loginResponseOverrides = { expires_in: undefined };
+    const onRevocationWarning = vi.fn();
+    const { stderr, expectNoStdout } = captureOutput();
+    const auth = code === "credential_store_error"
+      ? failProfileWrite("setProfile", 1)
+      : createCliAuth({
+        ...options,
+        onRevocationWarning,
+        resolveAccount: code === "account_lookup_failed" ? async () => { throw new Error(); } : undefined,
+      });
+
+    await expect(auth.login({ ...login, flow })).rejects.toMatchObject({ code });
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(provider.state.revocationAttempts).toEqual([initialRefreshToken, initialAccessToken]);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
+    const warning = "The issuer could not revoke all credentials from the unsuccessful OAuth login.";
+    if (code === "credential_store_error") {
+      expect(stderr).toHaveBeenCalledWith(`${warning}\n`);
+    } else {
+      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        code: "revocation_unavailable", message: warning,
+      }));
+    }
+    expectNoStdout();
+  });
+
   it.each(["callback", "stderr"] as const)("falls back to the private file without a phantom cleanup warning on %s", async (reporter) => {
     const file = credentials();
     file.setProfile("existing", { backend: "https://example.test", key: "test-existing-profile" });
@@ -496,8 +536,7 @@ describe("CLI OAuth authentication", () => {
   it("clears the local pointer and reports incomplete revocation for a missing keychain entry", async () => {
     const { auth } = await unavailableKeychainAuth("missing");
     await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
-    expect(credentials().listProfiles()).toEqual([]);
-    expect(provider.state.revocations).toEqual([]);
+    expectLocalProfileRemovedWithoutRevocation();
     await expect(auth.logout()).resolves.toBeUndefined();
   });
 
@@ -530,8 +569,7 @@ describe("CLI OAuth authentication", () => {
       } else {
         await expect(logout).resolves.toBeUndefined();
       }
-      expect(credentials().listProfiles()).toEqual([]);
-      expect(provider.state.revocations).toEqual([]);
+      expectLocalProfileRemovedWithoutRevocation();
     });
   });
 
@@ -594,15 +632,20 @@ describe("CLI OAuth authentication", () => {
       scopes: ["memotron:read"],
     });
     expect(await provider.tokenStatus(rotatedAccessToken)).toBe(401);
+    if (!rotate) expect(provider.hasActiveRefreshToken(refreshToken)).toBe(false);
     expectNoStdout();
     await expectRefreshRequiresLogin();
   });
 
-  it.each(["revoked", "retry", "write failure"] as const)("cleans up a rotation after %s", async (outcome) => {
+  it.each(["revoked", "retry", "write failure", "unchanged refresh token"] as const)("cleans up a rotation after %s", async (outcome) => {
     provider.state.independentRevocation = true;
     let auth = await loggedInAuth();
     if (outcome === "write failure") auth = failProfileWrite("setProfile", 2);
     else provider.state.refreshResponseOverrides = { expires_in: undefined };
+    if (outcome === "unchanged refresh token") {
+      provider.state.rotateRefreshToken = false;
+      provider.state.refreshResponseOverrides.refresh_token = initialRefreshToken;
+    }
     provider.state.failRevocation = outcome === "retry";
 
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({
@@ -611,6 +654,7 @@ describe("CLI OAuth authentication", () => {
     const retry = outcome === "retry";
     expect(await provider.tokenStatus(rotatedAccessToken)).toBe(retry ? 204 : 401);
     expect(provider.hasActiveRefreshToken(rotatedRefreshToken)).toBe(retry);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(false);
     await expectRefreshRequiresLogin();
 
     provider.state.failRevocation = false;
@@ -756,10 +800,54 @@ describe("CLI OAuth authentication", () => {
       provider.state.accessRevocationError = undefined;
       await auth.logout({ revoke: operation !== "local cleanup" });
       expect(await provider.tokenStatus(initialAccessToken)).toBe(
-        operation === "logout" && code === "revocation_unavailable" ? 401 : 204,
+        operation !== "local cleanup" && code === "revocation_unavailable" ? 401 : 204,
       );
       expect(provider.state.revocations.filter((token) => token === initialRefreshToken)).toHaveLength(1);
       expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it.each(["successful", "failed"] as const)("cleans up both older bearers after a %s rotation following re-login", async (rotation) => {
+    provider.state.independentRevocation = true;
+    const { auth, keychain } = await loggedInWithKeychain();
+    provider.state.failRevocation = initialAccessToken;
+    await expectReplacementLogin(auth);
+
+    const reader = createCliAuth({ ...options, keychain });
+    await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "session_changed" });
+    if (rotation === "failed") {
+      provider.state.refreshResponseOverrides = { expires_in: undefined };
+      provider.state.failRevocation = rotatedAccessToken;
+      await expect(reader.getAccessToken({ rejectedToken: replacementAccessToken })).rejects.toMatchObject({ code: "invalid_response" });
+      await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    } else {
+      await expect(reader.getAccessToken({ rejectedToken: replacementAccessToken })).resolves.toBe(rotatedAccessToken);
+    }
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    provider.state.failRevocation = false;
+    await expectLoggedOutAndRevoked(reader, initialAccessToken, rotatedAccessToken);
+    if (rotation === "failed") expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
+  });
+
+  it("retries a retained bearer's revocation at its original issuer on re-login", async () => {
+    provider.state.independentRevocation = true;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    provider.state.failRevocation = initialAccessToken;
+    const next = await startAuthProvider();
+    next.state.firstAccessToken = "test-other-issuer-bearer";
+    try {
+      const nextLogin = { ...login, issuer: next.issuer, flow: "device" } as const;
+      await auth.login(nextLogin);
+      expect(await auth.getAccessToken()).toBe(next.state.firstAccessToken);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+
+      provider.state.failRevocation = false;
+      await auth.login(nextLogin);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+      expect(await next.tokenStatus(next.state.firstAccessToken)).toBe(401);
+      expect(await next.tokenStatus(replacementAccessToken)).toBe(204);
+    } finally {
+      await next.close();
+    }
   });
 
   it.each(["login", "logout"] as const)("leaves an unusable session if a %s write fails after revocation", async (operation) => {
@@ -812,8 +900,7 @@ describe("CLI OAuth authentication", () => {
     fetcher.mockClear();
     await auth.logout({ revoke: false });
     expect(fetcher).not.toHaveBeenCalled();
-    expect(credentials().listProfiles()).toEqual([]);
-    expect(provider.state.revocations).toEqual([]);
+    expectLocalProfileRemovedWithoutRevocation();
     fetcher.mockImplementation(fetch);
     await expectReplacementLogin(auth);
   });

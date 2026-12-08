@@ -14,11 +14,17 @@ export interface CliAuthKeychain {
   delete(service: string, account: string): Promise<void>;
 }
 
+export interface CleanupBearer {
+  issuer: string;
+  clientId: string;
+  accessToken: string;
+}
+
 export interface Session extends OAuthClient, OAuthTokens {
   account: string | null;
   previousAccessTokenHash?: string;
   refreshPending?: true;
-  pendingAccessToken?: string;
+  cleanupBearers?: CleanupBearer[];
 }
 
 export type ReportCleanup = (warning?: CliAuthError) => void;
@@ -38,7 +44,7 @@ function storedSession(value: string): Session {
     const data = requireObject(JSON.parse(value));
     const {
       issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
-      previousAccessTokenHash, refreshPending, pendingAccessToken,
+      previousAccessTokenHash, refreshPending, pendingAccessToken, cleanupBearers,
     } = data;
     if (typeof issuer === "string" && typeof clientId === "string" &&
         (resource === undefined || typeof resource === "string") && isBearer(accessToken) &&
@@ -48,10 +54,17 @@ function storedSession(value: string): Session {
         (previousAccessTokenHash === undefined ||
           (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
         (refreshPending === undefined || refreshPending === true) &&
-        (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken)))) {
+        (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken))) &&
+        (cleanupBearers === undefined || (Array.isArray(cleanupBearers) && cleanupBearers.every((bearer) => {
+          const entry = requireObject(bearer);
+          return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken);
+        })))) {
+      const retained = pendingAccessToken === undefined
+        ? cleanupBearers
+        : [...(cleanupBearers ?? []), { issuer, clientId, accessToken: pendingAccessToken }];
       return {
         issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
-        previousAccessTokenHash, refreshPending, pendingAccessToken,
+        previousAccessTokenHash, refreshPending, cleanupBearers: retained,
       };
     }
   } catch {
