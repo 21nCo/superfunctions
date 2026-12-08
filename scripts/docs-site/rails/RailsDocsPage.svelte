@@ -5,6 +5,7 @@
   import Breadcrumbs from "@docsfn/svelte/Breadcrumbs.svelte";
   import Pagination from "@docsfn/svelte/Pagination.svelte";
   import InstallBar from "./InstallBar.svelte";
+  import { scrollTables } from "./scroll-tables";
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
 
@@ -89,7 +90,7 @@
       <section class="sf-frame sf-row" aria-label="Overview">
         <div class="sf-rail"><span class="sf-num">02</span></div>
         <div class="sf-body rails-home-body">
-          {#key rails.route}<DocsContent compiled={data.compiled} />{/key}
+          {#key rails.route}<div use:scrollTables><DocsContent compiled={data.compiled} /></div>{/key}
         </div>
         <div class="sf-rail" aria-hidden="true"></div>
       </section>

@@ -436,8 +436,7 @@ body {
   min-width: 0;
   max-width: 100%;
 }
-.rails-home-body table {
-  display: block;
+.rails-table-scroll {
   max-width: 100%;
   overflow-x: auto;
 }
