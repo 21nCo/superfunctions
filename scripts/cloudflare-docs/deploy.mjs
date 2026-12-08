@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
+import { OG_IMAGE_PATH } from "../fumadocs-next-config.mjs";
 import {
   devAccountId,
   docsProducts,
@@ -134,6 +135,13 @@ function deployNextStatic(productId, docsDir, name) {
   const nextAssets = path.join(outDir, "_next");
   if (fs.existsSync(nextAssets)) {
     copyDir(nextAssets, path.join(stageDir, "docs", "_next"));
+  }
+
+  // The routes only send /docs* to this Worker, so the site metadata points at a copy
+  // of the exported Open Graph image under /docs (OG_IMAGE_PATH).
+  const ogImage = path.join(outDir, "opengraph-image");
+  if (fs.existsSync(ogImage)) {
+    fs.copyFileSync(ogImage, path.join(stageDir, ...OG_IMAGE_PATH.split("/").filter(Boolean)));
   }
 
   const apiAssets = path.join(outDir, "api");

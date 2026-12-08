@@ -13,6 +13,9 @@ if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL) {
 }
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? defaultSiteUrl;
 
+// Cloudflare builds serve only /docs*, so the image is staged there (scripts/fumadocs-next-config.mjs).
+const ogImage = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
+
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   // Only live builds are indexable; previews and local builds are noindex.
@@ -32,7 +35,7 @@ export const metadata: Metadata = {
       "Documentation for DataFn, the data processing and synchronization toolkit in Superfunctions.",
     images: [
       {
-        url: "/opengraph-image",
+        url: ogImage,
         width: 1200,
         height: 630,
         alt: "DataFn Docs",
@@ -44,7 +47,7 @@ export const metadata: Metadata = {
     title: "DataFn Docs",
     description:
       "Documentation for DataFn, the data processing and synchronization toolkit in Superfunctions.",
-    images: ["/opengraph-image"],
+    images: [ogImage],
   },
 };
 

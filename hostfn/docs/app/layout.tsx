@@ -19,6 +19,9 @@ const siteUrl = rawSiteUrl.match(/^https?:\/\//i)
   ? rawSiteUrl
   : `https://${rawSiteUrl}`;
 
+// Cloudflare builds serve only /docs*, so the image is staged there (scripts/fumadocs-next-config.mjs).
+const ogImage = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
+
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   // Only live builds are indexable; previews and local builds are noindex.
@@ -38,7 +41,7 @@ export const metadata: Metadata = {
       "Documentation for HostFn, deployment and server management tooling in Superfunctions.",
     images: [
       {
-        url: "/opengraph-image",
+        url: ogImage,
         width: 1200,
         height: 630,
         alt: "HostFn Docs",
@@ -50,7 +53,7 @@ export const metadata: Metadata = {
     title: "HostFn Docs",
     description:
       "Documentation for HostFn, deployment and server management tooling in Superfunctions.",
-    images: ["/opengraph-image"],
+    images: [ogImage],
   },
 };
 

@@ -76,7 +76,7 @@ export async function generateMetadata(props: {
 
   const data = page.data as typeof page.data & LoadedDocsPageData;
   const docsPath = params.slug?.length ? `/docs/${params.slug.join("/")}` : "/docs";
-  const image = "/opengraph-image";
+  const image = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
 
   return {
     title: data.title,

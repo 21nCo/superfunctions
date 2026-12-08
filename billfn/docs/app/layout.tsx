@@ -10,6 +10,9 @@ const siteUrl =
     ? "http://localhost:6004"
     : "https://billfn.com");
 
+// Cloudflare builds serve only /docs*, so the image is staged there (scripts/fumadocs-next-config.mjs).
+const ogImage = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
+
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   // Only live builds are indexable; previews and local builds are noindex.
@@ -29,7 +32,7 @@ export const metadata: Metadata = {
       "Documentation for BillFn, the billing, subscriptions, and entitlement system in Superfunctions.",
     images: [
       {
-        url: "/opengraph-image",
+        url: ogImage,
         width: 1200,
         height: 630,
         alt: "BillFn Docs",
@@ -41,7 +44,7 @@ export const metadata: Metadata = {
     title: "BillFn Docs",
     description:
       "Documentation for BillFn, the billing, subscriptions, and entitlement system in Superfunctions.",
-    images: ["/opengraph-image"],
+    images: [ogImage],
   },
 };
 

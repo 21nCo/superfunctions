@@ -8,6 +8,9 @@ const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ??
   "https://searchfn.com";
 
+// Cloudflare builds serve only /docs*, so the image is staged there (scripts/fumadocs-next-config.mjs).
+const ogImage = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
+
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   // Only live builds are indexable; previews and local builds are noindex.
@@ -27,7 +30,7 @@ export const metadata: Metadata = {
       "Documentation for SearchFn, full-text indexing and retrieval utilities in Superfunctions.",
     images: [
       {
-        url: "/opengraph-image",
+        url: ogImage,
         width: 1200,
         height: 630,
         alt: "SearchFn Docs",
@@ -39,7 +42,7 @@ export const metadata: Metadata = {
     title: "SearchFn Docs",
     description:
       "Documentation for SearchFn, full-text indexing and retrieval utilities in Superfunctions.",
-    images: ["/opengraph-image"],
+    images: [ogImage],
   },
 };
 
