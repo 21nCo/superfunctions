@@ -1,5 +1,6 @@
 import { buildRegistry, type BuiltRegistry } from './build-registry';
 import { checksumFile, readLockFile, type UifnLockFile } from './lockfile';
+import { inferFrameworkDependencies } from './plan';
 import { assertContainedPath } from './transaction';
 
 export type DiffStatus = 'unchanged' | 'locally-modified' | 'registry-update-available' | 'checksum-mismatch' | 'missing-file' | 'catalog-mismatch' | 'unsafe-path';
@@ -36,7 +37,17 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
   const entries = Object.entries(lockfile.items).flatMap(([lockKey, entry]) => {
     if (keys && !keys.has(lockKey)) return [];
     const manifest = registry.byLockKey[lockKey];
-    const incomingFiles = new Map(manifest?.frameworks?.[entry.framework]?.files.map((file) => [file.destination, file.outputSha256]) ?? []);
+    const incomingFramework = manifest?.frameworks?.[entry.framework];
+    const incomingFiles = new Map(incomingFramework?.files.map((file) => [file.destination, file.outputSha256]) ?? []);
+    const incomingDependencies = catalogMatches && manifest && incomingFramework
+      ? inferFrameworkDependencies(manifest, entry.framework)
+      : undefined;
+    const dependenciesChanged = incomingDependencies !== undefined && (
+      !Array.isArray(entry.dependencies) || entry.dependencies.length !== incomingDependencies.length ||
+      incomingDependencies.some(incoming => !entry.dependencies.some(installed =>
+        installed?.name === incoming.name && installed.version === incoming.version && installed.relationship === incoming.relationship,
+      ))
+    );
     return entry.files.map((file): DiffEntry => {
       const incomingSha256 = incomingFiles.get(file.path);
       const baseSha256 = file.installedSha256;
@@ -50,7 +61,7 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
           localSha256 = checksumFile(rootDir, file.path);
           if (localSha256 !== file.installedSha256) status = 'locally-modified';
           else if (!catalogMatches) status = 'catalog-mismatch';
-          else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version) status = 'registry-update-available';
+          else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version || dependenciesChanged) status = 'registry-update-available';
           else status = 'unchanged';
         }
       } catch (cause) {

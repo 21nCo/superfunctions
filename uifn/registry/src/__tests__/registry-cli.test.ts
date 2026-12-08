@@ -202,8 +202,10 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const { current } = previousPin(rootDir, '@uifn/solid');
       expect(updateInstalled({ rootDir, lockKeys: ['button'] }).ok).toBe(true);
       expect(readLockFile(rootDir).catalogSha256).toBe(buildRegistry().trust.catalogSha256);
+      expect(diffInstalled(rootDir)).toMatchObject({ ok: false, changed: [{ lockKey: 'component:badge', status: 'registry-update-available' }] });
       expect(updateInstalled({ rootDir, lockKeys: ['badge'] }).ok).toBe(true);
       expect(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).dependencies['@uifn/solid']).toBe(current);
+      expect(diffInstalled(rootDir)).toMatchObject({ ok: true, changed: [] });
     });
   });
 
