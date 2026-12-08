@@ -1,0 +1,19 @@
+uifn/svelte/tests/aria-references-ssr.test.ts
+  s_834b8d3f63c667::t_59123057804f77 29-30,36,46,48-49,101,120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "33f532b582f7c0029b928eef3c2a22590403627c",
+  "prompts": {},
+  "sessions": {
+    "s_834b8d3f63c667": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9571c47-d1ea-4f82-9663-51d264490361",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
