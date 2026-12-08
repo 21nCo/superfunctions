@@ -1,6 +1,6 @@
 {
   "name": "@uifn/svelte",
-  "version": "0.0.14",
+  "version": "0.0.16",
   "description": "Catalog-complete, permanently headless Svelte 5 compounds for uifn primitives",
   "type": "module",
   "main": "dist/index.js",
@@ -54,9 +54,9 @@
     "prepack": "npm run generate:check && npm run build"
   },
   "dependencies": {
-    "@uifn/adapter-kit": "0.0.12",
-    "@uifn/core": "0.0.13",
-    "@uifn/dom": "0.0.12"
+    "@uifn/adapter-kit": "0.0.14",
+    "@uifn/core": "0.0.15",
+    "@uifn/dom": "0.0.14"
   },
   "peerDependencies": {
     "svelte": ">=5.20.0 <6"

@@ -1,6 +1,6 @@
 {
   "name": "@uifn/storybook",
-  "version": "0.0.14",
+  "version": "0.0.16",
   "description": "Storybook preset and compatibility surface for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -42,8 +42,8 @@
     "prepack": "npm run generate:check && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "@uifn/registry": "0.0.13",
-    "@uifn/theme": "0.0.8"
+    "@uifn/registry": "0.0.15",
+    "@uifn/theme": "0.0.10"
   },
   "peerDependencies": {
     "react": ">=18 <20",

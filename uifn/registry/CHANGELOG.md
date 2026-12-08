@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.15
+
+- Regenerate the catalog for the appearance boot and apply APIs.
+
+## 0.0.14
+
+- Regenerate the catalog for the updated appearance package versions.
+
 ## 0.0.13
 
 - Advance obsolete first-party dependency pins during source updates when the prior catalog records them.

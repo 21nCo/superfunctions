@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
 ## 0.0.14
 
 - Update exact UIfn package versions for token and registry hardening.
