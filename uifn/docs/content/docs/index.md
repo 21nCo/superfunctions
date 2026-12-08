@@ -23,6 +23,12 @@ npm install @uifn/components-svelte
 npm install @uifn/components-solid
 ```
 
+Import the shared styles once in your app to apply the public visual defaults:
+
+```ts
+import "@uifn/components/styles.css";
+```
+
 ## Pages
 
 - [Stable package graph](/docs/stable-package-graph)

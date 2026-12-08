@@ -4,7 +4,8 @@ description: "Generate one SVG with a symbol for every configured icon and compa
 ---
 
 Generate one SVG with a symbol for every configured icon and companions for
-React and Svelte 5.
+React and Svelte 5. The example uses the Lucide and Phosphor sets, so install
+`@iconify-json/lucide` and `@iconify-json/ph` first.
 
 ```json
 {
