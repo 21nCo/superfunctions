@@ -1,0 +1,23 @@
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_0b69746b0c6e0a::t_ae3d378b1a014b 48,60-85,131,133,139-140,306-308
+uifn/examples/README.md
+  s_0b69746b0c6e0a::t_4b06058bcb5b25 51
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_0b69746b0c6e0a::t_f5ddf04cb073d8 2321-2323,2333-2335,16687-16690,16693-16696,16699-16702,16759-16762,16765-16768,16771-16774
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e96583e21c06e1252c19162be637de6625eeaa69",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
