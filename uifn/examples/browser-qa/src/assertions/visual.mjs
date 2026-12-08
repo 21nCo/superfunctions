@@ -57,15 +57,19 @@ function createRobustHashes(image) {
   });
 }
 
-function matchesShapePixels(key, actual, expectedHash) {
-  if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return false;
+function readShapeReference(key, actual, expectedHash) {
+  if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
   const imagePath = path.join(path.dirname(baselinePath), "svelte-shapes", `${key.theme}-${key.shape}.png`);
-  if (!existsSync(imagePath)) return false;
-  const expectedBuffer = readFileSync(imagePath);
-  if (createHash("sha256").update(expectedBuffer).digest("hex") !== expectedHash) return false;
-  const expected = PNG.sync.read(expectedBuffer);
-  if (actual.width !== expected.width || actual.height !== expected.height) return false;
+  if (!existsSync(imagePath)) return;
+  const buffer = readFileSync(imagePath);
+  if (createHash("sha256").update(buffer).digest("hex") !== expectedHash) return;
+  const expected = PNG.sync.read(buffer);
+  if (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height) return;
+  if (actual.width !== expected.width || actual.height !== expected.height) return;
+  return expected;
+}
 
+function matchesShapePixels(actual, expected) {
   // Repeat captures on the pinned renderer differed by up to 4 channel values
   // on 31 pixels. Keep the allowance small enough to catch changes in shape.
   let changedPixels = 0;
@@ -88,7 +92,7 @@ function resolveBaseline(key, hash, robustHashes, screenshot, requireBaseline) {
   const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
   const expectedHash = manifest.hashes[baselineKey];
   const expectedRobustHashes = manifest.robustHashes[baselineKey];
-  const robustMatch = Array.isArray(expectedRobustHashes) &&
+  const robustMatch = !key.shape && Array.isArray(expectedRobustHashes) &&
     expectedRobustHashes.some((expected, index) => expected === robustHashes[index]);
 
   if (updateAllowed) {
@@ -127,16 +131,18 @@ function resolveBaseline(key, hash, robustHashes, screenshot, requireBaseline) {
     };
   }
 
-  const exactMatch = expectedHash === hash;
-  const pixelMatch = !exactMatch && !robustMatch && key.shape && matchesShapePixels(key, screenshot, expectedHash);
+  const reference = key.shape ? readShapeReference(key, screenshot, expectedHash) : undefined;
+  const validReference = !key.shape || Boolean(reference);
+  const exactMatch = validReference && expectedHash === hash;
+  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference);
   return {
-    ok: !requireBaseline || exactMatch || robustMatch || Boolean(pixelMatch),
+    ok: !requireBaseline || exactMatch || robustMatch || pixelMatch,
     mode: "threshold-hash-manifest",
     key: baselineKey,
     path: reportedBaselinePath(),
     updateAllowed,
     updateEnv: "UIFN_UPDATE_VISUAL_BASELINES",
-    status: exactMatch ? "matched" : robustMatch ? "matched-within-threshold" :
+    status: !validReference ? "invalid-reference" : exactMatch ? "matched" : robustMatch ? "matched-within-threshold" :
       pixelMatch ? "matched-with-pixel-tolerance" : "mismatched",
     expectedHash,
     actualHash: hash,
