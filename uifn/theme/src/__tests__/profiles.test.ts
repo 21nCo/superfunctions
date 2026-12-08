@@ -138,7 +138,6 @@ describe('appearance profile store', () => {
     const storage = createMemoryProfileStorage();
     const stored = JSON.stringify({ schemaVersion: 2, activeId: 'test-night-id', future: 'test-root-metadata', profiles: [
       { id: 'test-night-id', name: 'Night', updatedAt: '2026-01-01T00:00:00.000Z', appearance: { scheme: { mode: 'dark' }, typeface: 'test-removed-font', future: true }, future: true },
-      { id: 'test-duplicate-id', name: 'night', appearance: {} },
       { futureProfile: 'test-opaque-row' },
     ] });
     storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
@@ -150,7 +149,6 @@ describe('appearance profile store', () => {
       { path: 'profiles[0].future', reason: 'unknown-field' },
       { path: 'profiles[0].appearance.typeface', reason: 'invalid-field' },
       { path: 'profiles[1]', reason: 'invalid-field' },
-      { path: 'profiles[2]', reason: 'invalid-field' },
     ]));
     expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
     store.select('test-night-id');
@@ -192,6 +190,33 @@ describe('appearance profile store', () => {
     const store = createProfileStore(storage, { createId: () => 'test-memory-id' });
     const profile = store.save('Temporary', night);
     expect(store.select(profile.id)).toBe(profile);
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+  });
+
+  it('reserves an unresolved active ID until the user clears it', () => {
+    const storage = createMemoryProfileStorage();
+    const activeId = 'test-unresolved-active-id';
+    const stored = JSON.stringify({ schemaVersion: 2, activeId, profiles: [{ id: 'test-readable-id', name: 'Readable', appearance: {} }] });
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
+    const store = createProfileStore(storage, { createId: () => activeId });
+    expect(store.active).toBeUndefined();
+    expect(() => store.save('Night', night)).toThrow('A unique profile ID is required.');
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+    store.select(null);
+    expect(store.save('Night', night).id).toBe(activeId);
+    expect(store.active).toBeUndefined();
+  });
+
+  it.each([true, false])('preserves both rows when a readable ID collides with an opaque ID (opaque first: %s)', opaqueFirst => {
+    const storage = createMemoryProfileStorage();
+    const opaque = { id: 'test-shared-id', label: 'Future Profile' };
+    const readable = { id: 'test-shared-id', name: 'Readable', appearance: {} };
+    const pair = opaqueFirst ? [opaque, readable] : [readable, opaque];
+    const stored = JSON.stringify({ schemaVersion: 2, profiles: [...pair, { id: 'test-other-id', name: 'Other', appearance: {} }] });
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
+    const store = createProfileStore(storage);
+    expect(store.list().map(profile => profile.name)).toEqual(['Readable', 'Other']);
+    expect(store.rename('test-other-id', 'Renamed').name).toBe('Renamed');
     expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
   });
 

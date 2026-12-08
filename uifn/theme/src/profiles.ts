@@ -163,7 +163,9 @@ export function createProfileStore(
   const opaqueIds = new Set<string>();
   const names = new Intl.Collator('en', { usage: 'search', sensitivity: 'accent' });
   const repairs: AppearanceRepair[] = [];
+  // Keep a newer schema's unresolved selection until the user explicitly changes it.
   let activeId: unknown = null;
+  let conflictingRows = false;
   let serialized: string | null | undefined;
   try { serialized = storage.get(key); } catch { /* Start with an empty in-memory store. */ }
 
@@ -191,11 +193,16 @@ export function createProfileStore(
     if (version !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(stored, ['schemaVersion', 'activeId', 'profiles'], '', repairs);
     if (Array.isArray(stored.profiles)) {
+      const seenIds = new Set<string>();
       for (const [index, value] of stored.profiles.entries()) {
         const path = `profiles[${index}]`;
         const entry = record(value);
         const id = entry?.id;
         const name = trimName(entry?.name);
+        if (typeof id === 'string' && id.trim()) {
+          if (seenIds.has(id)) conflictingRows = true;
+          seenIds.add(id);
+        }
         if (!entry || typeof id !== 'string' || !id.trim() || !name) {
           repairs.push({ path, reason: 'invalid-field' });
           if (futureSchema) {
@@ -204,7 +211,8 @@ export function createProfileStore(
           }
           continue;
         }
-        if (rows.has(id) || opaqueIds.has(id) || nameTaken(name)) {
+        if (rows.has(id) || nameTaken(name)) {
+          conflictingRows = true;
           repairs.push({ path, reason: 'invalid-field' });
           continue;
         }
@@ -221,7 +229,8 @@ export function createProfileStore(
     if (!activeExists && stored.activeId != null) repairs.push({ path: 'activeId', reason: 'invalid-field' });
   } else if (parsed !== undefined) repairs.push({ path: 'profiles', reason: 'invalid-field' });
 
-  const compatible = !futureSchema || (Array.isArray(stored?.profiles) && (stored.profiles.length === 0 || list().length > 0));
+  const compatible = !futureSchema || (!conflictingRows && Array.isArray(stored?.profiles) &&
+    (stored.profiles.length === 0 || list().length > 0));
   const canPersist = serialized !== undefined && compatible;
 
   function persist() {
@@ -269,7 +278,9 @@ export function createProfileStore(
     save(name, appearance) {
       const validName = requireName(name);
       const id = (options.createId ?? randomProfileId)();
-      if (typeof id !== 'string' || !id.trim() || rows.has(id) || opaqueIds.has(id)) throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
+      if (typeof id !== 'string' || !id.trim() || rows.has(id) || opaqueIds.has(id) || activeId === id) {
+        throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
+      }
       return writeProfile(id, validName, repairAppearance(appearanceRecord(appearance), parser, [], 'appearance'));
     },
     rename(id, name) {
