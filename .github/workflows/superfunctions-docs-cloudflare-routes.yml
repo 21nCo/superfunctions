@@ -30,6 +30,11 @@ on:
           - filefn
           - searchfn
           - authfn
+          - catchfn
+          - iconfn
+          - logfn
+          - uifn
+          - watchfn
       environment:
         description: Docs route environment
         required: true
@@ -100,5 +105,10 @@ jobs:
           CLOUDFLARE_ZONE_ID_FILEFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_FILEFN_COM }}
           CLOUDFLARE_ZONE_ID_SEARCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_SEARCHFN_COM }}
           CLOUDFLARE_ZONE_ID_AUTHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_AUTHFN_COM }}
+          CLOUDFLARE_ZONE_ID_CATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_CATCHFN_COM }}
+          CLOUDFLARE_ZONE_ID_ICONFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_ICONFN_COM }}
+          CLOUDFLARE_ZONE_ID_LOGFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_LOGFN_COM }}
+          CLOUDFLARE_ZONE_ID_UIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_UIFN_DEV }}
+          CLOUDFLARE_ZONE_ID_WATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_WATCHFN_COM }}
           DOCS_PRODUCTS: ${{ github.event.inputs.product }}
         run: node scripts/cloudflare-docs/sync-routes.mjs live --products="$DOCS_PRODUCTS"

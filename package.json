@@ -56,6 +56,10 @@
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
+    "catchfn/docs",
+    "iconfn/docs",
+    "logfn/docs",
+    "watchfn/docs",
     "secfn/docs"
   ],
   "scripts": {
