@@ -10,10 +10,11 @@ export function symbolName(name: string): string {
 }
 
 export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
-  const symbols = icons.map(({ name, icon, license }) => ({
+  const symbols = icons.map(({ name, icon, license, tokenStroke }) => ({
     id: symbolName(name),
     icon,
     license,
+    tokenStroke,
   }));
   const xlink = symbols.some(({ icon }) => icon.body.includes('xlink:href=')) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : "";
   const svg = [
@@ -25,13 +26,15 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     "</svg>",
     "",
   ].join("\n");
-  const sizes = Object.fromEntries(symbols.map(({ id, icon }) => [id, { width: icon.width, height: icon.height }]));
+  const sizes = Object.fromEntries(symbols.map(({ id, icon, tokenStroke }) => [id, {
+    width: icon.width, height: icon.height, ...(tokenStroke ? { tokenStroke } : {}),
+  }]));
   const index = [
     `// ${generatedBy}`,
     `export const spriteUrl = ${JSON.stringify(spriteUrl)};`,
     `const sizes = ${JSON.stringify(sizes, null, 2)} as const;`,
     "export type IconName = keyof typeof sizes;",
-    "export const iconSizes: Readonly<Record<string, { width: number; height: number } | undefined>> = sizes;",
+    "export const iconSizes: Readonly<Record<string, { width: number; height: number; tokenStroke?: true } | undefined>> = sizes;",
     "",
   ].join("\n");
   return [

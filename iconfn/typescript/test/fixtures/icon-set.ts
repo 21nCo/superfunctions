@@ -24,7 +24,7 @@ export function writeFrameworkFixture(project: string, framework: "react" | "sve
   fixtureSet(project, "fixture", "CC-BY-4.0", {
     icons: {
       shape: { body: '<defs><path id="shape"/></defs><use href="#shape" fill="url(#shape)"/>' },
-      arrow: { body: '<path d="M0 0"/>' },
+      arrow: { body: '<path d="M0 0h8" stroke="currentColor" stroke-width="2"/>' },
     },
     aliases: { turned: { parent: "arrow", rotate: 1 } },
   });

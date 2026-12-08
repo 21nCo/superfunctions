@@ -36,4 +36,53 @@ describe("prepareIconBody", () => {
     const body = '<animate id="first" attributeName="opacity"/><animate attributeName="opacity" begin="first.repeat(2)"/>';
     expect(prepare(body)).toContain('begin="iconfn-FixtureIcon-1.repeat(2)"');
   });
+
+  it.each([
+    ['stroke="currentColor" stroke-width="2"', 'stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['stroke="url(#paint) currentColor" stroke-width="2"',
+      'stroke="url(#paint) currentColor" stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['style="stroke:url(#paint) currentColor;stroke-width:2"',
+      'style="stroke:url(#paint) currentColor;stroke-width:var(--iconfn-stroke-width, 2)"'],
+    ['style="fill:none;stroke: CURRENTCOLOR; stroke-width: 2px !important"',
+      'style="fill:none;stroke: CURRENTCOLOR;stroke-width: var(--iconfn-stroke-width, 2px) !important"'],
+  ])("gives authored stroke widths a token fallback in component bodies", (source, expected) => {
+    const markup = `<path ${source}/>`;
+    expect(prepare(markup)).toBe(markup);
+    expect(prepareIconBody(markup, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: true, body: `<path ${expected}/>`,
+    });
+  });
+
+  it.each([
+    '<path stroke="red" stroke-width="2"/>',
+    '<path stroke="currentColor" style="stroke:red" stroke-width="2"/>',
+    '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
+    '<defs><path id="shape" stroke="red" stroke-width="2"/></defs><use href="#shape" stroke="currentColor"/>',
+    '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
+    '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
+  ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: false, body: prepare(body),
+    });
+  });
+
+  it("detects currentColor inherited from a group", () => {
+    const body = '<g style="stroke:currentColor !important; stroke:red"><path stroke="inherit" stroke-width="2"/></g>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.tokenStroke).toBe(true);
+    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
+  it("detects an inherited currentColor stroke in a referenced symbol", () => {
+    const body = '<defs><symbol id="shape"><path stroke-width="2"/></symbol></defs><use href="#shape" stroke="currentColor"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.tokenStroke).toBe(true);
+    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
+  it.each(["bogus", "calc(1px + 1px)"])("preserves the authored inline width %s", (width) => {
+    const body = `<path stroke="currentColor" stroke-width="2" style="stroke-width:${width}"/>`;
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.body).toBe(`<path stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)" style="stroke-width:${width}"/>`);
+  });
 });
