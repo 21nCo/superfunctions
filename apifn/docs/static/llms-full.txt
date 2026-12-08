@@ -330,7 +330,7 @@ apifn check --write   # rewrite a stale spec instead of failing
 - `--base <git-ref>` — base is the spec committed at that ref. Git resolves the ref once to a commit; the spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is then walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried; when the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization. The blob is read as the object the walk found (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8; a file followed by `/` or `/.` in a link target is an error, not the spec. A path proven absent means a new contract, so the diff is skipped and reported, not failed; any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file or a spec outside the repository exits `2`
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
-- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: text that `JSON.parse` accepts stays JSON (flow-style YAML such as `{openapi: 3.1.0}` is YAML), other text that parses stays the YAML `generate` writes, and a missing or unparseable file follows the destination's suffix (`.json` is JSON)
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
 - `--format <type>` — `text` (default), `json` or `markdown`
 - `--report <path>` — also write the report to a file
 
@@ -1466,7 +1466,7 @@ npm install @apifn/mock
 
 - **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead)
 - **Three response modes** — Deterministic from schema, from examples, or randomized
-- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one is always reported missing and the request gets `400`
+- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one declared inline is always reported missing and the request gets `400`. A parameter declared through `$ref` is skipped entirely, so it is never checked
 - **Latency simulation** — Add a fixed response delay
 - **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
 - **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
@@ -1663,8 +1663,13 @@ export default defineConfig({
 ```bash
 npx @apifn/cli generate                      # → .apifn/openapi.yml
 npx @apifn/cli validate .apifn/openapi.yml   # validate the document
-npx @apifn/cli mock .apifn/openapi.yml       # mock server on :4010 (runs until stopped)
-npx @apifn/cli serve .apifn/openapi.yml      # explorer on :4100, in another terminal
+npx @apifn/cli mock .apifn/openapi.yml       # mock server on :4010, runs until stopped
+```
+
+Then, in another terminal:
+
+```bash
+npx @apifn/cli serve .apifn/openapi.yml      # interactive explorer on :4100
 ```
 
 [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md) and [Collections and tests](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/collections-and-tests.md) walk through these steps, including importing and running a collection.

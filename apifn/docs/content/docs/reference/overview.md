@@ -54,8 +54,13 @@ export default defineConfig({
 ```bash
 npx @apifn/cli generate                      # → .apifn/openapi.yml
 npx @apifn/cli validate .apifn/openapi.yml   # validate the document
-npx @apifn/cli mock .apifn/openapi.yml       # mock server on :4010 (runs until stopped)
-npx @apifn/cli serve .apifn/openapi.yml      # explorer on :4100, in another terminal
+npx @apifn/cli mock .apifn/openapi.yml       # mock server on :4010, runs until stopped
+```
+
+Then, in another terminal:
+
+```bash
+npx @apifn/cli serve .apifn/openapi.yml      # interactive explorer on :4100
 ```
 
 [Getting started](/docs/getting-started) and [Collections and tests](/docs/collections-and-tests) walk through these steps, including importing and running a collection.
