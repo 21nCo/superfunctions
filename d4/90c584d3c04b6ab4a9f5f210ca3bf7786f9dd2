@@ -1,0 +1,31 @@
+uifn/core/src/parts.ts
+  s_059a1787787e94::t_cb59faacd62110 481-482,523
+uifn/core/src/primitives/select-native.test.ts
+  s_059a1787787e94::t_6afba6e8d92b2b 41
+uifn/core/src/primitives/selection-control.ts
+  s_059a1787787e94::t_3d6a03968aa04d 1031-1033,1068-1073
+uifn/react/src/__tests__/select-native.test.tsx
+  s_059a1787787e94::t_bf3e993efbf558 9-10,72-80
+uifn/registry/src/__tests__/catalog.test.ts
+  s_059a1787787e94::t_b2126e34cc115b 39
+uifn/registry/src/plan.ts
+  s_059a1787787e94::t_cf94b837dee869 126
+uifn/registry/src/preset/compiler.ts
+  s_059a1787787e94::t_46685a78f421d5 284-286,293-295,301-304
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d490c584d3c04b6ab4a9f5f210ca3bf7786f9dd2",
+  "prompts": {},
+  "sessions": {
+    "s_059a1787787e94": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02e82758-1849-4e2f-bf9b-71324261a04a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
