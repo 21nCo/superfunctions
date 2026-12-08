@@ -45,9 +45,8 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   const sorted = (keys) => [...keys].sort((a, b) => a.sourceColumns[0].localeCompare(b.sourceColumns[0]));
   assert.deepEqual(sorted(foreignKeys), sorted(expectedKeys));
   assert.equal(before[0][0].restrict_parent, null);
-  assert.equal(statements.length, 1);
-  assert.equal(statements[0].params[0], table);
-  assert.ok(!statements[0].sql.includes(table));
+  assert.deepEqual(statements.map(({ params }) => params), [[table], [table, table, 'main']]);
+  assert.ok(statements.every(({ sql }) => !sql.includes(table)));
   assert.deepEqual(await readStoredRows(query), before);
 
   const emptyMapping = { table: 'no_references', columns: { id: 'entry_id' } };
@@ -113,7 +112,7 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   }
 });
 
-test('rejects qualified lookups that match a differently named catalog', async (t) => {
+test('selects qualified catalogs with SQLite ASCII case folding', async (t) => {
   const { query } = openNodeSqlite(t, [`
     ATTACH ':memory:' AS cafe;
     ATTACH ':memory:' AS "café";
@@ -121,18 +120,52 @@ test('rejects qualified lookups that match a differently named catalog', async (
     CREATE TABLE "café".entry (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) ON DELETE RESTRICT);
   `]);
   const mapping = { table: 'entry', schema: 'CAFé', columns: {} };
-  const native = await readSqliteModel(query, mapping);
-  assert.equal(native.status, 'ok');
-  assert.equal(native.inspection.schema, 'café');
-  assert.equal(native.inspection.foreignKeys[0].onDelete, 'RESTRICT');
-
   const widenedCollation = rewriteQuery(query,
     ['t.schema = r.schema COLLATE NOCASE', "t.schema IN ('cafe', 'café')"],
     ['d.name = r.schema COLLATE NOCASE', "d.name IN ('cafe', 'café')"]);
-  for (const name of ['entry', 'missing']) {
-    await assert.rejects(readSqliteModel(widenedCollation, { ...mapping, table: name }),
-      { message: 'SQLite catalog metadata did not match the requested schema' }, name);
+  const native = await readSqliteModel(widenedCollation, mapping);
+  assert.equal(native.status, 'ok');
+  assert.equal(native.inspection.schema, 'café');
+  assert.equal(native.inspection.foreignKeys[0].onDelete, 'RESTRICT');
+  assert.deepEqual(await readSqliteModel(widenedCollation, { ...mapping, table: 'missing' }), {
+    status: 'missing-table',
+  });
+});
+
+test('preserves case-insensitive SQLite lookup when NOCASE is case-sensitive', async (t) => {
+  const { query } = openNodeSqlite(t, [`
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.entry (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) ON DELETE RESTRICT);
+    ATTACH ':memory:' AS alphabetically_first;
+    CREATE TABLE alphabetically_first.entry (id INTEGER PRIMARY KEY);
+  `]);
+  const binaryCollation = [/COLLATE NOCASE/g, 'COLLATE BINARY'];
+  const binaryQuery = rewriteQuery(query, binaryCollation);
+  const qualified = { table: 'entry', schema: 'AUX', columns: {} };
+  const unqualified = { table: 'ENTRY', columns: {} };
+  for (const mapping of [qualified, unqualified]) {
+    const resolved = await readSqliteModel(binaryQuery, mapping);
+    assert.equal(resolved.status, 'ok');
+    assert.equal(resolved.inspection.schema, 'aux');
+    assert.equal(resolved.inspection.foreignKeys[0].onDelete, 'RESTRICT');
   }
+
+  const hiddenName = [/pragma_table_list\(r\.name\)/g,
+    '(SELECT NULL AS name, schema, type, ncol FROM pragma_table_list(r.name))'];
+  const redacted = rewriteQuery(query, binaryCollation, hiddenName);
+  await assert.rejects(readSqliteModel(redacted, unqualified),
+    { message: 'Could not confirm absence in the SQLite catalogs' });
+});
+
+test('fails if a temp table shadows the selected table between metadata reads', async (t) => {
+  const { db, query } = openNodeSqlite(t, ['CREATE TABLE entry (id INTEGER PRIMARY KEY)']);
+  const addTempTable = async (sql, params) => {
+    const rows = await query(sql, params);
+    if (!sql.includes('pragma_foreign_key_list')) db.exec('CREATE TEMP TABLE entry (id INTEGER PRIMARY KEY)');
+    return rows;
+  };
+  await assert.rejects(readSqliteModel(addTempTable, { table: 'entry', columns: {} }),
+    { message: 'SQLite table resolution changed during inspection' });
 });
 
 test('rejects missing SQLite metadata and keeps hidden target columns unresolved', async (t) => {
@@ -164,8 +197,8 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     ['foreign_key_list', table, unverifiedForeignKeys, hideForeignKeys],
     ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, unverifiedForeignKeys, hideForeignKeys],
     ['schema DDL', 'no_references', unverifiedForeignKeys, hideDdl],
-    ['schema names', 'missing', unverifiedAbsence, [/FROM "main"\.sqlite_schema\s+WHERE name IS NULL/g,
-      'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema) WHERE name IS NULL']],
+    ['schema names', 'missing', unverifiedAbsence, [/FROM "main"\.sqlite_schema/g,
+      'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema)']],
     ['database_list', 'attached_only', unverifiedCatalogOrder,
       [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
   ];

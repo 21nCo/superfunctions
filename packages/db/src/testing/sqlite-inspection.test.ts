@@ -29,6 +29,8 @@ const drizzleSchema = {
   default_empty: sqliteTable('no_references', { id: integer('entry_id').primaryKey() }),
   default_search: sqliteTable('entry_search', {}),
   default_missing: sqliteTable('missing_table', { id: integer('entry_id').primaryKey() }),
+  default_quotedTable: sqliteTable('x"."entry', { id: integer('entry_id').primaryKey() }),
+  default_quotedColumn: sqliteTable(table, { id: integer('entry"id').primaryKey() }),
 };
 const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as const;
 const driverSeedStatements = [...seedStatements, virtualTableStatement];
@@ -163,10 +165,14 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   expect(statements.slice(firstStatement)).toEqual([
     {
       sql: expect.stringContaining('pragma_table_list(r.name)'),
-      params: [table, null],
+      params: [table],
+    },
+    {
+      sql: expect.stringContaining('pragma_foreign_key_list(s.name, s.schema)'),
+      params: [table, table, 'main'],
     },
   ]);
-  expect(statements[firstStatement].sql).not.toContain(table);
+  for (const { sql } of statements.slice(firstStatement)) expect(sql).not.toContain(table);
   expect(await readStoredRows(query)).toEqual(before);
 
   for (const [emptyModel, emptyTable] of [['empty', 'no_references'], ['search', 'entry_search']]) {
@@ -266,9 +272,16 @@ it('keeps wrapped Kysely inspection on the transaction connection and scopes CRU
   expect(await adapter.count({ model })).toBe(1);
 });
 
-it('rejects mapped names SQLite would truncate at NUL before querying', async () => {
-  const { adapter, statements } = await openKysely();
-  await expectInspectionRejects(adapter, { model: 'invalid', fields: [] }, AdapterErrorCode.SCHEMA_INVALID);
+const unrenderableIdentifier = 'Drizzle SQLite cannot render identifiers containing double quotes';
+it.each([
+  ['NUL in a Kysely table name', openKysely, { model: 'invalid', fields: [] }, 'Invalid mapped SQLite identifier'],
+  ['a quote in a Drizzle table name', openDrizzleLocal, { model: 'quotedTable', fields: [] }, unrenderableIdentifier],
+  ['a quote in a Drizzle column name', openDrizzleLocal, { model: 'quotedColumn', fields: ['id'] }, unrenderableIdentifier],
+] as const)('rejects %s before querying', async (_name, open, params, message) => {
+  const { adapter, statements } = await open();
+  await expectInspectionRejects(adapter, { ...params, fields: [...params.fields] }, AdapterErrorCode.SCHEMA_INVALID, {
+    cause: expect.objectContaining({ message }),
+  });
   expect(statements).toEqual([]);
 });
 

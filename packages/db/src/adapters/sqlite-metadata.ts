@@ -6,71 +6,43 @@ export interface SqliteModelMapping {
   columns: Readonly<Record<string, string>>;
 }
 
-// Resolve unqualified names in SQLite's lookup order (temp, main, then attached
-// databases in attachment order). Read columns and outgoing keys in the same
-// statement so a concurrent DDL change cannot mix two versions of the table.
-function inspectionStatement(platform: 'sqlite' | 'd1', attachedSchemas: readonly string[]): string {
-  // D1 supports temp and main and denies PRAGMA database_list.
-  const join = platform === 'sqlite' ? 'JOIN pragma_database_list() AS d ON d.name = t.schema' : '';
-  const databaseOrder = platform === 'sqlite' ? 'd.seq' : '0';
-  const catalog = (schema: string) => `"${schema.replace(/"/g, '""')}".sqlite_schema`;
-  const ddl = (schema: string) => `(SELECT sql FROM ${catalog(schema)} WHERE name = t.name AND type = 'table')`;
-  const attachedDdl = attachedSchemas.map((schema) => `WHEN ? THEN ${ddl(schema)}`).join('\n');
-  // Check the catalogs independently of the table PRAGMAs. A NULL name can
-  // mean that SQLite's authorizer hid a catalog entry, so it prevents a match
-  // from being ruled out. SQLite's own catalog aliases have no catalog entry.
-  const noCatalogMatch = (schema: string) => `NOT EXISTS (
-    SELECT 1 FROM ${catalog(schema)}
-    WHERE name IS NULL OR (name = r.name COLLATE NOCASE AND COALESCE(type, 'table') IN ('table', 'view'))
-  )`;
-  const attachedCatalogChecks = attachedSchemas.map((schema) => `AND ${noCatalogMatch(schema)}`).join('\n');
-  // A redacted name can hide a candidate, and a NULL sequence sorts before
-  // every real sequence, including the override for temp.
-  const catalogLookupVerified = platform === 'sqlite'
-    ? `EXISTS (SELECT 1 FROM pragma_database_list() WHERE name = 'main')
-       AND NOT EXISTS (SELECT 1 FROM pragma_database_list() WHERE name IS NULL OR seq IS NULL)`
-    : '1';
-  const attachments = platform === 'sqlite'
-    ? `json((SELECT json_group_array(d.name) FROM pragma_database_list() AS d
-        WHERE d.name NOT IN ('main', 'temp') AND (r.schema IS NULL OR d.name = r.schema COLLATE NOCASE)))`
-    : "json('[]')";
+type SqlitePlatform = 'sqlite' | 'd1';
+
+type TableCandidate = {
+  schema: string;
+  name: string;
+  type: string;
+  columnCount: number;
+};
+
+function sqliteCatalog(schema: string): string {
+  return `"${schema.replace(/"/g, '""')}".sqlite_schema`;
+}
+
+function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, checkedSchemas: readonly string[] = []): string {
+  // D1 supports main and temp and denies PRAGMA database_list.
+  const catalogs = platform === 'd1'
+    ? "json_array(json_array('main', 0), json_array('temp', 1))"
+    : '(SELECT json_group_array(json_array(name, seq)) FROM pragma_database_list())';
+  const details = selected ? `
+    'ddl', (SELECT sql FROM ${sqliteCatalog(selected.schema)}
+      WHERE CAST(name AS BLOB) = CAST(s.name AS BLOB) AND CAST(type AS BLOB) = CAST('table' AS BLOB)),
+    'columns', json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(s.name, s.schema) AS c)),
+    'foreignKeys', json((SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
+      FROM pragma_foreign_key_list(s.name, s.schema) AS f))
+  ` : `
+    'checkedCatalogs', json_array(${checkedSchemas.map((schema) =>
+      `json((SELECT json_group_array(json_array(name, type)) FROM ${sqliteCatalog(schema)}))`).join(', ')})
+  `;
   return `
-  WITH requested AS (SELECT ? AS name, ? AS schema),
-  resolved AS (
-    SELECT t.name, t.schema, t.type, t.ncol
-    FROM requested AS r CROSS JOIN pragma_table_list(r.name) AS t
-    ${join}
-    WHERE (r.schema IS NULL OR t.schema = r.schema COLLATE NOCASE)
-    ORDER BY CASE WHEN t.schema = 'temp' THEN -1 ELSE ${databaseOrder} END
-    LIMIT 1
-  )
+  WITH requested AS (SELECT ? AS name)${selected ? ', selected AS (SELECT ? AS name, ? AS schema)' : ''}
   SELECT ' ' || json_object(
-    'catalogLookupVerified', ${catalogLookupVerified},
-    'name', t.name,
-    'schema', t.schema,
-    'type', t.type,
-    'columnCount', t.ncol,
-    'ddl', CASE t.schema
-      WHEN 'main' THEN ${ddl('main')}
-      WHEN 'temp' THEN ${ddl('temp')}
-      ${attachedDdl}
-    END,
-    'attachedSchemas', CASE WHEN t.name IS NULL THEN ${attachments} END,
-    'noCatalogMatch', CASE WHEN t.name IS NULL THEN
-      r.name COLLATE NOCASE NOT IN ('sqlite_schema', 'sqlite_master', 'sqlite_temp_schema', 'sqlite_temp_master')
-      AND (COALESCE(r.schema <> 'main' COLLATE NOCASE, 0) OR ${noCatalogMatch('main')})
-      AND (COALESCE(r.schema <> 'temp' COLLATE NOCASE, 0) OR ${noCatalogMatch('temp')})
-      ${attachedCatalogChecks}
-    END,
-    'columns', CASE WHEN t.name IS NOT NULL THEN
-      json((SELECT json_group_array(c.name) FROM pragma_table_xinfo(t.name, t.schema) AS c))
-    END,
-    'foreignKeys', CASE WHEN t.name IS NOT NULL THEN
-      json((SELECT json_group_array(json_array(f.id, f.seq, f."table", f."from", f."to", f.on_delete, f.on_update))
-        FROM pragma_foreign_key_list(t.name, t.schema) AS f))
-    END
+    'catalogs', json(${catalogs}),
+    'tables', json((SELECT json_group_array(json_array(t.schema, t.name, t.type, t.ncol))
+      FROM pragma_table_list(r.name) AS t)),
+    ${details}
   ) AS metadata
-  FROM requested AS r LEFT JOIN resolved AS t ON 1
+  FROM requested AS r${selected ? ' CROSS JOIN selected AS s' : ''}
   `;
 }
 
@@ -84,34 +56,45 @@ export async function readSqliteModel(
   mapping: SqliteModelMapping,
   platform: 'sqlite' | 'd1' = 'sqlite',
 ): Promise<InspectionResult> {
-  const initial = await readMetadata(query, mapping, platform);
-  if (initial.name === null) {
-    const { attachedSchemas } = initial;
-    if (initial.noCatalogMatch !== 1 || !Array.isArray(attachedSchemas) || !attachedSchemas.every(isName)) {
+  const initial = await readMetadata(query, snapshotStatement(platform), [mapping.table]);
+  const { table: selected, schemas } = resolveTable(initial, mapping);
+  if (selected === undefined) {
+    if (isCatalogAlias(mapping.table)) throw new Error('Could not confirm absence in the SQLite catalogs');
+    if (schemas.length === 0) return { status: 'missing-table' };
+
+    // table_list can be hidden by an authorizer. Check the same search set
+    // against sqlite_schema before reporting a table absent.
+    const absence = await readMetadata(query, snapshotStatement(platform, undefined, schemas), [mapping.table]);
+    const current = resolveTable(absence, mapping);
+    const checked = absence.checkedCatalogs;
+    if (current.table !== undefined || !Array.isArray(checked) || checked.length !== schemas.length ||
+      current.schemas.some((schema) => !schemas.includes(schema))) {
       throw new Error('Could not confirm absence in the SQLite catalogs');
     }
-    if (attachedSchemas.length > 0) {
-      const verified = await readMetadata(query, mapping, platform, attachedSchemas);
-      const checkedSchemas = verified.attachedSchemas;
-      if (verified.name !== null || verified.noCatalogMatch !== 1 || !Array.isArray(checkedSchemas) ||
-        checkedSchemas.length !== attachedSchemas.length || attachedSchemas.some((schema) => !checkedSchemas.includes(schema))) {
-        throw new Error('Could not confirm absence in the attached SQLite catalogs');
+    const requestedName = foldIdentifier(mapping.table);
+    for (const schema of current.schemas) {
+      const entries = checked[schemas.indexOf(schema)];
+      if (!Array.isArray(entries) || entries.some((entry) => !Array.isArray(entry) || entry.length !== 2 ||
+        !isName(entry[0]) || (foldIdentifier(entry[0]) === requestedName &&
+          (entry[1] === 'table' || entry[1] === 'view' || entry[1] === null)))) {
+        throw new Error(schema === 'main' || schema === 'temp'
+          ? 'Could not confirm absence in the SQLite catalogs'
+          : 'Could not confirm absence in the attached SQLite catalogs');
       }
     }
     return { status: 'missing-table' };
   }
 
-  // Qualifying an attached catalog requires its name up front. Read the full
-  // result again so the DDL and PRAGMAs describe the same schema snapshot.
-  let metadata = initial;
-  if (platform === 'sqlite' && isName(initial.schema) && initial.schema !== 'main' && initial.schema !== 'temp' &&
-    Array.isArray(initial.foreignKeys) && initial.foreignKeys.length === 0) {
-    metadata = await readMetadata(query, mapping, platform, [initial.schema]);
-    if (metadata.schema !== initial.schema) throw new Error('SQLite table resolution changed during inspection');
+  // Verify the winner in the same snapshot as the DDL, column and FK reads
+  // so a concurrent schema change cannot make those reads describe a decoy.
+  const metadata = await readMetadata(query, snapshotStatement(platform, selected), [mapping.table, selected.name, selected.schema]);
+  const winner = resolveTable(metadata, mapping).table;
+  if (winner?.schema !== selected.schema || winner.name !== selected.name) {
+    throw new Error('SQLite table resolution changed during inspection');
   }
-  const { name, schema: schemaName, type, columnCount, ddl, columns: storedColumns, foreignKeys: storedKeys } = metadata;
-  if (!isName(name) || !isName(schemaName) ||
-    (type !== 'table' && type !== 'virtual' && type !== 'shadow') ||
+  const { name, schema: schemaName, type, columnCount } = winner;
+  const { ddl, columns: storedColumns, foreignKeys: storedKeys } = metadata;
+  if ((type !== 'table' && type !== 'virtual' && type !== 'shadow') ||
     !Array.isArray(storedColumns) || !Array.isArray(storedKeys)) {
     throw new Error('SQLite metadata did not describe a table');
   }
@@ -145,31 +128,67 @@ export async function readSqliteModel(
   };
 }
 
+function resolveTable(metadata: Record<string, unknown>, mapping: SqliteModelMapping) {
+  const order = catalogOrder(metadata.catalogs);
+  const requestedSchema = mapping.schema === undefined ? undefined : foldIdentifier(mapping.schema);
+  const schemas = requestedSchema === undefined ? order : order.filter((schema) => foldIdentifier(schema) === requestedSchema);
+  const requestedName = foldIdentifier(mapping.table);
+  const tables = new Map<string, TableCandidate>();
+  if (!Array.isArray(metadata.tables)) throw new Error('Could not confirm absence in the SQLite catalogs');
+  for (const row of metadata.tables) {
+    if (!Array.isArray(row) || row.length !== 4) throw new Error('Invalid SQLite table metadata');
+    const [schema, name, type, columnCount] = row;
+    if (!isName(schema) || !isName(name)) throw new Error('Could not confirm absence in the SQLite catalogs');
+    if (!order.includes(schema)) throw new Error('SQLite catalog metadata did not match the requested schema');
+    if ((foldIdentifier(name) !== requestedName && !isCatalogAlias(requestedName)) ||
+      !isName(type) || !Number.isSafeInteger(columnCount) || columnCount < 0 || tables.has(schema)) {
+      throw new Error('Invalid SQLite table metadata');
+    }
+    tables.set(schema, { schema, name, type, columnCount });
+  }
+  const schema = schemas.find((name) => tables.has(name));
+  return { table: schema === undefined ? undefined : tables.get(schema), schemas };
+}
+
+function catalogOrder(catalogs: unknown): string[] {
+  const names = new Set<string>();
+  const sequences = new Set<number>();
+  const attached: [string, number][] = [];
+  if (Array.isArray(catalogs)) {
+    for (const row of catalogs) {
+      if (!Array.isArray(row) || row.length !== 2) throw new Error('Could not verify the SQLite catalog lookup order');
+      const [name, seq] = row;
+      if (!isName(name) || !Number.isSafeInteger(seq) || seq < 0 ||
+        names.has(foldIdentifier(name)) || sequences.has(seq)) {
+        throw new Error('Could not verify the SQLite catalog lookup order');
+      }
+      names.add(foldIdentifier(name));
+      sequences.add(seq);
+      if (name !== 'main' && name !== 'temp') attached.push([name, seq]);
+    }
+  }
+  if (!names.has('main')) throw new Error('Could not verify the SQLite catalog lookup order');
+  // SQLite can omit temp from database_list until it is initialized.
+  return ['temp', 'main', ...attached.sort((a, b) => a[1] - b[1]).map(([name]) => name)];
+}
+
+function isCatalogAlias(name: string): boolean {
+  return ['sqlite_schema', 'sqlite_master', 'sqlite_temp_schema', 'sqlite_temp_master'].includes(foldIdentifier(name));
+}
+
 async function readMetadata(
   query: RawSqlExecutor['query'],
-  mapping: SqliteModelMapping,
-  platform: 'sqlite' | 'd1',
-  attachedSchemas: readonly string[] = [],
+  statement: string,
+  params: readonly string[],
 ): Promise<Record<string, unknown>> {
-  const params = [mapping.table, mapping.schema ?? null, ...attachedSchemas];
-  const [row] = await query(inspectionStatement(platform, attachedSchemas), params);
+  const [row] = await query(statement, params);
   // The leading JSON whitespace keeps Kysely's eager JSON result plugin from
   // decoding identifiers that themselves look like JSON arrays or objects.
   const metadata: unknown = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : undefined;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
     throw new Error('Invalid SQLite metadata result');
   }
-  const result = metadata as Record<string, unknown>;
-  if (result.catalogLookupVerified !== 1) throw new Error('Could not verify the SQLite catalog lookup order');
-  if (mapping.schema !== undefined) {
-    // A connection can redefine NOCASE. SQLite's native catalog lookup folds only ASCII case.
-    const requestedSchema = foldIdentifier(mapping.schema);
-    const candidates = result.name === null ? result.attachedSchemas : [result.schema];
-    if (!Array.isArray(candidates) || !candidates.every((schema) => isName(schema) && foldIdentifier(schema) === requestedSchema)) {
-      throw new Error('SQLite catalog metadata did not match the requested schema');
-    }
-  }
-  return result;
+  return metadata as Record<string, unknown>;
 }
 
 function hasReferencesKeyword(ddl: string): boolean {

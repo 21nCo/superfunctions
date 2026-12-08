@@ -197,7 +197,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           const column = tableColumns[field];
           return [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name];
         }));
-        return { table: drizzleOps.getTableName(table), columns };
+        const tableName = drizzleOps.getTableName(table);
+        // Drizzle's SQLite dialect wraps identifiers in quotes without escaping embedded quotes.
+        if (tableName.includes('"') || Object.values(columns).some((name) => name.includes('"'))) {
+          throw new Error('Drizzle SQLite cannot render identifiers containing double quotes');
+        }
+        return { table: tableName, columns };
       }, drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite') : undefined,
 
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
