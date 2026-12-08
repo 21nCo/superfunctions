@@ -72,6 +72,8 @@ function buildDocs(product, docsDir, environment) {
       CLOUDFLARE_DOCS_DEPLOY: "1",
       CLOUDFLARE_DOCS_ASSETS_ORIGIN: assetsOrigin,
       CLOUDFLARE_DOCS_PUBLIC_ORIGIN: `https://${product.hosts[environment]}`,
+      // Only live builds may be indexed; every other build is noindex.
+      VITE_SITE_ENVIRONMENT: environment,
       NEXT_PUBLIC_SITE_URL: `https://${product.hosts[environment]}`,
       NODE_ENV: "production",
       NEXT_TELEMETRY_DISABLED: "1",

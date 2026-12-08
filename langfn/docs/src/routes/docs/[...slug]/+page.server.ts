@@ -1,10 +1,10 @@
 import { resolveMarkdownRelativeLinks } from "@docsfn/core";
 import { getCompiledDocsPage, loadDocsSiteSource } from "$lib/server/docs-site-source";
-import { loadDocsPage } from "../../../../../../scripts/docs-site/page";
+import { loadRailsDocsPage } from "../../../../../../scripts/docs-site/rails/page";
 import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ params }) => {
-  const result = await loadDocsPage({
+  const result = await loadRailsDocsPage({
     slug: params.slug,
     source: await loadDocsSiteSource(),
     getCompiledDocsPage,
@@ -21,5 +21,6 @@ export const load: PageServerLoad = async ({ params }) => {
     sidebar: result.sidebar,
     compiled: result.compiled,
     siteTitle: result.siteTitle,
+    rails: result.rails,
   };
 };

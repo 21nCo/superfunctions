@@ -53,7 +53,7 @@ export function docsSiteCorePlugin(configUrl: string) {
     },
     async resolveId(source, importer) {
       if (!importer?.replaceAll("\\", "/").includes("/scripts/docs-site/")) return;
-      const owner = ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/sveltekit", "@sveltejs/kit", "gray-matter", "vitest", "vite"]
+      const owner = ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/svelte", "@docsfn/sveltekit", "@sveltejs/kit", "gray-matter", "vitest", "vite"]
         .find((name) => source === name || source.startsWith(`${name}/`));
       if (!owner) return;
       if (!dependencies[owner]) throw new Error(`Docs consumer must declare ${owner}.`);

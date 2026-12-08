@@ -1,0 +1,37 @@
+import { loadDocsPage } from "../page";
+import { railsHomeCards, type RailsHomeCard } from "./site";
+
+type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
+
+export interface RailsPageMeta {
+  route: string;
+  isHome: boolean;
+  title: string;
+  description?: string;
+  /** Markdown twin of the page, for pages (not API references). */
+  markdownPath?: string;
+  cards: RailsHomeCard[];
+  /** Whether the page shows its title and description above the content (its source has no H1). */
+  showTitle: boolean;
+}
+
+/** loadDocsPage plus what the Rails design needs: the home card grid and page meta. */
+export async function loadRailsDocsPage(input: LoadDocsPageInput) {
+  const data = await loadDocsPage(input);
+  const route = data.surface.canonicalPath || data.surface.route || "/docs";
+  const isHome = route === "/docs";
+  const cards = isHome ? railsHomeCards(input.source.manifest, input.options?.fallbackSidebarId ?? "docs") : [];
+  const page = data.routeEntry.kind === "page"
+    ? Object.values(input.source.manifest.pages).find((entry) => entry.path === route)
+    : undefined;
+  const rails: RailsPageMeta = {
+    route,
+    isHome: isHome && cards.length > 0,
+    title: data.surface.title ?? data.siteTitle,
+    description: data.surface.description,
+    markdownPath: data.routeEntry.kind === "page" ? `${route}.md` : undefined,
+    cards,
+    showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
+  };
+  return { ...data, rails };
+}
