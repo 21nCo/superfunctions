@@ -1,3 +1,4 @@
+import { docsPageMetadata } from "@superfunctions/docs-theme";
 import { source } from "@/lib/source";
 import {
   DocsBody,
@@ -62,32 +63,9 @@ export async function generateMetadata(props: {
 
   const data = page.data as DocsPageData;
   const docsPath = params.slug?.length ? `/docs/${params.slug.join("/")}` : "/docs";
-  const image = process.env.DOCS_OG_IMAGE ?? "/opengraph-image";
-
-  return {
-    title: data.title,
-    description: data.description,
-    alternates: {
-      canonical: docsPath,
-    },
-    openGraph: {
-      title: data.title,
-      description: data.description,
-      url: docsPath,
-      images: [
-        {
-          url: image,
-          width: 1200,
-          height: 630,
-          alt: `${data.title} | BillFn Docs`,
-        },
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: data.title,
-      description: data.description,
-      images: [image],
-    },
-  };
+  return docsPageMetadata(
+    { title: data.title, description: data.description, path: docsPath },
+    "BillFn Docs",
+    process.env,
+  );
 }

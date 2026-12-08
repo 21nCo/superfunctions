@@ -4,7 +4,8 @@
 // needs a static export whose assets load from /docs, because the Worker is routed at
 // <host>/docs*. Every other build (local, Vercel) keeps the plain server config.
 // The Open Graph image is exported at /opengraph-image, outside that route, so the deploy
-// stages a copy at OG_IMAGE_PATH and the sites read DOCS_OG_IMAGE for their metadata.
+// stages a copy at OG_IMAGE_PATH, where docsOgImagePath (@superfunctions/docs-theme) points
+// the sites' metadata on these builds.
 //
 //   import { withCloudflareDocsExport } from "../../scripts/fumadocs-next-config.mjs";
 //   export default withMDX(withCloudflareDocsExport({ reactStrictMode: true }));
@@ -24,6 +25,5 @@ export function withCloudflareDocsExport(config, env = process.env) {
     trailingSlash: true,
     assetPrefix: "/docs",
     images: { unoptimized: true },
-    env: { ...config.env, DOCS_OG_IMAGE: OG_IMAGE_PATH },
   };
 }
