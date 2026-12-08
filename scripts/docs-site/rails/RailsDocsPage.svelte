@@ -92,7 +92,7 @@
       <DocsLayout surface={data.surface} sidebar={data.sidebar}>
         <div class="rails-page-top">
           <Breadcrumbs surface={data.surface} />
-          {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath}>View as Markdown</a>{/if}
+          {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath} data-sveltekit-reload>View as Markdown</a>{/if}
         </div>
         {#if data.routeEntry.kind === "page" && data.compiled}
           <article>

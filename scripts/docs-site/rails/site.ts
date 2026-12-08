@@ -136,7 +136,7 @@ export function docsPageMarkdown(manifest: DocsManifest, pathname: string): stri
   if (path === "/docs/index") path = "/docs";
   const page = pageByPath(manifest, path);
   if (!page) return undefined;
-  let body = page.body.replace(/^\s+/, "").trimEnd();
+  let body = absoluteLinks(page.body, sourceDirectory(page.id)).replace(/^\s+/, "").trimEnd();
   let title = `# ${page.title}`;
   // Keep the source's own H1 when it has one.
   const ownTitle = /^#\s[^\n]*/.exec(body);
@@ -146,6 +146,43 @@ export function docsPageMarkdown(manifest: DocsManifest, pathname: string): stri
   }
   const lede = page.description && !body.includes(page.description) ? [`> ${page.description}`, ""] : [];
   return [title, "", ...lede, body, ""].join("\n");
+}
+
+/** "docs:quickstart/index.md" -> "/docs/quickstart/" (the URL folder relative links resolve from). */
+function sourceDirectory(id: string): string {
+  const file = id.replace(/^[^:]*:/, "");
+  const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
+  return `/docs/${dir}`;
+}
+
+/**
+ * Relative links in the source resolve against its file, as on the HTML page; a
+ * Markdown copy is read on its own, so write them as absolute docs paths.
+ * Code fences and inline code are left alone.
+ */
+export function absoluteLinks(markdown: string, base: string): string {
+  let fence: string | undefined;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (marker) {
+        if (!fence) fence = marker;
+        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+        return line;
+      }
+      if (fence) return line;
+      return line
+        .split(/(`[^`]*`)/)
+        .map((part) => (part.startsWith("`") ? part : part.replace(/\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g, (match, href: string, title: string) => {
+          if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) return match;
+          const url = new URL(href, `https://docs.invalid${base}`);
+          const path = url.pathname.replace(/\.mdx?$/, "").replace(/\/index$/, "").replace(/(.)\/$/, "$1");
+          return `](${path}${url.search}${url.hash}${title})`;
+        })))
+        .join("");
+    })
+    .join("\n");
 }
 
 export const markdownHeaders = { "content-type": "text/markdown; charset=utf-8" } as const;

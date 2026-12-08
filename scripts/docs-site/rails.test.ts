@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+// @ts-expect-error untyped deploy config module
+import { docsProducts, repoRoot } from "../cloudflare-docs/config.mjs";
 import { resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { createDocsSiteRuntime } from "./runtime";
 import { railsDocsHandle } from "./rails/hooks";
@@ -30,9 +33,9 @@ const site = defineRailsSite({
 
 function runtime() {
   return createDocsSiteRuntime(config, {
-    "../../../guide/index.md": "---\ntitle: Welcome\ndescription: Home of the docs.\n---\nIntro.",
+    "../../../guide/index.md": "---\ntitle: Welcome\ndescription: Home of the docs.\n---\nIntro. [Start](./getting-started) or [guides](guides/index.md#list).",
     "../../../guide/getting-started.md": "---\ntitle: Getting started\ndescription: Install & run.\n---\n## Install\n\nRun it.",
-    "../../../guide/guides/index.md": "---\ntitle: Guides\ndescription: Task guides.\n---\n# Guides\n\nAll guides.",
+    "../../../guide/guides/index.md": "---\ntitle: Guides\ndescription: Task guides.\n---\n# Guides\n\nAll guides: [One](./one), [up](../getting-started \"Start\"), [site](https://example.com/x), [top](#guides), `[raw](./raw)`.\n\n```md\n[fenced](./fenced)\n```",
     "../../../guide/guides/one.md": "---\ntitle: One\n---\nFirst.",
     "../../../guide/guides/two.md": "---\ntitle: Two\n---\nSecond.",
   }, {});
@@ -73,6 +76,15 @@ describe("Rails docs helpers", () => {
     // A page whose source has its own H1 keeps it and gets no second title.
     expect(docsPageMarkdown(manifest, "/docs/guides.md")?.startsWith("# Guides\n")).toBe(true);
     expect(docsPageMarkdown(manifest, "/docs/missing.md")).toBeUndefined();
+  });
+
+  it("writes relative links in Markdown as absolute docs paths, outside code", async () => {
+    const { manifest } = await runtime().loadDocsSiteSource();
+    expect(docsPageMarkdown(manifest, "/docs.md")).toContain("[Start](/docs/getting-started) or [guides](/docs/guides#list)");
+    const guides = docsPageMarkdown(manifest, "/docs/guides.md") ?? "";
+    expect(guides).toContain("[One](/docs/guides/one), [up](/docs/getting-started \"Start\")");
+    expect(guides).toContain("[site](https://example.com/x), [top](#guides), `[raw](./raw)`");
+    expect(guides).toContain("[fenced](./fenced)");
     expect(docsPageMarkdown(manifest, "/docs/getting-started")).toBeUndefined();
   });
 
@@ -105,11 +117,11 @@ describe("Rails docs helpers", () => {
 });
 
 describe("Rails docs request hook", () => {
-  async function call(pathname: string, indexable: boolean) {
+  async function call(pathname: string, indexable: boolean, isDataRequest = false) {
     const docs = runtime();
     const handle = railsDocsHandle(site, docs.loadDocsSiteSource, indexable);
     return handle({
-      event: { url: new URL(`https://example.21n.site${pathname}`) } as never,
+      event: { url: new URL(`https://example.21n.site${pathname}`), isDataRequest } as never,
       resolve: async () => new Response("<html></html>", { headers: { "content-type": "text/html" } }),
     });
   }
@@ -124,9 +136,30 @@ describe("Rails docs request hook", () => {
     expect((await call("/docs/getting-started", true)).headers.get("content-type")).toBe("text/html");
   });
 
+  it("decodes escaped paths, refuses encoded separators and leaves data requests to SvelteKit", async () => {
+    expect(await (await call("/docs/%67etting-started.md", true)).text()).toContain("# Getting started");
+    expect((await call("/docs/guides%2Fone.md", true)).headers.get("content-type")).toBe("text/html");
+    expect((await call("/docs/%E0%A4%A.md", true)).headers.get("content-type")).toBe("text/html");
+    expect((await call("/docs/getting-started.md", true, true)).headers.get("content-type")).toBe("text/html");
+  });
+
   it("marks every response noindex on non-live builds only", async () => {
     expect((await call("/docs", false)).headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect((await call("/docs/getting-started.md", false)).headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect((await call("/docs", true)).headers.get("x-robots-tag")).toBeNull();
+  });
+});
+
+describe("Rails sites and the deploy config", () => {
+  it("each Rails site's live origin is the host its docs deploy to", () => {
+    const checked: string[] = [];
+    for (const [id, product] of Object.entries(docsProducts as Record<string, { docsDir: string; hosts: { live: string } }>)) {
+      const file = `${repoRoot}/${product.docsDir}/src/lib/rails-site.ts`;
+      if (!existsSync(file)) continue;
+      const origin = /liveOrigin:\s*"([^"]+)"/.exec(readFileSync(file, "utf8"))?.[1];
+      expect(origin, id).toBe(`https://${product.hosts.live}`);
+      checked.push(id);
+    }
+    expect(checked.length).toBeGreaterThanOrEqual(13);
   });
 });

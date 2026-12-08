@@ -35,3 +35,22 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
   };
   return { ...data, rails };
 }
+
+type RailsDocsPageDeps = Omit<LoadDocsPageInput, "slug" | "source"> & {
+  loadSource: () => Promise<LoadDocsPageInput["source"]>;
+};
+
+/** The docs `[...slug]` page load for a Rails site, returning only what RailsDocsPage renders. */
+export function railsDocsPageLoad({ loadSource, ...deps }: RailsDocsPageDeps) {
+  return async ({ params }: { params: { slug?: string } }) => {
+    const result = await loadRailsDocsPage({ ...deps, slug: params.slug, source: await loadSource() });
+    return {
+      routeEntry: result.routeEntry.kind === "page" ? { kind: "page" as const } : result.routeEntry,
+      surface: result.surface,
+      sidebar: result.sidebar,
+      compiled: result.compiled,
+      siteTitle: result.siteTitle,
+      rails: result.rails,
+    };
+  };
+}

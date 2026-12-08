@@ -21,9 +21,11 @@ export function railsDocsHandle(
   indexable = docsSiteIndexable(),
 ): Handle {
   return async ({ event, resolve }) => {
-    const { pathname } = event.url;
+    const pathname = decodePath(event.url.pathname);
     let response: Response | undefined;
-    if (pathname === "/docs/sitemap.xml") {
+    if (event.isDataRequest || pathname === undefined) {
+      // Client navigation data and malformed paths go to SvelteKit as they are.
+    } else if (pathname === "/docs/sitemap.xml") {
       response = new Response(docsSitemapXml(site, await loadSource()), { headers: xmlHeaders });
     } else if ((pathname === "/docs.md" || pathname.startsWith("/docs/")) && pathname.endsWith(".md")) {
       const markdown = docsPageMarkdown((await loadSource()).manifest, pathname);
@@ -38,4 +40,14 @@ export function railsDocsHandle(
     }
     return response;
   };
+}
+
+/** Decode %XX escapes, keeping encoded separators out of the path; undefined when malformed. */
+export function decodePath(pathname: string): string | undefined {
+  if (/%(?:2f|5c)/i.test(pathname)) return undefined;
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return undefined;
+  }
 }

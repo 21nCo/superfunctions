@@ -50,6 +50,14 @@ for (const productId of products) {
       // Exercise the generated SvelteKit server before uploading it.
       run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], { cwd: docsDir });
     }
+    fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
+  } else {
+    // The build bakes in the indexing policy, so never upload one built for another environment.
+    const marker = environmentMarker(product, docsDir);
+    const built = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim() : "";
+    if (built !== environment) {
+      throw new Error(`${productId} docs were built for ${built || "an unknown environment"}, not ${environment}; rebuild without --skip-build.`);
+    }
   }
 
   if (product.kind === "next-static") {
@@ -59,6 +67,21 @@ for (const productId of products) {
   } else {
     throw new Error(`Unsupported docs deployment kind: ${product.kind}`);
   }
+}
+
+function environmentMarker(product, docsDir) {
+  return path.join(docsDir, product.kind === "next-static" ? ".next" : ".svelte-kit", "docs-site-environment");
+}
+
+// Only live docs may be indexed. Static assets skip the Worker (and its
+// X-Robots-Tag), so non-live uploads also carry a Cloudflare _headers rule.
+function writeIndexingHeaders(assetsDir) {
+  const file = path.join(assetsDir, "_headers");
+  if (environment === "live") {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  fs.writeFileSync(file, "/*\n  X-Robots-Tag: noindex, nofollow\n");
 }
 
 function buildDocs(product, docsDir, environment) {
@@ -108,6 +131,8 @@ function deployNextStatic(productId, docsDir, name) {
     copyDir(apiAssets, path.join(stageDir, "docs", "api"));
   }
 
+  writeIndexingHeaders(stageDir);
+
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,
     assetsDirectory: ".cloudflare-docs-assets",
@@ -120,6 +145,7 @@ function deploySvelteKitCloudflare(docsDir, name) {
   const workerEntry = path.join(cloudflareOutputDir, "_worker.js");
   assertFile(workerEntry, `SvelteKit Cloudflare build did not produce ${path.relative(repoRoot, workerEntry)}`);
   fs.writeFileSync(path.join(cloudflareOutputDir, ".assetsignore"), "_worker.js\n");
+  writeIndexingHeaders(cloudflareOutputDir);
 
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,
