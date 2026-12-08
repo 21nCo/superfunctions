@@ -24,20 +24,30 @@ For an existing CLI, run `npm install @clifn/core`. The package is ESM and requi
 
 ## Return a JSON result
 
-Pass the parsed flags through `resolveRunnerOptions`. When `json` is true, return `data` for stdout and use `ctx.output` for messages on stderr. Assign the runner's result to `process.exitCode` at your CLI entry point.
+Pass the parsed flags through `resolveRunnerOptions`. When `json` is true, return `data` for stdout and use `ctx.output` for messages on stderr. The example captures both streams. Omit the custom writers in your CLI and assign the runner's result to `process.exitCode` at the entry point.
 
 <!-- example -->
 ```ts
+import assert from "node:assert/strict";
 import { resolveRunnerOptions, runAction } from "@clifn/core";
 
-process.exitCode = await runAction(
+const stdout: string[] = [];
+const stderr: string[] = [];
+const exitCode = await runAction(
   ({ name }, ctx) => {
     ctx.output.info("Preparing greeting");
     return { data: { message: `Hello, ${name}!` } };
   },
   { name: "Ada" },
-  resolveRunnerOptions({ json: true }),
+  {
+    ...resolveRunnerOptions({ json: true }),
+    stdout: (text) => { stdout.push(text); },
+    stderr: (text) => { stderr.push(text); },
+  },
 );
+assert.equal(exitCode, 0);
+assert.equal(stdout.join(""), '{"ok":true,"data":{"message":"Hello, Ada!"}}\n');
+assert.equal(stderr.join(""), '{"level":"info","message":"Preparing greeting"}\n');
 ```
 
 Use the [JSON output guide](/docs/json-output) to wire parse failures, failure codes and diagnostics into the same document format.
@@ -83,6 +93,7 @@ Start the check before running an action. Pass the actual npm package name and i
 
 <!-- example -->
 ```ts
+import assert from "node:assert/strict";
 import { resolveRunnerOptions, runAction, startUpdateCheck } from "@clifn/core";
 
 const flags = { json: true };
@@ -92,11 +103,21 @@ const updateCheck = startUpdateCheck({
   appName: "my-cli",
   terminal: { json: flags.json },
 });
-process.exitCode = await runAction(
+let stdout = "";
+let stderr = "";
+const exitCode = await runAction(
   () => ({ data: { ready: true } }),
   undefined,
-  { ...resolveRunnerOptions(flags), updateCheck },
+  {
+    ...resolveRunnerOptions(flags),
+    updateCheck,
+    stdout: (text) => { stdout += text; },
+    stderr: (text) => { stderr += text; },
+  },
 );
+assert.equal(exitCode, 0);
+assert.equal(stdout, '{"ok":true,"data":{"ready":true}}\n');
+assert.equal(stderr, "");
 ```
 
 In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](/docs/update-checks) for opt-outs, cache behavior and timeouts.
@@ -107,6 +128,7 @@ Generate a script from Commander, cac or a small spec. Emit the script itself on
 
 <!-- example -->
 ```ts
+import assert from "node:assert/strict";
 import { completionInstructions, renderCompletion } from "@clifn/core/completion";
 
 const { script } = renderCompletion({
@@ -114,8 +136,12 @@ const { script } = renderCompletion({
   options: [],
   commands: [{ name: "hello", options: [] }],
 }, "bash");
+const instructions = completionInstructions("my-cli", "bash").join("\n") + "\n";
+assert.match(script, /^complete -o default -F \S+ my-cli$/m);
+assert.match(script, /hello/);
+assert.ok(instructions.includes("my-cli completion bash > ~/.local/share/bash-completion/completions/my-cli"));
 process.stdout.write(script);
-process.stderr.write(completionInstructions("my-cli", "bash").join("\n") + "\n");
+process.stderr.write(instructions);
 ```
 
 See the [completion guide](/docs/completion) for bash, zsh and fish setup.

@@ -32,13 +32,13 @@ assert.equal(stdout, '{"ok":true,"data":{"count":3}}\n');
 assert.match(stderr, /Checking workspace/);
 ```
 
-A successful run has shape `{ ok: true, data, diagnostics? }`. The returned `data` takes precedence, including an explicit `null`. If it is `undefined` or omitted, the last value passed to `ctx.output.json(value)` supplies `data`. Without either value, `data` is `null`.
+A successful run has shape `{ ok: true, data, diagnostics? }`. The returned `data` takes precedence, including an explicit `null`. If it is `undefined` or omitted, the last value passed to `ctx.output.json(value)` supplies `data`. Without either value, `data` is `null`. A selected value that JSON omits, such as a function, a symbol or a `toJSON` result of `undefined`, also produces `data: null`. If serializing the selected value throws or exceeds the document budget, the runner emits a failure document.
 
 A thrown failure has shape `{ ok: false, error: { code, message, details? }, diagnostics? }`. Return `exitCode` when your action completed and needs to report a status to the shell. A positive returned exit code can accompany `ok: true`. Throw a typed error to request an `ok: false` document.
 
 Use `ctx.output` for logs, which go to stderr as JSON lines in document mode. Put data in the return value. Direct writes, including `console.log` and parser help, go around the runner. If a parser failure or `--help` or `--version` ends the command before its action, handle that in the parser adapter. The starter routes these exits through the same document writer, using `USAGE_ERROR` for parse failures and successful data for help and version.
 
-Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. Large or unserializable results can fall back to a failure document. The [diagnostics guide](/docs/output-and-diagnostics) covers building reports.
+Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](/docs/output-and-diagnostics) covers building reports.
 
 ## Failure codes
 

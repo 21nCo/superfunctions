@@ -15,12 +15,21 @@ const mirrorPath = "reference/core-readme.md";
 const run = promisify(execFile);
 const tsc = createRequire(import.meta.url).resolve("typescript/lib/tsc.js");
 
-async function readDocs() {
-  const files = await fs.readdir(docsDir, { recursive: true });
-  return Promise.all(files.filter((file) => file.endsWith(".md")).sort().map(async (file) => ({
-    file: file.split(path.sep).join("/"),
-    source: await fs.readFile(path.join(docsDir, file), "utf8"),
-  })));
+async function readDocs(directory = docsDir): Promise<Array<{ file: string; source: string }>> {
+  const pages = [];
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const filename = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      pages.push(...await readDocs(filename));
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      pages.push({
+        file: path.relative(docsDir, filename).split(path.sep).join("/"),
+        source: await fs.readFile(filename, "utf8"),
+      });
+    }
+  }
+  return pages;
 }
 
 function extractExamples(file: string, source: string) {
