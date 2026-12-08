@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { runConformanceTests, validateCapabilities } from '@superfunctions/storage';
-import { createR2StorageAdapter, R2RequestError, type R2Fetch, type R2StorageConfig } from './index.js';
+import { createR2StorageAdapter, R2RequestError, type R2BucketBinding, type R2Fetch, type R2StorageConfig } from './index.js';
 
 interface RecordedRequest {
   url: string;
@@ -30,6 +30,24 @@ const BASE: R2StorageConfig = {
   accessKeyId: 'test-access-key',
   secretAccessKey: 'test-secret-key',
 };
+
+function recordingBinding() {
+  const uploaded = new Date('2025-01-01T12:00:00Z');
+  const object = { size: 2, httpEtag: '"test-etag"', uploaded, httpMetadata: { contentType: 'text/plain' } };
+  const multipart = {
+    uploadPart: vi.fn(async (partNumber: number) => ({ partNumber, etag: 'test-part-etag' })),
+    complete: vi.fn(async () => object),
+    abort: vi.fn(async () => {}),
+  };
+  const binding = {
+    head: vi.fn<R2BucketBinding['head']>(async () => object),
+    get: vi.fn<R2BucketBinding['get']>(async () => ({ body: new Response('ok').body! })),
+    put: vi.fn<R2BucketBinding['put']>(async () => object),
+    delete: vi.fn<R2BucketBinding['delete']>(async () => {}),
+    createMultipartUpload: vi.fn<R2BucketBinding['createMultipartUpload']>(async () => multipart),
+  };
+  return { binding, multipart };
+}
 
 function xmlError(code: string, message: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>${message}</Message></Error>`;
@@ -103,6 +121,129 @@ describe('@superfunctions/storage-r2', () => {
       expect(() => createR2StorageAdapter({ ...BASE, endpoint: 'ftp://localhost' })).toThrow(
         expect.objectContaining({ code: 'STORAGE_CONFIG_INVALID' })
       );
+    });
+  });
+
+  describe('Workers binding', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('rejects missing, partial, and malformed configurations', () => {
+      const { binding } = recordingBinding();
+      const invalid = [
+        {},
+        { accessKeyId: BASE.accessKeyId },
+        { binding, accountId: BASE.accountId },
+        { ...BASE, binding, accessKeyId: undefined },
+        { ...BASE, binding, accountId: undefined, endpoint: 'https://s3.example.test' },
+        { ...BASE, binding, secretAccessKey: '' },
+        { binding, bucket: BASE.bucket },
+        { ...BASE, binding: null },
+        { binding: { head: binding.head } },
+      ];
+      for (const config of invalid) {
+        expect(() => createR2StorageAdapter(config as R2StorageConfig)).toThrow(
+          expect.objectContaining({ code: 'STORAGE_CONFIG_INVALID' })
+        );
+      }
+    });
+
+    it('advertises streaming and rejects all signing and signed multipart calls without I/O', async () => {
+      const { binding } = recordingBinding();
+      const fetch = vi.fn<R2Fetch>();
+      const storage = createR2StorageAdapter({ binding, fetch });
+      expect(storage.capabilities).toEqual({
+        signedUploadUrls: false,
+        signedDownloadUrls: false,
+        multipart: false,
+        proxyStreamingUpload: true,
+        proxyStreamingDownload: true,
+      });
+      const object = { key: 'test-object' };
+      const signed = { ...object, expiresInSeconds: 120 };
+      const multipart = { ...object, uploadId: 'test-upload' };
+      await Promise.all([
+        storage.signUploadUrl!(signed),
+        storage.signDownloadUrl!(signed),
+        storage.createMultipartUpload!(object),
+        storage.signMultipartUploadPartUrl!({ ...signed, ...multipart, partNumber: 1 }),
+        storage.completeMultipartUpload!({ ...multipart, parts: PARTS }),
+        storage.abortMultipartUpload!(multipart),
+      ].map((result) => expect(result).rejects.toMatchObject({ code: 'STORAGE_CAPABILITY_UNSUPPORTED' })));
+      expect(fetch).not.toHaveBeenCalled();
+      for (const method of Object.values(binding)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it('routes object operations to the binding and preserves SigV4 when both are configured', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const { binding } = recordingBinding();
+      const { fetch, requests } = recordingFetch(({ method, url }) => {
+        if (method === 'DELETE') return new Response(null, { status: 204 });
+        return new Response(url.endsWith('?uploads') ? '<UploadId>test-upload</UploadId>' : COMPLETE_RESULT);
+      });
+      const mixed = createR2StorageAdapter({ ...BASE, binding, fetch });
+      expect(mixed.capabilities).toEqual({ ...adapter.capabilities, proxyStreamingUpload: true });
+      const key = 'path/with space+%/ü';
+      const object = { key, contentType: 'text/plain' };
+      await expect(mixed.statObject({ key })).resolves.toEqual({
+        ...object, size: 2, etag: '"test-etag"', lastModifiedAt: '2025-01-01T12:00:00.000Z',
+      });
+      expect(binding.head).toHaveBeenCalledWith(key);
+      const body = new Uint8Array([1, 2]);
+      const writer = (await mixed.openUploadStream!(object)).getWriter();
+      await writer.write(body);
+      expect(binding.put).not.toHaveBeenCalled();
+      await writer.close();
+      expect(binding.put).toHaveBeenCalledWith(key, body, { httpMetadata: { contentType: 'text/plain' } });
+      const stream = await mixed.openDownloadStream!({ key, range: { start: 1, endInclusive: 2 } });
+      expect(await new Response(stream).text()).toBe('ok');
+      expect(binding.get).toHaveBeenCalledWith(key, { range: { offset: 1, length: 2 } });
+      await mixed.deleteObject({ key });
+      expect(binding.delete).toHaveBeenCalledWith(key);
+
+      const signed = { key, expiresInSeconds: 120, constraints: { contentType: 'text/plain', contentLength: 2 } };
+      const part = { ...signed, uploadId: 'test-upload', partNumber: 2 };
+      expect(await mixed.signUploadUrl!(signed)).toEqual(await adapter.signUploadUrl!(signed));
+      expect(await mixed.signDownloadUrl!(signed)).toEqual(await adapter.signDownloadUrl!(signed));
+      expect(await mixed.signMultipartUploadPartUrl!(part)).toEqual(await adapter.signMultipartUploadPartUrl!(part));
+      expect(requests).toHaveLength(0);
+
+      await expect(mixed.createMultipartUpload!(object)).resolves.toEqual({ uploadId: 'test-upload' });
+      await mixed.completeMultipartUpload!({ ...part, parts: PARTS });
+      await mixed.abortMultipartUpload!(part);
+      expect(requests).toMatchObject([
+        { method: 'POST', url: expect.stringMatching(/\?uploads$/) },
+        { method: 'POST', url: expect.stringMatching(/\?uploadId=test-upload$/) },
+        { method: 'DELETE', url: expect.stringMatching(/\?uploadId=test-upload$/) },
+      ]);
+      for (const { headers } of requests) expect(headers.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+      expect(binding.createMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid keys before invoking the binding', async () => {
+      const { binding } = recordingBinding();
+      const storage = createR2StorageAdapter({ binding });
+      const input = { key: 'path/../other-object' };
+      await Promise.all([
+        storage.statObject(input), storage.deleteObject(input),
+        storage.openDownloadStream!(input), storage.openUploadStream!(input),
+      ].map((result) => expect(result).rejects.toMatchObject({ code: 'STORAGE_KEY_INVALID' })));
+      for (const method of Object.values(binding)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it.each(['uploadPart', 'complete'] as const)('aborts after %s fails and propagates the original error', async (operation) => {
+      const { binding, multipart } = recordingBinding();
+      const error = new Error('upload failed');
+      multipart[operation].mockRejectedValueOnce(error);
+      multipart.abort.mockRejectedValueOnce(new Error('abort failed'));
+      const storage = createR2StorageAdapter({ binding });
+      const writer = (await storage.openUploadStream!({ key: 'test-object' })).getWriter();
+      const writing = writer.write(new Uint8Array(5 * 1024 * 1024 + 1));
+      await expect(operation === 'uploadPart' ? writing : writing.then(() => writer.close())).rejects.toBe(error);
+      expect(multipart.abort).toHaveBeenCalledTimes(1);
+      expect(binding.put).not.toHaveBeenCalled();
+      expect(binding.delete).not.toHaveBeenCalled();
     });
   });
 

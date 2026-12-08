@@ -5,3 +5,4 @@ export {
   type R2RetryOptions,
   type R2StorageConfig,
 } from './adapter.js';
+export type { R2BucketBinding } from './binding.js';

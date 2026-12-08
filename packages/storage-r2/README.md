@@ -1,9 +1,11 @@
 # @superfunctions/storage-r2
 
-Cloudflare R2 storage adapter for `@superfunctions/storage`. It talks to R2's
-S3-compatible API with `fetch` and Web Crypto only (no AWS SDK), so the same
-adapter runs on Cloudflare Workers (no `nodejs_compat` flag needed), Node.js 20+
-and other standards-based runtimes.
+Cloudflare R2 storage adapter for `@superfunctions/storage`. Use a native R2
+bucket binding on Cloudflare Workers or use the S3-compatible API with SigV4 on
+Workers, Node.js 20+, and other standards-based runtimes. The adapter uses Web
+APIs and works without the AWS SDK or the `nodejs_compat` flag.
+
+## S3 API credentials
 
 ```ts
 import { createR2StorageAdapter } from '@superfunctions/storage-r2';
@@ -17,11 +19,38 @@ const storage = createR2StorageAdapter({
 });
 ```
 
-The adapter takes R2 S3-API credentials rather than a Workers R2 binding,
-because direct-to-storage uploads need presigned URLs, which a binding cannot
-produce.
+## Workers R2 binding
 
-## Behaviour
+Add an R2 bucket binding named `BUCKET` in your Worker configuration. The
+binding supports stat, delete, and server-side streaming uploads and downloads.
+
+```ts
+import { createR2StorageAdapter } from '@superfunctions/storage-r2';
+
+interface Env {
+  BUCKET: R2Bucket;
+}
+
+export default {
+  async fetch(_request: Request, env: Env): Promise<Response> {
+    const storage = createR2StorageAdapter({ binding: env.BUCKET });
+    const body = await storage.openDownloadStream!({ key: 'hello.txt' });
+    return new Response(body);
+  },
+};
+```
+
+`openUploadStream` accepts `Uint8Array` chunks and commits the object when the
+writer closes. The adapter buffers data in 5 MiB parts and uses R2 multipart
+for larger streams, up to 10,000 parts (about 48.8 GiB). Aborting the writer
+cancels the pending upload.
+
+Pass both `binding` and the complete S3 credential configuration for the same
+bucket to enable presigned URLs and signed multipart uploads alongside the
+binding. With only a binding, those capabilities are disabled and their methods
+reject with `STORAGE_CAPABILITY_UNSUPPORTED`.
+
+## S3 API behaviour
 
 - Requests use path-style addressing:
   `https://<accountId>[.<jurisdiction>].r2.cloudflarestorage.com/<bucket>/<key>`,
@@ -52,7 +81,7 @@ produce.
 - Keys must be non-empty and must not contain `.` or `..` path segments
   (`STORAGE_KEY_INVALID`), because `fetch` would resolve them to another key.
 
-## Options
+## S3 API options
 
 | Option | Purpose |
 | --- | --- |
@@ -65,7 +94,7 @@ produce.
 
 `npm test` runs the Node suite and a workerd suite. The workerd suite bundles a
 Worker with wrangler, asserts from the esbuild metafile that no `@aws-sdk`
-module is included, and serves it with Miniflare. Set `STORAGE_R2_S3_ENDPOINT`,
+module is included, and tests a native R2 binding in Miniflare. Set `STORAGE_R2_S3_ENDPOINT`,
 `STORAGE_R2_S3_BUCKET`, `STORAGE_R2_S3_ACCESS_KEY_ID` and
 `STORAGE_R2_S3_SECRET_ACCESS_KEY` to also run the conformance and round-trip
 suites against an S3-compatible server such as MinIO (see
