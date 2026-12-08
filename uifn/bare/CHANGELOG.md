@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.14
+
+- Track `@uifn/core` and `@uifn/registry` 0.0.14.
+
 ## 0.0.13
 
-- Track `@uifn/core` and `@uifn/registry` 0.0.13.
+- Update exact UIfn package versions for token and registry hardening.
 
 ## 0.0.12
 

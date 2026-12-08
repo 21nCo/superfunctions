@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.10
+## 0.0.11
 
 - Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.10
+
+- Update exact UIfn package versions for token and registry hardening.
 
 ## 0.0.9
 

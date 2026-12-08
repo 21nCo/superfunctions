@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.8
+## 0.0.9
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.8
+
+- Update exact UIfn package versions for token and registry hardening.
 
 ## 0.0.7
 

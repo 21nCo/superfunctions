@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.13
+## 0.0.14
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.13
+
+- Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
 
 ## 0.0.12
 
