@@ -77,6 +77,19 @@ describe('applying an appearance to the document', () => {
     expect(root.dir).toBe('rtl');
     controller.destroy();
   });
+
+  it('removes an originally absent style attribute and preserves subsequent unrelated declarations', () => {
+    const controller = createAppearance();
+    const resolved = controller.getSnapshot();
+    expect(root.matches('[style]')).toBe(false);
+    applyAppearance(root, resolved)();
+    expect(root.matches('[style]')).toBe(false);
+    const undo = applyAppearance(root, resolved);
+    root.style.setProperty('display', 'grid');
+    undo();
+    expect(root.style.getPropertyValue('display')).toBe('grid');
+    controller.destroy();
+  });
 });
 
 describe('inline appearance boot script', () => {
@@ -159,11 +172,11 @@ describe('inline appearance boot script', () => {
     expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
   });
 
-  it.each([1, 2])('leaves the server theme for unusable version-%s selections', schemaVersion => {
+  it.each([1, 2, '1', undefined])('leaves the server theme for unusable version-%j selections', schemaVersion => {
     const first = { id: 'test-first-id', name: 'Night', appearance: { scheme: { mode: 'light' } } };
     const last = schemaVersion === 1
       ? { id: 'test-active-id', name: ' night ', appearance: { scheme: { mode: 'dark' } } }
-      : { id: 'test-active-id', name: 'Future', appearance: { futurePalette: 'test-future-palette' } };
+      : { id: 'test-active-id', name: 'Other', appearance: { scheme: { mode: 'dark' } } };
     localStorage.setItem(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion, profiles: [first, last], activeId: last.id }));
     root.setAttribute('data-uifn-theme', 'test-server');
     window.eval(appearanceBootScript());

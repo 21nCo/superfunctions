@@ -14,6 +14,7 @@ export function applyAppearance(root: HTMLElement, resolved: ResolvedAppearance)
     dir: resolved.direction,
   };
   const previousAttributes = Object.keys(attributes).map(name => [name, root.getAttribute(name)] as const);
+  const hadStyle = root.hasAttribute('style');
   const vars = Object.entries(resolved.vars);
   const previousVars = vars.map(([name]) => [name, root.style.getPropertyValue(name), root.style.getPropertyPriority(name)] as const);
   for (const [name, value] of Object.entries(attributes)) {
@@ -34,6 +35,7 @@ export function applyAppearance(root: HTMLElement, resolved: ResolvedAppearance)
       if (value === '') root.style.removeProperty(name);
       else root.style.setProperty(name, value, priority);
     }
+    if (!hadStyle && root.getAttribute('style') === '') root.removeAttribute('style');
   };
 }
 
@@ -47,7 +49,7 @@ export interface AppearanceBootScriptOptions extends AppearanceProfileRegistry {
 // list with the policy fallback and the registered but disallowed values that need it.
 const BOOT_SOURCE = [
   '([k,v,r,t])=>{try{',
-  'let {activeId:i,profiles:p,schemaVersion:s}=JSON.parse(localStorage.getItem(k));if(s>1)return;',
+  'let {activeId:i,profiles:p,schemaVersion:s}=JSON.parse(localStorage.getItem(k));if(s!==1)return;',
   'let n=[],c=Intl.Collator("en",{usage:"search",sensitivity:"accent"}).compare,',
   'y=p.find(x=>{let k=x?.id,m=typeof x?.name=="string"&&x.name.trim();',
   'if(typeof k!="string"||!k.trim()||!m||[...m].length>60||n.some(([j,x])=>j===k||!c(x,m)))return;',
