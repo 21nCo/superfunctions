@@ -26,6 +26,9 @@ function mergeProps(slotProps: AnyProps, childProps: AnyProps): AnyProps {
     const slotValue = slotProps[propName];
     const childValue = childProps[propName];
     const isHandler = /^on[A-Z]/.test(propName);
+    // A prop the part leaves unset keeps the child's own value (for example
+    // the role of a custom element rendered through asChild).
+    if (slotValue === undefined) return;
 
     if (isHandler && typeof slotValue === 'function' && typeof childValue === 'function') {
       merged[propName] = (...args: unknown[]) => {
