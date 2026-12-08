@@ -1,0 +1,5 @@
+{
+  "icons": ["lucide:house", "lucide:arrow-right"],
+  "targets": [{ "framework": "sprite", "outDir": "generated" }],
+  "spriteUrl": "./generated/sprite.svg"
+}

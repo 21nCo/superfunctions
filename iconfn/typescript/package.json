@@ -6,9 +6,6 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "bin": {
-    "iconfn": "./dist/cli.js"
-  },
   "exports": {
     ".": {
       "import": {
@@ -20,6 +17,7 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./schema/cli-output.schema.json": "./schema/cli-output.schema.json",
     "./schema/iconfn.config.schema.json": "./schema/iconfn.config.schema.json",
     "./package.json": "./package.json"
   },
@@ -28,12 +26,11 @@
     "dist/index.cjs",
     "dist/index.d.ts",
     "dist/index.d.cts",
-    "dist/cli.js",
     "schema"
   ],
   "scripts": {
     "build": "tsup",
-    "test": "vitest run --maxWorkers=2 && node scripts/packed-consumer.mjs",
+    "test": "vitest run --maxWorkers=2 && node scripts/packed-consumer.mjs --sdk-only",
     "typecheck": "tsc --noEmit",
     "verify:packed": "node scripts/packed-consumer.mjs"
   },
@@ -79,17 +76,21 @@
     }
   },
   "devDependencies": {
+    "@babel/parser": "7.29.8",
     "@iconfn/react-19-test": "0.0.0",
     "@iconify-json/lucide": "1.2.154",
     "@iconify-json/mdi": "1.2.3",
+    "@iconify-json/ph": "1.2.2",
     "@iconify/tools": "5.0.14",
     "@types/node": "^20.0.0",
     "@types/react": "18.3.31",
+    "esbuild": "0.25.12",
     "jsdom": "26.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "svelte": "5.46.4",
     "svelte-check": "4.7.5",
+    "tinyglobby": "0.2.17",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"

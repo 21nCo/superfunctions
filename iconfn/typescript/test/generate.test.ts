@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
@@ -10,7 +10,8 @@ import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, accessSync: vi.fn(fs.accessSync), readdirSync: vi.fn(fs.readdirSync), openSync: vi.fn(fs.openSync),
+    readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -42,6 +43,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(accessSync).mockReset();
+  vi.mocked(readdirSync).mockReset();
+  vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
   vi.clearAllMocks();
@@ -115,6 +119,140 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(readdirSync(out).sort()).toEqual(["ICON-NOTICES.txt", "PlainMark.svg", "hand.svg", "iconfn-licenses.json", "index.ts"]);
     expect(read("hand.svg")).toBe("<svg/>");
+  });
+
+  it("does not change target files if the new lock cannot be staged", async () => {
+    expect(await run()).toBe(0);
+    config(["plain:mark"]);
+    const lockPath = join(project, "iconfn.lock.json");
+    const beforeLock = readFileSync(lockPath, "utf8");
+    const before = outputs.map(read);
+    const root = realpathSync.native(project);
+    const { openSync: realOpen } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      if (dirname(String(path)) === root) throw new Error("test lock staging failure");
+      return realOpen(path, flags, mode);
+    });
+    await expect(generate(configPath)).rejects.toThrow("test lock staging failure");
+    expect(readFileSync(lockPath, "utf8")).toBe(beforeLock);
+    expect(outputs.map(read)).toEqual(before);
+  });
+
+  it.each(["lock", "target"])("restores the old pin when the %s replacement fails", async (blocked) => {
+    expect(await run()).toBe(0);
+    const lockPath = join(project, "iconfn.lock.json");
+    const beforeLock = readFileSync(lockPath, "utf8");
+    const before = outputs.map(read);
+    config(["plain:mark", "fixture:arrow"]);
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const blockedName = blocked === "lock" ? "iconfn.lock.json" : "FixtureArrow.svg";
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith(blockedName)) throw new Error("test replacement failure");
+      realRename(source, destination);
+    });
+    await expect(generate(configPath)).rejects.toThrow("test replacement failure");
+    const stored = readFileSync(lockPath, "utf8");
+    if (blocked === "lock") expect(stored).toBe(beforeLock);
+    else expect(JSON.parse(stored)).toEqual({ ...JSON.parse(beforeLock), pendingOutputs: ["iconfn.config.json"] });
+    expect(readdirSync(out).sort()).toEqual(outputs);
+    expect(outputs.map(read)).toEqual(before);
+    expect(readdirSync(project).filter((entry) => entry.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.each(["after lock replacement", "after the first output"] as const)("recovers a pending update interrupted %s", async (phase) => {
+    const iconData = (size: number) => ({
+      icons: { mark: { body: `<circle r="${size}"/>` }, second: { body: `<rect width="${size}"/>` } },
+    });
+    fixtureSet(project, "plain", "MIT", iconData(2));
+    config(["plain:mark", "plain:second"]);
+    expect(await run()).toBe(0);
+    const lockPath = join(project, "iconfn.lock.json");
+    const before = readFileSync(lockPath, "utf8");
+    fixtureSet(project, "plain", "MIT", iconData(4), "2.0.0");
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const accepted = phase === "after lock replacement";
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (!accepted && String(destination).endsWith("PlainSecond.svg")) throw new Error("test output failure");
+      realRename(source, destination);
+      if (accepted && String(destination).endsWith("iconfn.lock.json")) throw new Error("test interruption");
+    });
+    expect(await run("--update-lock")).toBe(2);
+    vi.mocked(renameSync).mockReset();
+    const storedLock = readFileSync(lockPath, "utf8");
+    expect(JSON.parse(storedLock).pendingOutputs).toEqual(["iconfn.config.json"]);
+    if (accepted) expect(storedLock).toContain('"version": "2.0.0"');
+    else expect(JSON.parse(storedLock).configs).toEqual(JSON.parse(before).configs);
+    expect(read("PlainMark.svg")).toContain(accepted ? '<circle r="2"/>' : '<circle r="4"/>');
+    expect(read("PlainSecond.svg")).toContain('<rect width="2"/>');
+    expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("pending output update"));
+    expect(JSON.parse(io.log.mock.lastCall![0]).changed).toEqual(accepted ? [] : ["plain:mark", "plain:second"]);
+    expect(await run("--check")).toBe(accepted ? 1 : 2);
+    expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
+    expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
+    expect(read("PlainMark.svg")).toContain('<circle r="4"/>');
+    expect(read("PlainSecond.svg")).toContain('<rect width="4"/>');
+    expect(await run("--check")).toBe(0);
+  });
+
+  it("retains the recovery flag if publishing the finished lock fails", async () => {
+    expect(await run()).toBe(0);
+    config(["plain:mark"]);
+    const lockPath = join(project, "iconfn.lock.json");
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let replacements = 0;
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith("iconfn.lock.json") && ++replacements === 2) {
+        throw new Error("test final lock replacement failure");
+      }
+      realRename(source, destination);
+    });
+    expect(await run()).toBe(2);
+    vi.mocked(renameSync).mockReset();
+    expect(readdirSync(out).sort()).toEqual(["ICON-NOTICES.txt", "PlainMark.svg", "iconfn-licenses.json", "index.ts"]);
+    const pendingContents = readFileSync(lockPath, "utf8");
+    expect(JSON.parse(pendingContents).pendingOutputs).toEqual(["iconfn.config.json"]);
+    expect(await run("--check")).toBe(1);
+    expect(readFileSync(lockPath, "utf8")).toBe(pendingContents);
+    const { accessSync: realAccess } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(accessSync).mockImplementation((path, mode) => {
+      if (String(path).endsWith("iconfn.lock.json") && mode === constants.W_OK) {
+        throw Object.assign(new Error("test lock file is read-only"), { code: "EACCES" });
+      }
+      realAccess(path, mode);
+    });
+    config();
+    expect(await run()).toBe(2);
+    expect(readFileSync(lockPath, "utf8")).toBe(pendingContents);
+    config(["plain:mark"]);
+    expect(await run()).toBe(0);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
+  });
+
+  it("recovers the lock when the project directory permits traversal and writes but denies listing", async () => {
+    expect(await run()).toBe(0);
+    const lockPath = join(project, "iconfn.lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+    lock.pendingOutputs = ["iconfn.config.json", "other.json"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const restricted = realpathSync.native(project);
+    const { readdirSync: realReadDir } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(readdirSync).mockImplementation((...args) => {
+      if (String(args[0]) === restricted) throw Object.assign(new Error("test listing denied"), { code: "EACCES" });
+      return Reflect.apply(realReadDir, undefined, args);
+    });
+    if (process.platform !== "win32") chmodSync(project, 0o300);
+    try {
+      expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
+      expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("pending output update"));
+      expect(await run("--check")).toBe(1);
+      expect(await run()).toBe(0);
+      expect(await run("--check")).toBe(0);
+      expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toEqual(["other.json"]);
+    } finally {
+      if (process.platform !== "win32") chmodSync(project, 0o700);
+    }
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {
@@ -241,6 +379,45 @@ describe("iconfn generate", () => {
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
   });
 
+  it("keeps a hidden stroke from changing the generated framework components", async () => {
+    const shape = '<path display="none" stroke="currentColor"/><path stroke="red"/>';
+    fixtureSet(project, "plain", "MIT", { icons: { mark: { body: shape } } });
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [{ framework: "react", outDir: "react" }, { framework: "svelte", outDir: "svelte" }],
+    }));
+    expect(await run()).toBe(0);
+    for (const [target, name, rootAttribute] of [
+      ["react", "PlainMark.tsx", "strokeWidth={strokeToken"],
+      ["svelte", "PlainMark.svelte", "stroke-width={strokeToken"],
+    ]) {
+      const component = readFileSync(join(project, target, name), "utf8");
+      expect(component).not.toContain("--iconfn-stroke-width");
+      expect(component).not.toContain(rootAttribute);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("refuses an existing reserved directory without changing targets", async () => {
+    const reserved = join(project, "Con");
+    mkdirSync(reserved);
+    const existing = join(reserved, "existing.txt");
+    writeFileSync(existing, "hand-written file");
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [
+        { framework: "svg", outDir: "output" },
+        { framework: "svg", outDir: "Con/second" },
+      ],
+    }));
+    for (const flags of [[], ["--check"]]) {
+      expect(await run(...flags)).toBe(2);
+      expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/\$\/targets\/1\/outDir.*"Con".*not portable/));
+      expect(readdirSync(reserved)).toEqual(["existing.txt"]);
+      expect(readFileSync(existing, "utf8")).toBe("hand-written file");
+      expect(existsSync(out)).toBe(false);
+    }
+  });
+
   it("does not list a write-only parent for a single new output target", async () => {
     const parent = join(project, "blind");
     mkdirSync(parent);
@@ -275,10 +452,21 @@ describe("iconfn generate", () => {
 
   it("converges after an interrupted rename without leaving a partial file", async () => {
     const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(renameSync).mockImplementationOnce(realRename).mockImplementationOnce(() => { throw new Error("test interruption"); });
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith("FixtureTurned.svg")) throw new Error("test interruption");
+      realRename(source, destination);
+    });
     await expect(generate(configPath)).rejects.toThrow("test interruption");
     expect(readdirSync(out)).toEqual(["FixtureShape.svg"]);
+    const lockPath = join(project, "iconfn.lock.json");
+    expect(JSON.parse(readFileSync(lockPath, "utf8"))).toEqual({
+      schemaVersion: 1, configs: {}, pendingOutputs: ["iconfn.config.json"],
+    });
+    expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("pending output update"));
+    vi.mocked(renameSync).mockReset();
     expect(await run()).toBe(0);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
     expect(await run("--check")).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);
   });

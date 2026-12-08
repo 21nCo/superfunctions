@@ -1,7 +1,9 @@
 import { attribution, generatedBy } from "../generate/headers.js";
+import { componentFile } from "./component-file.js";
+import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
-function component({ name, icon, license, instanceParts }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
   const details = attribution(license).replace(/-(?=-)/g, "- ");
   const hasIds = instanceParts.length > 1;
   return [
@@ -16,7 +18,12 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     "    children?: never;",
     "  };",
     "",
-    `  let { size = "1em", title, class: classValue, className, width, height, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
+    sizeLookup.replace(/^/gm, "  "),
+    strokeLookup.replace(/^/gm, "  "),
+    "",
+    `  let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
+    "  const iconSize = $derived(resolveSize(size));",
+    "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(hasIds ? [
       '  const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       "  const instanceId = $props.id();",
@@ -32,8 +39,13 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     ...(icon.body.includes("xlink:href=") ? ['  xmlns:xlink="http://www.w3.org/1999/xlink"'] : []),
     "  class={classValue ?? className}",
     `  viewBox={rest.viewBox ?? "0 0 ${icon.width} ${icon.height}"}`,
-    "  width={width ?? size}",
-    "  height={height ?? size}",
+    "  width={width ?? iconSize}",
+    "  height={height ?? iconSize}",
+    "  stroke={strokeToken ? undefined : stroke}",
+    ...(tokenStroke ? [
+      '  stroke-width={strokeToken ?? rest["stroke-width"]}',
+      `  ${svelteStrokeStyle("strokeToken")}`,
+    ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',
     '  focusable={title ? rest.focusable : "false"}',
@@ -46,7 +58,7 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
 }
 
 export const emitSvelte: Emitter = (icons) => [
-  ...icons.map((icon) => ({ path: `${icon.name}.svelte`, contents: component(icon) })),
+  ...icons.map((icon) => ({ path: componentFile("svelte", icon.name), contents: component(icon) })),
   {
     path: "index.ts",
     contents: [

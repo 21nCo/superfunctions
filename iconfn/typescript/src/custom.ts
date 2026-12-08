@@ -6,7 +6,7 @@ import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
-import { findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
+import { closestIconNames, createIconResolver, findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
 type CssTokens = typeof import("@iconify/tools/lib/css/parser/tokens")["getTokens"];
@@ -29,6 +29,11 @@ const rootAttributes = new Set([
 ]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
+const pathNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
+const pathPair = `${pathNumber}(?:[\\s,]+|(?=[+-]))${pathNumber}`;
+const straightPath = new RegExp(
+  `^\\s*[Mm]\\s*${pathPair}\\s*(?:[Ll]\\s*${pathPair}|[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
+);
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -90,12 +95,11 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
 
 function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: SourceTools): boolean {
   const supported = Object.hasOwn(presentationByElement, element) ? presentationByElement[element] : undefined;
-  // The tokenizer finds punctuation in a lowercased copy. Preserve offsets
-  // when a character such as İ expands during lowercasing.
-  const tokenSource = Array.from(css, (character) => {
-    return character.toLowerCase().length === character.length ? character : "·".repeat(character.length);
-  }).join("");
-  const tokens = getCssTokens(`.iconfn-source { ${tokenSource} }`);
+  // Iconify locates tokens in a lowercased copy and slices the original text.
+  if (css.toLowerCase().length !== css.length) {
+    throw new Error("SVG inline style contains a character that changes length when lowercased. Use SVG attributes or replace that character.");
+  }
+  const tokens = getCssTokens(`.iconfn-source { ${css} }`);
   if (!Array.isArray(tokens)) throw new Error("invalid SVG inline style");
   if (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close") {
     throw new Error("expected only declarations in the SVG inline style");
@@ -144,6 +148,9 @@ function checkSource(file: string, tools: SourceTools): void {
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
+      if (atRoot && name === "preserveAspectRatio" && !/^\s*xMidYMid(?:\s+meet)?\s*$/.test(value)) {
+        throw new Error("non-default root preserveAspectRatio is unsupported. Use the default fitting or adjust the source viewBox and drawing.");
+      }
       if (name === "style") {
         const hasDeclarations = checkInlineStyle(value, tag.local, tools);
         if (atRoot && hasDeclarations) hasRootPaint = true;
@@ -168,10 +175,42 @@ function invalidFile(file: string, error: unknown): Error {
   return new Error(`Cannot import custom SVG ${JSON.stringify(file)}: ${details}`, { cause: error });
 }
 
-function paintsFill(element: SvgElement): boolean {
-  if (fillable.has(element.tag)) return true;
-  return element.children.some((child) => child.type === "tag" &&
-    inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
+function fillCoverage(root: SvgElement) {
+  const ids = new Map<string, SvgElement>();
+  const animatedPaths = new Set<string>();
+  const pending = [root];
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (typeof item.attribs.id === "string") ids.set(item.attribs.id, item);
+    if (item.attribs.attributeName === "d" && (item.tag === "animate" || item.tag === "set")) {
+      const href = item.attribs.href ?? item.attribs["xlink:href"];
+      if (typeof href === "string" && href.startsWith("#")) animatedPaths.add(href.slice(1));
+    }
+    for (const child of item.children) if (child.type === "tag") pending.push(child);
+  }
+  const cached = new Map<SvgElement, boolean>();
+  function paintsFill(element: SvgElement): boolean {
+    const prior = cached.get(element);
+    if (prior !== undefined) return prior;
+    // Keep the paint for an unresolved or cyclic use reference.
+    cached.set(element, true);
+    let result: boolean;
+    if (element.tag === "use") {
+      const href = element.attribs.href ?? element.attribs["xlink:href"];
+      const target = typeof href === "string" && href.startsWith("#") ? ids.get(href.slice(1)) : undefined;
+      result = !target || paintsFill(target);
+    } else if (fillable.has(element.tag)) {
+      // A single straight segment has no area, even with implicit closure.
+      result = !(element.tag === "path" && element.children.length === 0 &&
+        !animatedPaths.has(String(element.attribs.id ?? "")) && straightPath.test(String(element.attribs.d ?? "")));
+    } else {
+      result = element.children.some((child) => child.type === "tag" &&
+        inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
+    }
+    cached.set(element, result);
+    return result;
+  }
+  return paintsFill;
 }
 
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
@@ -179,18 +218,20 @@ function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
   // Resolve implicit black fills on a copy. Ignore fills with no painted shape.
   const copy = new tools.SVG(svg.toString());
+  const copyFills = fillCoverage(copy.$svg);
   const { colors } = tools.parseColors(copy, {
-    defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
+    defaultColor: (property, element) => property !== "fill" || copyFills(element) ? defaultFill : { type: "none" },
     callback: (attribute, original, _parsed, _tag, element) => {
-      return attribute === "fill" && element && !paintsFill(element) ? "unset" : original;
+      return attribute === "fill" && element && !copyFills(element) ? "unset" : original;
     },
   });
   const visible = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
   if (visible.length > 1 || typeof visible[0] === "string") return;
+  const sourceFills = fillCoverage(svg.$svg);
   tools.parseColors(svg, {
-    defaultColor: (_property, element) => ({ type: element.tag === "line" ? "none" : "current" }),
+    defaultColor: (property, element) => ({ type: property !== "fill" || sourceFills(element) ? "current" : "none" }),
     callback: (attribute, original, parsed, _tag, element) => {
-      if (attribute === "fill" && element && !paintsFill(element)) return original;
+      if (attribute === "fill" && element && !sourceFills(element)) return original;
       return parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original;
     },
   });
@@ -266,4 +307,29 @@ export async function loadCustomSets(
     sets.set(prefix, await importSet(tools, directory, prefix, definition, report));
   }
   return sets;
+}
+
+type CustomSets = Map<string, Map<string, ResolvedIcon>>;
+
+function resolveCustomIcon(ref: string, name: string, set: Map<string, ResolvedIcon>, allowMissing: boolean) {
+  const icon = set.get(name);
+  if (icon || allowMissing) return icon;
+  const suggestions = closestIconNames(name, set.keys());
+  const hint = suggestions.length ? ` Closest names: ${suggestions.join(", ")}.` : "";
+  throw new Error(`Unknown icon "${ref}" in custom set "${ref.split(":")[0]}".${hint}`);
+}
+
+export function createProjectIconResolver(
+  configDir: string, custom?: CustomSets, pinnedPackage?: (prefix: string) => string | undefined,
+) {
+  const installed = createIconResolver(configDir, pinnedPackage);
+  return {
+    pin: (prefix: string) => custom?.has(prefix)
+      ? { package: `local:${prefix}`, version: "local" } : installed.metadata(prefix),
+    resolve: (ref: string, allowMissing = false) => {
+      const [prefix, name] = ref.split(":");
+      const set = custom?.get(prefix);
+      return set ? resolveCustomIcon(ref, name, set, allowMissing) : installed.resolve(ref, allowMissing);
+    },
+  };
 }

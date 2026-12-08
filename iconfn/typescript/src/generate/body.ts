@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { hasCurrentColorStroke, tokenizedWidth, type StrokeElement } from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -30,8 +31,7 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
-
-type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean };
+type Start = StrokeElement & { selfClosing: boolean };
 
 function textXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -72,15 +72,21 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
 }
 
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
-export function prepareIconBody(body: string, ref: string, component: string): {
+export function prepareIconBody(
+  body: string, ref: string, component: string, { namespaceMissingReferences = false, strokeTokens = false } = {},
+): {
   body: string;
   instanceParts: string[];
+  tokenStroke: boolean;
 } {
   // XML disallows this character, so it can only appear at a rewritten ID.
   const instanceMarker = "\uFFFF";
   const chunks: Array<string | Start> = [];
   const ids = new Map<string, string>();
   const parser = new SaxesParser({ xmlns: true });
+  const elementsById = new Map<string, Start>();
+  const roots: Start[] = [];
+  const ancestors: Start[] = [];
   let depth = 0;
 
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
@@ -106,10 +112,21 @@ export function prepareIconBody(body: string, ref: string, component: string): {
       }
       checked.push([name, value]);
     }
-    chunks.push({ element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing });
+    const start: Start = { element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing };
+    chunks.push(start);
+    if (strokeTokens) {
+      const parent = ancestors.at(-1);
+      if (parent) (parent.children ??= []).push(start);
+      else roots.push(start);
+      ancestors.push(start);
+      const id = tag.attributes.id?.value;
+      if (id) elementsById.set(id, start);
+    }
   });
   parser.on("closetag", (tag) => {
-    if (depth-- > 1 && !tag.isSelfClosing) chunks.push(`</${tag.local}>`);
+    if (depth-- <= 1) return;
+    if (strokeTokens) ancestors.pop();
+    if (!tag.isSelfClosing) chunks.push(`</${tag.local}>`);
   });
   parser.on("text", (text) => chunks.push(textXml(text)));
   parser.on("cdata", (text) => chunks.push(textXml(text)));
@@ -120,14 +137,28 @@ export function prepareIconBody(body: string, ref: string, component: string): {
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
+  const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
+  const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
-    if (name === "href" || name === "xlink:href") return `#${ids.get(value.slice(1)) ?? value.slice(1)}`;
+    if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
-      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g,
-        (match, separator: string, id: string) => ids.has(id) ? `${separator}${ids.get(id)}.` : match);
+      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g, (match, separator: string, original: string) => {
+        const id = fragmentId(original);
+        return id ? `${separator}${id}.` : match;
+      });
     }
-    return value.replace(localUrl, (match, _quote: string, id: string) => ids.has(id) ? `url(#${ids.get(id)})` : match);
+    const rewritten = value.replace(localUrl, (match, _quote: string, original: string) => {
+      const id = fragmentId(original);
+      return id ? `url(#${id})` : match;
+    });
+    if (tokenStroke && name === "stroke-width") return tokenizedWidth(rewritten);
+    if (tokenStroke && name === "style") {
+      return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
+        (_match, separator: string, property: string, width: string, suffix: string) =>
+          `${separator}${property}${tokenizedWidth(width)}${suffix}`);
+    }
+    return rewritten;
   };
 
   const instanceParts = chunks.map((chunk) => {
@@ -135,5 +166,5 @@ export function prepareIconBody(body: string, ref: string, component: string): {
     const attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts };
+  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke };
 }
