@@ -1,4 +1,5 @@
 import { generatedBy } from "../generate/headers.js";
+import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 
 export const reactSpriteComponent = `// ${generatedBy}
 import * as React from "react";
@@ -12,20 +13,29 @@ export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" 
   dangerouslySetInnerHTML?: never;
 };
 
+${sizeLookup}
+${strokeLookup}
+
 export const Icon = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function RenderIcon(
-  { name, size = "1em", width = size, height = size, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
+  { name, size = "1em", width, height, stroke, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
   ref,
 ) {
   const icon = iconSizes[name];
   const viewBox = icon && "0 0 " + icon.width + " " + icon.height;
+  const iconSize = resolveSize(size);
+  const strokeToken = resolveStroke(stroke);
+  const tokenWidth = icon?.tokenStroke ? strokeToken : undefined;
   return (
     <svg
       {...props}
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
       viewBox={props.viewBox ?? viewBox}
-      width={width}
-      height={height}
+      width={width === undefined ? iconSize : width}
+      height={height === undefined ? iconSize : height}
+      stroke={strokeToken ? undefined : stroke}
+      strokeWidth={tokenWidth ?? props.strokeWidth}
+      style={tokenWidth ? { ...props.style, "${strokeProperty}": tokenWidth } as React.CSSProperties : props.style}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}

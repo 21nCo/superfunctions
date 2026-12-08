@@ -315,6 +315,14 @@ jobs:
           node scripts/turbo-cache-merge.mjs --record build --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
 
+      - name: Check the packed SvelteKit adapter on Kit 2 and 3
+        if: >-
+          needs.plan.outputs.full_js == 'true' ||
+          contains(format(' {0} ', needs.plan.outputs.js_build_filters), ' --filter=..../packages/http-sveltekit ') ||
+          contains(format(' {0} ', needs.plan.outputs.js_build_filters), ' --filter=..../packages/http ')
+        timeout-minutes: 10
+        run: npm run test:package --workspace=@superfunctions/http-sveltekit
+
       - name: Typecheck
         if: needs.plan.outputs.has_js_typecheck == 'true'
         run: |

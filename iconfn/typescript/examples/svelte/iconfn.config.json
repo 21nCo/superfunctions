@@ -1,0 +1,4 @@
+{
+  "icons": ["lucide:house", "lucide:arrow-right"],
+  "targets": [{ "framework": "svelte", "outDir": "generated" }]
+}

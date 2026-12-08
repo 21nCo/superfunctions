@@ -62,6 +62,8 @@ describe("sprite target", () => {
         ["ph-heart-fill", "0 0 256 256", "visible"],
       ]);
       expect(symbols.slice(2).every((symbol) => symbol.querySelector("path") !== null)).toBe(true);
+      expect(symbols[2].querySelector('[stroke-width]')?.getAttribute('stroke-width')).toBe('var(--iconfn-stroke-width, 2)');
+      expect(symbols[3].querySelector('[stroke-width]')).toBeNull();
       const ids = symbols.slice(0, 2).map((symbol) => {
         const id = symbol.querySelector("linearGradient")?.id;
         expect(id).toBeTruthy();

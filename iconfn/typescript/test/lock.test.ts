@@ -117,8 +117,8 @@ describe("IconFn lock", () => {
   it.each([
     ["invalid JSON", "{", "JSON"],
     ["unknown format", '{"schemaVersion":2,"configs":{}}', "invalid lock format"],
-    ["unrecognized hash", '{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"not-a-hash","width":16,"height":24}}}}}', "invalid lock format"],
-    ["missing pin", `{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"${"a".repeat(64)}","width":16,"height":24}}}}}`, "invalid lock format"],
+    ["unrecognized hash", '{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"not-a-hash","width":16,"height":24}}}}}', "$/configs/config.json/icons/example:stable/bodySha256"],
+    ["missing pin", `{"schemaVersion":1,"configs":{"config.json":{"sets":{},"icons":{"example:stable":{"bodySha256":"${"a".repeat(64)}","width":16,"height":24}}}}}`, '"config.json" has no set pin for "example:stable"'],
   ])("rejects %s in an existing lock", async (_reason, contents, error) => {
     writeFileSync(lockPath, contents);
     for (const [command, ...flags] of [["generate"], ["generate", "--update-lock"], ["diff", "--json"]]) {
@@ -177,12 +177,14 @@ describe("IconFn lock", () => {
     expect(io.log).not.toHaveBeenCalled();
   });
 
-  it("uses a healthy aggregate fallback when an incomplete dedicated package redirects its data", async () => {
+  it("preserves the cause of a broken export and still uses a healthy aggregate fallback", async () => {
     const manifest = join(setFiles(project, "example"), "package.json");
     writeFileSync(manifest, JSON.stringify({
       name: "@iconify-json/example", version: "1.0.0",
       exports: { "./icons.json": "./missing-icons.json", "./info.json": "./info.json" },
     }));
+    expect(await run("generate")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/Incomplete Iconify installation.*Cannot find module.*missing-icons\.json/));
     aggregateFixtureSet(project, "example", { icons: initialIcons });
     expect(await run("generate")).toBe(0);
     expect(snapshot().sets.example).toEqual({ package: "@iconify/json", version: "1.0.0" });
@@ -200,6 +202,21 @@ describe("IconFn lock", () => {
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining(data));
   });
 
+  it("uses the pin to diagnose missing aggregate data without treating a healthy index as incomplete", async () => {
+    rmSync(setFiles(project, "example"), { recursive: true });
+    const data = aggregateFixtureSet(project, "example", { icons: initialIcons });
+    expect(await run("generate")).toBe(0);
+    const index = join(project, "node_modules", "@iconify", "json", "collections.json");
+    rmSync(data);
+    rmSync(index);
+    expect(await run("diff", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/Incomplete Iconify installation.*collections\.json.*example\.json/));
+    expect(io.log).not.toHaveBeenCalled();
+    writeFileSync(index, "{}");
+    expect(await run("diff", "--json")).toBe(0);
+    expect(JSON.parse(io.log.mock.lastCall![0]).removed).toEqual([...refs].sort());
+  });
+
   it("distinguishes an aggregate with a missing manifest from an absent set", async () => {
     rmSync(setFiles(project, "example"), { recursive: true });
     const data = aggregateFixtureSet(project, "example", { icons: initialIcons });
@@ -212,6 +229,8 @@ describe("IconFn lock", () => {
     rmSync(data);
     expect(await run("diff", "--json")).toBe(0);
     expect(JSON.parse(io.log.mock.lastCall![0]).removed).toEqual([...refs].sort());
+    expect(await run("generate")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("Install the missing sets or remove their references"));
   });
 
   it("distinguishes a removed set from malformed data", async () => {

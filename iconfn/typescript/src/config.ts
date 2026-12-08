@@ -7,9 +7,10 @@ import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 export interface IconFnConfig {
   $schema?: string;
   icons: Array<string | { icon: string; name: string }>;
-  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string }>;
+  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string; importPath?: string }>;
   allowLicenses?: string[];
   spriteUrl?: string;
+  check?: { include?: string[]; stringProps?: string[] };
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
@@ -21,7 +22,7 @@ export interface LoadedIconFnConfig {
 
 const validate = new Ajv({ allErrors: true, ownProperties: true }).compile<IconFnConfig>(schema);
 
-function errorLocation(error: ErrorObject): string {
+export function errorLocation(error: ErrorObject): string {
   const field = error.keyword === "required" ? error.params.missingProperty
     : error.keyword === "additionalProperties" ? error.params.additionalProperty : undefined;
   const suffix = typeof field === "string" ? `/${field.replaceAll("~", "~0").replaceAll("/", "~1")}` : "";
@@ -60,6 +61,9 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
   for (const segment of path.slice(root.length).split(separators)) {
     if (!segment || segment === ".") continue;
     const candidate = join(current, segment);
+    if (segment !== ".." && candidate !== base && isWithinDirectory(base, candidate) && !isPortableOutputName(segment)) {
+      throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
+    }
     try {
       lstatSync(candidate);
     } catch (error) {
@@ -68,9 +72,6 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
       }
       // Recursive creation must also keep every new parent inside the project.
       if (!isWithinDirectory(base, candidate)) throw new Error(escape);
-      if (segment !== ".." && !isPortableOutputName(segment)) {
-        throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
-      }
       current = candidate;
       continue;
     }
@@ -101,6 +102,10 @@ export function resolveOutputDirectory(base: string, outDir: string, location: s
   if (!isWithinDirectory(base, directory) ||
     (rawPath !== normalizedPath && !isWithinDirectory(base, canonicalOutput(base, rawPath, location, escape)))) {
     throw new Error(escape);
+  }
+  const invalid = directory.slice(base.length).split(sep).find((name) => name && !isPortableOutputName(name));
+  if (invalid) {
+    throw new Error(`${location}: output directory name ${JSON.stringify(invalid)} is not portable across filesystems`);
   }
   return directory;
 }
