@@ -1,6 +1,6 @@
 ---
 title: "Redaction"
-description: "redactSecFn(options) (stage) and redactEvent(event, options) redact the message, context (recursively, including error name, message, stack and cause) and every other event field, object keys and…"
+description: "How LogFn redacts secrets from an event's message, context, tags and other fields before a sink sees them."
 ---
 
 `redactSecFn(options)` (stage) and `redactEvent(event, options)` redact the

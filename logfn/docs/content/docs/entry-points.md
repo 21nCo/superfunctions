@@ -1,6 +1,6 @@
 ---
 title: "Entry points"
-description: "Each entry ships ESM (.js), CommonJS (.cjs) and type declarations."
+description: "LogFn's package entry points: the root, browser and server entries and the shared redaction vectors."
 ---
 
 | Import | Contents |

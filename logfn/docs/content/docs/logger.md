@@ -1,6 +1,6 @@
 ---
 title: "Logger"
-description: "Logger in LogFn."
+description: "Create a logger, log at each level, add child loggers and flush pending sink calls."
 ---
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is

@@ -1,6 +1,6 @@
 ---
 title: "Other stages"
-description: "Other stages in LogFn."
+description: "Pipeline stages for adding context, sampling by level and attaching request ids."
 ---
 
 - `enrichContext(static, dynamic?)`: adds fields; `dynamic()` fields override
