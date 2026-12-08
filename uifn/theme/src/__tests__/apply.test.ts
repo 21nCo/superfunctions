@@ -8,6 +8,8 @@ import {
   appearanceBootScriptHash,
   applyAppearance,
   createAppearance,
+  createLocalStorageProfileStorage,
+  createProfileStore,
   definePolicy,
   FIRST_PARTY_THEMES,
 } from '../index';
@@ -23,8 +25,8 @@ function storeAppearance(appearance: unknown, key = APPEARANCE_PROFILE_STORAGE_K
     schemaVersion: 1,
     activeId: 'test-active',
     profiles: [
-      { id: 'test-inactive', appearance: { scheme: { mode: 'light' } } },
-      { id: 'test-active', appearance },
+      { id: 'test-inactive', name: 'Day', updatedAt: '2026-01-01T00:00:00.000Z', appearance: { scheme: { mode: 'light' } } },
+      { id: 'test-active', name: 'Night', updatedAt: '2026-01-01T00:00:00.000Z', appearance },
     ],
   }));
 }
@@ -78,6 +80,15 @@ describe('applying an appearance to the document', () => {
 });
 
 describe('inline appearance boot script', () => {
+  it('loads the dark selection written by the public profile store', () => {
+    const store = createProfileStore(createLocalStorageProfileStorage(), { createId: () => 'test-night-profile' });
+    const controller = createAppearance({ scheme: { mode: 'dark' } });
+    store.select(store.save('Night', controller.value).id);
+    window.eval(appearanceBootScript());
+    expect(root.getAttribute('data-uifn-theme')).toBe('uifn-dark');
+    controller.destroy();
+  });
+
   it('applies the active saved appearance and matches policy and system choices in the DOM', () => {
     const storageKey = 'test-appearance';
     const policy = definePolicy({
@@ -109,7 +120,12 @@ describe('inline appearance boot script', () => {
     expect(root.outerHTML).not.toContain('test-untrusted');
   });
 
-  it.each(['{', '{"activeId":"test-missing","profiles":[]}', '{"profiles":[null]}'])('keeps server attributes with unusable stored data %s', raw => {
+  it.each([
+    '{',
+    '{"activeId":"test-missing","profiles":[]}',
+    '{"profiles":[null]}',
+    '{"activeId":"test-invalid","profiles":[{"id":"test-invalid","name":" ","appearance":{"scheme":{"mode":"dark"}}}]}',
+  ])('keeps server attributes with unusable stored data %s', raw => {
     localStorage.setItem(APPEARANCE_PROFILE_STORAGE_KEY, raw);
     root.setAttribute('data-uifn-theme', 'test-server');
     root.dir = 'rtl';

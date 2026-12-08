@@ -46,18 +46,17 @@ export interface AppearanceBootScriptOptions extends AppearanceProfileRegistry {
 // Rules encode the fallback followed by editable values, with a fixed rule holding only its value.
 const BOOT_SOURCE = [
   '([key,rules,themes])=>{try{',
-  'const store=JSON.parse(localStorage.getItem(key));',
-  'if(typeof store?.activeId!="string"||!Array.isArray(store.profiles))return;',
-  'const a=store.profiles.find(p=>p?.id===store.activeId)?.appearance;',
-  'if(!a||typeof a!="object"||Array.isArray(a))return;',
-  'const pick=(i,v)=>rules[i].slice(1).includes(v)?v:rules[i][0],',
-  'media=q=>globalThis.matchMedia?.(q).matches,s=a.scheme,m=pick(0,s?.mode),',
-  'dark=m=="dark"||m=="system"&&media("(prefers-color-scheme: dark)"),',
-  'id=dark?pick(2,s?.dark):pick(1,s?.light),theme=themes.find(t=>t[0]===id),',
-  'high=pick(8,a.contrast)=="more"||media("(forced-colors: active)"),root=document.documentElement;',
-  'for(const [name,value] of Object.entries({theme:(high&&theme?.[2])||theme?.[1]||id,shape:pick(3,a.shape),',
+  'const {activeId,profiles}=JSON.parse(localStorage.getItem(key))??{};',
+  'if(typeof activeId!="string"||!activeId.trim()||!Array.isArray(profiles))return;',
+  'const p=profiles.find(p=>p?.id===activeId),a=p?.appearance,n=p?.name?.trim();',
+  'if(!n||[...n].length>60||!a||typeof a!="object"||Array.isArray(a))return;',
+  'const pick=(i,v)=>rules[i].includes(v)?v:rules[i][0],mq=q=>globalThis.matchMedia?.(q).matches,',
+  's=a.scheme,m=pick(0,s?.mode),dark=m=="dark"||m=="system"&&mq("(prefers-color-scheme: dark)"),',
+  'id=dark?pick(2,s?.dark):pick(1,s?.light),t=themes.find(t=>t[0]===id),',
+  'high=pick(8,a.contrast)=="more"||mq("(forced-colors: active)"),root=document.documentElement;',
+  'for(const [k,v] of Object.entries({theme:(high&&t?.[2])||t?.[1]||id,shape:pick(3,a.shape),',
   'typeface:pick(4,a.typeface),size:pick(5,a.size),density:pick(6,a.density)})){',
-  'const attr="data-uifn-"+name;value==null?root.removeAttribute(attr):root.setAttribute(attr,value)}',
+  'const attr="data-uifn-"+k;v==null?root.removeAttribute(attr):root.setAttribute(attr,v)}',
   'root.dir=pick(7,a.direction)}catch{}}',
 ].join('');
 
