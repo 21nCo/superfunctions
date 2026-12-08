@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components",
-  "version": "0.0.10",
+  "version": "0.0.14",
   "description": "Framework-neutral styled component contracts, CSS, recipes, and catalog metadata for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -25,9 +25,9 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/recipes": "0.0.10",
-    "@uifn/theme": "0.0.10",
-    "@uifn/tokens": "0.0.6"
+    "@uifn/recipes": "0.0.13",
+    "@uifn/theme": "0.0.13",
+    "@uifn/tokens": "0.0.7"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha256';
+import { mountInlineThemeVars } from './control-sizes';
 import type { AppearanceValue, ResolvedAppearance } from './appearance';
 import { appearanceDefaults, createAppearanceRegistry } from './appearance-registry';
 import { definePolicy, resolveAppearance, type AppearanceAxis, type AppearancePolicy } from './policy';
@@ -15,13 +16,12 @@ export function applyAppearance(root: HTMLElement, resolved: ResolvedAppearance)
   };
   const previousAttributes = Object.keys(attributes).map(name => [name, root.getAttribute(name)] as const);
   const hadStyle = root.hasAttribute('style');
-  const vars = Object.entries(resolved.vars);
-  const previousVars = vars.map(([name]) => [name, root.style.getPropertyValue(name), root.style.getPropertyPriority(name)] as const);
-  for (const [name, value] of Object.entries(attributes)) {
-    if (value === undefined) root.removeAttribute(name);
-    else root.setAttribute(name, value);
-  }
-  for (const [name, value] of vars) root.style.setProperty(name, value);
+  const restoreVars = mountInlineThemeVars(root.style, resolved.vars, root.ownerDocument.defaultView ?? globalThis, () => {
+    for (const [name, value] of Object.entries(attributes)) {
+      if (value === undefined) root.removeAttribute(name);
+      else root.setAttribute(name, value);
+    }
+  });
 
   let applied = true;
   return () => {
@@ -31,10 +31,7 @@ export function applyAppearance(root: HTMLElement, resolved: ResolvedAppearance)
       if (value === null) root.removeAttribute(name);
       else root.setAttribute(name, value);
     }
-    for (const [name, value, priority] of previousVars) {
-      if (value === '') root.style.removeProperty(name);
-      else root.style.setProperty(name, value, priority);
-    }
+    restoreVars();
     if (!hadStyle && root.getAttribute('style') === '') root.removeAttribute('style');
   };
 }

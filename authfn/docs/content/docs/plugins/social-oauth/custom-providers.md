@@ -51,4 +51,4 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.

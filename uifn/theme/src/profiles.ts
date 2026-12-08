@@ -30,7 +30,9 @@ export interface AppearanceProfile {
 export interface AppearanceProfileStorage {
   /** Return null for a missing key and undefined when storage could not be read. */
   get(key: string): string | null | undefined;
+  /** Return false or throw if storage could not be written. */
   set(key: string, value: string): void;
+  /** Return false or throw if the stored key could not be removed. */
   remove(key: string): void;
 }
 
@@ -42,6 +44,8 @@ export interface AppearanceProfileStoreOptions extends AppearanceProfileRegistry
 export interface AppearanceProfileStore {
   readonly active: AppearanceProfile | undefined;
   readonly repairs: readonly AppearanceRepair[];
+  /** Whether the configured adapter accepted the last change. Undefined before the first change. */
+  readonly lastPersistenceSucceeded?: boolean | undefined;
   list(): readonly AppearanceProfile[];
   save(name: string, appearance: AppearanceValue): AppearanceProfile;
   rename(id: string, name: string): AppearanceProfile;
@@ -145,8 +149,20 @@ export function createMemoryProfileStorage(): AppearanceProfileStorage {
 export function createLocalStorageProfileStorage(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): AppearanceProfileStorage {
   return {
     get(key) { try { return (storage ?? globalThis.localStorage)?.getItem(key); } catch { return undefined; } },
-    set(key, value) { try { (storage ?? globalThis.localStorage)?.setItem(key, value); } catch { /* Keep changes in memory. */ } },
-    remove(key) { try { (storage ?? globalThis.localStorage)?.removeItem(key); } catch { /* Keep changes in memory. */ } },
+    set(key, value) {
+      try {
+        const target = storage ?? globalThis.localStorage;
+        if (!target) return false;
+        target.setItem(key, value);
+      } catch { return false; }
+    },
+    remove(key) {
+      try {
+        const target = storage ?? globalThis.localStorage;
+        if (!target) return false;
+        target.removeItem(key);
+      } catch { return false; }
+    },
   };
 }
 
@@ -234,16 +250,31 @@ export function createProfileStore(
 
   // Rewriting a newer version could lose data even when its known fields are readable.
   const canPersist = serialized !== undefined && !futureSchema;
+  let persistedSnapshot = serialized;
+  let mutationVersion = 0;
+  let persisting = false;
+  let lastPersistenceSucceeded: boolean | undefined;
 
   function persist() {
-    if (!canPersist) return;
+    mutationVersion += 1;
+    lastPersistenceSucceeded = false;
+    if (!canPersist || persisting) return;
+
+    persisting = true;
     try {
-      if (rows.size === 0) storage.remove(key);
-      else {
-        const profiles = [...rows.values()].map(row => row.original ?? row.profile);
-        storage.set(key, JSON.stringify({ ...stored, schemaVersion: SCHEMA_VERSION, activeId, profiles }));
+      if (storage.get(key) !== persistedSnapshot) return;
+      const writeVersion = mutationVersion;
+      const snapshot = rows.size === 0 ? null : JSON.stringify({
+        ...stored, schemaVersion: SCHEMA_VERSION, activeId, profiles: [...rows.values()].map(row => row.original ?? row.profile),
+      });
+      const result: unknown = snapshot === null ? storage.remove(key) : storage.set(key, snapshot);
+      if (result !== false) {
+        persistedSnapshot = snapshot;
+        // An adapter can trigger another mutation while committing this snapshot.
+        lastPersistenceSucceeded = mutationVersion === writeVersion;
       }
-    } catch { /* Keep the session usable when storage is unavailable. */ }
+    } catch { /* Keep changes usable in memory. */ }
+    finally { persisting = false; }
   }
 
   function requireProfile(id: string): AppearanceProfile {
@@ -280,6 +311,7 @@ export function createProfileStore(
 
   return {
     get active() { return typeof activeId === 'string' ? getProfile(activeId) : undefined; },
+    get lastPersistenceSucceeded() { return lastPersistenceSucceeded; },
     repairs: freezeRepairs(repairs),
     list,
     save(name, appearance) {
