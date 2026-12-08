@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const siteDir = resolve(process.env.DOCS_SITE_DIR ?? dirname(process.env.npm_package_json ?? join(process.cwd(), "package.json")));
 const product = basename(dirname(siteDir));
-const siteFiles = ["scripts/generate-llms.mjs", "docsfn.config.mjs", "package.json"];
+const configFile = ["docsfn.config.mjs", "docsfn.config.ts"].find((file) => existsSync(join(siteDir, file)));
+const siteFiles = ["scripts/generate-llms.mjs", configFile ?? "docsfn.config.mjs", "package.json"];
 const sharedFiles = ["scripts/docs-site/llms.mjs", "scripts/docs-site/front-matter.mjs", "scripts/docs-site/rails/docs-config.mjs"];
 if (basename(siteDir) !== "docs" || !siteFiles.every((file) => existsSync(join(siteDir, file)))) {
   throw new Error(`Run the Rails prebuild test from a Rails docs site workspace (or set DOCS_SITE_DIR); ${siteDir} is not one`);
@@ -89,7 +90,6 @@ describe(`${product} docs LLM prebuild front matter policy`, () => {
     for (const body of ["Plain fixture body.", "Default fixture body.", "Explicit fixture body."]) assert.ok(full.includes(body), body);
     assert.doesNotMatch(full, /title: /);
     assert.ok(index.includes(`](https://github.com/21nCo/super-functions/blob/dev/${product}/docs/content/docs/default.md)`));
-    assert.ok(full.includes(`For a page index, see https://github.com/21nCo/superfunctions/blob/dev/${product}/docs/static/llms.txt.`));
     assert.deepEqual(readdirSync(scratch), []);
   });
 

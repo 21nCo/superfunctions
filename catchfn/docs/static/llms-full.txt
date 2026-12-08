@@ -323,8 +323,10 @@ can make a `send` the platform discarded be recorded as sent, run while a
 send is observed, start a collector that then receives a send already under
 way, or report a binary size that differs from what the platform sent. These
 stay guaranteed: `send()` behaves as without the collector, collectors never
-throw, every event is valid v1, `stop()` restores everything, and each
-instance holds one subscription.
+throw, every event is valid v1, `stop()` restores every hook CatchFn still
+owns, and each instance holds one subscription. If another library wraps
+`send` after CatchFn starts, `stop()` leaves that later wrapper in place and
+CatchFn's wrapper may stay in its call chain, recording nothing.
 
 ---
 

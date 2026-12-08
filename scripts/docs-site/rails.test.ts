@@ -7,6 +7,7 @@ import { createDocsSiteRuntime } from "./runtime";
 import { dropFallbackTitle, railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
 import { wrapTables } from "./rails/scroll-tables";
+import { withSiteRoutes } from "./rails/source";
 import {
   absoluteLinks,
   canonicalUrl,
@@ -215,6 +216,26 @@ describe("Rails docs request hook", () => {
       ),
     });
     expect(await response.text()).not.toContain("data-rails-fallback");
+  });
+});
+
+describe("Rails site source links", () => {
+  it("turns the product's GitHub page sources into site routes and leaves other links alone", () => {
+    const source = "https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs";
+    const markdown = [
+      `[Home](${source}/index.md)`,
+      `[Install](${source}/install.md#npm)`,
+      `[Guide](${source}/guides/index.md)`,
+      `[Other product](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md)`,
+      `[Look-alike](https://githubXcom/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/install.md)`,
+    ].join("\n");
+    expect(withSiteRoutes(markdown, "logfn").split("\n")).toEqual([
+      "[Home](/docs)",
+      "[Install](/docs/install#npm)",
+      "[Guide](/docs/guides)",
+      "[Other product](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md)",
+      "[Look-alike](https://githubXcom/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/install.md)",
+    ]);
   });
 });
 

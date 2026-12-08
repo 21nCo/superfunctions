@@ -38,9 +38,9 @@ npm install @uifn/solid
 Styled components, one per framework:
 
 ```sh
-npm install @uifn/components-react
-npm install @uifn/components-svelte
-npm install @uifn/components-solid
+npm install @uifn/components-react @uifn/components
+npm install @uifn/components-svelte @uifn/components
+npm install @uifn/components-solid @uifn/components
 ```
 
 Import the shared styles once in your app to apply the public visual defaults:
