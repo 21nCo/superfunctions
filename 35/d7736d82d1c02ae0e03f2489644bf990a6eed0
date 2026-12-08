@@ -1,0 +1,25 @@
+flowfn/typescript/src/adapters/redis.ts
+  s_baff4645bebecd::t_a2aa68df6e933f 909-914,939,945
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_baff4645bebecd::t_c50fdbf4fa4e2f 91-92,104-105
+flowfn/typescript/src/core/scheduler-completion-protocol.test.ts
+  s_baff4645bebecd::t_0a41d5407dc828 11-20,38,87,114-116,118,120,134,137-138,140-141,144-145,150-166,169
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_baff4645bebecd::t_f1afc12aeffd75 19-20,22-29,61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35d7736d82d1c02ae0e03f2489644bf990a6eed0",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
