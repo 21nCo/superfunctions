@@ -191,17 +191,17 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
           throw new Error('SQLite inspection requires a Drizzle SQLite table');
         }
-        const tableColumns = drizzleOps.getTableColumns(table);
-        const columns = Object.fromEntries(fields.map((field) => {
-          if (!Object.hasOwn(tableColumns, field)) throw new Error(`No Drizzle column for field "${field}"`);
-          const column = tableColumns[field];
-          return [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name];
-        }));
+        const columnNames = Object.fromEntries(Object.entries(drizzleOps.getTableColumns(table)).map(([field, column]) =>
+          [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name]));
         const tableName = drizzleOps.getTableName(table);
         // Drizzle's SQLite dialect wraps identifiers in quotes without escaping embedded quotes.
-        if (tableName.includes('"') || Object.values(columns).some((name) => name.includes('"'))) {
+        if (tableName.includes('"') || Object.values(columnNames).some((name) => name.includes('"'))) {
           throw new Error('Drizzle SQLite cannot render identifiers containing double quotes');
         }
+        const columns = Object.fromEntries(fields.map((field) => {
+          if (!Object.hasOwn(columnNames, field)) throw new Error(`No Drizzle column for field "${field}"`);
+          return [field, columnNames[field]];
+        }));
         return { table: tableName, columns };
       }, drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite') : undefined,
 

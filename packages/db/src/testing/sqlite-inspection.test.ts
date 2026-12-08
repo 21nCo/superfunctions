@@ -277,6 +277,8 @@ it.each([
   ['NUL in a Kysely table name', openKysely, { model: 'invalid', fields: [] }, 'Invalid mapped SQLite identifier'],
   ['a quote in a Drizzle table name', openDrizzleLocal, { model: 'quotedTable', fields: [] }, unrenderableIdentifier],
   ['a quote in a Drizzle column name', openDrizzleLocal, { model: 'quotedColumn', fields: ['id'] }, unrenderableIdentifier],
+  ['a quote in an unrequested Drizzle column name', openDrizzleLocal, { model: 'quotedColumn', fields: [] },
+    unrenderableIdentifier],
 ] as const)('rejects %s before querying', async (_name, open, params, message) => {
   const { adapter, statements } = await open();
   await expectInspectionRejects(adapter, { ...params, fields: [...params.fields] }, AdapterErrorCode.SCHEMA_INVALID, {

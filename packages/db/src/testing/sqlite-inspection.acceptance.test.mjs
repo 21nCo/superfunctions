@@ -15,6 +15,24 @@ function rewriteQuery(query, ...replacements) {
     statement.replace(pattern, replacement), sql), params);
 }
 
+function captureQuery(query, statements) {
+  return (sql, params) => {
+    statements.push({ sql, params });
+    return query(sql, params);
+  };
+}
+
+function assertResolved(result, { schema, onDelete }) {
+  assert.equal(result.status, 'ok');
+  assert.equal(result.inspection.schema, schema);
+  assert.equal(result.inspection.foreignKeys[0].onDelete, onDelete);
+}
+
+function assertNoCollation(statements) {
+  assert.ok(statements.length > 0);
+  for (const { sql } of statements) assert.doesNotMatch(sql, /\bCOLLATE\b/i);
+}
+
 function openNodeSqlite(t, seed = seedStatements) {
   const db = new DatabaseSync(':memory:');
   let open = true;
@@ -34,10 +52,7 @@ test('reads mapped SQLite columns and constraints without changing rows', async 
   const { query, close } = openNodeSqlite(t);
   const before = await readStoredRows(query);
   const statements = [];
-  const result = await readSqliteModel(async (sql, params) => {
-    statements.push({ sql, params });
-    return query(sql, params);
-  }, { table, columns: fieldColumns });
+  const result = await readSqliteModel(captureQuery(query, statements), { table, columns: fieldColumns });
 
   assert.equal(result.status, 'ok');
   const { foreignKeys, ...mapping } = result.inspection;
@@ -90,15 +105,11 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
     ATTACH ':memory:' AS aux;
   `]);
   const temp = await readSqliteModel(query, { table: name.toUpperCase(), columns: { id: 'ID' } });
-  assert.equal(temp.status, 'ok');
+  assertResolved(temp, { schema: 'temp', onDelete: 'RESTRICT' });
   assert.equal(temp.inspection.table, name);
-  assert.equal(temp.inspection.schema, 'temp');
   assert.deepEqual(temp.inspection.columns, { id: 'id' });
-  assert.equal(temp.inspection.foreignKeys[0].onDelete, 'RESTRICT');
   const main = await readSqliteModel(query, { table: name, schema: 'main', columns: {} });
-  assert.equal(main.status, 'ok');
-  assert.equal(main.inspection.schema, 'main');
-  assert.equal(main.inspection.foreignKeys[0].onDelete, 'NO ACTION');
+  assertResolved(main, { schema: 'main', onDelete: 'NO ACTION' });
 
   const hiddenCatalogs = [
     ['main sequence', "SELECT name, CASE WHEN name <> 'main' THEN seq END AS seq"],
@@ -120,41 +131,36 @@ test('selects qualified catalogs with SQLite ASCII case folding', async (t) => {
     CREATE TABLE "café".entry (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) ON DELETE RESTRICT);
   `]);
   const mapping = { table: 'entry', schema: 'CAFé', columns: {} };
-  const widenedCollation = rewriteQuery(query,
-    ['t.schema = r.schema COLLATE NOCASE', "t.schema IN ('cafe', 'café')"],
-    ['d.name = r.schema COLLATE NOCASE', "d.name IN ('cafe', 'café')"]);
-  const native = await readSqliteModel(widenedCollation, mapping);
-  assert.equal(native.status, 'ok');
-  assert.equal(native.inspection.schema, 'café');
-  assert.equal(native.inspection.foreignKeys[0].onDelete, 'RESTRICT');
-  assert.deepEqual(await readSqliteModel(widenedCollation, { ...mapping, table: 'missing' }), {
+  const statements = [];
+  const captured = captureQuery(query, statements);
+  assertResolved(await readSqliteModel(captured, mapping), { schema: 'café', onDelete: 'RESTRICT' });
+  assert.deepEqual(await readSqliteModel(captured, { ...mapping, table: 'missing' }), {
     status: 'missing-table',
   });
+  assertNoCollation(statements);
 });
 
-test('preserves case-insensitive SQLite lookup when NOCASE is case-sensitive', async (t) => {
+test('uses native SQLite lookup for case-variant table and catalog names', async (t) => {
   const { query } = openNodeSqlite(t, [`
     ATTACH ':memory:' AS aux;
     CREATE TABLE aux.entry (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) ON DELETE RESTRICT);
     ATTACH ':memory:' AS alphabetically_first;
     CREATE TABLE alphabetically_first.entry (id INTEGER PRIMARY KEY);
   `]);
-  const binaryCollation = [/COLLATE NOCASE/g, 'COLLATE BINARY'];
-  const binaryQuery = rewriteQuery(query, binaryCollation);
+  const statements = [];
+  const captured = captureQuery(query, statements);
   const qualified = { table: 'entry', schema: 'AUX', columns: {} };
   const unqualified = { table: 'ENTRY', columns: {} };
   for (const mapping of [qualified, unqualified]) {
-    const resolved = await readSqliteModel(binaryQuery, mapping);
-    assert.equal(resolved.status, 'ok');
-    assert.equal(resolved.inspection.schema, 'aux');
-    assert.equal(resolved.inspection.foreignKeys[0].onDelete, 'RESTRICT');
+    assertResolved(await readSqliteModel(captured, mapping), { schema: 'aux', onDelete: 'RESTRICT' });
   }
 
   const hiddenName = [/pragma_table_list\(r\.name\)/g,
     '(SELECT NULL AS name, schema, type, ncol FROM pragma_table_list(r.name))'];
-  const redacted = rewriteQuery(query, binaryCollation, hiddenName);
+  const redacted = rewriteQuery(captured, hiddenName);
   await assert.rejects(readSqliteModel(redacted, unqualified),
     { message: 'Could not confirm absence in the SQLite catalogs' });
+  assertNoCollation(statements);
 });
 
 test('fails if a temp table shadows the selected table between metadata reads', async (t) => {
