@@ -36,6 +36,7 @@ export interface PostgresPlanClaim {
   table: string;
   namespace: string;
   replaces?: boolean;
+  constraint?: boolean;
   /** Physical key columns of an index claim. */
   columns?: readonly string[];
 }
@@ -125,6 +126,9 @@ export function assertPostgresPlanClaims(
     if (previous) refuse(`name is also claimed by ${describe(previous)}`);
     reserved.set(key, claim);
     if (claim.kind === 'column') return;
+    if (claim.constraint && byName.get(table)?.some(({ kind }) => kind === 'partitioned table')) {
+      refuse(`cannot verify generated constraint indexes for partitioned table ${schema}.${table}`);
+    }
     if (claim.kind === 'index' && markerTables.has(table) && claim.columns?.includes(OAUTH_MARKER_COLUMN)) {
       refuse(`index would depend on the AuthFn retirement marker ${schema}.${table}.${OAUTH_MARKER_COLUMN}`);
     }
@@ -132,6 +136,7 @@ export function assertPostgresPlanClaims(
     let foundReplacement = false;
     byName.get(name)?.forEach((object) => {
       if (object.type_only && claim.kind !== 'table') return;
+      if (object.kind === 'constraint' && (!claim.constraint || object.owner_table !== table)) return;
       if (!replaces || object.kind !== 'index' || object.owner_table !== table) {
         const owner = object.owner_table ? ` on ${schema}.${object.owner_table}` : '';
         refuse(`name is occupied by ${object.kind} ${object.name}${owner}`);

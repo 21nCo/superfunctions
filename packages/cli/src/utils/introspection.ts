@@ -179,6 +179,10 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     WHERE c.oid = pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END)
       AND c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')
+      AND ($1 IS NOT NULL OR NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class shadow WHERE shadow.relname = c.relname
+          AND shadow.oid <> c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
+      ))
   `, [schema ?? null, table]);
   if (!resolved || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
     throw new Error(unresolved);
@@ -343,10 +347,19 @@ export async function resolvePostgresMigrationTarget(db: any, names: string[], a
 
 export async function introspectPostgresMigrationTables(
   db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
+  appliedTables?: PostgresMigrationTable[],
 ): Promise<DatabaseTable[]> {
   if (targets.length === 0) return [];
-  for (const target of targets) {
-    await assertPostgresModelTarget(adapter, target, schema); // NOSONAR S9382: Report the first invalid mapping in planning order.
+  let mappedSchema: string | undefined;
+  for (const target of [...appliedTables ?? [], ...targets]) {
+    const mapping = await assertPostgresModelTarget(adapter, target, schema); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    mappedSchema ??= mapping;
+  }
+  // An empty applied-table list can still represent a completed tracker-only migration.
+  if (appliedTables && !mappedSchema) {
+    const names = targets.map(({ name }) => `${schema}.${name}`).join(', ');
+    throw new Error(`Cannot verify PostgreSQL application schema on partial retry for ${names}: ` +
+      `${adapter.type} has no schema-qualified model mapping. Verify the application mapping or resume with the original migration files.`);
   }
   return introspectPostgres(db, schema);
 }
@@ -389,17 +402,21 @@ async function assertPostgresModelTarget(
   const { model, name, namespace } = target;
   const label = token ? 'AuthFn token table' : `table for ${namespace}.${model}`;
   const verify = (kind: string, model?: { schema?: string; table: string }) => {
-    if (model && model.schema === schema && model.table === name) return;
+    if (model && model.schema === schema && model.table === name) return model.schema;
     const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
     throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${schema}.${name}. Verify the mapping and search_path before retrying.`);
   };
   if (adapter.type === 'prisma' && adapter.prisma) {
     const delegate = adapter.prisma.modelMap?.[model];
-    if (token?.required || delegate) verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
+    if (token?.required || delegate) return verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
     const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
-    if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
+    if (mapping) {
+      verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
+      return mapping.schema;
+    }
   }
+  return undefined;
 }
 
 /** Resolve the same relation the application would use, including search_path shadowing. */
@@ -507,6 +524,11 @@ export async function introspectPostgresSchemaObjects(db: any, schema: string, n
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND t.tgname::pg_catalog.text = ANY($2::pg_catalog.text[]) AND NOT t.tgisinternal
+    UNION ALL
+    SELECT con.conname::pg_catalog.text, 'constraint', c.relname::pg_catalog.text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
+    FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = $1 AND con.conname::pg_catalog.text = ANY($2::pg_catalog.text[])
     UNION ALL
     SELECT t.typname::pg_catalog.text, CASE t.typtype
         WHEN 'd' THEN 'domain' WHEN 'e' THEN 'enum type' WHEN 'r' THEN 'range type'

@@ -21,6 +21,7 @@ import {
   generateDrizzleMigration,
   generatePrismaMigration,
   generateKyselyMigration,
+  postgresConstraintIndexName,
   type Dialect,
 } from '../utils/generators.js';
 import {
@@ -145,16 +146,28 @@ function oauthTokenTable(library: LibrarySchema) {
 function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
   return diffs.flatMap((diff): PostgresPlanClaim[] => {
     const claim = { table: diff.tableName, namespace: library.namespace };
+    const table = diff.requiredTable;
+    const constraintIndex = (column: string, primary = false): PostgresPlanClaim => ({
+      ...claim, kind: 'index', constraint: true, columns: [column],
+      name: postgresConstraintIndexName(diff.tableName, primary ? undefined : column),
+    });
+    const constraints = Object.entries(table?.fields ?? {}).flatMap(([key, field]) => {
+      const column = field.fieldName ?? key;
+      return field.unique && (diff.action === 'create' || diff.missingColumns?.includes(column))
+        ? [constraintIndex(column)] : [];
+    });
     if (diff.action === 'create') {
-      const table = diff.requiredTable;
+      if (table && Object.hasOwn(table.fields, 'id')) constraints.push(constraintIndex(table.fields.id.fieldName ?? 'id', true));
       return [
         { ...claim, kind: 'table', name: diff.tableName },
+        ...constraints,
         ...(table?.indexes ?? []).map(({ name, fields }) => ({
           ...claim, kind: 'index' as const, name, columns: fields.map((field) => table?.fields[field]?.fieldName ?? field),
         })),
       ];
     }
     return [
+      ...constraints,
       ...(diff.missingColumns ?? []).map((name) => ({ ...claim, kind: 'column' as const, name })),
       ...(diff.missingIndexes ?? []).map(({ name, columns }) => ({ ...claim, kind: 'index' as const, name, columns })),
       ...(diff.changedIndexes ?? []).map(({ name, required }) => ({
@@ -496,25 +509,25 @@ export async function generateMigrations(
     let postgresTarget: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>> | undefined;
     const markerTables = new Set<string>();
     const plannedTables: PostgresMigrationTable[] = [];
+    let appliedTables: PostgresMigrationTable[] | undefined;
     if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
       const tokenTargets = [];
-      const anchors: string[] = [];
       for (const lib of plannableLibraries) {
         const version = preflightVersions.get(lib) ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read the adapter's versions in order.
         preflightVersions.set(lib, version);
+        const tables = Array.from(indexPhysicalTables(lib.namespace, lib.tables, version < lib.version),
+          ([name, table]) => ({ name, model: table.modelName, namespace: lib.namespace }));
         if (version >= lib.version) {
-          anchors.push(...indexPhysicalTables(lib.namespace, lib.tables).keys());
+          (appliedTables ??= []).push(...tables);
           if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) markerTables.add(resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL));
           continue;
         }
         if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });
-        for (const [name, table] of indexPhysicalTables(lib.namespace, lib.tables, true)) {
-          plannedTables.push({ name, model: table.modelName, namespace: lib.namespace });
-        }
+        plannedTables.push(...tables);
       }
       if (plannableLibraries.some((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version)) {
-        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables, ...anchors,
-          ...plannedTables.map(({ name }) => name)], anchors.length === 0 || plannedTables.length === 0);
+        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
+          ...[...appliedTables ?? [], ...plannedTables].map(({ name }) => name)], !appliedTables?.length || plannedTables.length === 0);
         const { schema } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
@@ -542,7 +555,7 @@ export async function generateMigrations(
       }
     }
     const currentTables = postgresSchema
-      ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter)
+      ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter, appliedTables)
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
@@ -613,7 +626,8 @@ export async function generateMigrations(
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     if (postgresTarget && claims.length) {
       const { schema, identifierLimit } = postgresTarget;
-      const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
+      const names = [...new Set(claims.filter(({ kind }) => kind !== 'column')
+        .flatMap(({ name, table, constraint }) => constraint ? [name, table] : [name]))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }

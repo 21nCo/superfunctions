@@ -362,6 +362,15 @@ function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | unde
   );
 }
 
+export function postgresConstraintIndexName(table: string, column?: string): string {
+  return column === undefined ? `${table}_pkey` : `${table}_${column}_key`;
+}
+
+function postgresConstraintPrefix(diff: TableDiff, column?: string): string {
+  return diff.tableSchema === undefined ? '' :
+    `CONSTRAINT ${quotePostgresIdentifier(postgresConstraintIndexName(diff.tableName, column))} `;
+}
+
 /**
  * Generate CREATE TABLE statement
  */
@@ -384,7 +393,7 @@ function generateCreateTableSQL(
     }
 
     if (field.unique) {
-      parts.push('UNIQUE');
+      parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
     }
 
     if (field.defaultValue !== undefined) {
@@ -401,7 +410,7 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
+    columns.push(`  ${postgresConstraintPrefix(diff)}PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
   }
 
   const ifNotExistsClause = scoped ? '' : 'IF NOT EXISTS ';
@@ -456,7 +465,7 @@ function generateAlterTableSQL(
       const sqlType = fieldTypeToSQL(field, dialect, scoped);
       const parts = [sqlType];
       if (field.required) parts.push('NOT NULL');
-      if (field.unique) parts.push('UNIQUE');
+      if (field.unique) parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
 
       statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect, scoped)} ${parts.join(' ')};`);
     }
