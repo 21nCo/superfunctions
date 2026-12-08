@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.10
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
 ## 0.0.9
 
 - Update exact UIfn package versions for saved appearance profiles.
