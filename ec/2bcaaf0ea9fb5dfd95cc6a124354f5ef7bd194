@@ -1,0 +1,77 @@
+iconfn/typescript/src/config.ts
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 25
+  s_79ecff1a9a0c10::t_b6e73158b1ed39 64-66,106-108
+  s_79ecff1a9a0c10::t_0281e017f75349 109
+iconfn/typescript/src/custom.ts
+  s_79ecff1a9a0c10::t_b6e73158b1ed39 32-36,98-102,151-153,178-207,215,219,224,228
+  s_79ecff1a9a0c10::t_1a7d62ecfe8923 217,226
+  s_79ecff1a9a0c10::t_e61bcaa511d8b1 316-319
+iconfn/typescript/test/body.test.ts
+  s_79ecff1a9a0c10::t_4dc0b35bd78466 37-46,71-72,94-122
+  s_79ecff1a9a0c10::t_b5827d94b65a00 123
+iconfn/typescript/src/diff.ts
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 4,9-11
+  s_79ecff1a9a0c10::t_e61bcaa511d8b1 15
+iconfn/typescript/src/generate/output.ts
+  s_79ecff1a9a0c10::t_be5933194e2074 2,5,20,117,119-138,145,175-178,196,199
+iconfn/typescript/src/generate/body.ts
+  s_79ecff1a9a0c10::t_4dc0b35bd78466 2,34,140
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_1a7d62ecfe8923 214-215,259-260,268-270,278-280
+  s_79ecff1a9a0c10::t_f92020d54e23e8 46-49,124-128
+iconfn/typescript/src/generate/stroke.ts
+  s_79ecff1a9a0c10::t_4dc0b35bd78466 1-75
+iconfn/typescript/test/generate.test.ts
+  s_79ecff1a9a0c10::t_be5933194e2074 154-195
+  s_79ecff1a9a0c10::t_1a7d62ecfe8923 322-342
+iconfn/typescript/test/catalog.test.ts
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 14-18,46,197
+  s_79ecff1a9a0c10::t_5c61c332b939e7 5,10,101,105,107-125,176-194,196,198-206
+  s_79ecff1a9a0c10::t_48add1057915a5 1,102-104,106,195,207
+iconfn/typescript/test/custom.test.ts
+  s_79ecff1a9a0c10::t_1a7d62ecfe8923 90-134
+iconfn/typescript/src/catalog.ts
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 38-42,86
+  s_79ecff1a9a0c10::t_5c61c332b939e7 29-37,43-44,72,85,87,89-95,103-104,133,136
+  s_79ecff1a9a0c10::t_43c0b857136d59 2,7,60-64,83-84,88,97,99,106,109-132,134-135,137-140
+iconfn/typescript/src/lock.ts
+  s_79ecff1a9a0c10::t_be5933194e2074 2,12-20,25-29
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 5,7,21-24,30-31,106-112,126-127,132-137,141-143
+iconfn/typescript/src/generate/core.ts
+  s_79ecff1a9a0c10::t_407c3e9f3bc2e4 5,31,69
+iconfn/typescript/src/resolve.ts
+  s_79ecff1a9a0c10::t_e61bcaa511d8b1 69-75,80,93,103-110,117-123,140-146,148-155,157-161,179-185,224-226,370-371,401,405
+  s_79ecff1a9a0c10::t_4fff2ff53b4092 128,133
+iconfn/bare/README.md
+  s_79ecff1a9a0c10::t_54edc2b1229dcf 93-96,171-175,261-262,306-307,315-317,325-327
+iconfn/typescript/src/component-tokens.ts
+  s_79ecff1a9a0c10::t_0ac971caca1f16 3-8
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_79ecff1a9a0c10::t_3821a7abfb7a77 2,37
+iconfn/typescript/src/targets/svelte.ts
+  s_79ecff1a9a0c10::t_f20743da467185 3,47
+iconfn/typescript/test/__snapshots__/svelte.test.ts.snap
+  s_79ecff1a9a0c10::t_ea008f1b3eafaf 99
+iconfn/typescript/test/fixtures/render-svelte.mjs
+  s_79ecff1a9a0c10::t_aa0fd334e8c8dc 45-46,82-83
+iconfn/typescript/test/lock.test.ts
+  s_79ecff1a9a0c10::t_01ab1694dc75e3 120-121,180,186-187,205-219,232-233
+iconfn/typescript/test/svelte.test.ts
+  s_79ecff1a9a0c10::t_31f0b29e88dca1 102,123-124,153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec2bcaaf0ea9fb5dfd95cc6a124354f5ef7bd194",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
