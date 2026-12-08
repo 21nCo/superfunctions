@@ -69,6 +69,15 @@ describe("CLI OAuth authentication", () => {
     return auth;
   }
 
+  async function unavailableKeychainAuth(failure: "disabled" | "locked" | "missing") {
+    const { entries, keychain } = memoryKeychain();
+    const auth = await loggedInAuth({ keychain });
+    if (failure === "disabled") return { auth: createCliAuth(options), keychain };
+    if (failure === "locked") keychain.get.mockRejectedValue(new Error("test-keychain-locked"));
+    else entries.clear();
+    return { auth, keychain };
+  }
+
   function deviceLogin(overrides?: Partial<CliAuthOptions>, signal?: AbortSignal) {
     const auth = createCliAuth({ ...options, promptDevice: () => undefined, ...overrides });
     return auth.login({ ...login, flow: "device", signal });
@@ -267,26 +276,31 @@ describe("CLI OAuth authentication", () => {
     expect(credentials().listProfiles()).toEqual([]);
   });
 
-  it("replaces an unreadable keychain session with a usable file session", async () => {
-    const { keychain } = memoryKeychain();
-    const auth = await loggedInAuth({ keychain });
-    keychain.get.mockRejectedValue(new Error("test-keychain-locked"));
-    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "keychain_error" });
+  describe.each(["disabled", "locked", "missing"] as const)("with a %s keychain session", (failure) => {
+    it("reports the old grant and saves the replacement in the private file", async () => {
+      const { auth, keychain } = await unavailableKeychainAuth(failure);
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "keychain_error" });
 
-    await auth.login(login);
-    await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-login-access-token-1");
-    expect(keychain.set).toHaveBeenCalledOnce();
-    expect(provider.state.revocations).toEqual([]);
-    await expectLoggedOutAndRevoked(auth, "test-login-access-token-1");
-  });
+      await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+      expect(stderr).toHaveBeenCalledWith(
+        "The previous keychain session could not be read. Its OAuth grant may remain active.\n",
+      );
+      expect(stdout).not.toHaveBeenCalled();
+      await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-login-access-token-1");
+      expect(keychain.set).toHaveBeenCalledOnce();
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+      await expectLoggedOutAndRevoked(auth, "test-login-access-token-1");
+    });
 
-  it("clears an inaccessible keychain session and reports that it could not revoke the grant", async () => {
-    await loggedInAuth({ keychain: memoryKeychain().keychain });
-    const auth = createCliAuth(options);
-    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
-    expect(credentials().listProfiles()).toEqual([]);
-    expect(provider.state.revocations).toEqual([]);
-    await expect(auth.logout()).resolves.toBeUndefined();
+    it("clears the local pointer and reports that it could not revoke the grant", async () => {
+      const { auth } = await unavailableKeychainAuth(failure);
+      await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
+      expect(credentials().listProfiles()).toEqual([]);
+      expect(provider.state.revocations).toEqual([]);
+      await expect(auth.logout()).resolves.toBeUndefined();
+    });
   });
 
   it.each(["before", "after"] as const)("keeps a rotation when keychain writes start failing %s the provider refreshes", async (stage) => {
@@ -370,6 +384,33 @@ describe("CLI OAuth authentication", () => {
       expect(provider.state.revocations).toEqual([initialRefreshToken, "test-login-refresh-token-1"]);
     },
   );
+
+  it("clears an access-only session and reports unsupported revocation", async () => {
+    provider.state.accessOnly = true;
+    const auth = await loggedInAuth();
+    provider.state.accessRevocationError = "temporarily_unavailable";
+    await expect(auth.logout()).rejects.toMatchObject({ code: "temporarily_unavailable" });
+    await expect(auth.getAccessToken()).resolves.toBe(initialAccessToken);
+
+    provider.state.accessRevocationError = "unsupported_token_type";
+    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unsupported" });
+    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expect(auth.logout()).resolves.toBeUndefined();
+  });
+
+  it("reports unsupported access-only revocation when installing a replacement grant", async () => {
+    provider.state.accessOnly = true;
+    const onRevocationWarning = vi.fn();
+    const auth = await loggedInAuth({ onRevocationWarning });
+    provider.state.accessOnly = false;
+    provider.state.accessRevocationError = "unsupported_token_type";
+
+    await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unsupported" }));
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expect(auth.getAccessToken()).resolves.toBe("test-login-access-token-1");
+  });
 
   it("offers local cleanup when the issuer cannot be reached for revocation", async () => {
     const fetcher = vi.fn(fetch);

@@ -11,7 +11,7 @@ const deviceCode = "test-device-grant";
 const authorizationCode = "test-authorization-code";
 
 interface TestGrant {
-  refreshToken: string;
+  refreshToken?: string;
   revoked: boolean;
 }
 
@@ -27,6 +27,7 @@ export async function startAuthProvider() {
     loseRefreshResponse: false,
     failRevocation: false as boolean | string,
     accessRevocationError: undefined as "unsupported_token_type" | "temporarily_unavailable" | undefined,
+    accessOnly: false,
     firstRefreshToken: initialRefreshToken,
     revocations: [] as string[],
     codeExchanges: 0,
@@ -47,7 +48,7 @@ export async function startAuthProvider() {
     };
     const tokens = (accessToken: string, grant: TestGrant) => {
       accessGrants.set(accessToken, grant);
-      refreshGrants.set(grant.refreshToken, grant);
+      if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
         access_token: accessToken, refresh_token: grant.refreshToken,
         expires_in: 60, token_type: "Bearer", scope: "memotron:read",
@@ -57,7 +58,7 @@ export async function startAuthProvider() {
       const number = logins++;
       const accessToken = number === 0 ? initialAccessToken : `test-login-access-token-${number}`;
       const refreshToken = number === 0 ? state.firstRefreshToken : `test-login-refresh-token-${number}`;
-      tokens(accessToken, { refreshToken, revoked: false });
+      tokens(accessToken, { refreshToken: state.accessOnly ? undefined : refreshToken, revoked: false });
     };
     if (url.pathname === "/.well-known/oauth-authorization-server/tenant") {
       json({

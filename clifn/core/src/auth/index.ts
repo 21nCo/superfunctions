@@ -25,6 +25,8 @@ export interface CliAuthOptions {
   /** Defaults to writing the verification URI and user code to stderr. */
   promptDevice?: (prompt: DevicePrompt) => void;
   openBrowser?: (url: string) => void | Promise<void>;
+  /** Report incomplete revocation after replacing a session. Defaults to stderr. */
+  onRevocationWarning?: (warning: CliAuthError) => void;
   /** Resolve account identity with the app's authenticated account API.
    * The login result uses null when no resolver is supplied. */
   resolveAccount?: (input: { issuer: string; accessToken: string; signal?: AbortSignal }) =>
@@ -51,7 +53,8 @@ export interface CliAuth {
    * A token outside the current session's latest rotation yields session_changed. */
   getAccessToken(options?: { rejectedToken?: string }): Promise<string>;
   /** Revoke the grant and clear its saved credentials. Safe to call again.
-   * Pass revoke: false to clear local credentials when the issuer is unavailable. */
+   * Throws revocation_unavailable or revocation_unsupported after clearing an
+   * inaccessible or unsupported session. Pass revoke: false for local cleanup. */
   logout(options?: { revoke?: boolean }): Promise<void>;
 }
 
@@ -74,20 +77,44 @@ function sameGrant(previous: Session, next: Session): boolean {
     : previous.accessToken === next.accessToken;
 }
 
-async function revokeSession(fetcher: typeof fetch, endpoints: OAuthEndpoints, session: Session): Promise<void> {
+const revocationWarnings = {
+  revocation_unavailable: "The previous keychain session could not be read. Its OAuth grant may remain active.",
+  revocation_unsupported: "The issuer could not revoke the previous access-only OAuth grant. It may remain active.",
+};
+
+type RevocationWarning = keyof typeof revocationWarnings;
+
+async function revokeSession(
+  fetcher: typeof fetch,
+  endpoints: OAuthEndpoints,
+  session: Session,
+): Promise<"revocation_unsupported" | undefined> {
   if (session.refreshToken) {
     await revokeToken(fetcher, endpoints.revoke, session.clientId, session.refreshToken, "refresh_token");
   }
   try {
     await revokeToken(fetcher, endpoints.revoke, session.clientId, session.accessToken, "access_token");
   } catch (error) {
-    if (session.refreshToken ||
-        (error instanceof OAuthRequestError && error.status === 400 && error.code === "unsupported_token_type")) {
-      // Access-token cleanup is best effort once refresh has been revoked.
-      return;
+    // Access-token cleanup is best effort once refresh has been revoked.
+    if (session.refreshToken) return;
+    if (error instanceof OAuthRequestError && error.status === 400 && error.code === "unsupported_token_type") {
+      return "revocation_unsupported";
     }
     throw error;
   }
+}
+
+function reportLoginWarning(code: RevocationWarning, report?: CliAuthOptions["onRevocationWarning"]): void {
+  const warning = new CliAuthError(code, revocationWarnings[code]);
+  if (report) {
+    try {
+      report(warning);
+      return;
+    } catch {
+      // Report the warning on stderr if the caller's reporter fails.
+    }
+  }
+  process.stderr.write(`${warning.message}\n`);
 }
 
 /**
@@ -133,6 +160,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       const tokens = flow === "device" ? await deviceGrant(grant, options.promptDevice ?? writeDevicePrompt) :
         await browserGrant(grant, options.openBrowser ?? openSystemBrowser);
       const session: Session = { ...client, ...tokens, account: null };
+      let warning: RevocationWarning | undefined;
       try {
         if (options.resolveAccount) {
           try {
@@ -144,21 +172,24 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             throw new CliAuthError("account_lookup_failed", "Could not resolve the CLI OAuth account.");
           }
         }
-        await store.lock(async () => {
+        warning = await store.lock(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
           const previous = await loadForSessionChange();
+          let incomplete: RevocationWarning | undefined = previous === null ? "revocation_unavailable" : undefined;
           if (previous && !sameGrant(previous.session, session)) {
             const previousEndpoints = previous.session.issuer === issuer
               ? endpoints : await discover(fetcher, previous.session.issuer, signal);
-            await revokeSession(fetcher, previousEndpoints, previous.session);
+            incomplete = await revokeSession(fetcher, previousEndpoints, previous.session);
           }
           await store.replace(session, { forceFile: previous === null });
+          return incomplete;
         });
       } catch (error) {
         // A grant whose credentials could not be installed should not stay active.
         await revokeSession(fetcher, endpoints, session).catch(() => undefined);
         throw error;
       }
+      if (warning) reportLoginWarning(warning, options.onRevocationWarning);
       return { account: session.account, scopes: session.scopes };
     },
 
@@ -206,16 +237,15 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       return store.lock(async () => {
         if (revoke === false) return store.clear();
         const stored = await loadForSessionChange();
-        if (stored === null) {
-          await store.clear();
-          throw new CliAuthError("revocation_unavailable",
-            "Local OAuth credentials were cleared. The inaccessible keychain session could not be revoked.");
+        if (stored === undefined) return;
+        let warning: RevocationWarning | undefined = "revocation_unavailable";
+        if (stored) {
+          const { session } = stored;
+          const endpoints = await discover(fetcher, session.issuer);
+          warning = await revokeSession(fetcher, endpoints, session);
         }
-        if (!stored) return;
-        const { session } = stored;
-        const endpoints = await discover(fetcher, session.issuer);
-        await revokeSession(fetcher, endpoints, session);
         await store.clear();
+        if (warning) throw new CliAuthError(warning, `Local OAuth credentials were cleared. ${revocationWarnings[warning]}`);
       });
     },
   };
