@@ -183,8 +183,7 @@ class AwsSesProvider:
                 {"Name": name, "Value": value} for name, value in request.tags.items()
             ]
 
-        client = self._client
-        assert client is not None
+        client = self._require_client()
         response = await asyncio.to_thread(client.send_email, **kwargs)
 
         return SendEmailResponse(
@@ -192,6 +191,11 @@ class AwsSesProvider:
             provider_message_id=response["MessageId"],
             timestamp=datetime.utcnow(),
         )
+
+    def _require_client(self) -> Any:
+        if self._client is None:
+            raise EmailProviderError("AWS SES client is not initialized")
+        return self._client
 
     async def _send_raw_email(self, request: SendEmailRequest) -> SendEmailResponse:
         """Send a raw email with attachments."""
@@ -247,8 +251,7 @@ class AwsSesProvider:
                 {"Name": name, "Value": value} for name, value in request.tags.items()
             ]
 
-        client = self._client
-        assert client is not None
+        client = self._require_client()
         response = await asyncio.to_thread(client.send_raw_email, **kwargs)
 
         return SendEmailResponse(

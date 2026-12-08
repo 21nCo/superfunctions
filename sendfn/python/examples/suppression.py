@@ -13,7 +13,7 @@ from sendfn.errors import SuppressionError
 from sendfn.models import AwsSesConfig, EmailConfig, SendEmailParams
 
 
-async def main():
+async def main() -> None:
     """Demonstrate suppression list management."""
     # Create configuration
     config = SendfnConfig(
