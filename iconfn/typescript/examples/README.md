@@ -1,13 +1,13 @@
 # IconFn examples
 
 Each directory has a configuration and a small entry that uses two Lucide icons.
-Copy an example directory into your project and run these commands from the
-copied directory.
+Copy an example directory into your project. From the project root, replace
+`./examples/react` below with the path to the copied directory.
 
 ```sh
 npm install iconfn @iconify-json/lucide
-npx iconfn generate
-npx iconfn generate --check
+npx iconfn generate --config ./examples/react/iconfn.config.json
+npx iconfn generate --check --config ./examples/react/iconfn.config.json
 ```
 
 | Example | How to use it |
