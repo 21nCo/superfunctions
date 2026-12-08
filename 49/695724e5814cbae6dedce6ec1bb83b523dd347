@@ -1,0 +1,23 @@
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_d6638861d660a0 22,53
+.github/workflows/iconfn-node20.yml
+  s_79ecff1a9a0c10::t_d6638861d660a0 5,8
+iconfn/bare/README.md
+  s_79ecff1a9a0c10::t_fbecef90e3f23b 100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49695724e5814cbae6dedce6ec1bb83b523dd347",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
