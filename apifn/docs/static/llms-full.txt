@@ -1,0 +1,2395 @@
+# ApiFn
+
+> Generate OpenAPI from your router, then run collections, diffs, mocks, snippets and an interactive reference from it.
+
+This file concatenates the full text of every documentation page so it can be loaded into
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/static/llms.txt.
+
+# Documentation
+
+<!-- page:docs:collections-and-tests.md path:/docs/collections-and-tests -->
+# Collections and tests
+
+> Run portable request suites with assertions and reports.
+
+
+`@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
+
+```sh
+npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/collection
+npx @apifn/cli test .apifn/collection --env development --reporter json
+```
+
+Keep environment-specific base URLs and credentials out of reusable request definitions: pass them with `--env-var KEY=value`, a `--dotenv` file, or `--allow-env NAME` for a named process variable. The runner supports assertions, bounded retries, timeouts, and console, JSON, JUnit, or silent reports.
+
+Pre-request and test scripts do not run by default: the runner rejects selected requests that contain scripts before it sends any request. Pass `--allow-scripts` (or `allowScripts: true` in code) only for a collection you trust as fully as local code. Scripts run in a Node `vm` context, which exposes host objects and is not an isolation boundary.
+
+Read the [collections reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md) for the request model and runner options, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for `test` and `import` flags.
+
+---
+
+<!-- page:docs:diff-and-ci.md path:/docs/diff-and-ci -->
+# Diff and CI
+
+> Gate spec drift, breaking contract changes and collection failures.
+
+
+`apifn check` is the one-command gate. It regenerates the spec from your router, fails when the committed spec has drifted, validates it, and blocks breaking changes that the contract version does not cover:
+
+```sh
+npx @apifn/cli check --base origin/dev --format markdown --report apifn-check.md
+npx @apifn/cli check --write   # rewrite a stale spec instead of failing
+```
+
+`--allow-breaking` (or `diff.failOnBreaking: false` in `apifn.config.ts`) reports breaking changes without failing. Without a router, compare a committed spec with an approved baseline and run the collections yourself:
+
+```sh
+npx @apifn/cli validate .apifn/openapi.yml --format json
+npx @apifn/cli diff .apifn/base-openapi.yml .apifn/openapi.yml --format json
+npx @apifn/cli test .apifn/collection --env development --reporter json
+```
+
+The reusable GitHub Actions workflow at `.github/workflows/apifn-api-check.yml` installs the pinned published CLI and checks the caller repository. With `router_path` it runs `apifn check`; without it, it validates a committed spec and diffs it against the base branch. It can also run collections and post a PR summary. The calling job needs `contents: read` and `pull-requests: write`. Pin a full-length commit SHA for an immutable workflow revision. The workflow's `cli_version` input asserts its lockfile pin; it does not select an arbitrary package version. See the [overview's CI/CD section](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md) for complete caller examples and non-GitHub CI, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md#check) for every `check` option and exit code.
+
+---
+
+<!-- page:docs:getting-started.md path:/docs/getting-started -->
+# Getting started
+
+> Create an OpenAPI contract and exercise it locally.
+
+
+Install the CLI in the application that owns the API:
+
+```sh
+npm install --save-dev @apifn/cli
+npx @apifn/cli init .apifn/collection --yes
+```
+
+Point `apifn.config.ts` at your `@superfunctions/http` router. The router is the source of truth for paths, parameters, request bodies, responses, and security.
+
+```ts
+import { defineConfig } from "@apifn/cli";
+
+export default defineConfig({
+  router: "./src/router.ts",
+  output: ".apifn",
+  openapi: { info: { title: "My API", version: "1.0.0" } },
+});
+```
+
+```sh
+npx @apifn/cli generate
+npx @apifn/cli validate .apifn/openapi.yml
+npx @apifn/cli mock .apifn/openapi.yml
+npx @apifn/cli serve .apifn/openapi.yml
+```
+
+Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`. `validate` checks the document; `mock` runs a mock HTTP server (port 4010 by default); `serve` opens an interactive explorer (port 4100). Commit the spec, then gate changes to it with [`apifn check`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md). Read the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for flags and defaults.
+
+---
+
+<!-- page:docs:index.md path:/docs -->
+# ApiFn
+
+> Generate, check, test, mock, diff and document APIs from one contract.
+
+
+ApiFn is a code-first API toolkit. Generate OpenAPI 3.1 from a `@superfunctions/http` router, then use the spec to gate changes in CI, run portable request collections, mock responses, generate snippets and SDKs, and render an interactive reference.
+
+## Install
+
+```sh
+npm install --save-dev @apifn/cli
+```
+
+## Pages
+
+- [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md)
+- [OpenAPI from a router](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/openapi-from-router.md)
+- [Collections and tests](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/collections-and-tests.md)
+- [Mocking an API](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/mocking.md)
+- [Diff and CI](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md)
+- [Interactive reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/interactive-reference.md)
+- [Request snippets](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/snippets.md)
+- [Python package](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/python.md)
+- [Package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/index.md)
+
+Source: [apifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/apifn).
+
+---
+
+<!-- page:docs:interactive-reference.md path:/docs/interactive-reference -->
+# Interactive reference
+
+> Embed an explorer in React, Svelte, or DocsFn.
+
+
+`@apifn/react` and `@apifn/svelte` render an endpoint explorer, schema views, a Try-It console, request history, response diff, and optional performance overlays. Load an OpenAPI document from a trusted source and pass the deployment base URL intentionally: Try-It sends real requests.
+
+The Svelte package ships `.svelte` source subpaths; the package root exports types. The DocsFn plugin `@apifn/docsfn` converts an OpenAPI document to DocsFn content entries and has framework-specific renderers. It is optional and separate from this site's guide content.
+
+Read the [React](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md), and [DocsFn plugin](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) package guides for component imports and provider options.
+
+---
+
+<!-- page:docs:mocking.md path:/docs/mocking -->
+# Mocking an API
+
+> Serve an OpenAPI contract before a backend is ready.
+
+
+Run the CLI against an OpenAPI document:
+
+```sh
+npx @apifn/cli mock .apifn/openapi.yml
+```
+
+`@apifn/mock` also exposes `createMockServer` for embedding a mock server in test setup. It can generate responses from schemas or examples, optionally validate incoming requests, apply latency, and configure CORS and request-body limits. Defaults and exact options are in the [mock package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md).
+
+Mocked responses show contract behavior. They do not prove that a deployed server implements the same contract. Run collection tests against the real server before release.
+
+---
+
+<!-- page:docs:openapi-from-router.md path:/docs/openapi-from-router -->
+# OpenAPI from a router
+
+> Use @apifn/core to derive and inspect a contract.
+
+
+`@apifn/core` introspects a `@superfunctions/http` router and converts Zod or TypeBox schemas to JSON Schema. `fromRouter` combines introspection and OpenAPI generation.
+
+```ts
+import { fromRouter } from "@apifn/core";
+
+const doc = fromRouter(router, {
+  info: { title: "My API", version: "1.0.0" },
+  servers: [{ url: "https://api.example.com" }],
+  include: ["/v1"],
+  exclude: ["/internal"],
+});
+```
+
+Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`. Choose non-overlapping prefixes. Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+
+---
+
+<!-- page:docs:python.md path:/docs/python -->
+# Python package
+
+> Use the separately versioned Python helpers.
+
+
+The Python package `apifn` (source directory: `apifn/python`) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and has its own version lifecycle, separate from the npm packages.
+
+See the [Python source package](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) for its current public exports, installation metadata, and examples. The TypeScript CLI and Python helpers can consume the same OpenAPI contract, but do not assume their release versions match.
+
+---
+
+<!-- page:docs:reference/cli.md path:/docs/reference/cli -->
+# @apifn/cli
+
+> The apifn command: generate, check, validate, diff, test, mock, serve, snippet and sdk.
+
+
+CLI tools for ApiFn. Generate OpenAPI specs from your router, diff them for breaking changes, validate documents, run collection test suites, mock APIs, serve an interactive explorer, and generate code snippets — all from one `apifn` command.
+
+## Installation
+
+```bash
+npm install --save-dev @apifn/cli
+# or run ad-hoc
+npx @apifn/cli --help
+```
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `init [dir]` | Scaffold a new OpenCollection directory |
+| `generate [router]` | Generate an OpenAPI document from a router |
+| `check [router]` | Regenerate the spec, fail on drift, validate it and block unversioned breaking changes |
+| `export [format] [output]` | Export a generated spec as YAML or JSON |
+| `import <kind> <source>` | Import an OpenAPI document as an OpenCollection |
+| `test [collectionDir]` | Run a collection's tests |
+| `diff <before> <after>` | Compare two specs for breaking changes |
+| `validate <specPath>` | Validate an OpenAPI document |
+| `serve [specPath]` | Serve an interactive API explorer |
+| `mock <specPath>` | Start a mock server from a spec |
+| `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
+| `sdk generate` | Generate an SDK package from an operation catalog |
+| `sdk generate` | Generate an SDK package from an operation catalog |
+
+### Global options
+
+`--config <path>` (default `apifn.config.ts`) · `--verbose` · `--quiet` · `--no-color`
+
+---
+
+## init
+
+Scaffold an OpenCollection directory with a `development` environment and a sample request.
+
+```bash
+apifn init .apifn/collection --yes
+```
+
+- `--yes` — skip interactive prompts (name, base URL)
+- `--force` — allow initializing into a non-empty directory
+
+## generate
+
+Generate an OpenAPI document from a `@superfunctions/http` router. The router comes from the argument or `config.router`.
+
+```bash
+apifn generate ./src/router.ts --output .apifn/openapi.yml
+```
+
+- `--output <path>` — output path (default `<config.output>/openapi.yml`, i.e. `.apifn/openapi.yml`)
+
+`info` defaults to `{ title: "API", version: "1.0.0" }`, merged with `config.openapi.info`. `config.openapi.servers` sets the document's top-level `servers` separately.
+
+## export
+
+Re-serialize a generated spec.
+
+```bash
+apifn export json openapi.json --input .apifn/openapi.yml
+```
+
+- `format` — `yaml` (default) or `json`
+- `--input <path>` — input spec (default `<config.output>/openapi.yml`)
+
+## import
+
+Import an OpenAPI document (file path or `http(s)` URL) as an OpenCollection.
+
+```bash
+apifn import openapi ./openapi.yml --output .apifn/collection --group-by tag
+```
+
+- `--output <dir>` — output directory (default `.`)
+- `--base-url <url>` — base URL for the generated environment
+- `--env <name>` — environment name (default `development`)
+- `--group-by <mode>` — `tag` (default) or `path`
+- `--force` — allow writing into a non-empty directory
+
+## test
+
+Run a collection's requests and assertions.
+
+```bash
+apifn test .apifn/collection --env development --reporter json --output test-report.json
+```
+
+| Option | Description |
+|--------|-------------|
+| `--env <name>` | Environment (defaults to the first defined) |
+| `--bail` | Stop on first failure |
+| `--parallel` | Run requests concurrently |
+| `--concurrency <n>` | Max concurrent requests |
+| `--timeout <ms>` | Per-request timeout |
+| `--include <pattern>` / `--exclude <pattern>` | Filter requests (repeatable) |
+| `--retries <n>` | Retry failed requests |
+| `--delay <ms>` | Delay between sequential requests |
+| `--env-var <KEY=value>` | Override an environment variable (repeatable) |
+| `--allow-env <name>` | Expose a named process environment variable to interpolation (repeatable) |
+| `--allow-scripts` | Execute scripts from a trusted collection |
+| `--dotenv <path>` | Load a dotenv file as overrides |
+| `--redact-header <name>` | Additional header to redact (repeatable) |
+| `--output <path>` | Write a machine-readable report |
+| `--reporter <type>` | `console` (default), `json`, `junit`, `silent` |
+
+Exit codes: `0` all passed · `1` failures/errors · `2` load/run error.
+
+## check
+
+The one command a developer or CI runs: it regenerates the spec from the router in memory (the
+`generate` code path), fails when the committed spec is stale, validates it, diffs it against a
+base and fails a breaking change unless the contract version (`info.version`) was bumped.
+
+```bash
+apifn check --base origin/dev --format markdown --report apifn-check.md
+apifn check --write   # rewrite a stale spec instead of failing
+```
+
+- `[router]` — router module (default `config.router`)
+- `--spec <path>` — committed spec, YAML or JSON (default `<config.output or .apifn>/openapi.yml`)
+- `--base <git-ref>` — base is the spec committed at that ref. Git resolves the ref once to a commit; the spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is then walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried; when the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization. The blob is read as the object the walk found (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8; a file followed by `/` or `/.` in a link target is an error, not the spec. A path proven absent means a new contract, so the diff is skipped and reported, not failed; any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file or a spec outside the repository exits `2`
+- `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
+- `--allow-breaking` — report breaking changes without failing
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: a file starting with `{` stays JSON, a YAML file stays the YAML `generate` writes, and a missing or unreadable file follows its suffix (`.json` is JSON)
+- `--format <type>` — `text` (default), `json` or `markdown`
+- `--report <path>` — also write the report to a file
+
+git runs from one absolute path: `APIFN_GIT` when set (it must name an executable by absolute
+path), otherwise the first of `/usr/bin/git`, `/usr/local/bin/git`, `/opt/homebrew/bin/git` and
+`/bin/git` (`%ProgramFiles%\Git\cmd\git.exe` on Windows). A `git` found earlier on `PATH` is never
+run.
+
+The base must pass the same validator as the generated spec (a base it rejects, such as one with
+`paths: []`, exits `2`), and both sides are compared with every local `$ref` replaced by its
+target, so a change behind a shared schema counts like the same change written inline. Keys
+beside a `$ref` apply together with its target (`required` lists and `properties` combine, bounds
+keep the tighter one, `integer` is the part of `number` both allow, and a side closed by
+`additionalProperties: false` keeps only its own property names); a `$ref` that leaves the
+document, does not resolve, or has a sibling with no exact combined form, or one that would change
+what a keyword such as `additionalProperties` or `items` applies to, exits `2`. Literal data
+(`example`, `default`, `const`, `enum`, schema `examples`, an Example Object's value, `x-`
+extensions) is compared as written, and a fragment inside a schema with its own `$id` resolves in
+that schema.
+
+Writes are safe. Loading, generation, parsing, validation and the comparison finish before any file
+is touched; a failure there writes nothing. Publication can still fail (exit `2`) after it has
+started, and then rolls back every output it wrote. No output may land on a
+file the run reads (the spec, a local `--base-spec` file, the router module, the config file) or on
+the other output; paths are compared after symlinks, by directory identity and, conservatively,
+ignoring case and Unicode normalization, so `--report router.ts` exits `2`. The report and the
+repaired spec are written to temp files beside their destinations and renamed into place (a spec
+symlink keeps pointing at its target, which is replaced). The directory and the destination are
+checked again right before each rename: if either changed while the check ran, nothing is written.
+stdout is part of the same transaction: if writing it fails, even after the write returned (a
+closed pipe), the check exits `2` and both are rolled back, unless another writer replaced or
+edited them in the meantime (the run restores a file only while it holds the inode and the exact
+bytes this run wrote), in which case their bytes are kept and the error says so. `--write` keeps
+the committed format: text `JSON.parse` accepts stays JSON, other YAML stays YAML (flow style
+included), and a missing or unreadable spec follows the suffix of the file written (a symlink's
+target). A missing destination is first reserved as an empty file and every protected path is
+checked again before any byte is written. POSIX has no compare-and-swap
+rename, so a replacement made between the last check and the rename itself is not detected.
+
+Interruption: the `apifn` binary turns SIGINT, SIGTERM and SIGHUP during `check` into a
+cancellation: what the run wrote is rolled back (a pending stdout write is abandoned), then the
+signal is raised again. Embedded through `runCli`, the library installs no process signal listener
+and leaves the host's handling alone; pass `signal` (an `AbortSignal`) to cancel it the same way
+(exit `2`). A run that cannot clean up (SIGKILL, a crash) can leave an empty file at a missing
+output's own name, or a staged temp file beside it; it never leaves output bytes at a protected
+name. That empty file is the accepted residue (owner decision, 2026-11-22).
+
+Path and ref values are read literally, so `--base 0123` or `--base-spec 1.10` are not read as numbers.
+`check` accepts only this grammar: a second positional (for example a ref given without
+`--base`), any argument after `--`, a value on `--write`, `--allow-breaking` or `--help` (`=value`,
+or a separate `true` or `false`; a router named `false` is `./false`), or a
+repeated value option is a usage error, also when `--help` is given.
+
+Committed, base and generated documents are read by one strict parser (YAML 1.2, which contains
+JSON): at most 32 MB of text, a mapping at the root, no duplicate mapping keys and no YAML merge
+keys. They may use any number of aliases, but a document whose aliases expand past 5,000,000 nodes
+or 64 MB of text, or form a cycle, is rejected. So is a document with no faithful JSON form: a
+`.nan` or `.inf` value, an integer literal that is neither the double it reads as nor that
+double's shortest decimal (`9007199254740993`; `9223372036854776000` for 2^63 is read), a collection used as a mapping
+key, or two keys that become the same JSON key (`200` and `"200"`, or an alias key naming a literal
+key beside it). A committed spec that fails is drift (`unparseable`, repaired by `--write`); a base
+that fails is a load error (exit `2`); a generated spec that fails is invalid (exit `1`, never
+written).
+
+Drift means the committed spec, parsed as YAML or JSON, differs from the generated document in
+canonical JSON (key order and formatting do not count).
+
+Version rule: versions are semver 2.0 `MAJOR.MINOR.PATCH` with optional pre-release and build;
+anything else is unversioned and never covers a breaking change. A breaking change passes when the
+head major is greater than the base major, or both majors are `0` and the head minor is greater.
+A non-breaking change with an unchanged version is a warning. `diff: { failOnBreaking: false }` in
+`apifn.config.ts` reports breaking changes without failing.
+
+Reports: JSON is `{ drift, valid, breaking, versions: { base, head }, verdict, diff, ... }` with
+`verdict` `pass`, `warn` or `fail`; Markdown starts with `<!-- apifn-ci-report -->`, the marker the
+API check workflow updates in place.
+
+Exit codes: `0` pass (warnings allowed) · `1` drift, invalid spec, or a breaking change the version
+rule does not cover · `2` usage or load error, including an unknown option or a missing option
+value (message on stderr, no report). When the generated spec is invalid and the differ cannot
+read it, the diff is skipped (`base.status: "skipped"`) and the check exits `1` with the
+validation errors.
+
+## diff
+
+Compare two specs (file paths or URLs) for breaking changes.
+
+```bash
+apifn diff base-openapi.yml openapi.yml --format json
+```
+
+- `--format <type>` — `text` (default) or `json`
+- `--fail-on-breaking` — exit `1` on breaking changes (default `true`)
+
+Exit codes: `0` no breaking changes · `1` breaking detected · `2` load/parse error.
+
+## validate
+
+```bash
+apifn validate .apifn/openapi.yml --format json
+```
+
+Validation accepts references within the supplied document. Bundle split specifications into one document before running this command.
+
+- `--format <type>` — `text` (default) or `json`
+
+Exit codes: `0` valid · `1` validation errors · `2` load/parse error.
+
+## serve
+
+Serve a built-in interactive explorer with live reload (SSE on spec file changes).
+
+```bash
+apifn serve .apifn/openapi.yml --port 4100 --open
+```
+
+- `--port <port>` — default `4100`
+- `--open` — open the browser automatically
+
+## mock
+
+Start a mock server (via [`@apifn/mock`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md)).
+
+```bash
+apifn mock .apifn/openapi.yml --mode examples --port 4010 --validate-requests --delay 100
+```
+
+- `--mode <mode>` — `schema` (default), `examples`, `random`
+- `--port <port>` — default `4010`
+- `--validate-requests` — validate incoming request bodies
+- `--delay <ms>` — add response latency
+
+## snippet
+
+Generate a code snippet for one endpoint or the whole spec (via [`@apifn/snippets`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md)).
+
+```bash
+apifn snippet .apifn/openapi.yml /users --method get --target curl
+apifn snippet .apifn/openapi.yml --all --target python-requests
+```
+
+- `--target <target>` — `curl` (default), `fetch`, `axios`, `python-requests`, … (see `@apifn/snippets`)
+- `--method <method>` — HTTP method (default `get`)
+- `--base-url <url>` — base URL override
+- `--all` — generate snippets for every endpoint
+
+## sdk generate
+
+Generate an installable SDK package from an operation catalog (via [`@apifn/sdk`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md)).
+
+```bash
+apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk
+apifn sdk generate --sdk-config sdk.config.json --spec openapi.json --manifest apifn.manifest.json --out packages/projects-sdk
+apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk --check
+```
+
+- `--sdk-config <path>` — `{ "target": "typescript" | "python", "unsupported": "fail" | "exclude", "options": { … } }` (see `@apifn/sdk`)
+- `--catalog <path>` — catalog built by `@apifn/contracts`; or `--spec <path>` with `--manifest <path>` to build it
+- `--out <dir>` — package directory; only files the generator owns are written, and the custom-code area (`src/custom/` for TypeScript, `src/<module>/custom/` for Python) is never touched
+- `--check` — write nothing (a read-only directory works); exit `1` if the directory is out of date, or if another run holds its lock or keeps writing it while it is checked
+- `--format <type>` — `text` (default) or `json`
+
+Writes the package and `apifn.sdk-manifest.json` (catalog, config, generator and target provenance, generated and excluded operations, owned file digests, warnings). Exit codes: `0` written or up to date · `1` generation errors, output conflicts (including another run holding the output directory's `.apifn-sdk.lock`), filesystem errors reading or writing it (`SDK_OUTPUT_FAILED`) or `--check` drift (nothing written; with `--format json`, each of these prints one JSON result) · `2` missing or unreadable inputs (a usage message on stderr, with no JSON result in either format).
+
+---
+
+## Configuration
+
+Create an `apifn.config.ts` and type it with `defineConfig`:
+
+```typescript
+import { defineConfig } from "@apifn/cli";
+
+export default defineConfig({
+  router: "./src/router.ts",
+  collection: ".apifn/collection",
+  output: ".apifn",
+  defaultEnvironment: "development",
+  openapi: {
+    info: { title: "My API", version: "1.0.0" },
+    servers: [{ url: "https://api.example.com" }],
+  },
+  diff: { failOnBreaking: true },
+  snippets: ["curl", "python-requests"],
+});
+```
+
+Config files (`.ts`/`.js`/`.mjs`) are loaded at runtime via `jiti`. Unknown top-level fields are rejected.
+
+`diff.failOnBreaking: false` makes `apifn check` report unversioned breaking changes without failing. The CLI validates `collection`, `defaultEnvironment` and `snippets` but does not read them yet, so pass the collection directory and the environment and snippet options on the command line.
+
+## Programmatic API
+
+```typescript
+import { runCli, loadConfig, defineConfig } from "@apifn/cli";
+
+const exitCode = await runCli(["validate", ".apifn/openapi.yml", "--format", "json"], {
+  cwd: process.cwd(),
+  stdout: (t) => process.stdout.write(t),
+});
+```
+
+- `runCli(argv?, { cwd?, stdout?, stderr? })` — run the CLI, returns an exit code
+- `loadConfig({ cwd?, configPath? })` — load and validate config
+- `defineConfig(config)` — typed config helper
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/collections.md path:/docs/reference/collections -->
+# @apifn/collections
+
+> Read, write and run OpenCollection YAML request suites.
+
+
+OpenCollection YAML read/write/run for ApiFn. Read and write portable API request collections, generate them from OpenAPI specs or routers, and run them as a test suite with assertions, scripting, and pluggable reporters.
+
+## Installation
+
+```bash
+npm install @apifn/collections
+```
+
+## Features
+
+- **Read / Write** — Load and persist an OpenCollection directory (`opencollection.yml` + per-request YAML + environments)
+- **Generate** — Produce a collection from an OpenAPI document or a `@superfunctions/http` router
+- **Run** — Execute a collection with sequential or parallel scheduling, retries, timeouts, and bail-on-failure
+- **Assertions** — Chai-like `expect`/`test` runtime with JSONPath and a JSON Schema subset: `type`, `enum`, `required`, `properties` and `items`. `enum` compares objects and arrays by identity, so separately parsed equal values don't match. `.matchSchema` doesn't check `minimum`, `format`, `$ref` or other keywords
+- **Scripting** — Pre-request and test scripts in a Node `vm` context, run only when you allow scripts for a trusted collection (see [Scripting](#scripting))
+- **Reporters** — Console, JSON, JUnit XML, and silent reporters
+- **Safety** — Secret redaction in captured request/response data, path-traversal-safe writes
+
+---
+
+## Reading & Writing
+
+### readCollection
+
+Reads an OpenCollection directory. Expects `opencollection.yml` at the root; files under `environments/` become environments; any YAML with both `info` and `http` keys is a request. Items are assembled into a nested folder tree.
+
+```typescript
+import { readCollection } from "@apifn/collections";
+
+const collection = await readCollection("./.apifn/collection");
+// { info, environments, items, rootDir }
+```
+
+### writeCollection
+
+Persists a `Collection` back to its `rootDir` (writes `opencollection.yml`, `environments/*.yml`, and each request/folder). Paths are validated against traversal.
+
+```typescript
+import { writeCollection } from "@apifn/collections";
+
+await writeCollection(collection);
+```
+
+### validateCollection
+
+Returns `ValidationError[]` describing structural problems (missing `info.name`, malformed environments, requests missing `http.method`, etc.).
+
+```typescript
+import { validateCollection } from "@apifn/collections";
+
+const errors = validateCollection(collection);
+```
+
+---
+
+## Generating Collections
+
+### openAPIToCollection
+
+Build a collection from an OpenAPI document. Operations are grouped by tag (default) or first path segment.
+
+```typescript
+import { openAPIToCollection } from "@apifn/collections";
+
+const collection = openAPIToCollection(openApiDoc, {
+  baseUrl: "https://api.example.com",
+  environmentName: "development",
+  groupBy: "tag", // or "path"
+  includeExamples: true,
+});
+```
+
+### routerToCollection
+
+Introspect a `@superfunctions/http` router and produce a collection in one step.
+
+```typescript
+import { routerToCollection } from "@apifn/collections";
+
+const collection = routerToCollection(router, {
+  baseUrl: "https://api.example.com",
+  info: { title: "My API", version: "1.0.0" },
+});
+```
+
+Path params `{id}` become `{{id}}` template variables and URLs are prefixed with `{{baseUrl}}`.
+
+---
+
+## Running Collections
+
+### runCollection
+
+Execute a collection against an environment. Returns a `RunReport`.
+
+```typescript
+import { readCollection, runCollection, createConsoleReporter } from "@apifn/collections";
+
+const collection = await readCollection("./.apifn/collection");
+const report = await runCollection(collection, {
+  environment: "development",
+  reporter: createConsoleReporter(),
+  parallel: false,
+  bail: false,
+  retries: 1,
+  timeout: 30_000,
+});
+
+console.log(report.summary);
+// { total, passed, failed, skipped, errors, duration }
+```
+
+#### RunOptions
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `environment` | `string \| Environment` | Environment name or object (required) |
+| `include` / `exclude` | `string[]` | Glob-ish patterns matched against path/name/`"METHOD url"` |
+| `includePaths` | `string[]` | Exact collection-relative request paths to run |
+| `parallel` | `boolean` | Run requests concurrently (default: sequential) |
+| `concurrency` | `number` | Max concurrent requests in parallel mode (default: 4) |
+| `timeout` | `number` | Per-request timeout in ms (default: 30000) |
+| `bail` | `boolean` | Stop on first failure |
+| `retries` | `number` | Retry network errors and HTTP 5xx responses (default: 0) |
+| `delay` | `number` | Delay between sequential requests in ms |
+| `httpClient` | `HttpClient` | Custom client (default: built-in fetch-based) |
+| `cookieJar` | `CookieJar` | Shared cookie jar |
+| `reporter` | `RunReporter` | Progress/result reporter |
+| `overrides` | `Record<string, string>` | Variable overrides (highest precedence) |
+| `processEnv` | `NodeJS.ProcessEnv` | Explicit values for `{{process.env.NAME}}` (default: empty) |
+| `allowScripts` | `boolean` | Execute scripts from a trusted collection (default: false) |
+| `redactHeaders` | `string[]` | Extra headers to redact in captured data |
+
+A request passes when its status matches the expected status (default `< 400`, or `settings.expectedStatus`) and no assertion fails.
+
+**Redaction:** `authorization`, `cookie`, `set-cookie`, `x-api-key`, and `x-auth-token` headers are redacted by default (plus any `redactHeaders`), and common secret-bearing body keys (`token`, `password`, `apiKey`, `otp`, …) are recursively masked.
+
+---
+
+## Reporters
+
+| Reporter | Factory | Output |
+|----------|---------|--------|
+| Console | `createConsoleReporter({ color?, write? })` | Colored per-request badges + summary |
+| JSON | `createJsonReporter({ write?, indent? })` | Full `RunReport` as JSON |
+| JUnit | `createJUnitReporter({ write? })` | JUnit XML (`reportToJUnitXml(report)` for a string) |
+| Silent | `createSilentReporter()` | No output |
+
+```typescript
+import { runCollection, createJsonReporter } from "@apifn/collections";
+
+await runCollection(collection, {
+  environment: "development",
+  reporter: createJsonReporter({ indent: 2 }),
+});
+```
+
+---
+
+## Assertions
+
+`createAssertionRuntime()` returns a Chai-like `expect`/`test` API used inside test scripts.
+
+```typescript
+import { createAssertionRuntime } from "@apifn/collections";
+
+const { expect, test, getResults } = createAssertionRuntime();
+const response = {
+  status: 200,
+  body: { id: "usr_123", roles: ["admin"], profile: { email: "dev@example.com" } },
+  responseTime: 120,
+};
+
+test("returns the user", () => {
+  expect(response.status).to.equal(200);
+  expect(response.body).to.have.property("id");
+  expect(response.body.roles).to.include("admin");
+  expect(response.body).to.have.jsonPath("$.profile.email");
+  expect(response.responseTime).to.be.below(500);
+});
+
+const results = getResults(); // AssertionResult[]
+```
+
+Supported matchers: `.equal`, `.include`, `.matchSchema`, `.have.property`, `.have.length` / `.have.length.above`, `.have.jsonPath`, `.be.below`.
+
+---
+
+## Scripting
+
+The runner rejects selected requests that contain scripts before sending any HTTP requests. Set `allowScripts: true` only when you trust the scripts as fully as local code. The Node `vm` context exposes host objects, and its 10-second synchronous execution limit cannot bound asynchronous work.
+
+```typescript
+import { executePreRequestScript, executeTestScript } from "@apifn/collections";
+```
+
+Use these helpers directly only with trusted script code.
+
+- `executePreRequestScript({ code, env, req, cookies?, timeoutMs? })` — mutate `req`, set `env` variables before sending
+- `executeTestScript({ code, env, req, res, cookies?, assertionResults, timeoutMs? })` — assert against `res` with `expect`/`test`
+
+---
+
+## Environments & Variables
+
+```typescript
+import {
+  readEnvironments,
+  selectEnvironment,
+  interpolateVariables,
+  resolveVariableContext,
+  loadDotEnvFile,
+} from "@apifn/collections";
+
+const envs = await readEnvironments("./.apifn/collection/environments");
+const env = selectEnvironment(envs, "development");
+
+const context = resolveVariableContext({
+  collection: {},
+  environment: env.variables, // collection < environment < overrides
+  overrides: loadDotEnvFile(".env"),
+});
+
+const { value, warnings } = interpolateVariables(
+  "{{baseUrl}}/users?token={{process.env.API_TOKEN}}",
+  context,
+  { processEnv: { API_TOKEN: process.env.API_TOKEN } },
+);
+```
+
+`{{var}}` tokens are replaced from the context. Unknown context tokens are left intact and reported in `warnings`. `{{process.env.X}}` requires an explicit value for `X` in the `processEnv` option and throws if the value is missing.
+
+---
+
+## HTTP Client & Cookies
+
+```typescript
+import { createFetchHttpClient, createCookieJar } from "@apifn/collections";
+
+const jar = createCookieJar();
+const client = createFetchHttpClient({ cookieJar: jar, followRedirects: true, maxRedirects: 10 });
+```
+
+The built-in fetch client handles redirects manually, strips sensitive headers on cross-origin redirects, downgrades 303 to GET, and injects/stores cookies via the jar.
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/contracts.md path:/docs/reference/contracts -->
+# @apifn/contracts
+
+> Operation catalog, release descriptor and client-failure event contracts.
+
+
+Versioned contracts shared by ApiFn SDK generators, agent tools, failure reporting and documentation:
+
+- an **operation catalog** built from a reviewed OpenAPI document plus a companion manifest,
+- a **release descriptor** for generated artifacts,
+- a bounded, secret-free **client-failure event** envelope,
+- JSON Schemas and shared JSON fixtures for all of the above.
+
+OpenAPI stays the interoperable spec. The manifest adds the identity and policy that OpenAPI cannot carry reliably.
+
+## Installation
+
+```bash
+npm install @apifn/contracts
+```
+
+## Entry points
+
+| Import | Contents | Runtime |
+| --- | --- | --- |
+| `@apifn/contracts` | everything below; the catalog builder parses specs with `@apifn/core` | Node |
+| `@apifn/contracts/failure-event` | `validateClientFailureEvent`, limits and types | any (no `@apifn/core`, no Node built-ins) |
+| `@apifn/contracts/schemas/<name>.v1.schema.json` | JSON Schema 2020-12 for `manifest`, `operation-catalog`, `release-descriptor`, `client-failure-event` | data |
+| `@apifn/contracts/fixtures/...` | shared fixtures (see below) | data |
+
+## Building a catalog
+
+```ts
+import { buildOperationCatalog, canonicalJson } from "@apifn/contracts";
+
+const { catalog, digest, diagnostics } = buildOperationCatalog(openapiJsonOrYaml, manifest);
+if (!catalog) throw new Error(diagnostics.map((d) => `${d.code} ${d.pointer}: ${d.message}`).join("\n"));
+writeFileSync("catalog.json", canonicalJson(catalog));
+```
+
+The spec may be a JSON/YAML string or an object, OpenAPI 3.0 or 3.1.0; text is read as `@apifn/core`'s `parseOpenAPI` reads it (JSON, else YAML), and the document goes through `parseOpenAPI`. OpenAPI 3.0 is upconverted to 3.1.0 here first, at Schema Object positions only (component, parameter, header and media-type schemas and their subschemas): every boolean `nullable` is consumed there, as OpenAPI 3.0.3 reads it: `true` adds `"null"` to a string or array `type`, and `false`, or either without a `type`, has no effect and is dropped, so no `nullable` from a 3.0 source reaches the 2020-12 output. Positions are found by OpenAPI object context as the catalog resolves it, so an object reached through a Reference Object (a parameter behind `#/x-param`, a response behind another operation's member, a chain of up to 32 objects) is converted with the type of the referencing position, and the fields beside a Path Item `$ref` are read as Path Item fields. In OpenAPI 3.1 a Reference Object's own `description` overrides its target's for parameters, responses and security schemes, the first one along a reference chain winning; OpenAPI 3.0 ignores fields beside `$ref`, so a 3.0 document keeps the target's description. Literals (`default`, `const`, `enum`, `example`, `x-*` values, including unreferenced `x-*` members of the Paths, Responses and Callback maps) and map keys (`properties`, `patternProperties`, `$defs`, component names), including own `__proto__` keys, pass through byte for byte, so a 3.0 document gives the same catalog as its 3.1 form with any installed `@apifn/core` (whose own upconvert rewrites `nullable` everywhere, and in the published 0.0.3 loses `__proto__` keys). Catalog schemas are JSON Schema 2020-12, and exclusive bounds are read in the source document's dialect (taken from its `openapi` field before upconversion). In OpenAPI 3.0 they are booleans and are converted: `minimum: 0, exclusiveMinimum: true` becomes `exclusiveMinimum: 0` (the same for `maximum`), `exclusiveMinimum: false` keeps the inclusive bound and is otherwise dropped, and `true` without its bound is `INVALID_SPEC`. In OpenAPI 3.1 they are numbers and are copied verbatim. A numeric bound in a 3.0 document or a boolean one in a 3.1 document is `INVALID_SPEC` at the keyword, never reinterpreted. Identical inputs produce byte-identical `canonicalJson(catalog)` and the same `digest` (`sha256:<hex>` over those bytes). Canonical JSON sorts every object key, including integer-like keys, by UTF-16 code unit and has no whitespace (RFC 8785 ordering), so non-JavaScript consumers can reproduce digests. It rejects (throws on, and the builder reports as invalid input) data with no single JSON form: non-finite numbers, sparse array holes and lone surrogates in strings or member names. Reordering object keys in the spec or manifest changes nothing: a component schema reached from a credential field is emitted without literals, and that taint is settled over the whole reference graph before any component is emitted. Any error diagnostic returns a `null` catalog. An object several operations share (a component parameter, header, response or request body, or a path item's parameter) is checked once per build, so build work stays linear in the input, and a problem in it is reported once at its pointer, naming the first operation (in path and method order) that reaches it.
+
+### Companion manifest
+
+```json
+{
+  "manifestVersion": 1,
+  "api": { "id": "example.projects", "version": "2026-10-01" },
+  "serialization": { "mediaTypes": ["application/json", "application/problem+json"] },
+  "provenance": { "source": "openapi.json", "revision": "af261f9", "exporter": "@apifn/core#generateOpenAPI" },
+  "operations": [
+    { "id": "projects.get", "method": "get", "path": "/projects/{projectId}", "name": "getProject" },
+    { "id": "projects.list", "operationId": "listProjects", "agent": { "expose": true }, "executionPolicy": "policy.read-only" },
+    { "id": "projects.delete", "operationId": "deleteProject", "deprecation": { "replacement": "projects.archive", "since": "2026-09-01" } },
+    { "id": "projects.archive", "operationId": "archiveProject", "sdk": { "excludeTargets": ["python"] } },
+    { "id": "projects.create", "operationId": "createProject", "idempotency": { "semantics": "server", "key": { "in": "header", "name": "Idempotency-Key" } } }
+  ]
+}
+```
+
+- `id` is the stable operation identity. Bind it with `operationId`, or with `method` + `path` to survive operationId renames. `name` overrides the generated method/tool name; changing it never changes `id`.
+- `sdk.include` (default `true`) and `agent.expose` (default `false`) are separate switches. Exposing an operation to agents requires an `executionPolicy` reference.
+- HTTP method, schema presence and inclusion never grant authorization or idempotency. The catalog has no authorization field. `security.alternatives` lists the credential combinations the API accepts (OR of ANDs, `[[]]` = anonymous); it grants nothing. A term's `scopes` are OAuth scopes for `oauth2` and `openIdConnect` schemes and role names for the others (OpenAPI 3.1 only; 3.0 requires none there).
+- `idempotency` is the reviewed declaration that the server makes repeated calls of a write safe, so generated clients may retry it; nothing else grants it, not the method (PUT and DELETE included), a schema or an `Idempotency-Key` parameter. `semantics` is `"server"`, the only value. Without `key`, every repeated call is safe. With `key: { in: "header", name }`, only calls that send that header are, and clients retry only calls that send it, non-empty; `name` is an HTTP field name (an RFC 9110 token) and must match, ignoring ASCII case, a header parameter the catalog publishes for the operation that is not a credential field (an `apiKey` scheme's header or a credential-like name), since a credential is the same on every call. `Accept`, `Content-Type` and `Authorization` header parameters are never published (OpenAPI ignores them), so they cannot be keys; `isIgnoredHeaderParameter(name)` tells a reader of a catalog that was not built here which names those are. Nor can a key be a header Fetch controls (a forbidden request-header name such as `Cookie`, `Host` or `Content-Length`, or one starting `Sec-` or `Proxy-`, in any ASCII case): browsers drop such a header and Node's fetch may overwrite it (`Sec-Fetch-Mode`), so the server would not receive the caller's key; `isFetchControlledHeader(name)` names them. Only POST, PUT, PATCH and DELETE take a declaration; GET, HEAD, OPTIONS and TRACE are safe methods, which clients already retry. `validateManifest` and `manifest.v1` refuse a declaration on a route binding to a safe method, and `operation-catalog.v1` on a safe-method operation; an `operationId` binding's method is checked when the catalog is built.
+- `serialization.mediaTypes` (default `["application/json"]`) lists what clients must support: JSON (`application/json`, `application/*+json`), `text/plain`, `application/octet-stream`, `application/x-www-form-urlencoded` and `multipart/form-data`.
+
+### Catalog shape
+
+`catalogVersion`, `api {id, version, title}`, `source {specDigest, manifestDigest, provenance}`, `serialization`, `servers`, `securitySchemes`, `operations[]` sorted by `id` (each `id` unique; an operation has `idempotency: { semantics: "server", key: { in: "header", name } | null }` only when its manifest binding declares it, the key named as the spec spells the parameter, and no `idempotency` member otherwise, so a catalog without declarations has the same bytes and digest as before the field existed), and `schemas` (component schemas reachable from operations). Schema `$ref`s are emitted in one form, `#/components/schemas/<name>`, where the name has `~` written as `~0`, `/` as `~1`, and every character an RFC 3986 fragment cannot hold (`%`, spaces, non-ASCII) percent-encoded as UTF-8, so each is a URI-reference (component `a/b` is emitted as `a~1b`, `a%b` as `a%25b`, `é` as `%C3%A9`). To read one, apply RFC 6901 section 6: percent-decode the whole fragment, split it on `/`, then unescape `~1` to `/` and `~0` to `~`; the last segment is the key in `catalog.schemas`. `$dynamicRef` and `$recursiveRef` are references too: they must target `#/components/schemas/<name>` and their schemas are included. Discriminator mapping targets (a schema name or reference) are emitted in the same form, and the schemas they name are included. Literal `default`/`const`/`enum` data is copied with its keys verbatim, including keys that start with `x-`; a credential-like string in it is replaced whole like free text (reported as `CREDENTIAL_REDACTED`), so `enum: ["token=abc123"]` becomes `["[REDACTED]"]`. Property names in `required` and `dependentRequired` are checked like property names and copied verbatim, never redacted, so they always match `properties`. Operations merge path-level and operation-level parameters (operation wins). Path parameters follow path-template order. Parameters keep `style`, `explode` and `allowReserved`. Form and multipart contents keep their per-property `encoding` (`contentType`, `style`, `explode`, `allowReserved`); other contents have an empty `encoding`. Responses are classified as `success`, `error` (4xx/5xx) or `default`; an OpenAPI 3.1 operation without `responses` (optional in 3.1) has `responses: []`; `x-*` response, path and OAuth flow keys are extensions and are skipped. Servers keep their `variables`. `operation.servers` holds a path- or operation-level override, or `null` to use the catalog servers; an empty override array is kept as `[]`. A document without root `servers` yields `servers: []`, not the OpenAPI default `[{url: "/"}]`; consumers apply that default.
+
+### Credentials
+
+Catalogs never carry `example`/`examples` or `x-*` extensions. URLs lose all user info (with or without a scheme, with or without `//` after a special scheme, however many `@` they hold), credential-like query parameters and fragments. Server URLs also lose their whole query. Server variables are judged against the original template, before stripping: a variable that fills any user info, query or fragment of the template (`https://{user}:{pass}@host`, `?api_key={k}`, `#{k}`), or that the emitted URL no longer uses, keeps no values; its default becomes `[REDACTED]` and its `enum` is dropped, each reported as `CREDENTIAL_REDACTED`. Variable values are also judged together, in the template expanded with every default and then with each `enum` value in turn: user info lying wholly inside one value is cut out of it (`svc:pw@api.test` as `{authority}` becomes `api.test`, `https://svc:pw@api.test` as `{base}` becomes `https://api.test`); any other value that reaches the user info, query or fragment of the expansion (`{prefix}{suffix}` with `svc:pw` and `@host`, or a host value ending in `?api_key=`) hides every variable that reaches it in the same way. Last, every combination of declared values is expanded (a hidden variable at each of its raw values, the others at each value the catalog would publish), so one variable's scheme and another's user info are judged together (`{base}{authority}` with `base` enum `/`, `https://` and an `authority` enum value `svc:pw@host`); any variable that a combination puts into user info, a query or a fragment is hidden. Every judgement expands the whole URL, so each one (per default, per `enum` value, per combination) is charged before it runs to one budget of 4,000,000 expanded characters per document (servers are judged in a fixed order, paths sorted). When a judgement would exceed what is left of it, or any value or the template holds `@`, `?` or `#` and there are more than 4096 combinations, every variable of that server is hidden. Benign query parameters on OAuth and OpenID Connect URLs are kept.
+
+Inside credential fields, literal `default`/`const`/`enum` values and unrecognized schema members are dropped. A credential field is one of these:
+
+- a parameter with a credential-like name,
+- a parameter at the `in` and `name` of a declared `apiKey` security scheme (header names match case-insensitively),
+- a credential-named property,
+- a `format: password` schema.
+
+The rule also covers every subschema, applicator (`anyOf`, `items`, …) and component schema reached from such a field. A `default`, `const` or `enum`, or any member that is not a recognized schema keyword (it could hold a default under another name, as `fallback: {pin: "…"}` beside a password `pin` does), is also dropped when the instance it describes could hold a credential field's value: when its schema, or any schema for the same instance, reaches a credential field (a credential-named property or `format: password`, through any subschema or `$ref`). Schemas for the same instance are a schema's `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else` and `dependentSchemas` members and `$ref` targets, transitively, so `{allOf: [{format: password}, {default: "…"}]}`, `{allOf: [{properties: {pin: {format: password}}}, {default: {pin: "…"}}]}` and a component whose own `allOf` holds a password member lose the literal, as does a component reached as such a member (`{allOf: [{format: password}, {$ref: "#/components/schemas/Literal"}]}` emits `Literal` without its literals). Schema members whose names, or nested keys, name or hold a credential are dropped everywhere, as are schema `pattern`s whose literal text holds one and literals holding, at any depth, an object whose name field names a credential next to a value field (`default: {name: "X-Api-Key", value: "…"}`, the structured form of the name/value text rule below). A credential field carries no `pattern` at all, because a pattern can spell the credential in any regex syntax (`^hunter2$`, `^(hunter2)$`, `^hunter2{1}$`). Credential-named server variables are replaced with `[REDACTED]`.
+
+Free text copied into the catalog (descriptions, summaries, titles, tags, server and scheme descriptions, `bearerFormat`, and strings in literals) that holds a credential is replaced whole with `[REDACTED]`, so no part of a value survives however its end is read. Identifiers and map keys are copied verbatim into generated clients, so a credential in one (an `operationId`, path template, parameter, property, discriminator mapping, component, security scheme, flow or scope name, or a manifest identifier) is an `INVALID_SPEC` or `INVALID_MANIFEST` error, never redacted. In identifiers `:` is a namespace separator, so scopes such as `secrets:read` and error codes such as `password:too_short` are names; a segment after a credential-key namespace is still a credential when one of its words (split at `_`, `.`, `-`) is token-shaped (see below) or 16+ characters long, so `password:hunter2SEED99` and `api_key:AbCdEf123456Ghij` are rejected. These count as credentials:
+
+- the whole value after a credential-named key followed by `:`, `=`, `=>` or `:=`, in any syntax: HTTP headers (`X-Api-Key: …`), JSON (`"Cookie":"…"`, also escaped at any depth, as `\"password\":\"…\"` or, stringified twice, `\\\"password\\\":\\\"…\\\"`), JS literals (`authorization: '…'`), query and connection strings (`client_secret=…`, `api%5Fkey=…`, `Pwd=…`) and prose (`Invalid API key: …`). The key is the last one or two words before the separator, tested with the same `isCredentialKey` used for field names (percent-decoded, separators ignored). The value is a quoted string (up to its closing quote, escaped at the same depth as the opening one; the text is decoded level by level, so a quote escaped deeper, such as `\\\"` inside `\"…\"`, does not close it, and a quote of a lower level that ends the outer string first redacts to the end of the line or past that quote, whichever is further; a letter, digit or one of `_$%+~*@-` right after the closing quote continues the value as an unquoted run, as shell and dotenv words do: `PASSWORD="<token>"abc`), a balanced `{…}` or `[…]`, an `Authorization`/`Cookie` header line with every scheme parameter, a YAML block (after `password:`, `password: |`, `password: >-` and the other block indicators, every following line indented deeper than the key's line; mixed tab and space indentation is redacted to the end of the text; a `#` comment after the key is judged as text of its own, so `password: # token=…` redacts the comment's value too; as in YAML, a `#` starts a comment only after a space or tab, so `Pwd=#…` and `password: |#…` are values), or, for any other value, a run to the end of its line. Whitespace never ends that run (`password: first second` and `password: <token> abc` are one value each). It ends earlier only at a delimiter of the surrounding syntax: the closing quote of a string holding the key (`"password: …"`), a comma or the closer of the `{…}`, `[…]` or XML tag holding the key (`{password: …, x: 1}`), `;` or `&` after `=`, `=>` or `:=` (`Pwd=…;`, `?password=…&x=1`), or a ` #` comment outside containers and strings. Strings and balanced `{…}`, `[…]` and `(…)` inside the run are part of it; an unbalanced one is redacted to the end of the text. Over-redacting the prose after a value is the accepted cost (`The API key: … was rejected` redacts to the end of the line). A value that cannot be delimited, such as an unterminated quote, is redacted to the end of the text. The value counts at any length and even when it reads as prose (`Authorization: missing`), unless all of it is placeholders such as `<token>`, `{{token}}`, `$TOKEN` or `[REDACTED]`. The value runs to its real delimiter even after a placeholder, so `<token>abc123`, `[REDACTED]abc123` and `{{token}}abc123` are credentials. Scheme words (`Bearer`, `Basic`, …) count as placeholders only in `Authorization` and `Cookie` headers, so `client_secret=Bearer` is a credential. XML elements named like a credential count too: the value runs from the end of the opening tag, attributes included, to the closing tag that matches it by nesting, with any nested markup, CDATA and comments (`<password type="string"><![CDATA[…]]></password>`). An opening tag of the same name nests one level deeper, and a closing tag inside a comment or CDATA section does not count, so `<password><password></password>…</password>` and `<password><![CDATA[</password>…]]></password>` are redacted whole; elements wholly inside a comment or CDATA section are still found. Where the structure cannot be trusted the value runs to the end of the text: an element left open (also by an unterminated comment or CDATA section), unless the tag is a bare placeholder (`<password>` followed by a space, punctuation, an escaped quote or the end) whose structure is not ambiguous; an element left open while a closing tag of its name closed a nested element or fell in a comment or CDATA section is ambiguous (`<password> <password></password>…`, `<token> <!-- </token> --> …`); or a closing tag with nothing of its name open, which reopens the first element of that name (`<password>a</password>…</password>`) or, with none, takes the text since the markup before it. Every attribute value of such an element is a credential too (`<password id="…" value="…"/>`),
+- the value field (`value`, `values`, `val`, `content`, `data`, `default`, `example`, `examples`, each also with a `header`, `field`, `param` or `parameter` prefix and an optional `_` or `-`: `headerValue`, `paramDefault`, `field_example`, `parameter-data`) of a container whose name field (`name`, `key`, `header`, `field`, `param`, `parameter`, and `headerName`, `fieldName`, `paramName`, `parameterName`) holds a credential key, in either order. A quoted name is read like a structured one: up to its real closing delimiter on the same line (the same quote at the same escape level, so `"user's password"` and `"the \"API key\""` hold their inner quotes), then decoded at any escape depth (`"API\tkey"`, so a raw character and its escape such as `\u2028` read alike) and trimmed, so any words, whitespace and punctuation count (`" X-Api-Key "`, `"API\u00a0key"`, `"x-api-key/v2"`). A quoted credential name that ends in its separator (`header: "X-Api-Key:" …`, `key: "password=" …`) also holds the rest of its line as its value, unless a field ends right after its closing quote (the comma or closer of the container holding it, the end of the string holding it, or the next XML attribute), as in `{"name":"X-Api-Key:","value":"…"}`, where the value field holds it. Outside a container a comma, `;` or closer after the quote is part of the value (`header: "X-Api-Key:", …`), and the name's own `=` does not make `;` or `&` end it; a bare name is one or two words: `{"name":"X-Api-Key","value":"…"}`, `{key: 'client_secret', value: '…'}`, `<add key="password" value="…"/>`. A container is the innermost `{…}`, `[…]` or XML tag, else the string holding the fields (escaped JSON quoted whole); text outside every container and string is prose, not a container (`Set name=password; today value=Monday`). Strings are skipped: a delimiter inside `"…"`, `'…'`, `` `…` `` or a string quoted with escaped quotes at any depth (`\"…\"`) neither opens nor closes a container (`{"name":"password","note":"}","value":"…"}`). When the structure cannot be trusted (an unterminated or ambiguous quote, a closer that does not match the innermost open container, or a stray `}`, `]` or `>` with no open container, as an unquoted bracket in a regex, comment or prose leaves) the whole text is one container,
+- the second element of a two-element list or tuple whose first element is a quoted credential key, as in header entries: an opening `[` or `(`, the key (spaces inside its quotes trimmed), a comma, the value, an optional trailing comma and the matching `]` or `)`: `[["X-Api-Key","…"]]`, `new Headers([['authorization', 'Bearer …']])`, `["X-Api-Key","…",]`, `dict_items([('client_secret', '…')])`, also escaped at any depth (`[\"client_secret\",\"…\"]`). An unquoted value runs to the comma or closer that ends it, whitespace included (`('client_secret', first second)`); a value that no comma or closer follows fails closed. A longer list (`["password","email","name"]`) is not a pair. Structured literals follow the same rule at any depth, keys trimmed alike (`default: [["X-Api-Key", "…"]]` is dropped); an `enum` lists values, so it is judged member by member and `enum: ["password", "otp"]` is kept,
+- PEM private keys (`-----BEGIN … PRIVATE KEY-----`) through their `END` line, or to the end of the text when cut off,
+- a standalone `Bearer`/`Basic` followed by a token-shaped word: 8+ characters with letters and digits, `+=_~`, or two lower-to-upper case changes. Plain words and version-like words are prose, so "Basic internationalization support", "Bearer authentication/authorization required" and "Basic HTTP/1.1" are kept,
+- JWTs, provider keys (Stripe, GitHub classic and fine-grained `github_pat_`, Slack, AWS, Google) and URL user info. For the special schemes `http`, `https`, `ws`, `wss`, `ftp` and `file`, user info needs no `//`: as URL parsers do, any run of `/` or `\`, even none, starts the authority, so `https:svc:pw@host` and `https:\\svc:pw@host` lose `svc:pw` (in catalog URLs, free text and the catalog schema's server URL pattern). In these URLs, and in scheme-relative `//` ones, a `\` also ends the authority, as WHATWG URL parsers read it, so user info is only what precedes the last `@` before it: `https://u:pw@a.test\x@y` keeps host `a.test`. Where a `\` precedes an `@` that RFC 3986 parsers still read as user info (`https://api.test\users\@me`), the two kinds of parser disagree on the host, so a catalog URL is an error (`INVALID_SPEC`, or `INVALID_MANIFEST` for the provenance source), every server variable that contributes to what either parser reads as user info (from the start of the authority through the last `@` either one reads in it, as in `https://{h}{p}` with `p` at `\u@me`) is hidden, and free text redacts the whole authority; no different host is ever shown.
+
+Every rule runs in time linear in the text: no pattern rescans a long word once per character, and no match scans past the span it consumes (a bracketed value, line or YAML block that several matches reach is scanned once).
+
+The failure-event validator rejects exactly the text the catalog redacts. Every removal is reported as a `CREDENTIAL_REDACTED` warning. Diagnostics and failure-event issues all pass through one sanitizer: a pointer segment whose raw key holds a credential becomes `[REDACTED]`, judged before JSON Pointer escaping (otherwise a URL key's `//` would become `~1~1` and hide its user info), every author string quoted in a message (a key, name, reference, value or media type) is either unchanged or replaced whole with `"[REDACTED]"`, and messages are redacted as text. As a backstop, when the message, or a double-quoted segment of it judged on its own, holds a credential, everything from that segment's opening quote through the message's last quote becomes `"[REDACTED]"`. Parse failures report only a line and column, never source text. Authorization header parameters are ignored, as OpenAPI specifies.
+
+### Diagnostics
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_SPEC` | the document is neither a string nor an object (such as `null`), cannot be parsed or lacks `info`/`paths`, or is not plain JSON data (a cycle, getter that throws, class instance, sparse array hole, undefined array item or non-finite number, reported at its pointer, more than 248 levels of nesting or 1,000,000 values); any OpenAPI member the catalog reads has the wrong type, such as an operation that is not an object (`get: null`), `responses: []`, `content: []`, `servers: {…}`, `tags: "x"`, `properties: []`, `required: "yes"` or a non-string description (a present value is never replaced by a default); a schema keyword has the wrong JSON type (`type` not one of the seven type names or a non-empty array of distinct ones, `enum` not an array, `multipleOf` not a number above 0, a numeric bound not a number, a length or count keyword not a non-negative integer, `pattern`, `format`, `title`, `description`, `$comment`, `contentMediaType` or `contentEncoding` not a string, `uniqueItems`, `readOnly`, `writeOnly`, `deprecated` or `nullable` not a boolean), checked before any credential rule reads it; a schema keyword breaks its JSON Schema 2020-12 constraint, so every published schema passes the 2020-12 meta-schema and compiles (in either dialect, at the keyword, before any credential rule, without its values): `required` or a `dependentRequired` list repeats a name; `allOf`, `anyOf`, `oneOf` or `prefixItems` is empty; `$anchor` or `$dynamicAnchor` is not an anchor name (`^[A-Za-z_][-A-Za-z0-9._]*$`); `$id` is not a string or not an RFC 3986 URI-reference (`http://[invalid`, `a b`, a lone `%`), or holds a credential-like value such as URL user info (an identifier is never redacted, and two redacted ones would collide), `$schema` names anything but `https://json-schema.org/draft/2020-12/schema` (the only dialect the catalog publishes), or `$vocabulary` is not an object of booleans keyed by RFC 3986 URIs; a `pattern` or a `patternProperties` name is not an ECMA-262 regular expression in Unicode mode (the `u` flag 2020-12 validators compile it with, so `a\-b` is an error); `dependencies` or `$recursiveAnchor` is used (2020-12 replaces them with `dependentRequired`/`dependentSchemas` and `$dynamicAnchor`); in an OpenAPI 3.1 source, `nullable` has no sibling `type`, or is `false` beside a type that includes `"null"` (2020-12 compilers that read it, such as Ajv, require both; a 3.0 source's boolean `nullable` is consumed by the upconversion, and a non-boolean one is an error in either dialect); `xml`, `externalDocs` or `discriminator` is not an object; a schema resource URI (an `$id` resolved against the enclosing one as RFC 3986 section 5.2 resolves references; `""` and `#` name the enclosing resource, or the document, again) is declared twice in the document, or an anchor name twice in one resource (by two schemas, or by one schema as both `$anchor` and `$dynamicAnchor`, which JSON Schema 2020-12 leaves undefined and Ajv2020 rejects), reported at every declaration; URIs are compared after RFC 3986 section 6.2.2 syntax-based normalization (scheme and host case, percent escapes of unreserved characters and hex case, dot segments, removed exactly as section 5.2.4 removes them, so a `..` that removes the first segment of a rootless path keeps its `/`: `schema:a/../b` is `schema:/b`, a different URI from `schema:b`), never WHATWG host parsing or scheme-based rules such as default ports, so `http://0x7f.1/` and `http://127.0.0.1/` are two resources and `HTTPS://Example.TEST/r` and `https://example.test/r` are one; a schema `enum` is empty or repeats a value (2020-12 only recommends a non-empty enum of distinct values, but OpenAPI 3.0 requires both and 2020-12 compilers reject an empty one, so the catalog rejects either in both dialects; values are compared as canonical JSON, so `{a: 1, b: 2}` repeats `{b: 2, a: 1}`), reported at the `enum` without its values and before any credential rule withholds it; a security scheme lacks a valid `type` or a member its type requires (as in OpenAPI 3.0/3.1: `apiKey` needs `name` and `in` of `query`, `header` or `cookie`; `http` needs `scheme`; `openIdConnect` needs `openIdConnectUrl`; `oauth2` needs `flows` with at least one of `implicit` (needs `authorizationUrl`), `password` and `clientCredentials` (need `tokenUrl`) and `authorizationCode` (needs both), each with `scopes`, possibly empty; any other flow name except an `x-*` extension is an error), or has a member OpenAPI defines only for another type (`in` or `name` outside `apiKey`, `scheme` or `bearerFormat` outside `http`, `openIdConnectUrl` outside `openIdConnect`, `flows` outside `oauth2`): such a member is reported, never dropped, since it usually means a mistyped scheme, and `operation-catalog.v1` and the `CatalogSecurityScheme` type allow each member only on its own type; a parameter is declared twice at one level (header names case-insensitively); an identifier or map key holds a credential; a path-template parameter is undeclared or a declared path parameter is not in the template; a parameter lacks a name or valid `in`; an object lacks a member OpenAPI marks REQUIRED, reported at `<object>/<member>` of the resolved object at any link of a reference chain: an Info Object without `title` or `version` (a string; it is checked, while the catalog's `api.version` comes from the manifest), a path parameter without `required: true` (OpenAPI requires the value; it is checked before the path template check, so a parameter outside the template reports every problem), a Request Body Object without `content` (an empty `content` map is valid and is published as no media types), a Response Object without `description`, a Parameter or Header Object (response and form-part headers too, except `Content-Type`, which OpenAPI ignores there) with neither `schema` nor `content`, or a Discriminator Object without `propertyName`; a Parameter or Header Object also may not have both `schema` and `content`, and its `content` maps exactly one media type; a present `schema` or `content` there is checked whether or not the catalog publishes or supports the object, before a parameter or header is dropped as unsupported: each `content` entry must be a Media Type Object (reported at `<object>/content/<media type>` by type, never its value), and the object's `schema` and a content entry's `schema` follow every schema keyword rule above at every depth, as a published schema does (`{enum: []}` is an error in a response header too); a response key is not a status, range or `default`; an OpenAPI 3.0 operation has no `responses`, or a Responses Object (3.0 or 3.1) holds no status, range or `default` key (`x-*` extensions do not count), reported at `<operation>/responses` for every bound operation, whatever its `sdk` and `agent` settings; a path does not start with `/`; a path item read for operations has a field other than `summary`, `description` or `x-*` beside its `$ref`, at any link of a reference chain (OpenAPI leaves their merge with the referenced path item undefined and the catalog does not merge them: move them into the referenced path item; the 3.0 upconversion still reads them as Path Item fields); a schema `$id` has a non-empty fragment (`#tag`, `https://…/meta#tag`), which JSON Schema 2020-12 forbids (use `$anchor`); a path or server URL template has a nested, empty, stray or unclosed brace (OpenAPI has no escape for a literal brace); a server lacks a URL, a variable lacks a default, a variable's `enum` is empty or does not hold its `default` (reported at `<server>/variables/<name>/default` without the value), the published URL uses a placeholder that no variable declares, or the whole URL is credential-like (a server is never published as `[REDACTED]`); `security` is not an array, a requirement is not an object, or its scopes are not an array of strings (malformed requirements never become anonymous access), or an OpenAPI 3.0 requirement lists scopes for an `apiKey`, `http` or `mutualTLS` scheme (3.0 allows them for `oauth2` and `openIdConnect` only; 3.1 allows role names there, which are kept) |
+| `INVALID_MANIFEST` | the manifest is not an object (such as `null`); any manifest object is not a plain JSON object (a class instance, or fields inherited from a prototype, which serialization would drop); the manifest holds a value with no JSON form (a sparse array hole, an undefined array item or a non-finite number, at its pointer, or a lone surrogate); `validateManifest` reads its input once into a plain-data copy, checks that copy and returns it, never the caller's object, so `validateManifest` and `buildOperationCatalog` accept and reject the same manifests; manifest shape error, including unknown (misspelled) fields; an `idempotency` declaration on a GET, HEAD, OPTIONS or TRACE operation, or whose `key.name` is not a header parameter of the operation, is a credential field, an ignored header (`Accept`, `Content-Type`, `Authorization`) or a header Fetch controls (at `<binding>/idempotency/key/name`); a name derived from a long operationId exceeds 128 characters (set `name`) |
+| `MISSING_OPERATION_ID` | a spec operation has no manifest binding |
+| `DUPLICATE_OPERATION_ID` | a stable ID is repeated, an operation is bound twice, or an OpenAPI operationId repeats |
+| `UNMATCHED_OPERATION_BINDING` | a binding matches no spec operation |
+| `NAME_COLLISION` | two names collide case- and underscore-insensitively (e.g. `getUser` / `get_user`) |
+| `UNRESOLVED_REF` | a `$ref` is missing (every schema reference emitted into the catalog is checked, including those reached through a parameter, body or response outside `components`), external (bundle first), cyclic, resolves to a value of the wrong type (such as `null` or a string), or a schema ref or discriminator mapping target that is not `#/components/schemas/<name>` (including pointers into a component); a schema reference inside a schema that declares a resource `$id` (other than `""` or `#`), which JSON Schema 2020-12 would resolve against that `$id` instead of the document (the diagnostic names the `$id` by its pointer); a reference read as RFC 6901 section 6 reads a URI fragment (the whole fragment is percent-decoded, then split on `/`, then `~1` and `~0` are unescaped, so `#/a/b%2Fc` is member `c` of `b` of `a` while `#/a/b~1c` is member `b/c`) that is malformed (a bad percent escape or a `~` not followed by `0` or `1`); every segment counts (`#//a` is member `a` of member `""`) and array indices have no leading zeros; emitted references are written so that this reading returns the component name (see Catalog shape); references are checked by OpenAPI context, so property, header and component names are never mistaken for keywords and literal schema data is never a reference |
+| `UNKNOWN_SECURITY_SCHEME` | a security requirement names an undeclared scheme |
+| `UNSUPPORTED_SERIALIZATION` | no supported media type remains (error; dropped alternatives are warnings); two media types that normalize to the same type are described differently; a parameter or form encoding uses `content` or an unsupported style (the message says whether listing the type in the manifest helps or only a spec change does); the manifest lists an unsupported media type; or multipart part headers or response headers are dropped (warning) |
+| `UNKNOWN_REPLACEMENT` | a deprecation replacement is not another catalog operation |
+| `AGENT_POLICY_REQUIRED` | `agent.expose` without `executionPolicy`; `operation-catalog.v1` also requires a string `executionPolicyRef` when `agent.expose` is true, and `createReleaseDescriptor` rejects such an operation (`INVALID_RELEASE`) |
+| `CREDENTIAL_REDACTED` | warning: a credential-like value was removed |
+| `INVALID_RELEASE` | `createReleaseDescriptor` input error: a field outside the pattern or length bound of `release-descriptor.v1` (generator (whose version must be SemVer 2.0.0: no leading zeros or empty identifiers), package, target, release ID, or the catalog API ID, version, digests and operation IDs it copies), an operation ID repeated in the catalog (at the repeat's `/catalog/operations/<n>/id`, whatever that copy's SDK or agent flags; `operation-catalog.v1` cannot express this uniqueness, so its `operations` description states it), a credential in any of them, an operation exposed to agents without a valid `executionPolicyRef`, or input that is not plain JSON; it never throws, and it reads its input once, so getters cannot change a value after it was checked |
+
+## Release descriptors
+
+```ts
+const { descriptor } = createReleaseDescriptor({
+  catalog,
+  generator: { name: "@apifn/sdk-typescript", version: "0.1.0" },
+  artifacts: [{ kind: "sdk", target: "typescript", package: { name: "@example/projects-sdk", version: "2026.10.1" } }],
+});
+```
+
+These version axes stay separate: `descriptorVersion`, `api.version`, `specDigest`, `manifestDigest`, `catalogDigest`, `generator.version`, each artifact's package version, and `releaseId`. Each artifact lists the stable operation IDs it exposes: SDK targets honor `sdk.include` and `excludeTargets`; `agent-tools` artifacts honor `agent.expose`. Without an explicit `releaseId`, the descriptor derives `rel_<24 hex>` from its content.
+
+## Client-failure events
+
+`validateClientFailureEvent(input)` returns `{ ok: true, event }` (canonical, round-trippable) or `{ ok: false, issues }`; it never throws, and non-plain objects (Maps, Dates, class instances, functions), cycles and nesting deeper than 256 levels are `TYPE` issues. Its cost is bounded by the event size limit, not by the input: reading stops as soon as the event exceeds 8192 bytes (`TOO_LARGE`, before any key or value is scanned), after 1,000,000 values (an array's length is checked before it is read) or after 32 problems. It reads the input once into a plain-data snapshot and validates and returns exactly that snapshot, so a getter cannot change a value after it was checked. Events (`apifn.client-failure/v1`) carry `eventId`, `occurredAt`, `api`, `operation {id, name?, method?, pathTemplate?}`, `release {releaseId, catalogDigest?, sdk?}`, `failure {kind, httpStatus?, errorCode?, message?, retryable?, attempt?}`, and optional `runtime`, `correlation` and `attributes`. The validator rejects, rather than trims, any of these:
+
+- unknown fields, including `Object.prototype` names such as `constructor` or `__proto__`,
+- credential-bearing keys (`authorization`, `cookie`, `*token*`, `*secret*`, `*password*`, `*api_key*`, …, with `_`, `.` or `-` anywhere inside, as in `pass_word`) and keys that hold a credential; the schema's `propertyNames` pattern is generated from the same fragment list,
+- an attribute that is the value field of another attribute naming a credential (`attributes: {name: "X-Api-Key", value: "…"}`), as the same pair is in `failure.message`,
+- credential-like values; fields restricted to an identifier pattern (`errorCode`, IDs, versions, names) use the identifier rule, where `:` is a namespace separator (`token:expired` is a valid `errorCode`, `token=abc123` is not),
+- path templates with query strings,
+- `occurredAt` values that are not real UTC calendar dates and times (second `60` only at 23:59:60 on 30 June or 31 December, when leap seconds are inserted),
+- fields over their UTF-8 byte limits (message 1024, attribute value 256, at most 32 attributes),
+- events over 8192 bytes serialized.
+
+## Fixtures
+
+- `fixtures/catalog/`: an OpenAPI document with inherited path parameters, component refs, auth alternatives, error responses and deprecation, plus its manifest, expected `catalog.json` and `release-descriptor.json`.
+- `fixtures/parity/`: the same routes exported by `generateOpenAPI` (`@apifn/core`, via `fromRouter`) and `generateOpenApiDocument` (`@superfunctions/http-openapi`), with a shared manifest. Their catalogs are equal except for these documented differences:
+  - `generateOpenApiDocument` cannot express query parameters or deprecation; the manifest's deprecation fills the gap.
+  - It names responses `HTTP <status> response`.
+  - It emits `200 Success` for routes without response schemas.
+- `fixtures/client-failure/valid|invalid/`: envelope fixtures. Invalid files hold `{ description, expectedIssues, event }`.
+
+## Verification
+
+```bash
+npx turbo run build typecheck test lint --filter=@apifn/contracts...
+npx turbo run build --filter=@apifn/contracts && npm run verify:packed --workspace @apifn/contracts
+```
+
+`verify:packed` packs `@apifn/contracts` and the workspace `@apifn/core` it pins, installs both tarballs into a clean temp project outside the monorepo, and imports the ESM and CJS exports there, so it works before that core version is on npm. After the pinned core is published, `npm run verify:packed:registry --workspace @apifn/contracts` runs the same checks with only the contracts tarball and `@apifn/core` from the registry. It also checks that the `failure-event` graph has no `@apifn/core` or Node built-ins. Set `UPDATE_FIXTURES=1` when running tests to regenerate committed fixtures after an intentional contract change.
+
+---
+
+<!-- page:docs:reference/core.md path:/docs/reference/core -->
+# @apifn/core
+
+> Route introspection, schema conversion, OpenAPI 3.1 generation and diff.
+
+
+Core JavaScript/TypeScript library for ApiFn — route introspection, schema conversion, OpenAPI generation, and diff. The other ApiFn npm packages build on `@apifn/core`.
+
+## Installation
+
+```bash
+npm install @apifn/core @superfunctions/http
+```
+
+`@superfunctions/http` (`>=0.2.0 <0.4.0`) is a required peer. `@sinclair/typebox` and `@testfn/core` are optional peers: install them only to convert TypeBox schemas or to use the testFn adapter from `@apifn/core/testfn`, which also needs `@apifn/collections`.
+
+## Features
+
+- **Route Introspection** — Walk a `@superfunctions/http` router and describe every route (parameters, request bodies, responses, security)
+- **Schema Conversion** — Convert Zod and TypeBox schemas to JSON Schema, with auto-detection and deduplication
+- **OpenAPI Generation** — Produce an OpenAPI 3.1 document directly from a router
+- **OpenAPI Parsing & Validation** — Parse YAML/JSON specs and validate them against the OpenAPI schema
+- **Diff** — Compare two OpenAPI documents and classify changes as breaking / non-breaking
+- **Request Idempotency** — Claim, settle and replay keyed requests through a host-supplied atomic store, with receipt-based commit recovery
+- **Integrations** — First-class hooks for authfn, secfn, watchfn, logfn, and testfn
+
+---
+
+## OpenAPI Generation
+
+### fromRouter
+
+Generate an OpenAPI document from a `@superfunctions/http` router in one step. `FromRouterOptions` combines `OpenAPIGenerateOptions` (info, servers, security schemes) and `IntrospectOptions` (include/exclude/basePath).
+
+```typescript
+import { fromRouter } from "@apifn/core";
+
+const doc = fromRouter(router, {
+  info: {
+    title: "My API",
+    version: "1.0.0",
+    description: "Public API surface",
+  },
+  servers: [{ url: "https://api.example.com" }],
+  // IntrospectOptions
+  include: ["/api/v1/"],
+  exclude: ["/api/v1/internal/"],
+  basePath: "/api",
+});
+```
+
+`include` and `exclude` match raw prefixes of the final path, including `basePath`. For example, `/api/v1` also matches `/api/v10`, so choose deliberate, non-overlapping prefixes.
+
+### introspectRouter
+
+Describe a router's routes without generating a full document. Returns `IntrospectedRoute[]`.
+
+```typescript
+import { introspectRouter } from "@apifn/core";
+
+const routes = introspectRouter(router, { include: ["/v1"] });
+// [{ method, path, parameters, requestBody, responses, security }, ...]
+```
+
+### generateOpenAPI
+
+Build the document from already-introspected routes. `fromRouter` is `introspectRouter` + `generateOpenAPI`.
+
+```typescript
+import { introspectRouter, generateOpenAPI } from "@apifn/core";
+
+const doc = generateOpenAPI(introspectRouter(router), {
+  info: { title: "My API", version: "1.0.0" },
+});
+```
+
+---
+
+## Parsing & Validation
+
+### parseOpenAPI
+
+Parse a YAML or JSON OpenAPI string into an `OpenAPIDocument`.
+
+```typescript
+import { parseOpenAPI } from "@apifn/core";
+import { readFile } from "node:fs/promises";
+
+const doc = parseOpenAPI(await readFile("./openapi.yml", "utf8"));
+```
+
+### validateOpenAPI
+
+Validate a document without changing it. Returns validation errors (`ValidationError[]`) for a report or gate.
+Validation accepts local JSON pointers by default and refuses external references. If you validate a split document, pass trusted, preloaded JSON or YAML in `externalReferences`, keyed by resolved document URI or absolute path without a fragment. Use slash-delimited `#/` pointers within preloaded documents. Validation does not read files or make network requests.
+Escape literal `%`, `?`, and `\\` within path segments as `%25`, `%3F`, and `%5C`.
+Drive-qualified Windows paths and native network-share paths accept either slash style in allowlist keys. Use a URI key for an explicit `file:` reference.
+Preloaded YAML supports anchors and aliases within an expansion limit. Expand YAML merge keys before preloading.
+For recursion in a preloaded document, reference a distinct schema definition. A preloaded `$ref` cannot point directly to itself.
+Relative references use the preloaded document's retrieval URI or path as their base, matching Swagger Parser.
+Literal `$ref` strings in examples and defaults are kept as data, including in preloaded schemas.
+Use `validateAndDereferenceOpenAPI` when you also need the validated copy with references resolved. Recursive schemas can produce circular objects in that copy.
+
+```typescript
+import { validateOpenAPI } from "@apifn/core";
+
+const errors = await validateOpenAPI(doc);
+if (errors.length > 0) {
+  // handle invalid spec
+}
+```
+
+### upconvertFrom3_0
+
+Up-convert an OpenAPI 3.0 document to 3.1.
+
+```typescript
+import { upconvertFrom3_0 } from "@apifn/core";
+
+const doc31 = upconvertFrom3_0(doc30);
+```
+
+---
+
+## Schema Conversion
+
+ApiFn converts framework-native schemas to JSON Schema for OpenAPI output.
+
+| Function | Description |
+|----------|-------------|
+| `detectSchemaType(schema)` | Detect whether a value is a Zod, TypeBox, or plain JSON schema (`SchemaType`) |
+| `convertSchema(schema)` | Convert any supported schema to JSON Schema, auto-detecting the type |
+| `convertZodSchema(schema)` | Convert a Zod schema to JSON Schema |
+| `convertTypeBoxSchema(schema)` | Convert a TypeBox schema to JSON Schema |
+| `deduplicateSchemas(input)` | Extract shared/duplicated schemas into reusable `components` (`DeduplicateSchemasResult`) |
+
+```typescript
+import { convertSchema, detectSchemaType } from "@apifn/core";
+import { z } from "zod";
+
+detectSchemaType(z.object({ id: z.string() })); // "zod"
+const jsonSchema = convertSchema(z.object({ id: z.string() }));
+```
+
+### apiSchema
+
+Attach a schema descriptor to a route so introspection can pick up request/response shapes.
+
+```typescript
+import { apiSchema } from "@apifn/core";
+```
+
+---
+
+## Diff
+
+### diffOpenAPI
+
+Compare two OpenAPI documents. Returns a `DiffResult` with a list of `DiffEntry` changes, each classified by severity.
+
+```typescript
+import { diffOpenAPI, formatDiffAsText, formatDiffAsJson } from "@apifn/core";
+
+const result = diffOpenAPI(beforeDoc, afterDoc);
+
+console.log(formatDiffAsText(result)); // human-readable
+const report = formatDiffAsJson(result); // DiffReportJson (machine-readable)
+```
+
+- `formatDiffAsText(result)` — colored/plain text summary
+- `formatDiffAsJson(result)` — structured `DiffReportJson` for CI artifacts
+
+---
+
+## Request Idempotency
+
+`createRequestIdempotency` lets a host retry a keyed request after a lost response and get the original result back. It needs no database of its own: the host supplies an atomic conditional store and, for handlers with a durable commit receipt, a receipt source.
+
+```typescript
+import { createRequestIdempotency } from "@apifn/core";
+
+const idempotency = createRequestIdempotency({
+  store,             // { get(storeKey), compareAndSet(storeKey, expectedVersion, next) }
+  receipts,          // optional: { find(storeKey) } over receipts committed with the effect
+  leaseMs: 30_000,   // how long a holder owns the key: above store latency plus the handler's longest transaction
+  retentionMs: 86_400_000,
+  maxResponseBytes: 65_536,
+  credentialHeaders: ["x-session-token"], // optional: extra headers never stored or replayed
+});
+
+const claim = await idempotency.claim({
+  scope: { principal: user.id, tenant: org.id, operation: "createOrder", target: storeId },
+  key: request.headers.get("idempotency-key")!,
+  body: validatedBody,
+  recovery: "receipt",
+});
+
+switch (claim.outcome) {
+  case "acquired": {
+    // Write the effect and a receipt with claim.token's storeKey, fingerprint, generation and claimId
+    // in one transaction; the receipt store accepts one receipt per storeKey.
+    const response = await createOrder(claim.token, validatedBody);
+    const settled = await idempotency.settle(claim.token, response);
+    // "settled" or "committed": send settled.response, the full response (a committed receipt wins over the
+    // handler's own result); "conflict": a receipt for a different body holds the key; "stale": no receipt
+    // exists and a newer claim owns the key.
+    return settled;
+  }
+  case "replay":        // claim.response: the stored response; check claim.response.omitted (below)
+  case "conflict":      // same key, different body or recovery mode
+  case "in_progress":   // another holder owns the key; claim.retryAfterMs
+  case "indeterminate": // an expired holder without a receipt contract may have committed
+  case "invalid_key":   // the key is empty, too long or not visible ASCII
+}
+```
+
+- **Scope** — The record and receipt key is a digest of the tenant, principal, operation, target and idempotency key, so a different caller or tenant never sees another scope's result. Pass identifiers, never credentials. Pass the validated, parsed JSON body: the body fingerprint uses `canonicalJson`, which encodes plain JSON data only (sorted keys, undefined properties omitted) and throws a `TypeError` for anything a JSON serializer would convert, such as sparse arrays, undefined array items, `Date`, `Buffer`, class instances and any object with a `toJSON` method, so a `Date` never shares a fingerprint with its ISO string. An omitted body never matches a `null` body. The recovery mode is fixed per operation: to change it, use a new operation name or let the old one's records and receipts drain for a full retention period. A `recovery: "none"` request over a released or expired `"receipt"` record that the store still holds is a `conflict`, with or without a `receipts` source. `canonicalJson` also rejects array subclasses, arrays with extra properties and getter properties, and its errors name the depth and array index only, never a body member name. A `toJSON` getter is rejected without being called. `canonicalJson` also rejects symbol-keyed and non-enumerable object members. Response header names must be HTTP tokens, header values may contain only horizontal tab, visible ASCII, space and bytes 0x80-0xFF (no other control characters and no code points above U+00FF), and `headers` must be a plain object (a `Headers` instance throws a `TypeError`); a `__proto__` header is kept as an ordinary field. Every instance that shares a store must use the same recovery mode per operation and the same `receipts` source.
+- **Store contract** — `compareAndSet` writes (or deletes, for `null`) only when the stored `version` equals the expected one, or when no record exists and the expected version is `null`. Every write gets a fresh version, so a stale holder cannot settle, release or overwrite a newer claim. `release` writes a `released` tombstone that frees the key but keeps its generation until retention ends. A claim no handler ran under is freed the same way: when `claim` fails after its write (the `receipts` source rejects the post-write lookup, or the store applies the claim write and then rejects, for example on a lost acknowledgement), it releases exactly the version it wrote by a conditional write that never clears a newer writer's record, then rethrows the original error. A store that evicts a record before then restarts the key's generation at 1, so ownership never rests on the generation: each claim has a unique `claimId`, the handler writes it into its receipt, and `settle` and `release` treat a receipt as the holder's own commit only when its `claimId` matches the token's.
+- **Commit recovery** — With `recovery: "receipt"`, the receipt source is the only commit evidence for a commit, and the store never records a receipt. The only store writes are a claim's acquire, the release of a claim no handler ran under, and the holder's own `settle` and `release`, each conditional on the version its claim wrote; `claim` and `recover` never write commit evidence. `claim` and `recover` read the receipt for every record state: a receipt for the same body replays (`source: "receipt"`, the full response), even before the holder's lease expires, and a receipt for a different body is a `conflict`, never a replay. When the source has no receipt, the store record decides: a running lease is `in_progress`, an expired claim is taken over (`not_committed` for `recover`), and a completed record its holder settled replays from the store until its own `expiresAt` (a record settled from the holder's own validated receipt is flagged `receiptSettled`; a fallback settled without one is not). The receipt source's retention is therefore the replay window for a commit whose holder did not settle it: once the host prunes the receipt and the claim has expired, the key is free again. A receipt-source outage fails closed (the lookup error is thrown) except over a completed record settled from the holder's own validated receipt (`receiptSettled: true`), which replays from the store until its own `expiresAt`; a fallback settled without a receipt may be contradicted by a late commit, so it never replays during an outage. A completed record without the flag (including one written by an earlier build) counts as unflagged, and a flag that is not a boolean fails closed. Each `claim` and `recover` decides at its single receipt read: a receipt the source returns was the key's commit when the source answered, and a store record read before that lookup decides only if it has not expired by the time the source answers (an outage after its `expiresAt` throws; after an empty answer the lookup decides nothing, because a commit can land during it with no store write, so `claim` and `recover` read the store and the receipt again and report the key free only from a receipt lookup issued after the record was seen expired; `recover` reports `in_progress` if every lookup outlasts the record read before it). A receipt the source returns that fails validation (malformed, an invalid status, another key) always fails closed, over any record. A request whose `recovery` differs from the live record's is a `conflict`, so it never takes over or downgrades a claim. When a `receipts` source is configured and the record has expired or been evicted, the receipt is checked for every request: a `recovery: "none"` request over a retained receipt is a `conflict` that neither acquires the key nor exposes the receipt's response. With a `receipts` source, every claim rechecks the receipt after its write and before a handler can run: a receipt that landed meanwhile releases that claim (a tombstone that keeps the receipt contract), and the claim replays it (`source: "receipt"`) or reports `conflict`; a `recovery: "none"` claim reports `conflict`. `settle` and `release` read the receipt before validating or writing the holder's own result. Another claim's receipt decides with no store write (`settle` gives `committed` for the same body, `conflict` for another body; `release` the same). The holder's own receipt (its `claimId` and body) gives `settled` with the receipt's response, never the holder's in-memory one, which may differ from what its transaction committed, and `settle` records that response, flagged `receiptSettled`, over the claim's own pending version, so the settled commit keeps replaying from the store after the host prunes the receipt, until the record's own `expiresAt`. When that write loses to a takeover, `settle` writes nothing and decides from the receipt read after the write (`settled` while the receipt is retained, `stale` once it is pruned, and a failing read throws), so the commit replays only while its receipt is retained: once the host prunes it and the takeover's lease expires, the key is free. `release` gives `committed` and writes nothing. Without a receipt, they write the holder's result over its own pending version and read the receipt again: a receipt found then decides the same way, and `settle` replaces the record it just wrote over that exact version and deadline: with the receipt's response (flagged) when it is the holder's own commit, otherwise with a tombstone that keeps the receipt contract, so its fallback never replays over a commit (a replacement that loses to a newer writer reads the receipt again; a rejected replacement reads the store: when it holds the replacement, a receipt read now decides (an empty or unreachable source leaves the receipt already validated); when the fallback is still live there, or the store cannot be read, `settle` fails closed and throws the store error rather than report a result over a fallback that may stay live; otherwise, including a fallback that is released or expired, the receipt is read again as after a lost write: `stale` with none, and a failing read throws). A fallback that could not be replaced never replays during an outage, but a healthy source that no longer has the receipt lets it replay from the store, so hosts must retain each receipt past the actual `expiresAt` of every fallback it contradicts, including a takeover holder's: a fallback's deadline is `retentionMs` after `settle` samples its clock, which happens only once `settle`'s first receipt lookup has returned, so a duration-based retention must be at least `retentionMs` plus the longest time from a commit to that clock sample in any holder's `settle` of the same key (including that lookup's latency); equal retention periods are not enough; otherwise a won write is `settled` or `released` and a lost one is `stale`. When the write over the holder's own commit loses its acknowledgement, the store is read for the exact version it attempted, which counts as written only while that record is live (neither released nor expired). When the holder's write without a receipt in hand, or `release`'s tombstone, is rejected, the receipt is read: a receipt decides (`committed`, `conflict`, or `settled` for the holder's own; a fallback the rejected write may have applied is replaced as above, fenced to its exact version), and with none the store error is thrown. A failing receipt read throws, also after a won write; the holder's settled record then replays from the store. When a claim's post-write recheck finds a receipt and releasing that unused claim does not cleanly win, the receipt is read again: a receipt then decides, and with none the claim decides again from fresh reads. One window remains outside the library's fence: a holder whose lease expired can still commit after that final read. The receipt store's one-receipt-per-key rule still prevents a second effect, and the next `claim` or `recover` replays the receipt, but the caller that settled may already have sent its fallback. Keep `leaseMs` above the handler's longest transaction to make that rare. A claim is handed out only while its lease still runs after the claim write and the `acquired` diagnostic (`onDiagnostic` runs inside the lease window): a claim that outlasted `leaseMs` is released and retried (reported `in_progress` if every attempt is too slow), so set `leaseMs` above the store's write latency plus the handler's longest transaction. A completed record carries only the fields a holder's settle writes; any other field fails closed. `recovery: "receipt"` without a `receipts` source throws, and so do `settle` and `release` of a `"receipt"` token on an instance without one, before any store write. Without receipts, an expired claim is `indeterminate` until its retention ends.
+- **`recover(request)`** — Reports a key's state without claiming it: `replay`, `conflict`, `in_progress`, `not_committed`, `indeterminate` or `absent`.
+- **Bounded data** — Stored responses keep the status, headers and string body within `maxResponseBytes`; a larger body (then headers) is dropped and listed in `omitted`, and a dropped body takes its representation headers (`content-length`, `content-encoding`, `etag`, digests) with it. Responses need a final status (200-599), no body for `204`, `205` and `304`, and header names that do not repeat in a different case (`Location` and `location`); `settle` throws a `TypeError` otherwise, and stored records and receipts that break these rules fail closed. Credential headers such as `authorization` and `set-cookie`, plus any names passed in `credentialHeaders`, hop-by-hop headers such as `transfer-encoding`, and fields a `connection` header nominates are never stored or replayed. Receipt responses are validated like settled ones, and a malformed receipt fails closed. Only the stored copy is bounded: `settle` and `release` return the full response to the first caller. Without a receipt, `settle` returns a fresh copy of the holder's own full response as validated when `settle` was called (same status, body, header names and values), never the caller's object. `settle` reads the response, and the library reads stored records, receipts and tokens, exactly once through own data properties into a validated copy; a getter or setter on any of their fields (status, body, a header) is rejected with a `TypeError` (a malformed record or receipt fails closed) without being called, and every check, stored copy and returned response derives from that one copy. For the holder's own receipt-backed commit, `settle` returns the receipt's response with the replay header rules applied plus only the holder's own credential headers (`set-cookie` and the `credentialHeaders` names, never a field its `connection` header nominates), so the first delivery equals every replay apart from credentials; for another holder's commit or a `release`, it returns the receipt's response with the replay header rules applied, and a receipt-mode replay reads the full response from the receipt (`source: "receipt"`) whenever the source returns one. A replay from the store whose `omitted` lists `body` has the original status and remaining headers but no body: do not send it as if it were the original response (a client expecting a JSON body would reject it). Send a response the client can act on instead, such as a `409` problem saying the original result is too large to replay, and set `maxResponseBytes` above the largest response clients need replayed. Replays copy only the status, headers, body and `omitted` of a stored response. `normalizeIdempotentResponse(response, { maxBytes, credentialHeaders })` applies the same rules; `maxBytes` must be a positive integer up to 16 MiB. `onDiagnostic` events carry the action, outcome, operation, store key digest and generation only.
+- **Defaults** — Store keys and body fingerprints use a portable SHA-256 (`sha256Fingerprint`) that needs no Web Crypto, so they work on Node 18, which has no global `crypto`. Versions use `crypto.randomUUID()`; pass `nonce` on runtimes without it. `fingerprint` replaces the body digest only and must be collision-resistant; store keys always use SHA-256.
+
+---
+
+## Integrations
+
+### watchfn
+
+Fetch endpoint performance metrics and stream request telemetry to a watchfn instance.
+
+```typescript
+import {
+  fetchEndpointMetrics,
+  createWatchFnClient,
+  apifnWatchMiddleware,
+} from "@apifn/core";
+
+// Fetch p50/p95/p99 + error-rate metrics; degrades gracefully to [] on failure
+const metrics = await fetchEndpointMetrics({
+  baseUrl: "https://watch.example.com",
+  timeRange: "PT1H", // ISO 8601 duration
+});
+
+const client = createWatchFnClient({ baseUrl: "https://watch.example.com" });
+
+// Middleware records per-endpoint timing and status to watchfn
+const router = createRouter({ routes }); // from @superfunctions/http
+router.use(apifnWatchMiddleware({ baseUrl: "https://watch.example.com" }));
+```
+
+`apifnWatchMiddleware` is a `@superfunctions/http` `Middleware`, so it also works in `createRouter({ middleware: [...] })` and in a route's `middleware` list. It returns the downstream `Response` unchanged (status, headers and body, which it never reads) and records that response's status. When the router's error handler turns a thrown error into a response, it records that response's status. Telemetry failures never change the response: they are logged with `console.warn` unless `silent: true`. By default (`fireAndForget: true`) it returns the response without waiting for the event POST to finish.
+
+### authfn
+
+Mint short-lived test tokens (TTL ≤ 3600s) and wrap an HTTP client to inject bearer auth. The returned `AuthfnHttpClient` is not directly assignable to the collections runner's `HttpClient`: its response type has no `size` or `duration`. A runner adapter must keep or compute those measurements and return a complete collections `HttpClientResponse`.
+
+```typescript
+import { mintTestToken, createAuthfnCollectionMiddleware } from "@apifn/core";
+
+const { token, expiresAt } = await mintTestToken(
+  { baseUrl: "https://auth.example.com", adminKey: process.env.AUTHFN_ADMIN_KEY },
+  { ttl: 900, scopes: ["read"] },
+);
+
+const client = createAuthfnCollectionMiddleware(baseHttpClient, token);
+```
+
+### secfn
+
+Fetch (non-consuming) rate-limit information for endpoints.
+
+```typescript
+import { fetchRateLimits } from "@apifn/core";
+
+const limits = await fetchRateLimits(rateLimiter, ["GET /users"]); // RateLimitInfo[]
+```
+
+### logfn
+
+Structured reporter and CLI logger.
+
+```typescript
+import { logfnReporter, createCliLogger } from "@apifn/core";
+
+const logger = createCliLogger({ /* CliLoggerOptions */ });
+```
+
+### testfn
+
+Adapter that plugs ApiFn collection runs into testfn. It lives in the `@apifn/core/testfn` subpath so that the root entry never loads testFn; install `@testfn/core` (`>=0.0.2 <0.1.0`) and `@apifn/collections` at the release that matches your `@apifn/core` yourself to use it. Importing the subpath without `@testfn/core` fails with a module-not-found error naming `@testfn/core`; the adapter loads `@apifn/collections` when `discover()` or `run()` is called, and those calls fail with an error naming `@apifn/collections` if it is missing. Installing `@apifn/core` alone installs neither package. `@testfn/core` is ESM-only: the CommonJS build of `@apifn/core/testfn` `require()`s it, so CommonJS use needs a Node.js version with `require(esm)` (20.19+ or 22.12+), and its CommonJS type declarations import `@testfn/core` with `resolution-mode` `import`, which needs TypeScript 5.3+.
+
+```bash
+npm install @testfn/core @apifn/collections
+```
+
+```typescript
+import { ApifnTestAdapter } from "@apifn/core/testfn";
+```
+
+The adapter requires `@apifn/collections` 0.0.5 or later. Pass `allowScripts: true` to the adapter constructor only for trusted collections. Pass a `processEnv` object with the specific values needed by collection templates.
+Discovered test IDs use the collection-relative request path. Rediscover saved test selections if multiple requests in a suite share a display name.
+
+---
+
+## Exports
+
+```typescript
+// OpenAPI
+export { fromRouter, introspectRouter, generateOpenAPI, parseOpenAPI, validateOpenAPI, upconvertFrom3_0 }
+
+// Schema
+export { detectSchemaType, convertSchema, convertZodSchema, convertTypeBoxSchema, deduplicateSchemas, apiSchema }
+
+// Diff
+export { diffOpenAPI, formatDiffAsText, formatDiffAsJson }
+
+// Request idempotency
+export { createRequestIdempotency, canonicalJson, normalizeIdempotentResponse, sha256Fingerprint }
+
+// Integrations
+export { fetchEndpointMetrics, createWatchFnClient, apifnWatchMiddleware }
+export { mintTestToken, createAuthfnCollectionMiddleware }
+export { fetchRateLimits }
+export { logfnReporter, createCliLogger }
+
+// Types — HTTP, OpenAPI document objects, introspection descriptors,
+// diff, validation, snippets, mock, and integration types
+```
+
+The `@apifn/core/testfn` subpath exports `ApifnTestAdapter` and needs the optional `@testfn/core` peer and `@apifn/collections`.
+
+The `@apifn/core/types` subpath exports the shared model types declared by the core package, including HTTP/OpenAPI, schema, diff, validation, snippet, mock, and integration data shapes. Types declared alongside runtime modules, such as `FromRouterOptions`, `SchemaType`, and `DiffReportJson`, are exported from the package root.
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/docsfn.md path:/docs/reference/docsfn -->
+# @apifn/docsfn
+
+> A DocsFn plugin that renders an OpenAPI document as an API reference.
+
+
+docsfn plugin for ApiFn API reference. Turn an OpenAPI document into docsfn content entries and render them as an interactive API reference (React or Svelte) with embedded Try-It consoles and performance metrics.
+
+## Installation
+
+```bash
+npm install @apifn/docsfn
+```
+
+`docsfn` is an **optional** peer dependency — this package defines the minimal `DocsContentProvider` / `RawContentEntry` interfaces itself, so you get correct types even without docsfn installed.
+The package-local build declares its React type dependencies and the file-loading
+tests create their own temporary OpenAPI fixtures. `npm install --workspaces=false`,
+`npm run build`, and `npm test` do not require a sibling CLI checkout or workspace
+type hoisting.
+
+## Features
+
+- **Content provider** — Convert an OpenAPI spec into docsfn `RawContentEntry[]`
+- **Tag splitting** — One page per tag (default) or a single full-spec page
+- **Sidebar generation** — Auto-built navigation with per-endpoint anchors
+- **Reference renderers** — `ApifnApiReference` for React and Svelte, wrapping the `@apifn/react` / `@apifn/svelte` components
+
+---
+
+## createApifnProvider
+
+Create a `DocsContentProvider` — a callable that returns `RawContentEntry[]` (memoized) and carries an `.entries` array.
+
+```typescript
+import { createApifnProvider } from "@apifn/docsfn";
+
+const provider = createApifnProvider({
+  specPath: "./openapi.yml", // or: spec: openApiDocument
+  basePath: "/api",
+  splitByTag: true,
+});
+
+const entries = await provider(); // RawContentEntry[]
+```
+
+### CreateApifnProviderOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `spec` | `OpenAPIDocument` | — | The document (provide this or `specPath`) |
+| `specPath` | `string` | — | Path to a JSON or YAML spec |
+| `basePath` | `string` | `"/api"` | Slug prefix for generated pages |
+| `splitByTag` | `boolean` | `true` | One entry per tag, or a single full-spec entry |
+| `baseUrl` | `string` | — | Base URL embedded in entries (for Try-It) |
+
+With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint. Path-level parameters are merged into each operation.
+
+---
+
+## Rendering the reference
+
+The package root (`@apifn/docsfn`) exports the provider and types. Renderer components are available from framework-specific public subpaths:
+
+- React: `@apifn/docsfn/react`
+- Svelte: `@apifn/docsfn/svelte`
+
+Pass each `RawContentEntry` returned by the provider to the renderer used by your docsfn integration.
+
+React endpoint headers are native disclosure buttons with an expanded-state
+announcement, so collapsed endpoints remain reachable and operable by keyboard.
+
+```tsx
+import { ApifnApiReference } from "@apifn/docsfn/react";
+
+<ApifnApiReference
+  entry={entry}
+  tryIt
+  baseUrl="https://api.example.com"
+  theme="light"
+  performanceMetrics={{
+    "GET /users": { p50Ms: 12, p95Ms: 40, p99Ms: 90, errorRatePct: 0.5, requestsPerMinute: 320 },
+  }}
+/>
+```
+
+The Svelte renderer takes the same props (`entry`, `tryIt`, `baseUrl`, `theme`, `performanceMetrics`):
+
+```svelte
+<script lang="ts">
+  import ApifnApiReference from "@apifn/docsfn/svelte";
+</script>
+
+<ApifnApiReference {entry} tryIt theme="auto" />
+```
+
+### ApifnApiReferenceProps
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `entry` | `RawContentEntry` | — | A single entry from `createApifnProvider` (required) |
+| `tryIt` | `boolean` | `false` | Show an embedded Try-It console per endpoint |
+| `baseUrl` | `string` | See below | Base URL for Try-It requests |
+| `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Theme for embedded components |
+| `performanceMetrics` | `Record<string, …>` | — | Per-endpoint metrics keyed `"METHOD /path"` (you supply `p50Ms`/`p95Ms`/`p99Ms`/`errorRatePct`/`requestsPerMinute`) |
+
+Each endpoint renders as a collapsible card with a Docs tab, a Try It tab when `tryIt` is on, and a Performance tab when matching metrics are supplied, delegating to the `EndpointViewer`, `TryIt`, and `PerformanceOverlay` components from `@apifn/react` / `@apifn/svelte`.
+
+The Try-It base URL is selected in this order: the renderer's `baseUrl` prop, the provider's `baseUrl` embedded in the entry, the first URL in `entry.spec.servers`, then `https://api.example.com` as a placeholder fallback.
+
+---
+
+## How it plugs into docsfn
+
+`createApifnProvider(...)` yields a `DocsContentProvider` suitable for a docsfn content pipeline. Each `RawContentEntry` carries `kind: "api"`, a `sidebar` group for navigation, and the full `spec`. Register the provider and the appropriate `ApifnApiReference` renderer in your docsfn application according to its integration API.
+
+## Exports
+
+```typescript
+export { createApifnProvider }
+export type {
+  DocsContentProvider, RawContentEntry, ApiEndpoint,
+  SidebarItem, SidebarLink, SidebarGroup,
+  CreateApifnProviderOptions, ApifnApiReferenceProps,
+  OpenAPIDocument, OperationObject,
+}
+// React: import { ApifnApiReference } from "@apifn/docsfn/react"
+// Svelte: import ApifnApiReference from "@apifn/docsfn/svelte"
+```
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/index.md path:/docs/reference -->
+# Package reference
+
+> Package guides and public API details for every ApiFn npm package.
+
+
+These pages follow the package READMEs on the `dev` branch. Start with the [overview](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md), then use [core](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md), [CLI](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md), [collections](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md), [mock](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md), [snippets](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md), [React](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md), the [DocsFn plugin](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md), [contracts](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) or [SDK generation](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md).
+
+---
+
+<!-- page:docs:reference/mock.md path:/docs/reference/mock -->
+# @apifn/mock
+
+> A framework-free mock server from any OpenAPI document.
+
+
+Mock server for ApiFn. Spin up a framework-free HTTP server from any OpenAPI document that returns realistic responses, optionally validating incoming requests against the spec.
+
+## Installation
+
+```bash
+npm install @apifn/mock
+```
+
+## Features
+
+- **Instant mock server** — Serve every operation in an OpenAPI spec with no framework
+- **Three response modes** — Deterministic from schema, from examples, or randomized
+- **Request validation** — Optionally validate query/path params and JSON bodies against schemas
+- **Latency simulation** — Add a fixed response delay
+- **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
+- **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
+
+---
+
+## createMockServer
+
+```typescript
+import { createMockServer } from "@apifn/mock";
+import { parseOpenAPI } from "@apifn/core";
+import { readFile } from "node:fs/promises";
+
+const spec = parseOpenAPI(await readFile("./openapi.yml", "utf8"));
+
+const mock = createMockServer({
+  spec,
+  port: 4010,
+  responseMode: "schema", // "schema" | "examples" | "random"
+  validateRequests: true,
+  delay: 0,
+  cors: true,
+});
+
+await mock.start();
+console.log(`Mock server listening on http://localhost:${mock.port}`);
+
+// later
+await mock.stop();
+```
+
+### MockServerOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `spec` | `OpenAPIDocument` | — | The OpenAPI document to mock (required) |
+| `port` | `number` | `4010` | Port to bind (use `0` for a random free port) |
+| `responseMode` | `"schema" \| "examples" \| "random"` | `"schema"` | How response bodies are generated |
+| `validateRequests` | `boolean` | `false` | Validate incoming params and JSON bodies |
+| `delay` | `number` | `0` | Response delay in ms (simulate latency) |
+| `maxRequestBodyBytes` | `number` | `10485760` | Body limit (10 MiB); POST, PUT and PATCH with request validation on |
+| `cors` | `boolean \| CorsOptions` | — | Enable CORS; only `origin` and `credentials` are read |
+
+### MockServer
+
+```typescript
+interface MockServer {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  server: http.Server; // underlying Node server
+  port: number;        // the actually-bound port
+}
+```
+
+Unmatched routes return `404 { error: "Not Found", path }`. `OPTIONS` preflight requests return `204`.
+
+---
+
+## Response Generation
+
+Use the generators directly when you need a mock payload without a server.
+
+### generateResponse
+
+Pick the first 2xx response for an operation and produce a body for the given mode.
+
+```typescript
+import { generateResponse } from "@apifn/mock";
+
+const { statusCode, body } = generateResponse(operation, "schema");
+```
+
+### generateFromSchema
+
+Deterministic values from a JSON schema — strings become `"string"` (format-aware for `date-time`, `email`, `uri`, `uuid`, …), numbers `0`, booleans `true`, arrays a single generated item, objects recurse over their properties.
+
+```typescript
+import { generateFromSchema } from "@apifn/mock";
+
+generateFromSchema({ type: "object", properties: { id: { type: "string", format: "uuid" } } });
+// { id: "00000000-0000-0000-0000-000000000000" }
+```
+
+### generateRandom
+
+Like `generateFromSchema`, but produces randomized primitive values. It respects `type`, string `enum`, and a small set of formats; it does not currently enforce constraints such as `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, or array bounds.
+
+```typescript
+import { generateRandom } from "@apifn/mock";
+
+const value = generateRandom(schema);
+```
+
+---
+
+## Request Validation
+
+Self-contained JSON Schema validation with no external dependencies. It checks `type`, `enum`, `required`, `properties`, `items`, `minimum`, `maximum`, `minLength` and `maxLength`. It does not resolve `$ref` or check `format`, `pattern`, composition keywords or other constraints, so use a full validator when you need those.
+
+### validateRequestBody
+
+```typescript
+import { validateRequestBody } from "@apifn/mock";
+
+const result = validateRequestBody(body, operation);
+// { valid: boolean, errors: ValidationError[] }  where ValidationError = { path, message }
+```
+
+Reads `operation.requestBody.content["application/json"].schema`; if the body is required but missing, returns an error.
+
+### validateParameters
+
+```typescript
+import { validateParameters } from "@apifn/mock";
+
+const result = validateParameters(queryParams, pathParams, operation);
+```
+
+Checks `operation.parameters` for missing required query/path params and basic numeric coercion.
+
+---
+
+## Exports
+
+```typescript
+export { createMockServer }
+export type { MockServer }
+export { generateFromSchema, generateRandom, generateResponse }
+export type { ResponseMode }
+export { validateRequestBody, validateParameters }
+export type { ValidationError, ValidationResult }
+```
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/overview.md path:/docs/reference/overview -->
+# Overview
+
+> What ApiFn's packages do, how they fit together, CI setup and integrations.
+
+
+ApiFn is a code-first, self-hosted API development toolkit. Generate OpenAPI specs from your router, diff them for breaking changes, run collection-based test suites, mock endpoints, embed interactive API docs, and gate it all in CI — without leaving your codebase.
+
+Your router is the source of truth: introspect it into OpenAPI 3.1, then drive validation, diffing, testing, mocking, snippets, and documentation from the same spec.
+
+## npm packages
+
+| Package | Description |
+|---------|-------------|
+| [`@apifn/core`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
+| [`@apifn/cli`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
+| [`@apifn/collections`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
+| [`@apifn/mock`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
+| [`@apifn/snippets`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
+| [`@apifn/react`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md) | React components — interactive API explorer, Try-It console, schema viewer, diff, performance overlays. |
+| [`@apifn/svelte`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md) | The same UI surface for Svelte, shipped as `.svelte` source. |
+| [`@apifn/docsfn`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
+| [`@apifn/contracts`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
+| [`@apifn/sdk`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
+
+### npm release dependency order
+
+The collection runner, OpenAPI validation, watchFn middleware and request idempotency updates keep exact pins aligned across the npm packages. Publish in this order.
+
+1. `@apifn/core` **0.3.0**.
+2. `@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/react` and
+   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.9**, `@apifn/contracts`
+   **0.1.4**, and `@apifn/admin` **0.1.6**. These packages pin Core. Admin also
+   requires the published `@superfunctions/admin` **^0.1.4** peer.
+3. `@apifn/sdk` **0.1.4** after Contracts, and `@apifn/docsfn` **0.1.4**
+   after both renderers.
+4. `@apifn/cli` **0.1.4** after its dependencies are available.
+
+The npm registry lists `@apifn/react` and `@apifn/svelte` up to **0.0.5** and
+`@apifn/docsfn` up to **0.1.2**, so `@apifn/react` and `@apifn/svelte`
+**0.0.7** and `@apifn/docsfn` **0.1.4** are unreleased and ship the Core
+**0.3.0** pin.
+
+The reusable workflow can move to the fixed CLI after it is published. API-6
+tracks the lockfile pin, workflow default, and external caller example.
+
+## Python SDK
+
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
+
+## Quick Start
+
+Install the CLI and scaffold a collection:
+
+```bash
+npm install --save-dev @apifn/cli
+npx apifn init .apifn/collection
+```
+
+Generate an OpenAPI document from your `@superfunctions/http` router:
+
+```typescript
+// apifn.config.ts
+import { defineConfig } from "@apifn/cli";
+
+export default defineConfig({
+  router: "./src/router.ts",
+  output: ".apifn",
+  openapi: {
+    info: { title: "My API", version: "1.0.0" },
+    servers: [{ url: "https://api.example.com" }],
+  },
+});
+```
+
+```bash
+apifn generate                          # → .apifn/openapi.yml
+apifn validate .apifn/openapi.yml       # validate the document
+apifn mock .apifn/openapi.yml           # mock server on :4010
+apifn serve .apifn/openapi.yml          # interactive explorer on :4100
+apifn test .apifn/collection            # run collection tests
+```
+
+Or use the library directly:
+
+```typescript
+import { fromRouter, diffOpenAPI, formatDiffAsText } from "@apifn/core";
+
+const doc = fromRouter(router, {
+  info: { title: "My API", version: "1.0.0" },
+  servers: [{ url: "https://api.example.com" }],
+});
+
+const result = diffOpenAPI(baselineDoc, doc);
+console.log(formatDiffAsText(result));
+```
+
+## Ecosystem Integrations
+
+`@apifn/core` ships first-class hooks into the wider Superfunctions stack:
+
+- **watchfn** — per-endpoint performance metrics and request telemetry
+- **authfn** — mint short-lived test tokens and inject auth into collection runs
+- **secfn** — read rate-limit state for endpoints
+- **logfn** — structured run reporting and a CLI logger
+- **testfn** — an adapter that discovers and runs collections as test cases
+
+## CI/CD
+
+ApiFn provides a reusable GitHub Actions workflow at `.github/workflows/apifn-api-check.yml` (repo root, so GitHub Actions can register and call it).
+
+The workflow checks out the **caller**, installs the pinned published `@apifn/cli`
+version, then checks the caller's contract. The caller does not need to be this
+monorepo or contain an `@apifn/cli` workspace. Grant `contents: read` and
+`pull-requests: write` on the calling job even when `post_pr_comment` is false;
+the reusable workflow cannot elevate the caller token. With `router_path` it
+runs `apifn check` from the router, which fails on spec drift, an invalid spec or
+a breaking change the contract version does not cover:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  api-check:
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    with:
+      router_path: src/router.ts
+      spec_path: .apifn/openapi.yml
+      base_branch: main
+```
+
+Without `router_path` it validates a committed spec and diffs it against the base
+branch, as before (same-repo callers can use `uses: ./.github/workflows/apifn-api-check.yml`):
+
+```yaml
+jobs:
+  api-check:
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    with:
+      spec_path: openapi.yml
+      collection_dir: .apifn/collection
+```
+
+Pin a commit or release tag instead of `@dev` when the caller requires an
+immutable workflow. Omit `cli_version` to use the workflow's static default
+(`0.1.2`), which must stay equal to that revision's lockfile pin. If you set it
+explicitly, read the version from the same ref in the
+[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/dev/.github/apifn-cli-install/package-lock.json); the
+input is an assertion, not a package selector. For GitLab/Jenkins/Buildkite,
+run the CLI commands in [Non-GitHub CI](#non-github-ci).
+
+### What it does
+
+The workflow has two jobs. `evaluate` checks out and runs everything below with a read-only token (`contents: read`),
+because the caller's install scripts, router and config run there. `api-check` holds the only token that can write to
+the pull request: it checks out, installs and imports nothing, posts the comment from `evaluate`'s report and applies
+the gate `evaluate` decided. Requiring `<caller job> / api-check` as a status check is enough; existing callers keep
+that check name.
+Every step of `evaluate` continues on error and has a timeout, so a step that fails before the check runs (invalid
+inputs, the install, the CLI build) is reported as an error in the summary and the comment and fails `api-check`
+whatever `enforce_gates` says. `api-check` runs whatever `evaluate`'s result, so when `evaluate` is cancelled, times
+out or loses its runner, `api-check` fails (the outputs report `verdict=fail`) instead of being skipped. Rerun the
+workflow then.
+
+The guards below protect against caller code that is not adversarial: install scripts and router or config imports
+that generate or rewrite files. Code in the pull request runs in `evaluate` and could forge its result; the job split
+keeps the pull-request write token away from it, and review of the pull request covers the rest.
+
+With `router_path`:
+
+- Checks out the caller without keeping the token in `.git/config`
+- Runs `npm ci --ignore-scripts` (with npm 11.21.3) in `working_directory` (when it has a `package.json`), because the router imports the caller's packages; with `allow_install_scripts: true` it runs `npm ci` with lifecycle scripts instead. Either way the install runs in the read-only job, and the job fails when the install changes checked-out files or adds untracked ones outside `node_modules` (for example a `prepare` script regenerating the spec), because `apifn check` must read the committed router and spec
+- Runs `apifn check <router_path> --base <commit of origin/base_branch> --format markdown --report …` and the same check with `--format json --report …` (`--base-spec` instead when `base_spec` is set). The base is pinned right after the checkout, before any caller code runs (the workspace CLI build, `npm ci`, the router and config imports): the base commit is resolved from the remote-tracking ref `refs/remotes/origin/<base_branch>`, and a `base_spec` is copied to a snapshot in `$RUNNER_TEMP` (an HTTP(S) URL downloaded or a local path resolved against `working_directory`, each at most 32 MiB) that both runs read; a `base_spec` that cannot be loaded is reported as a baseline load error (exit 2), as the CLI reports it. Inputs appear in the job log, so never pass a `base_spec` URL that carries a credential (a signed query string or `user:password@`). Both reports are written to `$RUNNER_TEMP`, not the checkout, so output the router or config prints while loading does not affect them
+- After both runs, requires `HEAD` to still be the checked-out commit, and the spec the CLI opened (`spec_path` as given, or the config default) to be the file committed at that commit, reached only through symlinks committed there with the same targets (a spec missing from both is reported as drift). A spec or symlink that the install, the router or the config created or changed, including a gitignored one, makes the check report an error and the verdict `fail`
+- Fails an uncovered breaking change unless `allow_breaking` is true, even when the caller's apifn config sets `diff.failOnBreaking: false`
+- Uses the Markdown report as the job summary and PR comment when both runs agree (exit code, verdict, drift and breaking changes); otherwise the summary reports an error and the verdict is `fail`
+
+Without `router_path`:
+
+- Validates OpenAPI specs via `apifn validate --format json`
+- Diffs current spec against base branch via `apifn diff --format json`
+- Writes machine-readable JSON reports (`validate-report.json`, `diff-report.json`); a missing or malformed report fails the check
+- Builds a markdown summary
+
+Either way:
+
+- Runs collection tests via `apifn test --reporter json` (its report goes to `$RUNNER_TEMP`) when `collection_dir` is set; without it the summary reports the tests as **not run**. Tests that produce no report fail
+- Posts or updates one PR comment holding `<!-- apifn-ci-report -->` (optional). A fork PR gets a read-only token, so it gets no comment, but its gates still apply. A report over 60000 UTF-8 bytes is cut and links the job summary; a failed post is a warning and does not decide the job
+- Sets the outputs `verdict`, `drift` and `breaking`
+- Fails the job on drift, validation failures, uncovered breaking changes and test failures (unless `enforce_gates` is false)
+
+Bundle split OpenAPI specs before passing them to `spec_path`. Validation resolves
+internal `#/` references and rejects file and remote references by default.
+The workflow runs collection tests with scripts and host environment interpolation
+disabled. For trusted collections that need either, configure your own workflow
+with the [direct CLI commands](#non-github-ci). Pass `--allow-scripts` or repeatable
+`--allow-env <name>` flags to `apifn test` as needed.
+
+### Inputs
+
+- `router_path` (optional): Router module, relative to `working_directory`. Set it to run `apifn check`; leave it empty for validate-and-diff
+- `spec_path` (required without `router_path`): Repo-relative OpenAPI path (e.g. `.apifn/openapi.yml`). With `router_path` it is the committed spec passed as `--spec`, relative to `working_directory`; empty uses the config's default (`<output or .apifn>/openapi.yml`)
+- `config_path` (optional): apifn config file for `apifn check`, relative to `working_directory`; empty finds `apifn.config.ts`, `.js` or `.mjs` there
+- `working_directory` (optional, default `.`): Repo-relative directory of the caller's package; with `router_path`, `npm ci` and `apifn check` run there
+- `base_spec` (optional, `router_path` only): Base spec file (relative to `working_directory`) or HTTP(S) URL, instead of the spec committed at `origin/<base_branch>`
+- `allow_breaking` (optional, default `false`, `router_path` only): Report breaking changes the contract version does not cover without failing (`--allow-breaking`, verdict `warn`). Only this input allows them: with `allow_breaking: false` the workflow fails an uncovered breaking change even when the caller's apifn config sets `diff.failOnBreaking: false` (which alone makes `apifn check` report it as a warning)
+- `allow_install_scripts` (optional, default `false`, `router_path` only): Run the lifecycle scripts of the caller's `npm ci` (its own `preinstall`, `postinstall` and `prepare` and those of its dependencies). By default the install runs `npm ci --ignore-scripts`, so anything those scripts build or generate is missing when the router is imported: native modules, generated clients such as Prisma's, `prepare` builds of the caller's packages. With scripts off, the install uses npm 11.21.3, which the workflow downloads, checks against its pinned integrity and installs outside the checkout: the npm bundled with Node 20 (10.8) still runs the `prepare` script of a git dependency, or of a directory dependency installed as a copy, under `--ignore-scripts`, and npm 11.21 skips it, so such a dependency is installed unprepared (without what its `prepare` builds). npm 11.21.3 enforces `devEngines` and `engines` with `engine-strict`: a caller whose constraints exclude it fails the scripts-off install. With `true`, the install uses the runner's npm (the one bundled with Node 20). Set it to `true` only when the router needs them; the scripts then run in the read-only evaluate job, and the job still fails when they move `HEAD`, change checked-out files or add untracked ones outside `node_modules`. In `cli_source: workspace` at the repository root, the workspace CLI build's install (scripts off) is the only install unless this input is `true`, which installs the root again with scripts
+- `cli_source` (optional, default `npm`): `npm` installs the CLI from the workflow revision's lockfile; `workspace` builds `@apifn/cli` from the checked-out repository and is allowed only in `21nCo/superfunctions` (the job fails in any other repository)
+- `enforce_gates` (optional, default `true`): Fail the job when a gate fails. `false` only reports, through the summary, comment and outputs; keep the default for a required check
+- `collection_dir` (optional): Repo-relative OpenCollection directory (e.g. `.apifn/collection`); empty skips the collection tests
+- `start_mock_server` (optional, default `false`): Serve `spec_path` with `apifn mock` on `mock_port` while the collection runs, for workflow self-tests; needs `spec_path` (relative to `working_directory` with `router_path`). A mock that does not start fails the tests
+- `environment` (optional, default `development`): Collection environment
+- `cli_version` (optional, default `0.1.2`): Assertion against the `@apifn/cli` version pinned by the selected workflow revision (`cli_source: npm`). The default in the workflow file must match that revision's [CLI lockfile](https://github.com/21nCo/superfunctions/blob/dev/.github/apifn-cli-install/package-lock.json). The workflow uses the local lockfile when the caller checkout matches the workflow repository and commit. For other callers it fetches the lockfile from the workflow revision.
+- `base_branch` (optional, default `main`): Branch whose committed spec is the base; a branch name (`git check-ref-format --branch`), not a revision such as `dev~1`
+- `fail_on_breaking` (optional, default `true`, without `router_path`): Whether a breaking diff exits non-zero
+- `post_pr_comment` (optional, default `true`): Whether to post/update PR summary comment
+- `called_as_reusable_workflow` (optional, default `true`): Do not set it. It tells the job it was called, so it runs for every caller; setting it to `false` skips the check outside `21nCo/superfunctions`.
+
+### Outputs
+
+- `verdict`: `pass`, `warn` or `fail` for the whole job (`warn` only with `router_path`: warnings such as an allowed breaking change). A usage or load error of `apifn check` (exit 2) is `fail`
+- `drift`: `true` or `false` with `router_path` (whether the committed spec differs from the router); empty without it or when `apifn check` produced no consistent report
+- `breaking`: `true` when the diff against the base found breaking changes, allowed or not; `false` otherwise; empty when `apifn check` or `apifn diff` produced no consistent report
+
+### Example
+
+See [`apifn/examples/ci-cd/github-actions.yml`](https://github.com/21nCo/superfunctions/blob/dev/apifn/examples/ci-cd/github-actions.yml).
+
+### Non-GitHub CI
+
+For GitLab/Jenkins/Buildkite, run the same CLI commands directly:
+
+```bash
+apifn validate .apifn/openapi.yml --format json
+apifn diff .apifn/base-openapi.yml .apifn/openapi.yml --format json
+apifn test .apifn/collection --env development --reporter json
+```
+
+## Operator administration
+
+`@apifn/admin` is ApiFn's optional Super Console capability, backed by a
+project-scoped `ApiFnOperatorStore`. Applications inject a durable store; the
+package has no default backend, and the included `MemoryApiFnOperatorStore` is
+intended for tests and local self-hosting only. Specification registration and
+comparison use `@apifn/core` parsing, validation, and diffing, and the package
+also manages non-secret API environment URLs.
+
+Specifications and environments are isolated by installation, workspace,
+project, and optional environment. Raw OpenAPI documents are write-only through
+the admin transport, while typed metadata and redacted diff summaries remain
+available to Console, REST, SDK, and MCP consumers.
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/react.md path:/docs/reference/react -->
+# @apifn/react
+
+> React components for an interactive API explorer.
+
+
+React UI components for ApiFn. Render an interactive API explorer — endpoint docs, a live Try-It console, schema viewer, request history, response diffing, and performance overlays — from any OpenAPI document.
+
+## Installation
+
+```bash
+npm install @apifn/react
+```
+
+`react` and `react-dom` (`^18` or `^19`) are peer dependencies.
+
+## Components
+
+| Component | Purpose |
+|-----------|---------|
+| `ApiExplorer` | Full explorer shell (sidebar + tabs) — the all-in-one entry point |
+| `EndpointViewer` | Documentation for a single operation (params, body, responses) |
+| `SchemaViewer` | Collapsible JSON-schema tree |
+| `TryIt` | Live request console with auth, params, and body |
+| `RequestHistory` | List of past requests with expandable detail |
+| `ResponseDiff` | Side-by-side diff of two responses |
+| `PerformanceOverlay` | Latency/throughput KPIs and bar charts |
+
+---
+
+## Quick Start
+
+```tsx
+import { ApiExplorer } from "@apifn/react";
+
+export function Docs({ spec }) {
+  return <ApiExplorer spec={spec} baseUrl="https://api.example.com" theme="dark" showHistory />;
+}
+```
+
+### ApiExplorer props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `spec` | `OpenAPIDocument` | — | The document to render (required) |
+| `baseUrl` | `string` | `spec.servers[0].url` | Base URL for Try-It requests |
+| `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Color theme |
+| `showHistory` | `boolean` | `true` | Show the request history tab |
+| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics) |
+| `watchfnInterval` | `number` | `10000` | Metrics polling interval in ms |
+| `rateLimits` | `Record<string, RateLimitInfo>` | — | Rate-limit badges, keyed `"METHOD /path"` |
+| `className` | `string` | — | Custom class name |
+
+The explorer renders a searchable, tag-grouped sidebar and tabs for Documentation, Try It, Performance (when `watchfn` is supplied), and History (when `showHistory`). It collapses to a hamburger menu at ≤768px.
+
+---
+
+## Individual Components
+
+```tsx
+import {
+  EndpointViewer,
+  SchemaViewer,
+  TryIt,
+  RequestHistory,
+  ResponseDiff,
+  PerformanceOverlay,
+} from "@apifn/react";
+
+// Docs for one operation
+<EndpointViewer path="/users/{id}" method="get" operation={op} />
+
+// Schema tree
+<SchemaViewer schema={userSchema} name="User" required expandDepth={3} />
+
+// Live request console. Pass a short-lived, user-scoped token from your backend.
+<TryIt
+  path="/users"
+  method="post"
+  operation={op}
+  baseUrl="https://api.example.com"
+  defaultAuth={{ type: "bearer", token: userScopedAccessToken }}
+  onResponse={(r) => console.log(r.statusCode)}
+/>
+
+// History (typically driven by TryIt via onResponse)
+<RequestHistory entries={entries} onClear={() => setEntries([])} onSelect={setSelected} maxEntries={500} />
+
+// Compare two responses
+<ResponseDiff left={respA} right={respB} leftLabel="v1" rightLabel="v2" />
+
+// Performance KPIs
+<PerformanceOverlay
+  metrics={{
+    endpoint: "/users", method: "get",
+    p50Ms: 12, p95Ms: 40, p99Ms: 90,
+    errorRatePct: 0.5, requestsPerMinute: 320,
+    lastUpdated: new Date().toISOString(),
+  }}
+  compact
+/>
+```
+
+### Component props at a glance
+
+- **EndpointViewer** — `path`, `method`, `operation` (all required)
+- **SchemaViewer** — `schema` (required), `name?`, `required?` (default `false`), `expandDepth?` (default `2`)
+- **TryIt** — `path`, `method`, `operation` (required), `baseUrl?`, `defaultAuth?: AuthConfig`, `onResponse?: (r: TryItResponse) => void`
+- **RequestHistory** — `entries: HistoryEntry[]` (required), `onClear?`, `onSelect?`, `maxEntries?` (default `500`)
+- **ResponseDiff** — `left`, `right` (required), `leftLabel?` (`"Before"`), `rightLabel?` (`"After"`)
+- **PerformanceOverlay** — `metrics: PerformanceMetrics` (required), `compact?` (default `false`)
+
+---
+
+## Theming
+
+All components are styled with `--apifn-*` CSS variables and ship a `.apifn-root` scope. `ApiExplorer` (and docsfn's `ApifnApiReference`) inject the theme automatically. `ApiExplorer` does not render children, so when you use a leaf component on its own, define the `--apifn-*` variables on your own wrapper. `theme="auto"` follows `prefers-color-scheme`.
+
+---
+
+## Exports
+
+```typescript
+export { ApiExplorer, EndpointViewer, SchemaViewer, TryIt, RequestHistory, ResponseDiff, PerformanceOverlay }
+export type {
+  ApiExplorerProps, EndpointViewerProps, SchemaViewerProps, TryItProps,
+  RequestHistoryProps, ResponseDiffProps, PerformanceOverlayProps,
+}
+export type { Theme, HistoryEntry, PerformanceMetrics, AuthConfig, TryItResponse }
+```
+
+## Development tests
+
+From this package directory, install and run the local toolchain:
+
+```bash
+npm install --workspaces=false
+npm test
+```
+
+Vitest runs in jsdom with React Testing Library. The behavioral suite exercises
+request parameter/auth/body edits, pending-send state, HTTP and decoding/network
+errors, retry recovery, endpoint prop changes, sidebar filtering, media-query
+subscriptions, and metrics polling cleanup (including obsolete in-flight results).
+Browser fetch and metrics clients are controlled at their external boundaries;
+the real exported components render and manage their own state.
+
+This package exports components, not standalone hooks. Polling cleanup prevents
+stale metric results from updating an unmounted explorer; it does not abort the
+underlying metrics client request or add request cancellation to `TryIt`.
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/sdk.md path:/docs/reference/sdk -->
+# @apifn/sdk
+
+> Generate installable SDKs from an operation catalog.
+
+
+Generates installable SDK packages from an ApiFn operation catalog ([`@apifn/contracts`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md)) through target adapters. Each target implements one contract; this package ships the TypeScript `fetch` target and the Python asyncio target. The same catalog, config, generator version and target version always produce the same bytes.
+
+```ts
+import { generateSdk, writeSdk, SDK_TARGETS } from "@apifn/sdk";
+
+const result = generateSdk({ catalog, config, targets: SDK_TARGETS });
+if (!result.ok) throw new Error(result.diagnostics.map((d) => `${d.code}: ${d.message}`).join("\n"));
+const written = await writeSdk("packages/projects-sdk", result);
+```
+
+From the command line: `apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk` (see [`@apifn/cli`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md)).
+
+## SDK config
+
+```json
+{
+  "target": "typescript",
+  "unsupported": "fail",
+  "options": {
+    "package": { "name": "@example/projects-sdk", "version": "1.0.0", "description": "…", "license": "MIT" },
+    "clientName": "ProjectsClient",
+    "baseUrl": "https://api.example.com/v1",
+    "timeoutMs": 30000,
+    "retry": { "maxAttempts": 3, "baseDelayMs": 200, "maxDelayMs": 5000 },
+    "typeNames": { "Error": "ApiProblem" }
+  }
+}
+```
+
+- `unsupported`: `fail` (default) fails generation when the target cannot express an included operation; `exclude` leaves it out, lists it in the manifest with reason `unsupported` and marks the artifact `complete: false`. Operations are never omitted silently: `sdk.include: false` and `sdk.excludeTargets` exclusions are listed too.
+- Unknown fields anywhere are errors (`SDK_INVALID_CONFIG`).
+
+## Artifact manifest
+
+Every package gets `apifn.sdk-manifest.json` (`apifn.sdk-artifact/v1`): generator and target name/version, package identity, API identity, catalog digest with its spec and manifest digests, a digest of the resolved config, the release ID, included and excluded operations, the custom-code area, the sha256 of every owned file and the generation warnings. The release ID is the one `createReleaseDescriptor` derives for this catalog, generator and package; it is what generated clients report in failure observations. A release descriptor for an artifact with `complete: false` lists operations the package does not contain, so such an artifact should not be released.
+
+## Regeneration
+
+`writeSdk(outDir, result, { dryRun })` plans every change before writing:
+
+- Owned files (those listed in the previous manifest) are rewritten only when their contents change, so an unchanged file keeps its timestamp. Owned files a new generation no longer produces are deleted.
+- Seeds are written once, when missing, in the custom-code area (`src/custom/` for TypeScript, `src/<module>/custom/` for Python). Nothing in that area is ever rewritten or deleted.
+- An existing file the generator does not own, a symlinked or non-directory ancestor, or an unreadable manifest is an `SDK_OUTPUT_CONFLICT`; nothing is written. An owned file edited by hand is replaced with an `SDK_OWNED_FILE_MODIFIED` warning.
+- Before any owned file changes, an interim manifest records the paths this run may create and, in `pendingFiles`, the digests it writes, while keeping the previous generation's provenance and digests. After an interruption the rerun treats either version of a file as generated (no spurious `SDK_OWNED_FILE_MODIFIED`), and the final manifest always replaces the interim one, even when it equals the previous manifest (repairing an edited or deleted owned file); a failed write removes its temporary file.
+- One run at a time writes an output directory, across calls and processes: `writeSdk` creates `.apifn-sdk.lock` in it exclusively before reading the previous manifest and removes it after the final manifest, including when it fails or throws. A dry run (`apifn sdk generate --check`) only reads: it creates, changes and removes nothing, so it works on a read-only directory, and it never takes the lock but reports one held before or during its planning as `SDK_OUTPUT_CONFLICT`. After planning it re-checks every file it read (contents, and each file's inode and change time); if another run wrote any of them meanwhile, even restoring the same contents or creating the directory, it plans again, and after three such changes returns `SDK_OUTPUT_CONFLICT` rather than a plan for a mix of generations. A read error is put down to another run only while its lock is seen; if the lock is gone and nothing read has changed, the dry run plans again and throws the error if it persists, never returning a failure without a diagnostic. A run that finds the lock returns `SDK_OUTPUT_CONFLICT` naming the holder's process, host and start time, and changes nothing. A lock is never taken over: one left by a crashed run must be removed by hand, after which the rerun recovers through the interim manifest. The lock file is never generated, owned or packed.
+
+## TypeScript target
+
+The generated package has no runtime dependencies and builds with its pinned TypeScript (`npm run build`, run by `prepack`). It contains `src/runtime.ts`, `src/models.ts` (one type per component schema), `src/client.ts` (the client class, per-operation `Params`, `Result` and `Error` types, `OperationErrors` and `isOperationError`), `src/index.ts`, and the `src/custom/index.ts` seed, whose exports are re-exported from the package entry.
+
+| Concern | Behavior |
+| --- | --- |
+| Destination | Requests go only to `baseUrl`: the consumer's, else the config's; one of them is required. Catalog and operation `servers` are never used (an operation with its own servers gets an `SDK_SERVERS_IGNORED` warning). Redirects are not followed, path parameters cannot be empty or `.`/`..`, and the built URL must keep the base origin and path. |
+| Parameters | One params object with camelCase keys plus `body`. Path and header `simple`, query `form` (explode or not) and `deepObject`, `allowReserved` (reserved characters kept except `#`); absent optional values are omitted. Values are strings, finite numbers and booleans, arrays of them, and objects whose members are them (null members are skipped); a `deepObject` value is such an object. A parameter whose schema has an array item or object member admitting only nested objects or arrays, or a `deepObject` parameter admitting no object, is unsupported; a schema that also admits nested values is narrowed in `Params` to what is sent (`ParamValue<T>`, `DeepObjectValue<T>`). The analysis follows component references through chains of any length, typing each reference cut for a cycle or for depth (below) as `unknown`, as the emitted types do, whatever other operations refer to them; a schema nesting `allOf`/`anyOf`/`oneOf` more than 64 levels deep is unsupported rather than guessed. Cookie parameters are unsupported. |
+| Bodies | JSON (`application/json`, `application/*+json`), `text/plain` and `application/octet-stream` requests; form and multipart are unsupported. Operations fetch cannot send (`TRACE`, or a request body on `GET` or `HEAD`) are unsupported, and a request fetch would refuse to build fails as `validation` before anything is sent. Responses decode by media type. An empty body is no content for HEAD, 204, 205, 304, no media type or JSON (an empty JSON success is a `decode` error); with a text or binary media type it is no content when the status documents no content (any 2xx kind for a success, the matched entry for an error), else `""` or an empty `Uint8Array`. A HEAD response never has a body, nor does a 204, 205 or 304, so every status a HEAD operation documents, success or error, and a documented 204, 205 or 304 are typed and declared as no content, and their documented media types never make the operation unsupported. `Accept` lists the documented response media types the client decodes, or none, so fetch sends its default; for HEAD it lists every documented media type, decodable or not, so a server that negotiates serves the representation the operation documents. A 2xx body of a kind the operation does not document is a `decode` error. |
+| Credentials | `credentials` by scheme name: bearer (`http bearer`, `oauth2`, `openIdConnect` access tokens), `http basic` (`{ username, password }`), `apiKey` in a header or query. Values may be functions resolved per call. The first credentialed alternative, in catalog order, whose credentials are all set is used; an anonymous alternative (optional authentication) is used only when none is, so configured credentials are still sent. With none satisfied, no credentials are sent. A credential is the only value sent under its name: an API key replaces a header parameter with its name (ignoring case) and drops every query pair whose decoded name is its name or a `deepObject` member of it (`name[...]`), including pairs a reserved-expansion (`allowReserved`) value forms with `&` and `=`. A required query or header parameter with an API key's name is optional in `Params` and is rejected as `validation` only when the applied credentials do not supply it. Cookie API keys, other HTTP schemes and `mutualTLS` are unsupported; operations with no usable alternative are unsupported. |
+| Errors | `ApiError` with `kind` (`network`, `timeout`, `http`, `decode`, `validation`, `aborted`, `unknown`). Only 2xx responses are results; every other status throws `ApiHttpError`, which carries `status`, decoded `body`, `headers` and `declared`, true when the operation documents the status (exact, range or `default`, including 1xx and 3xx) and the body kind. `isOperationError(error, id)` narrows to the operation's typed errors, so a documented redirect body is typed as an error, never as the result. |
+| Timeouts and cancellation | `timeoutMs` per attempt, including reading the body (`ApiTimeoutError`); it also bounds resolving credentials. A caller `AbortSignal` cancels the call, credential resolution and any backoff (`ApiAbortError`, never retried). Both take effect even when a credential provider, a custom `fetch` or a body stream ignores the signal; the response body of an abandoned attempt, including one that arrives late, is cancelled so it stops being read. |
+| Retries | `maxAttempts` from 1 to 10 in total. Reads (GET, HEAD, OPTIONS) retry on network errors, timeouts and 408, 429, 500, 502, 503, 504 with exponential backoff capped at `maxDelayMs`, honoring `Retry-After`. Writes retry on the same failures only when the catalog declares that the server makes them idempotent (the operation's `idempotency` member, from the manifest); method, schema, an `Idempotency-Key` parameter or the SDK config grant nothing (`retry.idempotentOperations` is rejected). A write declared with a `key` is retried only when the call sends that header with a non-empty value, and every attempt sends the same value. A stream body is never retried. |
+| Observation | `onFailure` receives an `apifn.client-failure/v1`-shaped event per failed call (operation, release, failure kind, status, attempt; no URLs, values, bodies or credentials). Nothing is observed unless it is set, and a throwing or rejecting hook never changes the call's result. |
+| Transport | `fetch` is injectable; it defaults to the global `fetch`. Node 18+ is verified here; browser and edge runtimes are not yet (SFNS-26). |
+
+Names that would collide (a schema and a runtime export or an operation's types, two schemas with one type name, two parameters with one key, an operation named after a member JavaScript calls implicitly (`constructor`, `then`, which would make the client awaitable, `toJSON`, or any other `Object.prototype` member such as `toString`, `valueOf` or `hasOwnProperty`), a client or operation type named after a `client.ts` binding or global such as `ApiRuntime`, `Models`, `OPERATIONS`, `Promise` or `Record`, or two files differing only in case) are `SDK_NAME_COLLISION` errors; rename schemas with `typeNames` and operations with the catalog manifest's `name`.
+
+Component schemas that refer to each other in a cycle outside any object or plain array type (`A = B`, `B = A | number`) cannot be TypeScript type aliases: the reference that closes each cycle, found by a depth-first search in name order, is typed `unknown` with an `SDK_SCHEMA_CYCLE` warning. TypeScript resolves some references inside tuple types eagerly (`[A[]?, ...number[]] | B`), so a reference anywhere inside a tuple, outside an object type, counts as part of such a cycle and recursive tuples lose that precision. Recursion through an object property or a plain array keeps its precise type.
+
+TypeScript also resolves a chain of such references (`A = B`, `B = C | number`, …) recursively, and the pinned compiler overflows its call stack at about 1,000 levels, where each reference counts one plus the `allOf`/`anyOf`/`oneOf` members and array items it sits inside. After the cycles are cut, the generator computes each component's longest such chain from the components it refers to, and a reference that would make a chain longer than 256 levels is typed `unknown` with an `SDK_SCHEMA_DEPTH` warning; the chain starts again from it. The cuts depend only on the references, so they are deterministic, and catalogs within the bound are unaffected. Chains through object properties and plain arrays are not resolved eagerly and have no bound.
+
+## Python target
+
+```json
+{
+  "target": "python",
+  "unsupported": "fail",
+  "options": {
+    "package": { "name": "example-projects-sdk", "version": "1.0.0", "description": "…", "license": "MIT" },
+    "module": "example_projects_sdk",
+    "clientName": "ProjectsClient",
+    "baseUrl": "https://api.example.com/v1",
+    "timeoutMs": 30000,
+    "retry": { "maxAttempts": 3, "baseDelayMs": 200, "maxDelayMs": 5000 },
+    "typeNames": { "Error": "ApiProblem" }
+  }
+}
+```
+
+`package.name` is a normalized distribution name (lowercase letters and digits joined by single hyphens) and `package.version` a normalized PEP 440 version, so the installed metadata equals the manifest; `module` (the import name) defaults to the name with `-` replaced by `_` and must not be the name of a standard-library module or of a runtime dependency (`httpx`, `typing_extensions` and theirs), which the package would shadow, and `package.name` must not be a runtime dependency's distribution name, which could not be installed alongside it; `license` is an SPDX license expression in the normalized form the build backend writes (`MIT`, `Apache-2.0 OR MIT`, `GPL-2.0-only WITH Classpath-exception-2.0`, `LicenseRef-Custom`), checked against the SPDX license and exception identifiers that `packaging` accepts and accepted only when both `packaging` 24.2 (the oldest hatchling allows) and current `packaging` accept it. `baseUrl` is written as the runtime reads it: `http://` or `https://`, a host and a port from 1 to 65535. The other options mean what they mean for TypeScript.
+
+The generated package needs Python 3.10 or later and depends on `httpx` (`>=0.28.1,<0.29`) and `typing-extensions`; it builds with a pinned hatchling (`python -m build` gives a wheel and an sdist). It contains `pyproject.toml`, `README.md`, and under `src/<module>/`: `_runtime.py`, `models.py` (one `TypedDict` or type alias per component schema), `client.py` (the async client, `OperationId`, per-operation `<Name>Result` and `<Name>ErrorBody` aliases, `is_operation_error` and `is_declared_error`), `__init__.py`, `py.typed` and the `custom/__init__.py` seed, whose `__all__` is re-exported from the package; `__init__.py` imports it after the generated names, so custom code can import them from the package. The wheel installs `apifn.sdk-manifest.json` inside the package. Requests, credentials, response decoding, retries and observations follow the TypeScript table above, except:
+
+| Concern | Python behavior |
+| --- | --- |
+| Calls | `async with Client(...) as client: await client.list_tasks(project_id="p", limit=10)`. Parameters are keyword-only snake_case arguments (`X-Request-Id` → `x_request_id`; keywords and `self` get a trailing `_`), plus `body` and `request_options`. A missing required argument is Python's `TypeError` at the call; `None` means an absent parameter; a body is a value, so a JSON body of `None` is sent as `null`. An optional body left out (its default, the runtime's `OMITTED`) sends no body and no `content-type`, as `undefined` does in TypeScript. |
+| Types | Objects with declared properties are `TypedDict`s (`allOf` of such objects merges their fields; a field declared with two types is `Any`; a field any part, or the enclosing schema, requires is required, so a reference or one-member `allOf` that requires a field its referent leaves optional is its own `TypedDict`), other schemas type aliases; inline objects become private `_<Owner>_<n>` TypedDicts in `models.py`, one per inline schema, named for the first schema or operation that needs it, so an inline object that refers back to itself through a component names itself. Python has no intersection types, so any other `allOf` of several types is `Any`, and tuples are lists of the union of their positions (JSON arrays decode to lists). Parameters accept `Sequence` and `Mapping`; a schema that also admits values the client cannot serialize is typed `ParamValue` or `DeepObjectValue`. Alias cycles and over-deep chains are cut as for TypeScript, as `Any`. |
+| Errors | `ApiHttpError[Body]` (`status`, `body`, `declared`, case-insensitive `headers`), `ApiTimeoutError` and `ApiError` with the same `kind`s. `is_declared_error(error, "tasks.get")` narrows `body` to the documented types. |
+| Timeouts and cancellation | `timeout` and retry delays are seconds (the config's milliseconds converted). Each attempt, including the body, and credential resolution runs as its own task for at most `timeout`; on timeout, or when the calling task is cancelled, it is cancelled and given up at once, so a transport or credential provider that ignores cancellation cannot hold the call, and a response that arrives late is closed unread. An abandoned attempt's response is closed at once, once, even while a body that ignores cancellation is still being read. Cancellation propagates as `asyncio.CancelledError` (observed as `aborted`, never retried). A call never blocks the event loop. |
+| Transport | `transport` is any async callable from `TransportRequest` to `TransportResponse`; the default `HttpxTransport` wraps an `httpx.AsyncClient` (its own, with httpx timeouts off, redirects never followed and no cookie storage, closed by `aclose()`; or one you pass and close). Requests carry only what the operation and its credentials decide: the httpx client's cookies, default headers, default query parameters and auth are never added, so a `Set-Cookie` from one response never authenticates a later call (httpx may still store cookies in a client you pass, but they are never sent); a client you pass keeps its timeouts, transport settings and event hooks, and its responses and errors are those its `send` would give. Every response reaches the runtime as it arrived, so a 3xx is an `ApiHttpError` with its `Location` even when that is not a valid URL (as with `fetch` and `redirect: "manual"`). An `httpx.TimeoutException` from the transport, while sending or reading the body (a timeout of a client you pass), is an `ApiTimeoutError` (`timeout`, retried as one); any other exception, or a return value that is not a `TransportResponse`, is a `network` failure. A body given as an async iterable of bytes is a stream: sent once and never retried. |
+| Deprecation | Deprecated operations are marked with `typing_extensions.deprecated`, so type checkers flag calls and calling one warns. |
+| Unsupported | As for TypeScript (cookie parameters and API keys, form and multipart bodies, other HTTP schemes, `mutualTLS`, the parameter shapes above), plus a request body on GET, HEAD or TRACE, which HTTP gives no content. A TRACE operation without a body is supported. Generated identifiers are ASCII; names that collide, including Python keywords and the client's `aclose`, are `SDK_NAME_COLLISION`. An operation method may be named like a builtin (`list`, `str`, `bytes`, ...): the client module then writes the builtins its annotations use through `builtins`, so the method cannot shadow them. |
+
+## Adding a target
+
+A target implements `SdkTarget` (`src/types.ts`): `id` and pinned `version`, `customCodeRoot` (or `customCodeRootFor(options)` when the directory depends on options, as Python's import name does), `resolveOptions` (validates its `options`, unknown fields are errors), `packageOf`, `unsupportedReasons` (per operation; empty means supported) and `emit` (files and diagnostics from the context alone). `emit` reports `SDK_NAME_COLLISION` for operation names its language reserves or calls implicitly on a client object (for TypeScript, the set above). `generateSdk` validates the catalog against `operation-catalog.v1` and repeats the catalog builder's idempotency checks (`SDK_INVALID_CATALOG` for a declaration on GET, HEAD, OPTIONS or TRACE, or a key that is not a non-credential header parameter of the operation or that names `Accept`, `Content-Type` or `Authorization`, which OpenAPI ignores as parameters and the runtimes manage, or a header Fetch forbids or overwrites: a forbidden request-header name such as `Cookie` or `Host`, or one starting `Sec-` or `Proxy-`), selects operations (`sdk.include`, `excludeTargets`, then support), derives the release ID, checks every emitted path, and writes the manifest; `writeSdk` applies the ownership and lock rules above to every target (`.apifn-sdk.lock` and `apifn.sdk-manifest.json` are reserved paths).
+
+## Shared fixtures
+
+`fixtures/` is shared with every target (`@apifn/sdk/fixtures/*`):
+
+- `catalog/`: an OpenAPI document and manifest covering every case below, and the `catalog.json` built from them.
+- `typescript/sdk.config.json`, `python/sdk.config.json`: the configs used by the tests.
+- `vectors/serialization.json`, `auth.json`, `errors.json`, `retry.json`: language-neutral request, credential, response and retry cases keyed by wire names. Each target runs them against a local HTTP server. The retry cases cover reads, declared-idempotent writes with and without a key, and undeclared writes (PUT, DELETE, a POST with an `Idempotency-Key` parameter).
+- `vectors/parameters.json`: parameter schemas a target must support, narrow or report as unsupported (with the reason); checked at generation time.
+
+## Verification
+
+```bash
+npx turbo run build typecheck test lint --filter=@apifn/sdk... --filter=@apifn/cli...
+```
+
+The tests generate the fixture SDK, type-check and compile it with TypeScript, and run the vectors, timeouts, cancellation, host binding and observation against a local server. `test` then runs `verify:packed` (also runnable alone after `npm run build`), so turbo builds the package first and CI runs the clean install. `verify:packed` generates the package outside the monorepo, installs its pinned TypeScript, type-checks and packs it, installs the tarball into a clean consumer, compiles a typed consumer and runs it against a local server (needs registry access). Set `UPDATE_FIXTURES=1` to rebuild `fixtures/catalog/catalog.json` after changing the fixture spec.
+
+`test` runs the Python SDK suite (`npm run test:python`) as its own stage after the other tests, so its builds and type checks do not compete with them. The Python target's tests need **Python 3.10 or later with `venv`** (`python3`, or the interpreter `APIFN_SDK_PYTHON` names) and PyPI access. `__tests__/python-sdk.test.ts` generates the fixture package outside the repository (with custom code added and kept across a regeneration), builds a wheel and an sdist with `build`, installs each into a fresh virtual environment and imports it with `python -I` (no repository path on `sys.path`), runs `mypy --strict --python-version 3.10` on the installed package and on typed consumers (including misuse it must reject), runs the pytest suite in `tests-python/` against a local server, and drives the generated Python client and the TypeScript client through every shared vector against one Node server, asserting equal requests, results, errors and failure observations. Tool versions are pinned in `tests-python/requirements.txt`; set `APIFN_SDK_PYTHON_LOG=<file>` to keep the command log.
+
+---
+
+<!-- page:docs:reference/snippets.md path:/docs/reference/snippets -->
+# @apifn/snippets
+
+> Request code snippets for curl, fetch, Axios, Python, Go and more.
+
+
+Code snippet generation for ApiFn. Turn any OpenAPI operation into a ready-to-run request snippet across 11 languages and HTTP clients.
+
+## Installation
+
+```bash
+npm install @apifn/snippets
+```
+
+## Supported Targets
+
+| Target | Language / Client |
+|--------|-------------------|
+| `curl` | cURL |
+| `fetch` | Browser Fetch |
+| `axios` | Axios (Node/browser) |
+| `node-fetch` | node-fetch |
+| `python-requests` | Python `requests` |
+| `python-httpx` | Python `httpx` |
+| `go-http` | Go `net/http` |
+| `ruby-net-http` | Ruby `Net::HTTP` |
+| `php-curl` | PHP cURL |
+| `csharp-httpclient` | C# `HttpClient` |
+| `java-okhttp` | Java OkHttp |
+
+`SUPPORTED_TARGETS` exports this list at runtime.
+
+---
+
+## generateSnippet
+
+Generate a snippet for a single operation.
+
+```typescript
+import { generateSnippet } from "@apifn/snippets";
+
+const code = generateSnippet(operation, "/users/{id}", "get", {
+  target: "curl",
+  baseUrl: "https://api.example.com",
+  auth: { type: "bearer", token: "abc123" },
+  indent: 2,
+});
+
+console.log(code);
+```
+
+For authenticated requests, take `auth` from a server or CI secret store. The generated code contains that credential, so don't print it to logs or publish it.
+
+### SnippetOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `target` | `SnippetTarget` | — | Language/client (required) |
+| `baseUrl` | `string` | — | Base URL (required) |
+| `auth` | `{ type: string; token?; key? }` | — | Inject auth headers (`bearer` / `apikey` / `basic`) |
+| `indent` | `number` | `2` | Indentation width in spaces |
+
+Path parameters are resolved from each parameter's `example`/`schema.example`, falling back to the `{name}` placeholder. Request bodies are synthesized from the `application/json` `example`, `schema.example`, or the schema's properties. An unknown `target` throws.
+
+---
+
+## generateAllSnippets
+
+Generate one snippet per operation across an entire spec.
+
+```typescript
+import { generateAllSnippets } from "@apifn/snippets";
+
+const { snippets } = generateAllSnippets(openApiDoc, {
+  target: "python-requests",
+  baseUrl: "https://api.example.com",
+});
+
+for (const s of snippets) {
+  console.log(`# ${s.method.toUpperCase()} ${s.path}`);
+  console.log(s.code);
+}
+```
+
+Each `OperationSnippet` is `{ path, method, operationId?, target, code }`.
+
+---
+
+## Exports
+
+```typescript
+export { generateSnippet, generateAllSnippets, SUPPORTED_TARGETS }
+export type { SnippetContext, OperationSnippet, AllSnippetsResult, SnippetTargetGenerator }
+// SnippetTarget and SnippetOptions are re-exported from @apifn/core
+```
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:reference/svelte.md path:/docs/reference/svelte -->
+# @apifn/svelte
+
+> Svelte components for an interactive API explorer.
+
+
+Svelte UI components for ApiFn. The Svelte counterpart to [`@apifn/react`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md) — an interactive API explorer, live Try-It console, schema viewer, request history, response diffing, and performance overlays, rendered from any OpenAPI document.
+
+## Installation
+
+```bash
+npm install @apifn/svelte
+```
+
+`svelte` (`^4` or `^5`) is a peer dependency.
+
+> Components are shipped as **`.svelte` source** and compiled by your app's Svelte toolchain. Import each component from its own subpath (e.g. `@apifn/svelte/ApiExplorer.svelte`). The package root (`@apifn/svelte`) exports TypeScript prop types only.
+
+## Components
+
+| Component | Subpath | Purpose |
+|-----------|---------|---------|
+| `ApiExplorer` | `@apifn/svelte/ApiExplorer.svelte` | Full explorer shell — the all-in-one entry point |
+| `EndpointViewer` | `@apifn/svelte/EndpointViewer.svelte` | Documentation for a single operation |
+| `SchemaViewer` | `@apifn/svelte/SchemaViewer.svelte` | Collapsible JSON-schema tree |
+| `TryIt` | `@apifn/svelte/TryIt.svelte` | Live request console |
+| `RequestHistory` | `@apifn/svelte/RequestHistory.svelte` | Past requests with expandable detail |
+| `ResponseDiff` | `@apifn/svelte/ResponseDiff.svelte` | Side-by-side response diff |
+| `PerformanceOverlay` | `@apifn/svelte/PerformanceOverlay.svelte` | Latency/throughput KPIs |
+
+---
+
+## Quick Start
+
+```svelte
+<script>
+  import ApiExplorer from "@apifn/svelte/ApiExplorer.svelte";
+  export let spec;
+</script>
+
+<ApiExplorer {spec} baseUrl="https://api.example.com" theme="auto" showHistory={true} />
+```
+
+### ApiExplorer props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `spec` | `OpenAPIDocument` | — | The document to render (required) |
+| `baseUrl` | `string` | `spec.servers[0].url` | Base URL for Try-It requests |
+| `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Color theme |
+| `showHistory` | `boolean` | `true` | Show the request history tab |
+| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics) |
+| `watchfnInterval` | `number` | `10000` | Metrics polling interval in ms |
+| `rateLimits` | `Record<string, RateLimitInfo>` | — | Rate-limit badges, keyed `"METHOD /path"` |
+
+The explorer renders a searchable, tag-grouped sidebar and Documentation / Try It / Performance / History tabs, collapsing to a hamburger overlay at ≤768px.
+Try-It parameter, authentication and request-body controls have accessible names;
+section headings are not used as unassociated form labels.
+
+---
+
+## Individual Components
+
+```svelte
+<script>
+  import EndpointViewer from "@apifn/svelte/EndpointViewer.svelte";
+  import TryIt from "@apifn/svelte/TryIt.svelte";
+  import SchemaViewer from "@apifn/svelte/SchemaViewer.svelte";
+  export let operation;
+  export let schema;
+</script>
+
+<EndpointViewer path="/users/{id}" method="get" {operation} />
+
+<SchemaViewer {schema} name="User" required expandDepth={3} />
+
+<TryIt
+  path="/users"
+  method="post"
+  {operation}
+  baseUrl="https://api.example.com"
+  on:response={(e) => console.log(e.detail.statusCode)}
+/>
+```
+
+### Events
+
+Unlike the React package's callback props, Svelte components dispatch events:
+
+- **TryIt** — `on:response` with a `TryItResponse` detail
+- **RequestHistory** — `on:select` (a `HistoryEntry`) and `on:clear`
+
+### Component props at a glance
+
+- **EndpointViewer** — `path`, `method`, `operation` (required)
+- **SchemaViewer** — `schema` (required), `name?`, `required?` (default `false`), `expandDepth?` (default `2`)
+- **TryIt** — `path`, `method`, `operation` (required), `baseUrl?`
+- **RequestHistory** — `entries: HistoryEntry[]`, `maxEntries?` (default `500`)
+- **ResponseDiff** — `left`, `right` (required), `leftLabel?` (`"Before"`), `rightLabel?` (`"After"`)
+- **PerformanceOverlay** — `metrics: PerformanceMetrics` (required), `compact?` (default `false`)
+
+---
+
+## Theming
+
+Components use `--apifn-*` CSS variables scoped to `.apifn-root`. `ApiExplorer` injects the theme for its own internal components and has no slot for other components. When you use `TryIt`, `SchemaViewer` or another leaf directly, define the `--apifn-*` variables on your own wrapper, or use docsfn's `ApifnApiReference` for a complete themed reference. `theme="auto"` follows `prefers-color-scheme`.
+
+## Types
+
+The package root exports prop interfaces for TypeScript consumers: `ApiExplorerProps`, `EndpointViewerProps`, `SchemaViewerProps`, `TryItProps`, `RequestHistoryProps`, `ResponseDiffProps`, `PerformanceOverlayProps`, plus `HistoryEntry`, `TryItResponse`, and `PerformanceMetrics`. `OpenAPIDocument`, `OperationObject`, and `SchemaObject` are re-exported from `@apifn/core`.
+
+## Development tests
+
+From this package directory, install and run the local toolchain:
+
+```bash
+npm install --workspaces=false
+npm test
+```
+
+Vitest compiles the actual `.svelte` sources with the package-local Svelte/Vite
+plugin and runs them in jsdom. The suite exercises reactive request inputs,
+pending-send state, response events and rendering, HTTP/network/decoding errors,
+retry recovery, public prop updates, endpoint filtering, media-query
+subscriptions, and metrics polling/revalidation with cleanup after destruction.
+Only external fetch and metrics boundaries are controlled by the tests.
+
+The public runtime surface is the component subpaths, not observable stores.
+Destroying the explorer prevents in-flight metrics from publishing or scheduling
+another poll; it does not abort the metrics client request or add cancellation
+to `TryIt`. The local suite uses Svelte 4, matching the package's development
+compiler; applications may also consume the source using the Svelte 5 peer.
+
+## License
+
+MIT
+
+---
+
+<!-- page:docs:snippets.md path:/docs/snippets -->
+# Request snippets
+
+> Generate client request examples from operations.
+
+
+`@apifn/snippets` generates request code from an OpenAPI operation for curl, browser fetch, Axios, node-fetch, Python requests or httpx, Go, Ruby, PHP, C#, and Java.
+
+```sh
+npx @apifn/cli snippet .apifn/openapi.yml --all
+```
+
+The library accepts an operation, path, method, target, base URL, and optional auth values. Review generated snippets before sharing: tokens, sample bodies, and production base URLs may be embedded. See the [snippets reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md) for `generateSnippet`, `generateAllSnippets`, and the supported targets.
+
+---
