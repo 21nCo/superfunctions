@@ -1,0 +1,23 @@
+apifn/docs/content/docs/reference/cli.md
+  s_baff4645bebecd::t_161f43c2b2d048 132
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_4bf795120c85c4 18
+apifn/docs/content/docs/reference/overview.md
+  s_baff4645bebecd::t_d6b633df220bed 57-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "52937d95b6b6af10f49363dd3136d4fc35b62d26",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,92 @@
+scripts/docs-site/rails/docs-config.mjs
+  s_baff4645bebecd::t_e64ca6d609e97c 1-43
+watchfn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_ace441e78f31ca 1-7
+catchfn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_082187236fe307 1-7
+scripts/docs-site/rails-prebuild.test.mjs
+  s_baff4645bebecd::t_a5f59285b10fa2 1-120
+scripts/docs-site/llms.mjs
+  s_baff4645bebecd::t_1ae576deebabe1 8
+  s_baff4645bebecd::t_887e84918db4c8 469-502
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_e1a25ab958626f 199-218
+  s_baff4645bebecd::t_04ad31c97a0884 7
+uifn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_f6ac593195b42c 1-7
+iconfn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_fcf57fd072422c 1-7
+scripts/docs-site/rails/hooks.ts
+  s_baff4645bebecd::t_8c4557c0b525be 47-65
+  s_baff4645bebecd::t_da6562c0a2c5ab 38
+scripts/docs-site/svelte-config.mjs
+  s_baff4645bebecd::t_707349bb83414c 1-29
+catchfn/docs/svelte.config.js
+  s_baff4645bebecd::t_c805319caed215 4,6
+logfn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_1e7a22ee1bf42a 1-7
+catchfn/docs/package.json
+  s_baff4645bebecd::t_5fa0d6e80a3847 10
+catchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_16f1dfe0285dc5 4,6,8
+catchfn/docs/src/app.html
+  s_baff4645bebecd::t_69570c76a21c69 6
+catchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_82dba42b47c5b8 1
+iconfn/docs/package.json
+  s_baff4645bebecd::t_4b54cd927be443 10
+iconfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_3434bab5595644 4,6,8
+iconfn/docs/src/app.html
+  s_baff4645bebecd::t_5908becc79b446 6
+iconfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_ff475ca8b4311c 1
+iconfn/docs/svelte.config.js
+  s_baff4645bebecd::t_454d99bc6e3297 4,6
+logfn/docs/package.json
+  s_baff4645bebecd::t_facfa2039a0ad6 10
+logfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_a164f743a51ef9 4,6,8
+logfn/docs/src/app.html
+  s_baff4645bebecd::t_950ba90b37327b 6
+logfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_47417bea63f18a 1
+logfn/docs/svelte.config.js
+  s_baff4645bebecd::t_823c2ece7beeb8 4,6
+uifn/docs/package.json
+  s_baff4645bebecd::t_10649302a636e5 10
+uifn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_11cbf4aa8ec30d 4,6,8
+uifn/docs/src/app.html
+  s_baff4645bebecd::t_c0534e00572877 6
+uifn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_c48ae0db0ffb24 1
+uifn/docs/svelte.config.js
+  s_baff4645bebecd::t_55af60698c5d01 4,6
+watchfn/docs/package.json
+  s_baff4645bebecd::t_f57850a7258df0 10
+watchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_602b44fad1fff2 4,6,8
+watchfn/docs/src/app.html
+  s_baff4645bebecd::t_95522fdb40990a 6
+watchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_ce30cdec56f673 1
+watchfn/docs/svelte.config.js
+  s_baff4645bebecd::t_4609b3a24f7f8b 4,6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "463b89414729c75dc441db8df4216c9855fdf455",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

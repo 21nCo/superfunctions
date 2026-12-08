@@ -1,0 +1,23 @@
+uifn/theme/package.json
+  s_7160372843c837::t_9ac26d83555f40 35-36
+uifn/tokens/package.json
+  s_7160372843c837::t_deb60e65c7abee 27
+package-lock.json
+  s_7160372843c837::t_a331543da3ba4a 40037-40043,77684-77685,78265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "305b02d4d1cbd25749122be07069e3e01722f35c",
+  "prompts": {},
+  "sessions": {
+    "s_7160372843c837": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256a8-325e-7f41-a299-336e842ee872",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
