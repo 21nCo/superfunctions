@@ -67,13 +67,19 @@ function staticSpecifier(value: unknown, budget = { remaining: 128 }): string | 
   }
 }
 
-const moduleReferences = new Set(["ImportDeclaration", "ImportExpression", "ExportNamedDeclaration", "ExportAllDeclaration"]);
+const moduleReferences = new Set([
+  "ImportDeclaration", "ImportExpression", "ExportNamedDeclaration", "ExportAllDeclaration", "TSImportEqualsDeclaration",
+]);
 
 function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (use: SourceUse) => void): void {
   const dynamic = node.type === "ImportExpression";
-  const source = dynamic ? staticSpecifier(node.source) : stringLiteral(node.source);
+  const importEquals = node.type === "TSImportEqualsDeclaration";
+  const moduleReference = importEquals ? syntax(node.moduleReference) : undefined;
+  if (importEquals && moduleReference?.type !== "TSExternalModuleReference") return;
+  const specifier = importEquals ? moduleReference?.expression : node.source;
+  const source = dynamic ? staticSpecifier(specifier) : stringLiteral(specifier);
   if (source === undefined || !imports.has(source) || node.importKind === "type" || node.exportKind === "type") return;
-  if (dynamic || node.type === "ExportAllDeclaration") {
+  if (dynamic || importEquals || node.type === "ExportAllDeclaration") {
     emit({ kind: "import", offset: offset(node) });
     return;
   }
@@ -86,10 +92,13 @@ function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (u
   }
 }
 
-function scanRequire(node: SyntaxNode, parent: SyntaxNode | undefined, source: string, emit: (use: SourceUse) => void): void {
+function scanRequire(
+  node: SyntaxNode, parent: SyntaxNode | undefined, container: SyntaxNode | undefined,
+  source: string, emit: (use: SourceUse) => void,
+): void {
   const use = (part: SyntaxNode, name?: string) => emit({ kind: "import", offset: offset(part), name, module: source });
   if ((parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") && parent.object === node) {
-    use(parent, parent.computed ? stringLiteral(parent.property) : identifier(parent.property));
+    use(parent, parent.computed ? staticSpecifier(parent.property) : identifier(parent.property));
     return;
   }
   const binding = parent?.type === "VariableDeclarator" && parent.init === node ? syntax(parent.id)
@@ -98,9 +107,10 @@ function scanRequire(node: SyntaxNode, parent: SyntaxNode | undefined, source: s
     for (const item of items(binding.properties)) {
       const property = syntax(item);
       if (!property) continue;
-      const name = property.computed ? stringLiteral(property.key) : identifier(property.key) ?? stringLiteral(property.key);
+      const name = property.computed ? staticSpecifier(property.key) : identifier(property.key) ?? stringLiteral(property.key);
       use(property, name);
     }
+    if (parent?.type === "AssignmentExpression" && container?.type !== "ExpressionStatement") use(node);
     return;
   }
   use(node);
@@ -165,6 +175,7 @@ function collectNames(value: unknown, names: Set<string>): void {
 interface Bindings {
   names: Set<string>;
   namespaces?: Map<string, Bindings>;
+  imports?: Map<string, boolean>;
 }
 
 interface SourceScope extends Bindings {
@@ -209,13 +220,6 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
     for (const parameter of items(node.params)) collectNames(parameter, scope.names);
     return scope;
   }
-  if (node.type === "ImportDeclaration" && node.importKind !== "type") {
-    for (const entry of items(node.specifiers)) {
-      const specifier = syntax(entry);
-      if (specifier?.importKind === "type") continue;
-      if (identifier(specifier?.local) === "require") parent.names.add("require");
-    }
-  }
   if (node.type === "StaticBlock") return { names: new Set(), parent, functionScope: true };
   if (node.type === "ClassExpression" || node.type === "SnippetBlock" || blockScopes.has(node.type)) {
     const scope = { names: new Set<string>(), parent };
@@ -248,9 +252,11 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
     lexical.namespace = exports;
     return lexical;
   }
+  if ((node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod") &&
+    (key === "key" || key === "decorators")) return parent.parent ?? parent;
   if (key === "body" && runtimeFunctions.has(node.type)) return { names: new Set(), parent, functionScope: true };
   if (node.type === "SwitchStatement" && key === "cases") return { names: new Set(), parent };
-  if (node.type === "EachBlock" && key === "body") {
+  if (node.type === "EachBlock" && (key === "body" || key === "key")) {
     const scope = { names: new Set<string>(), parent };
     collectNames(node.context, scope.names);
     if (typeof node.index === "string") scope.names.add(node.index);
@@ -276,8 +282,15 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
 
 function bindingScope(scope: SourceScope, name: string): Bindings | undefined {
   for (let current: SourceScope | undefined = scope; current; current = current.parent) {
-    if (current.names.has(name) && !current.exportedHere?.has(name)) return current;
+    if (current.imports?.has(name) || (current.names.has(name) && !current.exportedHere?.has(name))) return current;
     if (current.namespace?.names.has(name)) return current.namespace;
+  }
+}
+
+function importedSprite(scope: SourceScope, name: string): boolean | undefined {
+  for (let current: SourceScope | undefined = scope; current; current = current.parent) {
+    const sprite = current.imports?.get(name);
+    if (sprite !== undefined) return sprite;
   }
 }
 
@@ -306,13 +319,14 @@ function componentTag(node: SyntaxNode): ComponentTag | undefined {
 }
 
 function scanAttributes(
-  node: SyntaxNode, settings: ScanSettings, bindings: ReadonlyMap<string, boolean>,
-  scope: SourceScope, inferredProps: ReadonlySet<string> | undefined, emit: (use: SourceUse) => void,
+  node: SyntaxNode, settings: ScanSettings, scope: SourceScope,
+  inferredProps: ReadonlySet<string> | undefined, emit: (use: SourceUse) => void,
 ): void {
   const tag = settings.sprite ? componentTag(node) : undefined;
   const simple = tag && tag.name === tag.binding;
-  const uncertain = simple && bindingScope(scope, tag.binding) !== undefined;
-  const sprite = simple && (bindings.get(tag.binding) ?? (tag.binding === "Icon" && !uncertain));
+  const owner = simple ? bindingScope(scope, tag.binding) : undefined;
+  const uncertain = simple && owner !== undefined && owner.imports?.get(tag.binding) !== true;
+  const sprite = simple && (importedSprite(scope, tag.binding) ?? (tag.binding === "Icon" && !uncertain));
   let spriteUse: SourceUse | undefined;
   const propUses = new Map<string, SourceUse>();
   let lastSpread = -1;
@@ -354,10 +368,12 @@ export function scanIconSource(
   // Visit only tagged syntax nodes. Parser locations, raw strings and parsed
   // comment contents cannot be mistaken for source syntax.
   const root: SourceScope = { names: new Set() };
-  const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode }> = [{ value: tree, scope: root }];
-  const requires: Array<{ node: SyntaxNode; scope: SourceScope; source: string; parent?: SyntaxNode }> = [];
+  const instance: SourceScope = { names: new Set(), parent: root };
+  const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode; container?: SyntaxNode }> = [
+    { value: tree, scope: root },
+  ];
+  const requires: Array<{ node: SyntaxNode; scope: SourceScope; source: string; parent?: SyntaxNode; container?: SyntaxNode }> = [];
   const tags: Array<{ node: SyntaxNode; scope: SourceScope }> = [];
-  const bindings = new Map<string, boolean>();
   while (pending.length) {
     const state = pending.pop()!;
     const node = syntax(state.value);
@@ -367,9 +383,11 @@ export function scanIconSource(
     if (node.type === "CallExpression" && identifier(node.callee) === "require") {
       const args = items(node.arguments);
       const source = args.length === 1 ? stringLiteral(args[0]) : undefined;
-      if (source !== undefined && settings.imports.has(source)) requires.push({ node, scope, source, parent: state.parent });
+      if (source !== undefined && settings.imports.has(source)) {
+        requires.push({ node, scope, source, parent: state.parent, container: state.container });
+      }
     }
-    if (settings.sprite && node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, bindings);
+    if (node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, scope.imports ??= new Map());
     if (node.type === "JSXOpeningElement" || node.type === "Component" || node.type === "RegularElement" ||
       node.type === "SvelteComponent" || node.type === "SvelteElement" || node.type === "SvelteSelf" ||
       node.type === "SlotElement") {
@@ -379,16 +397,19 @@ export function scanIconSource(
     for (let index = children.length - 1; index >= 0; index--) {
       const [key, value] = children[index];
       if (!value || typeof value !== "object") continue;
-      const nested = childScope(node, key, scope, state.parent);
+      // Svelte module bindings are visible to instance code and markup, while
+      // declarations in the instance script cannot shadow the module script.
+      const nested = node === tree && node.type === "Root" && (key === "fragment" || key === "instance")
+        ? instance : childScope(node, key, scope, state.parent);
       if (Array.isArray(value)) {
-        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node });
+        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node, container: state.parent });
       } else {
-        pending.push({ value, scope: nested, parent: node });
+        pending.push({ value, scope: nested, parent: node, container: state.parent });
       }
     }
   }
-  for (const { node, scope, source, parent } of requires) {
-    if (!bindingScope(scope, "require")) scanRequire(node, parent, source, emit);
+  for (const { node, scope, source, parent, container } of requires) {
+    if (!bindingScope(scope, "require")) scanRequire(node, parent, container, source, emit);
   }
   // Learn explicit configured props from the same component binding in this
   // file. A spread on an unobserved component is unrelated to icon usage.
@@ -410,7 +431,7 @@ export function scanIconSource(
     }
     return props;
   });
-  for (const [index, { node, scope }] of tags.entries()) scanAttributes(node, settings, bindings, scope, tagProps[index], emit);
+  for (const [index, { node, scope }] of tags.entries()) scanAttributes(node, settings, scope, tagProps[index], emit);
 }
 
 export function parseJavaScript(source: string, file: string): unknown {

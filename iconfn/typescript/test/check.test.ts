@@ -382,6 +382,64 @@ ${source}
     });
   });
 
+  it("reports both TypeScript import-equals CommonJS namespace forms as unknown", async () => {
+    const path = "src/import-equals.cts";
+    configure({ check: { ...definitions.check, include: ["src/*.cts"] } });
+    file(path, [
+      "import icons = require('$lib/icons');",
+      "export import exported = require('$lib/icons');",
+      "import unrelated = require('$lib/other');",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({
+      missing: [], unused: [], unknown: [1, 2].map((line) => ({ file: path, line, kind: "import" })),
+    });
+  });
+
+  it("evaluates a computed method key outside the parameter's scope", async () => {
+    const path = "src/computed.ts";
+    file(path, "class Preview { [require('$lib/icons').Missing](require) { return require('$lib/icons').Inner; } }");
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"],
+    });
+  });
+
+  it("uses the each binding within a Svelte key and isolates module scope", async () => {
+    const path = "src/scopes.svelte";
+    linkFixturePackage(project, "svelte");
+    file(path, [
+      "<script module>const external = require('$lib/icons').Missing;</script>",
+      "{#each loaders as require (require('$lib/icons').Skipped)}<span/>{/each}",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"],
+    });
+    file(path, [
+      "<script module>const external = require('$lib/icons').Missing;</script>",
+      "<script>const require = lookup; const ignored = require('$lib/icons').Inner;</script>",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "Missing" }]);
+  });
+
+  it("recognizes static computed CommonJS members and keeps a consumed assignment unknown", async () => {
+    const path = "src/computed.ts";
+    file(path, [
+      'const Missing = require("$lib/icons")[`Missing`];',
+      "const { ['Test' + 'Arrow']: Arrow } = require('$lib/icons');",
+      "let TestHouse; const selected = ({ TestHouse } = require('$lib/icons'))[selection];",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [{ file: path, line: 3, kind: "import" }], unused: [],
+    });
+  });
+
   it("reports unresolved module access to a configured target only", async () => {
     const path = "src/modules.ts";
     file(path, [
