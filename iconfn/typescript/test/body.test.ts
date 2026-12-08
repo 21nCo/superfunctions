@@ -68,7 +68,6 @@ describe("prepareIconBody", () => {
     '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
     '<defs><path id="shape" stroke="red" stroke-width="2"/></defs><use href="#shape" stroke="currentColor"/>',
     '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
-    '<g display="none"><path stroke="currentColor"/></g><path stroke="red" stroke-width="2"/>',
     '<path style="display:none !important; display:inline" stroke="currentColor"/><path stroke="red" stroke-width="2"/>',
     '<path class="revealed" style="display:none !important" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
     '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
@@ -119,13 +118,18 @@ describe("prepareIconBody", () => {
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
   });
 
-  it("keeps a standalone class hook eligible for host styles that reveal geometry", () => {
-    const body = '<path class="revealed" display="none" stroke="currentColor" stroke-width="2"/>';
+  it.each([
+    ['<path class="revealed" display="none" stroke="currentColor" stroke-width="2"/>', 'stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['<path display="none" stroke="currentColor" stroke-width="2"/>', 'stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['<g display="none"><path stroke="currentColor"/></g>', '<path stroke="currentColor"/>', '<path stroke="currentColor" stroke-width="var(--iconfn-stroke-width, inherit)"/>'],
+  ])("keeps widths local when host styles reveal a hidden standalone stroke", (hidden, original, tokenized) => {
+    const visible = '<path stroke="red" stroke-width="6"/><path stroke="red"/>';
+    const body = hidden + visible;
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
-      tokenStroke: true, body: body.replace('stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'),
+      tokenStroke: true, rootStroke: false, body: hidden.replace(original, tokenized) + visible,
     });
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, namespaceMissingReferences: true })).toMatchObject({
-      tokenStroke: false, body,
+      tokenStroke: false, rootStroke: false, body,
     });
   });
 

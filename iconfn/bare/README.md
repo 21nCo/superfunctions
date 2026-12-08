@@ -231,7 +231,8 @@ of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible i
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
 Standalone icons also support stroke tokens on host-provided shapes and on
-elements with a class that the host stylesheet reveals.
+strokes that host styles reveal. Hidden strokes keep their tokens local when
+no token-eligible stroke is visible by default.
 
 ## Svelte target
 

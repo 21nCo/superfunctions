@@ -23,7 +23,7 @@ export function pendingUpdate(configDir: string, configName: string) {
   const records = directory ? readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
     if (!entry.isDirectory() || !entry.name.startsWith("update-")) return [];
     const record = join(path, entry.name);
-    return owned(record, contents) && lstatSync(join(record, readyName), { throwIfNoEntry: false })?.isDirectory()
+    return lstatSync(join(record, readyName), { throwIfNoEntry: false })?.isDirectory() && owned(record, contents)
       ? [record] : [];
   }) : [];
   return { path, contents, directory, records };
@@ -36,7 +36,7 @@ function removeEmpty(directory: string): void {
     rmdirSync(directory);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
   }
 }
 
@@ -64,8 +64,8 @@ export function clearPendingUpdate(
 ): void {
   for (const record of records) {
     if (!owned(record, pending.contents)) continue;
-    rmdirSync(join(record, readyName));
     unlinkSync(join(record, ownerName));
+    removeEmpty(join(record, readyName));
     removeEmpty(record);
   }
   if (createdContainer) removeEmpty(pending.path);

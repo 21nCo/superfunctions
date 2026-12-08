@@ -17,7 +17,7 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke, rootStroke }: PreparedIcon): string {
   const withIds = instanceParts.length > 1;
   return [
     header,
@@ -53,8 +53,8 @@ function component({ name, icon, license, instanceParts, tokenStroke }: Prepared
     "      width={width === undefined ? iconSize : width}",
     "      height={height === undefined ? iconSize : height}",
     "      stroke={strokeToken ? undefined : stroke}",
+    ...(rootStroke ? ["      strokeWidth={strokeToken ?? props.strokeWidth}"] : []),
     ...(tokenStroke ? [
-      "      strokeWidth={strokeToken ?? props.strokeWidth}",
       `      style={strokeToken ? { ...props.style, "${strokeProperty}": strokeToken } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',

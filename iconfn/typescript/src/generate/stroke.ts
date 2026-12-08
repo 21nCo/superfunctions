@@ -63,33 +63,41 @@ function usesCurrentColorStroke(
   return true;
 }
 
-export function hasCurrentColorStroke(
+export function planTokenStroke(
   roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp, standalone: boolean,
-): boolean {
-  const visited = [new Set<StrokeElement>(), new Set<StrokeElement>()];
+): { rootStroke: boolean; latent: ReadonlySet<StrokeElement> } {
+  const visited = Array.from({ length: 4 }, () => new Set<StrokeElement>());
   const animated = animatedDisplayTargets(roots, elementsById);
-  const pending = roots.map((node) => ({ node, inherited: false, referenced: false }));
+  const latent = new Set<StrokeElement>();
+  const pending = roots.map((node) => ({ node, inherited: false, referenced: false, visible: true }));
   while (pending.length) {
-    const { node, inherited, referenced } = pending.pop()!;
+    const { node, inherited, referenced, visible: parentVisible } = pending.pop()!;
     if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
-    const seen = visited[Number(inherited)];
+    const { value: display, important } = presentationValue(node, "display");
+    const hidden = display?.toLowerCase() === "none" && (important || !animated.has(node));
+    if (hidden && (!standalone || important)) continue;
+    const visible = parentVisible && !hidden;
+    const seen = visited[Number(inherited) + (visible ? 0 : 2)];
     if (seen.has(node)) continue;
     seen.add(node);
-    const { value: display, important } = presentationValue(node, "display");
-    const canReveal = !important && (animated.has(node) || (standalone && Boolean(attribute(node, "class")?.trim())));
-    if (!canReveal && display?.toLowerCase() === "none") continue;
     const stroke = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
-    if (paintedElements.has(node.element) && stroke) return true;
+    let paints = paintedElements.has(node.element);
     if (node.element === "use") {
       const href = referenceTarget(node);
       const target = href && elementsById.get(href);
-      if (target) pending.push({ node: target, inherited: stroke, referenced: true });
-      else if (href && standalone && stroke) return true;
+      if (target) pending.push({ node: target, inherited: stroke, referenced: true, visible });
+      else if (href && standalone) paints = true;
     }
-    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false });
+    if (paints && stroke) {
+      if (visible) return { rootStroke: true, latent };
+      latent.add(node);
+    }
+    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false, visible });
   }
-  return false;
+  return { rootStroke: false, latent };
 }
+
+export const inheritedTokenWidth = `var(${strokeProperty}, inherit)`;
 
 export function tokenizedWidth(value: string): string {
   // Invalid widths must stay invalid so the authored cascade still works.

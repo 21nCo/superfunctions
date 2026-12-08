@@ -188,8 +188,11 @@ describe("iconfn generate", () => {
     expect(await run("--check")).toBe(accepted ? 1 : 2);
     expect(pending()).toEqual(records);
     expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
+    const unrelated = join(records[0], "ready", "keep.txt");
+    if (accepted) writeFileSync(unrelated, "hand-written file");
     expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
     expect(pending()).toEqual([]);
+    if (accepted) expect(readFileSync(unrelated, "utf8")).toBe("hand-written file");
     expect(read("PlainMark.svg")).toContain('<circle r="4"/>');
     expect(read("PlainSecond.svg")).toContain('<rect width="4"/>');
     expect(await run("--check")).toBe(0);
@@ -216,7 +219,13 @@ describe("iconfn generate", () => {
     const pending = () => pendingUpdate(project, "iconfn.config.json");
     const incomplete = join(pending().path, "update-interrupted");
     mkdirSync(incomplete, { recursive: true });
-    writeFileSync(join(incomplete, "owner.txt"), "# incomplete");
+    const owner = join(incomplete, "owner.txt");
+    writeFileSync(owner, "# incomplete");
+    const { readFileSync: realRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(readFileSync).mockImplementation((...args) => {
+      if (args[0] === join(realpathSync.native(incomplete), "owner.txt")) throw new Error("test unreadable marker");
+      return realRead(...args);
+    });
     expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
     expect(io.error).not.toHaveBeenCalled();
     expect(await run("--check")).toBe(0);
@@ -224,7 +233,7 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(await run("--check")).toBe(0);
     expect(pending().records).toEqual([]);
-    expect(readFileSync(join(incomplete, "owner.txt"), "utf8")).toBe("# incomplete");
+    expect(realRead(owner, "utf8")).toBe("# incomplete");
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {
@@ -349,6 +358,25 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(await run("--check")).toBe(0);
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
+  });
+
+  it("keeps a standalone component's hidden stroke token off the framework SVG root", async () => {
+    const shape = '<path display="none" stroke="currentColor"/><path stroke="red"/>';
+    fixtureSet(project, "plain", "MIT", { icons: { mark: { body: shape } } });
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [{ framework: "react", outDir: "react" }, { framework: "svelte", outDir: "svelte" }],
+    }));
+    expect(await run()).toBe(0);
+    for (const [target, name, rootAttribute] of [
+      ["react", "PlainMark.tsx", "strokeWidth={strokeToken"],
+      ["svelte", "PlainMark.svelte", "stroke-width={strokeToken"],
+    ]) {
+      const component = readFileSync(join(project, target, name), "utf8");
+      expect(component).toContain("var(--iconfn-stroke-width, inherit)");
+      expect(component).toContain("style={strokeToken");
+      expect(component).not.toContain(rootAttribute);
+    }
   });
 
   it.skipIf(process.platform === "win32")("refuses an existing reserved directory without changing targets", async () => {
