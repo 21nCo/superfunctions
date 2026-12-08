@@ -40,6 +40,20 @@ const restricted = new Set([
 const unavailable = new Set(["none", "noassertion", "unknown", "unlicensed"]);
 const nonCommercial = /(?:^|-)(?:nc|non-?commercial)(?:-|$)/i;
 const operators = new Set(["AND", "and", "OR", "or", "WITH", "with"]);
+const publishedTitles = new Map([
+  ["mit license", "MIT"],
+  ["isc license", "ISC"],
+  ["apache license, version 2.0", "Apache-2.0"],
+  ["apache license 2.0", "Apache-2.0"],
+  ["bsd 2-clause license", "BSD-2-Clause"],
+  ["bsd 3-clause license", "BSD-3-Clause"],
+  ["cc0 1.0 universal", "CC0-1.0"],
+  ["the unlicense", "Unlicense"],
+  ["creative commons attribution 3.0 unported", "CC-BY-3.0"],
+  ["creative commons attribution 4.0 international", "CC-BY-4.0"],
+  ["sil open font license 1.1", "OFL-1.1"],
+]);
+const nonCommercialText = /\b(?:non[ -]?commercial|not for commercial use)\b/i;
 
 function licenseIdentifier(value?: string): string | null {
   return value?.trim() ? value : null;
@@ -56,7 +70,8 @@ function refusalReason(terms: readonly string[]): string | undefined {
   if (identifiers.length === 0 || identifiers.some((term) => unavailable.has(term))) {
     return "has no known SPDX license";
   }
-  if (identifiers.some((term) => nonCommercial.test(term) || term === "ncgl-uk-2.0")) {
+  if (identifiers.some((term) => nonCommercial.test(term) || term === "ncgl-uk-2.0") ||
+    nonCommercialText.test(terms.join(" "))) {
     return "uses a non-commercial license";
   }
   return undefined;
@@ -68,6 +83,20 @@ export function classifyLicense(spdx: string | undefined): LicenseClass {
   if (attribution.has(spdx)) return "attribution";
   if (restricted.has(spdx)) return "restricted";
   return "refused";
+}
+
+function missingMetadataHint(title?: string): string {
+  if (!title) return "";
+  const name = title.trim().replace(/\s+/g, " ").toLowerCase();
+  if (nonCommercialText.test(name)) return " The published title states a non-commercial restriction.";
+  const suggested = publishedTitles.get(name);
+  return suggested ? ` Ask the set maintainer to confirm and publish ${suggested} in license.spdx.` : "";
+}
+
+function compoundHint(terms: readonly string[]): string {
+  if (terms.length < 2) return "";
+  const recognized = [...new Set(terms)].filter((term) => classifyLicense(term) !== "refused");
+  return recognized.length ? ` The published value includes recognized terms ${recognized.join(", ")}.` : "";
 }
 
 function isDeclaredLocalLicense(set: ResolvedIcon["set"], spdx: string): boolean {
@@ -85,14 +114,15 @@ export function checkLicenses(
     const spdx = licenseIdentifier(set.license?.spdx);
     if (spdx && isDeclaredLocalLicense(set, spdx)) continue;
     const subject = `${icon} (set ${JSON.stringify(set.name)}, SPDX ${spdx ? JSON.stringify(spdx) : "missing"})`;
-    const reason = refusalReason(licenseTerms(spdx));
+    const terms = licenseTerms(spdx);
+    const reason = refusalReason(terms);
     let message: string;
     if (!spdx || reason) {
-      message = `${subject} ${reason ?? "has no known SPDX license"}.`;
+      message = `${subject} ${reason ?? "has no known SPDX license"}.${spdx ? "" : missingMetadataHint(set.license?.title)}`;
     } else {
       const category = classifyLicense(spdx);
       if (category === "permissive" || category === "attribution" || allowed.has(spdx)) continue;
-      message = `${subject} is not allowed. Add ${JSON.stringify(spdx)} to allowLicenses to use it.`;
+      message = `${subject} is not allowed. Add ${JSON.stringify(spdx)} to allowLicenses to use it.${compoundHint(terms)}`;
     }
     violations.push({ icon, set: set.name, spdx, message });
   }

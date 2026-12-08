@@ -78,7 +78,8 @@ describe("checkLicenses", () => {
 
   it.each([
     "CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "PolyForm-Noncommercial-1.0.0",
-    "MIT OR NCGL-UK-2.0", "NOASSERTION", "MIT OR NOASSERTION", "UNLICENSED", "MIT AND UNLICENSED", " ",
+    "MIT OR NCGL-UK-2.0", "Creative Commons Attribution-NonCommercial 4.0 International",
+    "MIT OR (not for commercial use)", "NOASSERTION", "MIT OR NOASSERTION", "UNLICENSED", "MIT AND UNLICENSED", " ",
   ])(
     "refuses %j even when listed",
     (spdx) => {
@@ -87,6 +88,27 @@ describe("checkLicenses", () => {
       expect(violations[0].message).not.toContain("allowLicenses");
     },
   );
+  it("identifies a known free-text title without treating it as a published SPDX identifier", () => {
+    const fixture = icon("fixture");
+    fixture.set.license = { title: "Apache License, Version 2.0" };
+    const allowLicenses = ["Apache-2.0"];
+    expect(checkLicenses([fixture], { allowLicenses })[0]).toMatchObject({
+      spdx: null, message: expect.stringContaining("confirm and publish Apache-2.0 in license.spdx"),
+    });
+    expect(buildManifest([fixture])[0].spdx).toBeNull();
+  });
+
+  it("identifies known terms without choosing a license from a compound expression", () => {
+    const spdx = "(MIT OR GPL-3.0-only) AND LicenseRef-example";
+    const fixture = icon("fixture", spdx);
+    const result = checkLicenses([fixture], { allowLicenses: ["MIT", "GPL-3.0-only", "LicenseRef-example"] });
+    expect(result[0]).toMatchObject({
+      spdx, message: expect.stringContaining("The published value includes recognized terms MIT, GPL-3.0-only."),
+    });
+    expect(checkLicenses([fixture], { allowLicenses: [spdx] })).toEqual([]);
+    expect(buildManifest([fixture], { allowLicenses: [spdx] })[0]).toMatchObject({ spdx, attributionRequired: true });
+  });
+
 });
 
 describe("license manifest and notices", () => {

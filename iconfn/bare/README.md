@@ -112,6 +112,11 @@ When redistributing icons, include the license text and notices required by the
 upstream terms. IconFn reports license metadata as published by each set. It
 does not provide legal advice.
 
+IconFn can recognize some published license titles and individual terms in a
+compound SPDX value for diagnostics. Confirm a title with the set maintainer
+and use the published SPDX identifier. Approval for a compound value uses the
+full published value in `allowLicenses`.
+
 ## Pick icons from installed sets
 
 ```sh
@@ -174,6 +179,8 @@ Retry `generate` to finish it. If a write failure restored the previous pins
 and the installed sets still differ, check the diff and rerun
 `generate --update-lock`.
 
+A local SVG is validated and imported from the same file snapshot.
+
 ## Check icon usage in source files
 
 Run `iconfn check` in CI to find missing icons. Set each target's `importPath`
@@ -197,7 +204,8 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports, sprite `Icon` names such as `name="lucide-house"`
+named index imports, re-exports, direct named CommonJS accesses and destructuring,
+and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
@@ -210,7 +218,10 @@ the directory or the index. Relative wrapper paths are matched from the
 source file to the configured output directory. The check follows the local name of these imports,
 ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
-supported usages are ignored.
+supported usages are ignored. A dynamic import of a configured specifier is
+unknown, including a specifier formed from string literals. A spread can also
+be unknown when another tag using the same component binding in the same file
+explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
 default and also fail with `--unused-fail`. When a name cannot be resolved
