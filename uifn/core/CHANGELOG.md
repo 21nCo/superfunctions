@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.12
+
+- `Input` and `Textarea` accept a `field` input, a `FieldControlBinding` read from a field's control part with `getFieldControlBinding`. The control then takes the field's control id, its name unless it has its own, its disabled, read-only, required and invalid state, and its `aria-describedby` and `aria-errormessage`. `@uifn/core/primitives/field` exports `getFieldControlBinding` and `resolveFieldControlInputs`.
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
 ## 0.0.11
 
 - Keep the version aligned with the `uifn` front door and `@uifn/registry`.

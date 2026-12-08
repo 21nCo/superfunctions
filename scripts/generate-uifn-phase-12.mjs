@@ -43,6 +43,9 @@ function callbackBindings(primitive) {
   });
 }
 
+// Field labels the one control rendered inside it; Input and Textarea become that control.
+const SVELTE_FIELD_ROLES = Object.freeze({ Field: 'field', Input: 'control', Textarea: 'control' });
+
 const SVELTE_COMMIT_FOCUS = Object.freeze({
   Menubar: { name: 'svelteMenubarCommitFocus', module: 'menubar-commit-focus.js' },
 });
@@ -60,6 +63,8 @@ function definitionModule(primitive) {
   const commitFocus = SVELTE_COMMIT_FOCUS[name];
   const commitFocusImport = commitFocus ? `import { ${commitFocus.name} } from '../../internal/${commitFocus.module}';\n` : '';
   const commitFocusField = commitFocus ? `\n  commitFocus: ${commitFocus.name},` : '';
+  const fieldRole = SVELTE_FIELD_ROLES[name];
+  const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
   return `import { ${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
 import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
 ${domBindings.importLine}${commitFocusImport}
@@ -76,7 +81,7 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${domBindings.field}${commitFocusField}
+  ${runtimeField}${domBindings.field}${commitFocusField}${fieldRoleField}
 };
 `;
 }

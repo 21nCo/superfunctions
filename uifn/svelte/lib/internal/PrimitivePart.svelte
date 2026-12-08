@@ -52,7 +52,10 @@
   // Identifies this part instance's tracked ARIA reference targets across
   // node replacements and value changes; released when the part is destroyed.
   const referenceSource = {};
-  onDestroy(() => bridge.releaseIdReferenceSource(referenceSource));
+  // A field's own control part claims the field like a control rendered inside it.
+  const claimsField = initialDefinition.fieldRole === 'field' && initialPart === 'control';
+  if (claimsField) bridge.claimFieldControl(referenceSource, `${initialDefinition.name}.Control`);
+  onDestroy(() => (claimsField ? bridge.releaseFieldControl(referenceSource) : bridge.releaseIdReferenceSource(referenceSource)));
 
   let epoch = $state(0);
   const userProps = $derived(toSvelteUserPartProps(props));
@@ -101,6 +104,12 @@
       status: bridge.getStatus(),
       bridge,
     };
+  });
+
+  // The field's own control part with an app-supplied id: the label follows it while this part is the control.
+  $effect(() => {
+    if (!claimsField) return;
+    bridge.setFieldControlId(referenceSource, typeof userProps.id === 'string' && typeof partProps.id === 'string' ? partProps.id : null);
   });
 
   $effect(() => bridge.subscribe(() => {
