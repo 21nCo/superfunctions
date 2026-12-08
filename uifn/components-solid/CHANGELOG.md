@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.20
+
+- Update exact UIfn package versions for the Toast button fix.
+
 ## 0.0.19
 
 - Add `Select.Native`, a native `<select>` part for system pickers.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.21
+
+- Track `@uifn/core` and `@uifn/registry` 0.0.21 for the Toast button fix.
+
 ## 0.0.20
 
 - Track `@uifn/core` and `@uifn/registry` 0.0.20.
