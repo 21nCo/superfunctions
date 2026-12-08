@@ -1,0 +1,17 @@
+---
+title: Collections and tests
+description: Run portable request suites with assertions and reports.
+---
+
+`@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
+
+```sh
+npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/collection
+npx @apifn/cli test .apifn/collection --env development --reporter json
+```
+
+Keep environment-specific base URLs and credentials out of reusable request definitions: pass them with `--env-var KEY=value`, a `--dotenv` file, or `--allow-env NAME` for a named process variable. The runner supports assertions, bounded retries, timeouts, and console, JSON, JUnit, or silent reports.
+
+Pre-request and test scripts do not run by default: the runner rejects selected requests that contain scripts before it sends any request. Pass `--allow-scripts` (or `allowScripts: true` in code) only for a collection you trust as fully as local code. Scripts run in a Node `vm` context, which exposes host objects and is not an isolation boundary.
+
+Read the [collections reference](/docs/reference/collections) for the request model and runner options, and the [CLI reference](/docs/reference/cli) for `test` and `import` flags.

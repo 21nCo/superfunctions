@@ -131,6 +131,16 @@ export const docsProducts = {
       live: "watchfn.com",
     },
   },
+  apifn: {
+    packageName: "@apifn/docs",
+    docsDir: "apifn/docs",
+    kind: "sveltekit-cloudflare",
+    zoneName: "apifn.dev",
+    hosts: {
+      dev: "apifn.21n.site",
+      live: "apifn.dev",
+    },
+  },
   botfn: {
     packageName: "@superfunctions/botfn-docs",
     docsDir: "botfn/docs",

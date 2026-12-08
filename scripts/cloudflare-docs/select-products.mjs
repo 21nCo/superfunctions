@@ -76,6 +76,7 @@ function productsFromChangedFiles() {
     if (/^logfn\/docs\//.test(file)) selectExisting("logfn");
     if (/^uifn\/docs\//.test(file)) selectExisting("uifn");
     if (/^watchfn\/docs\//.test(file)) selectExisting("watchfn");
+    if (/^apifn\/docs\//.test(file)) selectExisting("apifn");
   }
 
   return [...selected];
