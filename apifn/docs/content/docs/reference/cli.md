@@ -165,10 +165,8 @@ checked again right before each rename: if either changed while the check ran, n
 stdout is part of the same transaction: if writing it fails, even after the write returned (a
 closed pipe), the check exits `2` and both are rolled back, unless another writer replaced or
 edited them in the meantime (the run restores a file only while it holds the inode and the exact
-bytes this run wrote), in which case their bytes are kept and the error says so. `--write` keeps
-the committed format: text `JSON.parse` accepts stays JSON, other YAML stays YAML (flow style
-included), and a missing or unreadable spec follows the suffix of the file written (a symlink's
-target). A missing destination is first reserved as an empty file and every protected path is
+bytes this run wrote), in which case their bytes are kept and the error says so. The format
+of the rewritten spec follows the `--write` option above. A missing destination is first reserved as an empty file and every protected path is
 checked again before any byte is written. POSIX has no compare-and-swap
 rename, so a replacement made between the last check and the rename itself is not detected.
 
