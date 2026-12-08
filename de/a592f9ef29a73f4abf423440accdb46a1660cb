@@ -1,0 +1,19 @@
+billfn/core/src/__tests__/billfn.test.ts
+  s_6fa80632c8ec92::t_97bde88b6ece08 1135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dea592f9ef29a73f4abf423440accdb46a1660cb",
+  "prompts": {},
+  "sessions": {
+    "s_6fa80632c8ec92": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25507-1050-7a42-a8e0-1111d3887283",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
