@@ -106,6 +106,12 @@
     };
   });
 
+  // The field's own control part with an app-supplied id: the label follows it while this part is the control.
+  $effect(() => {
+    if (!claimsField) return;
+    bridge.setFieldControlId(referenceSource, typeof userProps.id === 'string' && typeof partProps.id === 'string' ? partProps.id : null);
+  });
+
   $effect(() => bridge.subscribe(() => {
     untrack(() => {
       epoch += 1;

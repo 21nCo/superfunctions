@@ -99,6 +99,13 @@ describe('Field labels the Input or Textarea inside it', () => {
     }));
   });
 
+  it('points the label at an explicit id on a Field.Control that owns the field', async () => {
+    render(FieldControlHarness, { props: { fieldControl: 'before', fieldControlId: 'custom-control' } });
+    await settle();
+    expect(byTestId('field-control').id).toBe('custom-control');
+    expect(byTestId('label').getAttribute('for')).toBe('custom-control');
+  });
+
   it('warns on the console in development mode', async () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     render(FieldControlHarness, { props: { fieldControl: 'after', environment: { mode: 'development' } } });

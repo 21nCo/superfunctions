@@ -16,6 +16,7 @@
     remountKey?: number;
     withHiddenInput?: boolean;
     hiddenType?: string;
+    fieldControlId?: string;
   }
 
   let {
@@ -32,16 +33,17 @@
     remountKey = 0,
     withHiddenInput = false,
     hiddenType = 'hidden',
+    fieldControlId,
   }: Props = $props();
 </script>
 
 <Field.Root {invalid} {required} {readOnly} {environment}>
   <Field.Label data-testid="label">Name</Field.Label>
   {#if fieldControl === 'before'}
-    <Field.Control data-testid="field-control" />
+    <Field.Control data-testid="field-control" id={fieldControlId} />
   {/if}
   {#if withHiddenInput}
-    <Input.Root type={hiddenType} name="token" value="abc" data-testid="hidden" />
+    <Input.Root type={hiddenType} name="token" value="test-token" data-testid="hidden" />
   {/if}
   {#key remountKey}
     {#if control === 'input'}

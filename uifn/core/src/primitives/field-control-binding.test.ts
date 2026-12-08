@@ -26,11 +26,13 @@ describe('field control binding', () => {
   });
 
   it('reports no describing ids once an adapter has pruned them', () => {
-    const control = FieldContract.getParts({}, context).control;
-    const binding = getFieldControlBinding({ ...control, aria: { ...control.aria, describedby: undefined } });
+    const control = FieldContract.getParts({ invalid: true }, context).control;
+    expect(control.aria).toMatchObject({ describedby: expect.any(String), errormessage: expect.any(String) });
+    const binding = getFieldControlBinding({ ...control, aria: { ...control.aria, describedby: undefined, errormessage: undefined } });
     expect(binding.describedBy).toBeUndefined();
     expect(binding.errorMessage).toBeUndefined();
-    expect(binding).toMatchObject({ invalid: false, required: false, readOnly: false, disabled: false });
+    expect(getFieldControlBinding(FieldContract.getParts({}, context).control))
+      .toMatchObject({ invalid: false, required: false, readOnly: false, disabled: false });
     expect(Object.isFrozen(binding)).toBe(true);
   });
 
@@ -57,8 +59,8 @@ describe('field control binding', () => {
     const field: FieldControlBinding = {
       id: 'field-a-field-control',
       name: 'email',
-      disabled: false,
-      readOnly: false,
+      disabled: true,
+      readOnly: true,
       required: true,
       invalid: true,
       describedBy: 'field-a-field-error',
@@ -67,8 +69,9 @@ describe('field control binding', () => {
     const root = contract.getParts({ field }, { scopeId: 'control-a' }).root;
     expect(root.id).toBe('field-a-field-control');
     expect(root.aria).toMatchObject({ invalid: true, describedby: 'field-a-field-error', errormessage: 'field-a-field-error' });
-    expect(root.attributes).toMatchObject({ name: 'email', required: true });
-    expect(contract.getState({ field }).status).toBe('invalid');
+    expect(root.attributes).toMatchObject({ name: 'email', required: true, readonly: true });
+    expect(root.disabled).toBe(true);
+    expect(contract.getState({ field })).toMatchObject({ disabled: true, readOnly: true, required: true, invalid: true });
 
     const standalone = contract.getParts({}, { scopeId: 'control-a' }).root;
     expect(standalone.id).toContain('control-a');
