@@ -117,23 +117,34 @@ export function docsPagePath(slug?: readonly string[]): string {
   return slug?.length ? `/docs/${slug.join("/")}` : "/docs";
 }
 
-export type DocsPageLookup = (slug?: string[]) => { title: string; description?: string } | undefined;
+/** The part of a Fumadocs loader `source` that page metadata needs. */
+export type DocsPageSource = {
+  getPage(slug?: string[]): { data: unknown } | undefined;
+};
+
+type DocsFrontMatter = { title?: unknown; description?: unknown };
 
 /**
- * `generateMetadata` for a `[[...slug]]` docs route. `lookup` returns the page's
- * front matter, and `notFound` is next/navigation's, called for an unknown slug.
+ * `generateMetadata` for a `[[...slug]]` docs route, reading each page's title and
+ * description from the site's Fumadocs `source`. `notFound` is next/navigation's,
+ * called for an unknown slug.
  */
 export function docsGenerateMetadata(
-  lookup: DocsPageLookup,
+  source: DocsPageSource,
   siteName: string,
   notFound: () => never,
   env: DocsSiteEnv,
 ): (props: { params: Promise<{ slug?: string[] }> }) => Promise<DocsPageMetadata> {
   return async (props) => {
     const { slug } = await props.params;
-    const page = lookup(slug) ?? notFound();
+    const page = source.getPage(slug) ?? notFound();
+    const data = page.data as DocsFrontMatter;
     return docsPageMetadata(
-      { title: page.title, description: page.description, path: docsPagePath(slug) },
+      {
+        title: String(data.title ?? ""),
+        description: typeof data.description === "string" ? data.description : undefined,
+        path: docsPagePath(slug),
+      },
       siteName,
       env,
     );

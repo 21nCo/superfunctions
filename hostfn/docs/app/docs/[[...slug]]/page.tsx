@@ -45,9 +45,4 @@ export async function generateStaticParams() {
   return source.generateParams();
 }
 
-export const generateMetadata = docsGenerateMetadata(
-  (slug) => source.getPage(slug)?.data as { title: string; description?: string } | undefined,
-  "HostFn Docs",
-  notFound,
-  process.env,
-);
+export const generateMetadata = docsGenerateMetadata(source, "HostFn Docs", notFound, process.env);

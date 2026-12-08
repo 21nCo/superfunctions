@@ -68,9 +68,4 @@ export function generateStaticParams() {
   return source.generateParams();
 }
 
-export const generateMetadata = docsGenerateMetadata(
-  (slug) => source.getPage(slug)?.data as LoadedDocsPageData | undefined,
-  "DataFn Docs",
-  notFound,
-  process.env,
-);
+export const generateMetadata = docsGenerateMetadata(source, "DataFn Docs", notFound, process.env);

@@ -91,15 +91,28 @@ test('generated page metadata resolves the slug and rejects unknown pages', asyn
   assert.equal(docsPagePath([]), '/docs');
   assert.equal(docsPagePath(['guides', 'setup']), '/docs/guides/setup');
 
-  const pages = { 'guides/setup': { title: 'Setup', description: 'Install it.' } };
+  const pages = {
+    'guides/setup': { title: 'Setup', description: 'Install it.', body: () => null },
+    '': { title: 'Overview' },
+  };
+  const source = {
+    getPage: (slug) => {
+      const data = pages[(slug ?? []).join('/')];
+      return data ? { data } : undefined;
+    },
+  };
   const notFound = () => {
     throw new Error('NEXT_NOT_FOUND');
   };
-  const generateMetadata = docsGenerateMetadata((slug) => pages[(slug ?? []).join('/')], 'DataFn Docs', notFound, {
-    CLOUDFLARE_DOCS_DEPLOY: '1',
-  });
+  const generateMetadata = docsGenerateMetadata(source, 'DataFn Docs', notFound, { CLOUDFLARE_DOCS_DEPLOY: '1' });
   const metadata = await generateMetadata({ params: Promise.resolve({ slug: ['guides', 'setup'] }) });
+  assert.equal(metadata.title, 'Setup');
+  assert.equal(metadata.description, 'Install it.');
   assert.deepEqual(metadata.alternates, { canonical: '/docs/guides/setup' });
   assert.equal(metadata.openGraph.images[0].url, '/docs/opengraph-image.png');
+  const index = await generateMetadata({ params: Promise.resolve({}) });
+  assert.equal(index.title, 'Overview');
+  assert.equal(index.description, undefined);
+  assert.deepEqual(index.alternates, { canonical: '/docs' });
   await assert.rejects(generateMetadata({ params: Promise.resolve({ slug: ['missing'] }) }), /NEXT_NOT_FOUND/);
 });
