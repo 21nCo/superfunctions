@@ -145,6 +145,21 @@ describe('appearance profile store', () => {
     expect(store.list().map(profile => profile.name)).toEqual(['Inner']);
   });
 
+  it('rejects an invalid ID before reading the submitted appearance', () => {
+    const createId = vi.fn().mockReturnValueOnce('').mockReturnValue('test-inner-id');
+    const store = createProfileStore(undefined, { createId });
+    const appearance = {
+      ...night,
+      get shape() {
+        store.save('Inner', defaultAppearance);
+        return night.shape;
+      },
+    };
+    expect(() => store.save('Outer', appearance)).toThrow('A unique profile ID is required.');
+    expect(store.list()).toEqual([]);
+    expect(createId).toHaveBeenCalledTimes(1);
+  });
+
   it('validates trimmed names and rejects duplicate names and IDs without losing profiles', () => {
     const createId = vi.fn(() => 'test-profile-id');
     const store = createProfileStore(undefined, { createId });
@@ -190,12 +205,13 @@ describe('appearance profile store', () => {
 
   it('preserves an unread selection, row order and IDs when editing a readable profile', () => {
     const storage = createMemoryProfileStorage();
-    const opaque = { id: 'test-future-id', label: 'Future Profile', settings: {} };
+    const opaque = { id: 'test-future-id', name: 'Future Profile', settings: {} };
     const readable = { id: 'test-visible-id', name: 'Visible', appearance: {} };
     storage.set(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion: 2, activeId: opaque.id, profiles: [opaque, readable] }));
     const createId = vi.fn().mockReturnValueOnce(opaque.id).mockReturnValueOnce('test-new-id');
     const store = createProfileStore(storage, { createId });
     expect(store.active).toBeUndefined();
+    expect(() => store.save('future profile', night)).toThrow('A profile already uses that name.');
     expect(() => store.save('Colliding', night)).toThrow('A unique profile ID is required.');
     store.rename(readable.id, 'Renamed');
     const last = store.save('New', night);
@@ -211,6 +227,7 @@ describe('appearance profile store', () => {
     { id: 'test-future-id', label: 'Future Profile', settings: {} },
     { id: 'test-future-id', name: 'Future Profile', settings: {} },
     { id: 'test-future-id', name: 'Future Profile', appearance: { future: true } },
+    { id: 'test-future-id', name: 'Future Profile', appearance: { scheme: { palette: 'test-future-palette' } } },
   ])('keeps changes in memory for an incompatible newer row with %j', row => {
     const storage = createMemoryProfileStorage();
     const stored = JSON.stringify({ schemaVersion: 2, activeId: row.id, profiles: [row] });

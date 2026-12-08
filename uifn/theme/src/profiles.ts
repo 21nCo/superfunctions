@@ -62,7 +62,9 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 function hasAppearanceChoice(value: Record<string, unknown>): boolean {
-  return APPEARANCE_FIELDS.some(field => Object.hasOwn(value, field));
+  if (APPEARANCE_FIELDS.some(field => field !== 'scheme' && Object.hasOwn(value, field))) return true;
+  const scheme = record(value.scheme);
+  return scheme !== undefined && (Object.keys(scheme).length === 0 || SCHEME_FIELDS.some(field => Object.hasOwn(scheme, field)));
 }
 
 function readJson(serialized: string, repairs: AppearanceRepair[], path: string): unknown {
@@ -165,6 +167,7 @@ export function createProfileStore(
   const parser = parserOptions(options);
   const rows = new Map<string | symbol, ProfileRow>();
   const opaqueIds = new Set<string>();
+  const opaqueNames: string[] = [];
   const names = new Intl.Collator('en', { usage: 'search', sensitivity: 'accent' });
   const repairs: AppearanceRepair[] = [];
   // Keep a newer schema's unresolved selection until the user explicitly changes it.
@@ -193,6 +196,10 @@ export function createProfileStore(
     return list().some(profile => profile.id !== except && names.compare(profile.name, name) === 0);
   }
 
+  function opaqueNameTaken(name: string): boolean {
+    return opaqueNames.some(opaqueName => names.compare(opaqueName, name) === 0);
+  }
+
   if (stored) {
     if (version !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(stored, ['schemaVersion', 'activeId', 'profiles'], '', repairs);
@@ -203,6 +210,8 @@ export function createProfileStore(
         const entry = record(value);
         const id = entry?.id;
         const name = trimName(entry?.name);
+        const duplicateName = name !== undefined && nameTaken(name);
+        if (duplicateName || (name !== undefined && opaqueNameTaken(name))) conflictingRows = true;
         const savedAppearance = record(entry?.appearance);
         const opaqueAppearance = futureSchema && (!savedAppearance ||
           (Object.keys(savedAppearance).length > 0 && !hasAppearanceChoice(savedAppearance)));
@@ -215,10 +224,11 @@ export function createProfileStore(
           if (futureSchema) {
             rows.set(Symbol(), { opaque: value });
             if (typeof id === 'string') opaqueIds.add(id);
+            if (name !== undefined) opaqueNames.push(name);
           }
           continue;
         }
-        if (rows.has(id) || nameTaken(name)) {
+        if (rows.has(id) || duplicateName) {
           conflictingRows = true;
           repairs.push({ path, reason: 'invalid-field' });
           continue;
@@ -262,12 +272,21 @@ export function createProfileStore(
     return profile;
   }
 
-  function requireName(input: string, except?: string): string {
+  function requireName(input: string, existing?: AppearanceProfile): string {
     const name = typeof input === 'string' ? input.trim() : '';
     if (!name) throw new AppearanceProfileError('empty-name', 'Enter a profile name.');
     if ([...name].length > 60) throw new AppearanceProfileError('name-too-long', 'Use 60 or fewer characters for the profile name.');
-    if (nameTaken(name, except)) throw new AppearanceProfileError('duplicate-name', 'A profile already uses that name.');
+    if (name !== existing?.name && (nameTaken(name, existing?.id) || opaqueNameTaken(name))) {
+      throw new AppearanceProfileError('duplicate-name', 'A profile already uses that name.');
+    }
     return name;
+  }
+
+  function requireId(id: unknown): string {
+    if (typeof id !== 'string' || !id.trim() || rows.has(id) || opaqueIds.has(id) || activeId === id) {
+      throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
+    }
+    return id;
   }
 
   function writeProfile(id: string, name: string, appearance: AppearanceValue): AppearanceProfile {
@@ -284,17 +303,14 @@ export function createProfileStore(
     list,
     save(name, appearance) {
       const validName = requireName(name);
-      const id = (options.createId ?? randomProfileId)();
+      const id = requireId((options.createId ?? randomProfileId)());
       const value = repairAppearance(appearanceRecord(appearance), parser, [], 'appearance');
       // The caller's ID factory or appearance properties can perform another store operation.
-      if (typeof id !== 'string' || !id.trim() || rows.has(id) || opaqueIds.has(id) || activeId === id) {
-        throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
-      }
-      return writeProfile(id, requireName(validName), value);
+      return writeProfile(requireId(id), requireName(validName), value);
     },
     rename(id, name) {
       const profile = requireProfile(id);
-      const validName = requireName(name, id);
+      const validName = requireName(name, profile);
       return validName === profile.name ? profile : writeProfile(id, validName, profile.appearance);
     },
     select(id) {
