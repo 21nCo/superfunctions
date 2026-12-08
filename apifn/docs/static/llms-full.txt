@@ -634,7 +634,7 @@ const collection = openAPIToCollection(openApiDoc, {
 });
 ```
 
-The options type also accepts `includeExamples`, but the generator doesn't read it yet: a JSON request-body example is always copied into the generated request.
+The options type also accepts `includeExamples`, but the generator doesn't read it, so it has no effect: an inline JSON request-body example (`example`, or the first entry of `examples`) is always copied into the generated request. An example given as a `$ref` to `components.examples` isn't resolved, and the request body is built from the schema instead.
 
 ### routerToCollection
 
@@ -1371,7 +1371,7 @@ const entries = await provider(); // RawContentEntry[]
 | `splitByTag` | `boolean` | `true` | One entry per tag, or a single full-spec entry |
 | `baseUrl` | `string` | — | Base URL embedded in entries (for Try-It) |
 
-With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint the provider collects. It collects `get`, `post`, `put`, `patch`, `delete`, `head` and `options` operations; `trace` operations and paths that reference a Path Item through `$ref` are skipped. Path-level parameters are merged into each operation.
+With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint the provider collects. It collects `get`, `post`, `put`, `patch`, `delete`, `head` and `options` operations; `trace` operations are skipped, and a Path Item `$ref` isn't resolved, so only operations defined inline on the path are collected. Path-level parameters are merged into each operation.
 
 ---
 
