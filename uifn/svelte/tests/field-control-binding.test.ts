@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import FieldControlHarness from './fixtures/FieldControlHarness.svelte';
+import { serverContainer, useSsrHarness } from './ssr-support';
+
+const { renderSsr, hydrateStrict } = useSsrHarness('/tests/field-control-ssr-entry.ts', 'renderFieldControlSsr', FieldControlHarness);
+
+afterEach(() => cleanup());
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 3; index += 1) {
+    await tick();
+    await Promise.resolve();
+  }
+}
+
+function byTestId(id: string, scope: ParentNode = document): HTMLElement {
+  const element = scope.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  if (!element) throw new Error(`missing ${id}`);
+  return element;
+}
+
+describe('Field labels the Input or Textarea inside it', () => {
+  it.each(['input', 'textarea'] as const)('names the %s with the field label, without app-written ids', async (control) => {
+    render(FieldControlHarness, { props: { control } });
+    await settle();
+    const element = byTestId('control');
+    expect(element.tagName.toLowerCase()).toBe(control);
+    expect(byTestId('label').getAttribute('for')).toBe(element.id);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBe(element);
+  });
+
+  it.each(['input', 'textarea'] as const)('passes the field state and its rendered error to the %s', async (control) => {
+    render(FieldControlHarness, { props: { control, invalid: true, required: true, withError: true } });
+    await settle();
+    const element = byTestId('control');
+    const error = byTestId('error');
+    expect(element.getAttribute('aria-invalid')).toBe('true');
+    expect(element.hasAttribute('required')).toBe(true);
+    expect(element.getAttribute('aria-describedby')).toBe(error.id);
+    expect(element.getAttribute('aria-errormessage')).toBe(error.id);
+  });
+
+  it('names only the description and error parts that are rendered', async () => {
+    const view = render(FieldControlHarness, { props: {} });
+    await settle();
+    expect(byTestId('control').hasAttribute('aria-describedby')).toBe(false);
+
+    await view.rerender({ withDescription: true });
+    await settle();
+    expect(byTestId('control').getAttribute('aria-describedby')).toBe(byTestId('description').id);
+
+    await view.rerender({ withDescription: true, invalid: true, withError: true });
+    await settle();
+    expect(byTestId('control').getAttribute('aria-describedby'))
+      .toBe(`${byTestId('description').id} ${byTestId('error').id}`);
+
+    await view.rerender({ withDescription: false, invalid: true, withError: true });
+    await settle();
+    expect(byTestId('control').getAttribute('aria-describedby')).toBe(byTestId('error').id);
+  });
+
+  it('keeps an explicit id on the control and points the label at it', async () => {
+    const view = render(FieldControlHarness, { props: { controlId: 'customer-name' } });
+    await settle();
+    expect(byTestId('control').id).toBe('customer-name');
+    expect(byTestId('label').getAttribute('for')).toBe('customer-name');
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBe(byTestId('control'));
+
+    await view.rerender({ controlId: undefined });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+    expect(byTestId('control').id).not.toBe('customer-name');
+  });
+
+  it('keeps the first control and warns about the second', async () => {
+    const warn = vi.fn();
+    render(FieldControlHarness, { props: { fieldControl: 'after', environment: { warn } } });
+    await settle();
+    const control = byTestId('control');
+    expect(byTestId('label').getAttribute('for')).toBe(control.id);
+    expect(byTestId('field-control').hasAttribute('id')).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      details: { control: 'Input.Root', refused: 'Field.Control' },
+    }));
+  });
+
+  it('leaves the field to a Field.Control rendered first', async () => {
+    const warn = vi.fn();
+    render(FieldControlHarness, { props: { fieldControl: 'before', environment: { warn } } });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('field-control').id);
+    expect(byTestId('control').id).not.toBe(byTestId('field-control').id);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      details: { control: 'Field.Control', refused: 'Input.Root' },
+    }));
+  });
+
+  it('warns on the console in development mode', async () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    render(FieldControlHarness, { props: { fieldControl: 'after', environment: { mode: 'development' } } });
+    await settle();
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('Field.Control is not used as the Field\'s control'));
+  });
+
+  it.each(['input', 'textarea'] as const)('labels the %s in server output and keeps it through hydration', async (control) => {
+    const props = { control, withDescription: true };
+    const container = serverContainer(renderSsr(props));
+    const label = byTestId('label', container);
+    const element = byTestId('control', container);
+    expect(label.getAttribute('for')).toBe(element.id);
+    expect(element.getAttribute('aria-describedby')).toBe(byTestId('description', container).id);
+
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    assertQuiet();
+    expect(byTestId('control', container)).toBe(element);
+    expect(label.getAttribute('for')).toBe(element.id);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBe(element);
+  });
+});

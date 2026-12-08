@@ -51,7 +51,16 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly domBindings?: readonly SvelteDomBindingInstaller[];
   /** Focus work that waits for Svelte's DOM commit; none when absent. */
   readonly commitFocus?: SvelteCommitFocus;
+  /**
+   * `field`: the primitive is a field whose `label` part names one control and
+   * whose `control` part carries that control's props. `control`: rendered
+   * inside a field, the primitive becomes that field's control.
+   */
+  readonly fieldRole?: 'field' | 'control';
 }
+
+/** Svelte context through which a field's bridge reaches the controls rendered inside it. */
+export const SVELTE_FIELD_CONTEXT = Symbol('uifn.field');
 
 export interface SveltePrimitiveRenderPayload {
   readonly props: Record<string, unknown>;
@@ -289,6 +298,11 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    */
   private readonly idReferenceSources = new Map<object | string, Map<string, boolean>>();
   private projectedWithRoots = false;
+  /** The control that claimed this field first (Field.Control or an Input inside it), by its owner token. */
+  private fieldControlOwner: object | null = null;
+  private fieldControlOwnerName = '';
+  /** The claimed control's own id when it differs from the generated control id. */
+  private fieldControlId: string | null = null;
   private idReferenceChangePending = false;
 
   constructor(
@@ -494,7 +508,71 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
       project = (props) => (value === undefined ? controllerPart.getProps(props) : controllerPart.getProps(value, props));
     }
-    return this.reconcileIdReferences(project(userProps), userProps, project, source ?? elementKey(part, value));
+    let projected = project(userProps);
+    if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, source);
+    return this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
+  }
+
+  /**
+   * Claim this field for a control. The first control to claim it (in render
+   * order, so the same on the server and the client) becomes the field's
+   * control; a later one is refused and reported through the environment's
+   * `warn`, and on the console in development mode.
+   */
+  claimFieldControl(owner: object, name: string): boolean {
+    if (this.fieldControlOwner === null || this.fieldControlOwner === owner) {
+      this.fieldControlOwner = owner;
+      this.fieldControlOwnerName = name;
+      return true;
+    }
+    const message = `${name} is not used as the ${this.definition.name}'s control: ${this.fieldControlOwnerName} was rendered first. Render one control per ${this.definition.name}.`;
+    this.environment.warn?.({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      component: this.definition.name,
+      part: 'control',
+      message,
+      details: { control: this.fieldControlOwnerName, refused: name },
+    });
+    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
+    return false;
+  }
+
+  /** The claimed control's element id; the field's label follows it when it is not the generated control id. */
+  setFieldControlId(owner: object, id: string | null): void {
+    if (owner !== this.fieldControlOwner || id === this.fieldControlId) return;
+    this.fieldControlId = id;
+    this.emit();
+  }
+
+  releaseFieldControl(owner: object): void {
+    this.releaseIdReferenceSource(owner);
+    if (owner !== this.fieldControlOwner) return;
+    this.fieldControlOwner = null;
+    this.fieldControlOwnerName = '';
+    if (this.fieldControlId !== null) {
+      this.fieldControlId = null;
+      this.emit();
+    }
+  }
+
+  /**
+   * The label names the claimed control's own id. The control part's id and
+   * describing references belong to the claimed control: a Field.Control that
+   * lost the claim renders without them, so no id is duplicated.
+   */
+  private projectFieldControlClaim(part: string, props: UIFnPartProps, source: object | undefined): UIFnPartProps {
+    if (part === 'label' && this.fieldControlId !== null) {
+      return { ...props, attributes: { ...props.attributes, for: this.fieldControlId } };
+    }
+    if (part === 'control' && this.fieldControlOwner !== null && source !== undefined && source !== this.fieldControlOwner) {
+      const aria = { ...(props.aria as Record<string, unknown> | undefined) };
+      delete aria.describedby;
+      delete aria.errormessage;
+      const next = { ...props, aria: aria as UIFnPartProps['aria'] };
+      delete next.id;
+      return next;
+    }
+    return props;
   }
 
   /**

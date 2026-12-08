@@ -30,16 +30,24 @@ function primitiveMetadata() {
   });
 }
 
+/** Helpers a primitive's own entry exports beside its runtime, for adapters that import only that entry. */
+const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
+  field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs'] },
+});
+
 async function writePrimitiveEntries(primitives) {
   const entryDirectory = path.join(outputRoot, 'primitive-entries');
   mkdirSync(entryDirectory, { recursive: true });
   const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'uifn-core-primitive-entries-'));
   try {
     for (const primitive of primitives) {
+      const extras = PRIMITIVE_ENTRY_EXTRAS[primitive.id] ?? { runtime: [], types: [] };
+      const runtimeNames = [primitive.runtime, ...extras.runtime].join(', ');
+      const typeNames = [primitive.input, primitive.secondaryType, ...extras.types].map((name) => `type ${name}`).join(', ');
       const temporaryEntry = path.join(temporaryRoot, `${primitive.id}.ts`);
       writeFileSync(
         temporaryEntry,
-        `export { ${primitive.runtime} } from ${JSON.stringify(path.join(packageRoot, 'src/primitives/index.ts'))};\n`,
+        `export { ${runtimeNames} } from ${JSON.stringify(path.join(packageRoot, 'src/primitives/index.ts'))};\n`,
       );
       await buildWithTsup({
         entry: { [`primitive-entries/${primitive.id}`]: temporaryEntry },
@@ -62,7 +70,7 @@ async function writePrimitiveEntries(primitives) {
       });
       writeFileSync(
         path.join(entryDirectory, `${primitive.id}.d.ts`),
-        `export { ${primitive.runtime}, type ${primitive.input}, type ${primitive.secondaryType} } from '../primitives/index';\n`,
+        `export { ${primitive.runtime}, ${extras.runtime.map((name) => `${name}, `).join('')}${typeNames} } from '../primitives/index';\n`,
       );
     }
   } finally {

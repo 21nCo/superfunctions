@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FieldContract,
+  getFieldControlBinding,
+  InputContract,
+  resolveFieldControlInputs,
+  TextareaContract,
+  type FieldControlBinding,
+} from './index';
+
+const context = { scopeId: 'field-a' };
+
+describe('field control binding', () => {
+  it('reads the control id, name, state and describing ids from the field control part', () => {
+    const control = FieldContract.getParts({ name: 'email', invalid: true, required: true, readOnly: true, disabled: true }, context).control;
+    expect(getFieldControlBinding(control)).toEqual({
+      id: 'field-a-field-control',
+      name: 'email',
+      disabled: true,
+      readOnly: true,
+      required: true,
+      invalid: true,
+      describedBy: 'field-a-field-description field-a-field-error',
+      errorMessage: 'field-a-field-error',
+    });
+  });
+
+  it('reports no describing ids once an adapter has pruned them', () => {
+    const control = FieldContract.getParts({}, context).control;
+    const binding = getFieldControlBinding({ ...control, aria: { ...control.aria, describedby: undefined } });
+    expect(binding.describedBy).toBeUndefined();
+    expect(binding.errorMessage).toBeUndefined();
+    expect(binding).toMatchObject({ invalid: false, required: false, readOnly: false, disabled: false });
+    expect(Object.isFrozen(binding)).toBe(true);
+  });
+
+  it('combines a control’s own state with its field’s, keeping the control’s own name', () => {
+    const field: FieldControlBinding = {
+      id: 'f', name: 'field-name', disabled: false, readOnly: true, required: false, invalid: true,
+    };
+    expect(resolveFieldControlInputs({ field, name: 'own', required: true })).toMatchObject({
+      name: 'own', disabled: false, readOnly: true, required: true, invalid: true,
+    });
+    expect(resolveFieldControlInputs({ field }).name).toBe('field-name');
+    const own = { invalid: true };
+    expect(resolveFieldControlInputs(own)).toBe(own);
+  });
+
+  it.each([
+    ['Input', InputContract],
+    ['Textarea', TextareaContract],
+  ] as const)('%s adopts the field binding as its control props', (_name, contract) => {
+    const field: FieldControlBinding = {
+      id: 'field-a-field-control',
+      name: 'email',
+      disabled: false,
+      readOnly: false,
+      required: true,
+      invalid: true,
+      describedBy: 'field-a-field-error',
+      errorMessage: 'field-a-field-error',
+    };
+    const root = contract.getParts({ field }, { scopeId: 'control-a' }).root;
+    expect(root.id).toBe('field-a-field-control');
+    expect(root.aria).toMatchObject({ invalid: true, describedby: 'field-a-field-error', errormessage: 'field-a-field-error' });
+    expect(root.attributes).toMatchObject({ name: 'email', required: true });
+    expect(contract.getState({ field }).status).toBe('invalid');
+
+    const standalone = contract.getParts({}, { scopeId: 'control-a' }).root;
+    expect(standalone.id).toContain('control-a');
+    expect(standalone.aria).toMatchObject({ invalid: false });
+    expect((standalone.aria as Record<string, unknown>).describedby).toBeUndefined();
+  });
+});

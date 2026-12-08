@@ -2,6 +2,7 @@
 
 ## 0.0.12
 
+- `Input.Root` and `Textarea.Root` rendered inside `Field.Root` become the field's control: `Field.Label` names them, and the field's state, rendered description and rendered error reach them, with no ids written by the app. An explicit `id` on the control is kept and the label follows it. When a field holds both `Field.Control` and an input, the first one rendered is the control and the second is reported with an `UIFN_FIELD_CONTROL_DUPLICATE` warning.
 - Generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and `aria-controls` references point only at rendered parts after mount. A part that mounts later is referenced again, and SSR output keeps the references until hydration. Parts portalled into a container that is not attached yet count as rendered.
 - An app's own non-blank `aria-label` removes the generated `aria-labelledby` unless the part requires it, an app's own reference the part accepts is never removed, and ids the app passes through `descriptionId` or `errorId` are kept.
 - Update exact UIfn package versions.

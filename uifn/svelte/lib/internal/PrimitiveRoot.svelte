@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onDestroy, setContext, untrack } from 'svelte';
+  import { getContext, onDestroy, setContext, untrack } from 'svelte';
+  import { getFieldControlBinding, type FieldControlBinding } from '@uifn/core/primitives/field';
   import type { UIFnEnvironment } from '@uifn/core/environment';
   import {
+    SVELTE_FIELD_CONTEXT,
     SveltePrimitiveBridge,
     splitSvelteRootProps,
     type AnyRecord,
@@ -36,7 +38,20 @@
   const instanceId = $props.id();
   const initialDefinition = untrack(() => definition);
   const inputNames = initialDefinition.inputNames;
-  const initial = splitSvelteRootProps(untrack(() => runtimeProps), inputNames);
+
+  // A control rendered inside a field claims it and adopts the field's
+  // control binding (id, name, state, describing ids) as its `field` input.
+  const field = initialDefinition.fieldRole === 'control'
+    ? getContext<SveltePrimitiveBridge<any> | undefined>(SVELTE_FIELD_CONTEXT)
+    : undefined;
+  const fieldOwner = {};
+  const fieldClaimed = field?.claimFieldControl(fieldOwner, `${initialDefinition.name}.Root`) === true;
+  const readFieldBinding = (): FieldControlBinding | undefined => (fieldClaimed && field
+    ? getFieldControlBinding(field.getPartProps('control', undefined, {}, fieldOwner))
+    : undefined);
+  const withField = (props: AnyRecord, binding: FieldControlBinding | undefined): AnyRecord => (binding ? { ...props, field: binding } : props);
+
+  const initial = splitSvelteRootProps(withField(untrack(() => runtimeProps), readFieldBinding()), inputNames);
   const environment: UIFnEnvironment = {
     ...initial.environment,
     scopeId: initial.environment?.scopeId ?? `${initialDefinition.name}-${instanceId}`,
@@ -45,11 +60,18 @@
   const bridge = new SveltePrimitiveBridge(initialDefinition, initial.inputs, environment);
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
+  if (initialDefinition.fieldRole === 'field') setContext(SVELTE_FIELD_CONTEXT, bridge);
+  if (fieldClaimed && field) onDestroy(() => field.releaseFieldControl(fieldOwner));
 
   const referenceSource = {};
 
   let epoch = $state(0);
-  const split = $derived(splitSvelteRootProps(runtimeProps, inputNames));
+  let fieldEpoch = $state(0);
+  const fieldBinding = $derived.by(() => {
+    fieldEpoch;
+    return readFieldBinding();
+  });
+  const split = $derived(splitSvelteRootProps(withField(runtimeProps, fieldBinding), inputNames));
   const userProps = $derived(toSvelteUserPartProps(split.dom));
   const partProps = $derived.by(() => {
     epoch;
@@ -84,6 +106,22 @@
 
   $effect(() => {
     bridge.update(split.inputs);
+  });
+
+  // The field re-projects when its state or rendered description and error change.
+  $effect(() => (fieldClaimed && field
+    ? field.subscribe(() => {
+      untrack(() => {
+        fieldEpoch += 1;
+      });
+    })
+    : undefined));
+
+  // An app-supplied id wins over the field's control id; the label follows it.
+  $effect(() => {
+    if (!fieldClaimed || !field) return;
+    const id = typeof partProps.id === 'string' ? partProps.id : null;
+    field.setFieldControlId(fieldOwner, id !== null && id !== fieldBinding?.id ? id : null);
   });
 
   onDestroy(() => bridge.destroy());

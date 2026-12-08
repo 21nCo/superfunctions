@@ -63,6 +63,24 @@ An app's own value is kept when the part accepts it. A non-blank `aria-label` wi
 
 SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing.
 
+## Field controls
+
+An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the field's control, with no ids written by the app:
+
+```svelte
+<Field.Root invalid>
+  <Field.Label>Name</Field.Label>
+  <Input.Root />
+  <Field.Error>Enter a name.</Field.Error>
+</Field.Root>
+```
+
+- The input takes the field's control id, so `Field.Label` names it.
+- The field's `disabled`, `readOnly`, `required` and `invalid` state reaches it (a flag set on either the field or the input is set), and so does the field's `name` unless the input has its own.
+- Its `aria-describedby` names the `Field.Description` and `Field.Error` parts that are rendered, and its `aria-errormessage` names the error while the field is invalid.
+- An explicit `id` on the input is kept, and the label's `for` follows it. During SSR the label still names the generated id; it follows the input's own id after hydration.
+- `Field.Control` stays available for custom controls. A field has one control: the first one rendered (a `Field.Control` or an input) is it. A later one is reported through the environment's `warn` with the code `UIFN_FIELD_CONTROL_DUPLICATE`, and on the console when the field's environment `mode` is `development`. A `Field.Control` that is not the field's control renders without the control id and references.
+
 ## Forms and portals
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.
