@@ -53,7 +53,10 @@ const publishedTitles = new Map([
   ["creative commons attribution 4.0 international", "CC-BY-4.0"],
   ["sil open font license 1.1", "OFL-1.1"],
 ]);
-const nonCommercialText = /\b(?:non[\s_-]*commercial|not[\s_-]+for[\s_-]+commercial[\s_-]+use)\b/i;
+function mentionsNonCommercial(value: string): boolean {
+  const words = value.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+  return /(?:^| )(?:non ?commercial|not for commercial use)(?: |$)/i.test(words);
+}
 
 function licenseIdentifier(value?: string): string | null {
   return value?.trim() ? value : null;
@@ -71,7 +74,7 @@ function refusalReason(terms: readonly string[]): string | undefined {
     return "has no known SPDX license";
   }
   if (identifiers.some((term) => nonCommercial.test(term) || term === "ncgl-uk-2.0") ||
-    nonCommercialText.test(terms.join(" "))) {
+    mentionsNonCommercial(terms.join(" "))) {
     return "uses a non-commercial license";
   }
   return undefined;
@@ -88,7 +91,7 @@ export function classifyLicense(spdx: string | undefined): LicenseClass {
 function missingMetadataHint(title?: string): string {
   if (!title) return "";
   const name = title.trim().replace(/\s+/g, " ").toLowerCase();
-  if (nonCommercialText.test(name)) return " The published title states a non-commercial restriction.";
+  if (mentionsNonCommercial(name)) return " The published title states a non-commercial restriction.";
   const suggested = publishedTitles.get(name);
   return suggested ? ` Ask the set maintainer to confirm and publish ${suggested} in license.spdx.` : "";
 }
