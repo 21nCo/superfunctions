@@ -67,6 +67,14 @@ describe('versioned appearance values', () => {
     const parsed = parseAppearance(JSON.stringify({ scheme: { mode: 'dark' }, density: 'compact', appearance }));
     expect(parsed).toEqual({ appearance: night, repairs: [{ path: 'appearance.appearance', reason: 'unknown-field' }] });
   });
+
+  it('repairs an invalid legacy scheme without applying nested metadata', () => {
+    const parsed = parseAppearance('{"scheme":null,"appearance":{"density":"compact"}}');
+    expect(parsed).toEqual({ appearance: defaultAppearance, repairs: [
+      { path: 'appearance.appearance', reason: 'unknown-field' },
+      { path: 'appearance.scheme', reason: 'invalid-field' },
+    ] });
+  });
 });
 
 describe('appearance profile store', () => {

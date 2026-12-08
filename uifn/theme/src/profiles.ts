@@ -61,7 +61,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-function hasAppearanceChoice(value: Record<string, unknown>): boolean {
+function hasKnownAppearanceChoice(value: Record<string, unknown>): boolean {
   if (APPEARANCE_FIELDS.some(field => field !== 'scheme' && Object.hasOwn(value, field))) return true;
   const scheme = record(value.scheme);
   return scheme !== undefined && (Object.keys(scheme).length === 0 || SCHEME_FIELDS.some(field => Object.hasOwn(scheme, field)));
@@ -120,10 +120,10 @@ export function parseAppearance(serialized: string, registry: AppearanceProfileR
   const envelope = record(parsed);
   const options = parserOptions(registry);
   let value = parsed;
-  const hasLegacyChoices = envelope && hasAppearanceChoice(envelope);
+  const hasLegacyFields = envelope && APPEARANCE_FIELDS.some(field => Object.hasOwn(envelope, field));
   const explicitlyVersioned = envelope && Object.hasOwn(envelope, 'schemaVersion');
   if (envelope && (Object.hasOwn(envelope, 'appearance') || Object.hasOwn(envelope, 'schemaVersion')) &&
-      (!hasLegacyChoices || (explicitlyVersioned && record(envelope.appearance)))) {
+      (!hasLegacyFields || (explicitlyVersioned && record(envelope.appearance)))) {
     if (envelope.schemaVersion !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(envelope, ['schemaVersion', 'appearance'], '', repairs);
     value = envelope.appearance;
@@ -214,7 +214,7 @@ export function createProfileStore(
         if (duplicateName || (name !== undefined && opaqueNameTaken(name))) conflictingRows = true;
         const savedAppearance = record(entry?.appearance);
         const opaqueAppearance = futureSchema && (!savedAppearance ||
-          (Object.keys(savedAppearance).length > 0 && !hasAppearanceChoice(savedAppearance)));
+          (Object.keys(savedAppearance).length > 0 && !hasKnownAppearanceChoice(savedAppearance)));
         if (typeof id === 'string' && id.trim()) {
           if (seenIds.has(id)) conflictingRows = true;
           seenIds.add(id);
