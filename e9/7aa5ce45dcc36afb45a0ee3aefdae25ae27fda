@@ -1,0 +1,22 @@
+uifn/registry/src/__tests__/preset-cli.test.ts
+  s_0b69746b0c6e0a::t_3fc87628a78136 513-514
+  s_0b69746b0c6e0a::t_b679a45bdc913a 515
+uifn/registry/src/npm-workspaces.ts
+  s_0b69746b0c6e0a::t_6c10d33c87cadb 2,4,9,12,15-24,73-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e97aa5ce45dcc36afb45a0ee3aefdae25ae27fda",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

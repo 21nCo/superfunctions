@@ -1,0 +1,47 @@
+packages/db/README.md
+  s_bba9182bfbb747::t_8ca8c0626a10fa 282-285,300-302
+packages/db/src/adapter/types.ts
+  s_bba9182bfbb747::t_b27e2e0748086f 59-63
+packages/db/src/adapters/kysely/index.ts
+  s_ff992bc4f9a213::t_433c10fb6bb8e6 173-174
+packages/db/src/adapters/sqlite-metadata.ts
+  s_bba9182bfbb747::t_fad6d8e8a009c3 125-128
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_bba9182bfbb747::t_0b3c2649cc8f85 5-8,27,121,168-172,178-184,197-211,216
+packages/db/src/testing/sqlite-inspection-fixture.mjs
+  s_7025262aca774a::t_36532146521df2 34
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_7025262aca774a::t_a0c028ef7a032c 42-49,95,105-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8ffcee25e2e684bc47578bd86e0fd2d7d993ed8",
+  "prompts": {},
+  "sessions": {
+    "s_7025262aca774a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25197-2bc1-7c32-8d79-5a9b71e2a705",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bba9182bfbb747": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9452d26d-c113-491e-82b5-5f2f2f6fa306",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_ff992bc4f9a213": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25198-c939-7da0-99d0-beb6d0b9cbe8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
