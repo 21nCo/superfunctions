@@ -1,0 +1,28 @@
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_9fddeaead5558e 127
+apifn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_b3e6b2d9cdac0b 638,1374,1591
+  s_baff4645bebecd::t_d46a9fca796980 58-59,637
+apifn/docs/content/docs/reference/collections.md
+  s_baff4645bebecd::t_cb3995b81d0069 77-78
+apifn/docs/content/docs/reference/docsfn.md
+  s_baff4645bebecd::t_3edc8a1294514e 51
+apifn/docs/content/docs/diff-and-ci.md
+  s_baff4645bebecd::t_9468489b1b3c3e 23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "640f344a3b5ab8aec732caaf61cdda222c2aa5a3",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
