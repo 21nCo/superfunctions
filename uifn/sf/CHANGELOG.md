@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.11
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
 ## 0.1.0-experimental.10
 
 - Update exact UIfn package versions for the profile storage conflict protection.

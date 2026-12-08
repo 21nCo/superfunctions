@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
 ## 0.0.18
 
 - Update exact UIfn package versions for the profile storage conflict protection.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+
+- Apply optional coarse-pointer control dimensions in theme CSS and runtime mounts.
+
 ## 0.0.12
 
 - Keep stale appearance profile changes in memory when storage contains a newer snapshot.
