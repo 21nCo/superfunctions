@@ -4,7 +4,8 @@ import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
 import {
   CamelCasePlugin, ColumnNode, CommonTableExpressionNameNode, CommonTableExpressionNode, Kysely,
-  ParseJSONResultsPlugin, ReferenceNode, SqliteDialect, WithNode, sql, type KyselyPlugin,
+  ParseJSONResultsPlugin, ReferenceNode, SelectModifierNode, SetOperationNode, SqliteDialect, WithNode, sql,
+  type KyselyPlugin,
 } from 'kysely';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
@@ -178,10 +179,13 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
 
+const decoyRows = sql`SELECT entry_id, restrict_parent FROM ${sql.table(model)}`;
+const compoundRows = [{ entryId: 1, restrictParent: null }, { entryId: 50, restrictParent: null }];
+
 it.each<{
   scenario: string;
   transformQuery: KyselyPlugin['transformQuery'];
-  expectedRow: Record<string, unknown>;
+  expectedRows: Record<string, unknown>[];
 }>([
   {
     scenario: 'rewrites the combined CRUD projection',
@@ -197,7 +201,7 @@ it.each<{
         }),
       };
     },
-    expectedRow: { entryId: 1, passiveParent: null },
+    expectedRows: [{ entryId: 1, passiveParent: null }],
   },
   {
     scenario: 'shadows the table with a CTE',
@@ -207,16 +211,34 @@ it.each<{
       const cte = CommonTableExpressionNode.create(CommonTableExpressionNameNode.create(table), selection.toOperationNode());
       return { ...node, with: WithNode.create(cte) };
     },
-    expectedRow: { entryId: 1, restrictParent: 50 },
+    expectedRows: [{ entryId: 1, restrictParent: 50 }],
   },
-])('rejects inspection when a Kysely plugin $scenario', async ({ transformQuery, expectedRow }) => {
+  {
+    scenario: 'unions rows from another table',
+    transformQuery({ node }) {
+      if (node.kind !== 'SelectQueryNode') return node;
+      return { ...node, setOperations: [SetOperationNode.create('union', decoyRows.toOperationNode(), true)] };
+    },
+    expectedRows: compoundRows,
+  },
+  {
+    scenario: 'adds a compound query through a raw modifier',
+    transformQuery({ node }) {
+      if (node.kind !== 'SelectQueryNode') return node;
+      const modifier = SelectModifierNode.createWithExpression(sql`UNION ALL ${decoyRows}`.toOperationNode());
+      return { ...node, endModifiers: [modifier] };
+    },
+    expectedRows: compoundRows,
+  },
+])('rejects inspection when a Kysely plugin $scenario', async ({ transformQuery, expectedRows }) => {
   const { adapter, statements } = await openKysely([{
     transformQuery,
     async transformResult({ result }) { return result; },
   }]);
-  const fields = ['entryId', 'restrictParent'];
-  expect(await adapter.findOne({ model, where: [{ field: 'entryId', operator: 'eq', value: 1 }], select: fields }))
-    .toEqual(expectedRow);
+  const fields = ['restrictParent', 'entryId'];
+  const rows = await adapter.findMany({ model, where: [{ field: 'entryId', operator: 'eq', value: 1 }], select: fields });
+  expect(rows).toHaveLength(expectedRows.length);
+  expect(rows).toEqual(expect.arrayContaining(expectedRows));
 
   const statementCount = statements.length;
   await expectInspectionRejects(adapter, { model, fields }, AdapterErrorCode.SCHEMA_INVALID);

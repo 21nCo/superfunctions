@@ -170,7 +170,11 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           const node: SelectQueryNode = applySelect(query, select).toOperationNode();
           const from = node.from?.froms;
           const table = from?.[0] as TableNode | undefined;
-          if (node.with || node.joins?.length || from?.length !== 1 || table?.kind !== 'TableNode') {
+          if (
+            from?.length !== 1 || table?.kind !== 'TableNode' || node.with || node.joins?.length ||
+            node.setOperations?.length || node.frontModifiers?.some((modifier) => modifier.rawModifier) ||
+            node.endModifiers?.some((modifier) => modifier.rawModifier)
+          ) {
             throw new Error('SQLite inspection requires a single plain Kysely table');
           }
           return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
