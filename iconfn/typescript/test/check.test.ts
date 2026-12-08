@@ -396,9 +396,12 @@ ${source}
     });
   });
 
-  it("evaluates a computed method key outside the parameter's scope", async () => {
+  it.each([
+    "[require('$lib/icons').Missing](require)",
+    "decorated(@(require('$lib/icons').Missing) require: unknown)",
+  ])("evaluates method keys and parameter decorators outside the parameter scope: %s", async (signature) => {
     const path = "src/computed.ts";
-    file(path, "class Preview { [require('$lib/icons').Missing](require) { return require('$lib/icons').Inner; } }");
+    file(path, `class Preview { ${signature} { return require('$lib/icons').Inner; } }`);
     expect(await run("--json")).toBe(1);
     expect(output()).toEqual({
       missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
@@ -420,8 +423,38 @@ ${source}
     });
     file(path, [
       "<script module>const external = require('$lib/icons').Missing;</script>",
-      "<script>const require = lookup; const ignored = require('$lib/icons').Inner;</script>",
+      "<script>var require = lookup; const ignored = require('$lib/icons').Inner;</script>",
     ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "Missing" }]);
+  });
+
+  it("does not infer props across unresolved this receivers", async () => {
+    file("src/receivers.tsx", [
+      "class First { render() { return <this.Tile icon='test:house'/>; } }",
+      "class Second { render() { return <this.Tile {...props}/>; } }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it("keeps the outer component binding when a nested namespace only declares types", async () => {
+    const path = "src/erased.tsx";
+    file(path, [
+      "function render() {",
+      "  namespace Tile { export type Slot = string; }",
+      "  return <Tile {...props}/>;",
+      "}",
+      "const usage = <Tile icon='test:house'/>;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 3, kind: "prop" }] });
+  });
+
+  it("recognizes optional CommonJS loads of the configured specifier", async () => {
+    const path = "src/optional.cts";
+    configure({ check: { ...definitions.check, include: ["src/*.cts"] } });
+    file(path, "const card = require?.('$lib/icons').Missing;");
     expect(await run("--json")).toBe(1);
     expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "Missing" }]);
   });

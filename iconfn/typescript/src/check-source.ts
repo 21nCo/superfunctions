@@ -183,19 +183,42 @@ interface SourceScope extends Bindings {
   functionScope?: boolean;
   namespace?: Bindings;
   exportedHere?: Set<string>;
+  parameterDecoratorScope?: SourceScope;
 }
 
 const runtimeFunctions = new Set([
   "ArrowFunctionExpression", "FunctionDeclaration", "FunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod",
 ]);
+const methods = new Set(["ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
 const blockScopes = new Set(["BlockStatement", "CatchClause", "ForStatement", "ForInStatement", "ForOfStatement", "Fragment"]);
 const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", "TSEnumDeclaration", "TSModuleDeclaration", "TSImportEqualsDeclaration"]);
+
+const erasedDeclarations = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration", "TSDeclareFunction", "EmptyStatement"]);
+
+function isRuntimeDeclaration(node: SyntaxNode): boolean {
+  if (node.declare || node.importKind === "type" || node.exportKind === "type" || erasedDeclarations.has(node.type)) return false;
+  if (node.type === "TSModuleDeclaration") {
+    const body = syntax(node.body);
+    return body !== undefined && isRuntimeDeclaration(body);
+  }
+  if (node.type === "TSModuleBlock") {
+    return items(node.body).some((item) => {
+      const declaration = syntax(item);
+      return declaration !== undefined && isRuntimeDeclaration(declaration);
+    });
+  }
+  if (node.type === "ExportNamedDeclaration" && node.declaration) {
+    const declaration = syntax(node.declaration);
+    return declaration !== undefined && isRuntimeDeclaration(declaration);
+  }
+  return true;
+}
 
 function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
   if (parent.namespace) {
     const declaration = node.type === "ExportNamedDeclaration" && node.exportKind !== "type" ? syntax(node.declaration)
       : node.type === "TSImportEqualsDeclaration" && node.isExport ? node : undefined;
-    if (declaration && !declaration.declare && declaration.importKind !== "type") {
+    if (declaration && isRuntimeDeclaration(declaration)) {
       const exported = new Set<string>();
       if (runtimeDeclarations.has(declaration.type)) collectNames(declaration.id, exported);
       if (declaration.type === "VariableDeclaration") {
@@ -208,14 +231,15 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
       }
     }
   }
-  if (runtimeDeclarations.has(node.type) && !node.declare && node.importKind !== "type") collectNames(node.id, parent.names);
+  if (runtimeDeclarations.has(node.type) && isRuntimeDeclaration(node)) collectNames(node.id, parent.names);
   if (node.type === "VariableDeclaration" && !node.declare) {
     let owner = parent;
     if (node.kind === "var") while (owner.parent && !owner.functionScope) owner = owner.parent;
     for (const declaration of items(node.declarations)) collectNames(syntax(declaration)?.id, owner.names);
   }
   if (runtimeFunctions.has(node.type)) {
-    const scope = { names: new Set<string>(), parent };
+    const scope: SourceScope = { names: new Set(), parent };
+    if (methods.has(node.type)) scope.parameterDecoratorScope = parent;
     if (node.type === "FunctionExpression") collectNames(node.id, scope.names);
     for (const parameter of items(node.params)) collectNames(parameter, scope.names);
     return scope;
@@ -238,7 +262,7 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
   if (node.type === "TSModuleDeclaration" && key === "body") {
     const name = identifier(node.id);
     const lexical: SourceScope = { names: new Set(), parent, functionScope: true };
-    if (!name || node.declare || node.global) return lexical;
+    if (!name || node.global || !isRuntimeDeclaration(node)) return lexical;
     const dotted = container?.type === "TSModuleDeclaration";
     const shared = dotted || container?.type === "ExportNamedDeclaration";
     const owner = shared ? parent.namespace ?? parent : parent;
@@ -252,8 +276,8 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
     lexical.namespace = exports;
     return lexical;
   }
-  if ((node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassPrivateMethod") &&
-    (key === "key" || key === "decorators")) return parent.parent ?? parent;
+  if (key === "decorators" && parent.parameterDecoratorScope) return parent.parameterDecoratorScope;
+  if (key === "key" && methods.has(node.type)) return parent.parent ?? parent;
   if (key === "body" && runtimeFunctions.has(node.type)) return { names: new Set(), parent, functionScope: true };
   if (node.type === "SwitchStatement" && key === "cases") return { names: new Set(), parent };
   if (node.type === "EachBlock" && (key === "body" || key === "key")) {
@@ -313,7 +337,7 @@ function componentTag(node: SyntaxNode): ComponentTag | undefined {
     name = syntax(name.object);
   }
   const binding = identifier(name);
-  if (binding && (members.length || !/^[a-z]/.test(binding)) && !binding.includes("-")) {
+  if (binding && binding !== "this" && (members.length || !/^[a-z]/.test(binding)) && !binding.includes("-")) {
     return { binding, name: [binding, ...members.reverse()].join(".") };
   }
 }
@@ -368,7 +392,7 @@ export function scanIconSource(
   // Visit only tagged syntax nodes. Parser locations, raw strings and parsed
   // comment contents cannot be mistaken for source syntax.
   const root: SourceScope = { names: new Set() };
-  const instance: SourceScope = { names: new Set(), parent: root };
+  const instance: SourceScope = { names: new Set(), parent: root, functionScope: true };
   const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode; container?: SyntaxNode }> = [
     { value: tree, scope: root },
   ];
@@ -380,7 +404,7 @@ export function scanIconSource(
     if (!node) continue;
     const scope = enterScope(node, state.scope);
     if (moduleReferences.has(node.type)) scanImport(node, settings.imports, emit);
-    if (node.type === "CallExpression" && identifier(node.callee) === "require") {
+    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(node.callee) === "require") {
       const args = items(node.arguments);
       const source = args.length === 1 ? stringLiteral(args[0]) : undefined;
       if (source !== undefined && settings.imports.has(source)) {
