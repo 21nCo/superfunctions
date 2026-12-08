@@ -30,13 +30,17 @@ function runNpm(args, cwd, env = process.env) {
   return run("npm", args, cwd, env);
 }
 
-function pack(workspace, files, build) {
+function pack(workspace, files, build, fixtureVersion) {
   const packageDir = join(repo, workspace);
-  const staging = join(temp, basename(workspace));
+  const staging = join(temp, fixtureVersion ? `${basename(workspace)}-${fixtureVersion}` : basename(workspace));
   const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   mkdirSync(staging);
   for (const path of ["package.json", ...files]) {
     cpSync(join(packageDir, path), join(staging, path), { recursive: true });
+  }
+  if (fixtureVersion) {
+    manifest.version = fixtureVersion;
+    writeFileSync(join(staging, "package.json"), JSON.stringify(manifest));
   }
   if (build) runNpm(["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
   const [archive] = JSON.parse(runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
@@ -160,6 +164,17 @@ try {
     mkdirSync(join(temp, "src"));
     writeFileSync(join(temp, "src", "app.tsx"), 'const app = <div title="nothing to check" />;');
     assert.deepEqual(JSON.parse(invoke("check", "--json")), { missing: [], unused: [], unknown: [] });
+    const oldCli = pack("iconfn/cli", ["README.md"], true, "0.0.0-test-only");
+    install([core, bare, oldCli]);
+    const command = `npx @iconfn/cli@${version}`;
+    const installedMismatch = spawnSync(process.execPath, [join(temp, oldCli.installed, oldCli.manifest.bin.iconfn), "--version"], {
+      cwd: temp, encoding: "utf8", timeout: 20_000, env,
+    });
+    assert.equal(installedMismatch.status, 1, installedMismatch.stderr);
+    assert.ok(installedMismatch.stderr.includes(`Run ${command}`), installedMismatch.stderr);
+    assert.throws(() => runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), { status: 1 });
+    install([cli]);
+    assert.equal(runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), version);
     console.log(`Checked ${bare.archive.filename}: SDK-only install and version-matched ${cli.archive.filename}`);
   }
 } finally {

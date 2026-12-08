@@ -121,13 +121,13 @@ jobs:
         if: '!inputs.channel_only'
         run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
 
-      # IconFn's packed consumer uses the tarballs from the checked-in workspace lockfile offline.
+      # The IconFn CLI builds from the core workspace. Its packed consumer uses both workspaces' locked tarballs offline.
       - name: Install locked IconFn dependencies
-        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@iconfn/core'"
-        run: npm ci --workspace @iconfn/core --include-workspace-root=false
+        if: "!inputs.channel_only && (steps.resolve.outputs.pkg_name == '@iconfn/core' || steps.resolve.outputs.pkg_name == '@iconfn/cli')"
+        run: npm ci --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
 
       - name: Install package dependencies
-        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core'"
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli'"
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
         run: npm install --workspaces=false --package-lock=false
 
