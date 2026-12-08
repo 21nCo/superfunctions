@@ -80,7 +80,7 @@ Use the generators directly when you need a mock payload without a server.
 
 ### generateResponse
 
-Sort the operation's response keys as strings and pick the first that starts with `2` (or, with none, the first sorted key), so `200` is chosen over a `201` declared before it and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and a `default`-only response has no usable status, so neither can be served.
+Sort the operation's response keys as strings and pick the first that starts with `2` (or, with none, the first sorted key), so `200` is chosen over a `201` declared before it and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and an inline `default`-only response has no usable status, so neither can be served. A response given as a `$ref` is returned with an empty body, and with status `200` when its key isn't numeric (such as a `default` `$ref`).
 
 ```typescript
 import { generateResponse } from "@apifn/mock";

@@ -248,7 +248,7 @@ const jar = createCookieJar();
 const client = createFetchHttpClient({ cookieJar: jar, followRedirects: true, maxRedirects: 10 });
 ```
 
-The built-in fetch client handles redirects manually, strips the `authorization`, `cookie`, `proxy-authorization`, `x-api-key` and `x-auth-token` headers on cross-origin redirects (other headers, including those listed in `redactHeaders`, are forwarded, so turn off `followRedirects` for requests that carry credentials in other headers), downgrades 303 to GET, and injects/stores cookies via the jar.
+The built-in fetch client handles redirects manually, strips the `authorization`, `cookie`, `proxy-authorization`, `x-api-key` and `x-auth-token` headers on cross-origin redirects (other headers, including those listed in `redactHeaders`, are forwarded, so turn off `followRedirects` for requests that carry credentials in other headers; the stripped `cookie` header is replaced by the jar's cookies that match the redirect target, so a cookie scoped to a parent domain still reaches a sibling subdomain), downgrades 303 to GET, and injects/stores cookies via the jar.
 
 ## License
 
