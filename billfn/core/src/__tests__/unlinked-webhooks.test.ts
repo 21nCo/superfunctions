@@ -2543,7 +2543,7 @@ describe('mutation windows, replaced references and regained references (PR #308
    */
   async function committedMutation(
     name: string,
-    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean } = {}
+    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync' } = {}
   ) {
     const db = options.db ?? memoryAdapter({ debug: false });
     const clock = { current: new Date('2026-11-01T00:00:01.000Z') };
@@ -2576,15 +2576,16 @@ describe('mutation windows, replaced references and regained references (PR #308
     await deliver(billfn, [bootstrapEvent(name, { chargeId: options.chargeless ? undefined : `pay_${name}` })]);
     await worker?.runNext();
     await runMutation(billfn, options.operation ?? 'resumeSubscription', { principalId: `${name}_user` }, options.targetPriceId);
-    if (options.retirePrice) {
+    const retirePrice = () => {
       for (const plan of testCatalog.plans) plan.prices.length = 0;
-    }
+    };
+    if (options.retirePrice === true) retirePrice();
     clock.current = new Date('2026-11-01T00:00:04.000Z');
     const stored = async () => (await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' }))[0];
     const watermark = async () => (await stored())?.metadata?.billfnProviderEventOccurredAt;
     const processed = async (eventId: string) =>
       Boolean((await db.findOne<BillFnWebhookReceipt>({ model: 'webhookReceipts', where: [{ field: 'providerEventId', operator: 'eq', value: eventId }], namespace: 'billfn' }))?.processedAt);
-    return { db, clock, billfn, worker, stored, watermark, processed };
+    return { db, clock, billfn, worker, stored, watermark, processed, retirePrice };
   }
 
   function at(name: string, label: string, status: SubscriptionStatus, second: string, extra: { chargeId?: string; productId?: string; withSubscription?: boolean } = {}) {
@@ -2611,12 +2612,15 @@ describe('mutation windows, replaced references and regained references (PR #308
     };
   }
 
-  it.each(['throws', 'returns nothing'] as const)(
-    'keeps the committed state and enqueues a sync when a window read %s',
-    async (mode) => {
+  it.each([['throws', false], ['returns nothing', false], ['throws', true]] as const)(
+    'keeps a queued sync after a read %s (price retired before sync: %s)',
+    async (mode, retireOnSync) => {
       const failing = { value: true };
       const name = mode === 'throws' ? 'window_throw' : 'window_null';
-      const env = await committedMutation(name, { read: recoveringRead(failing, mode, 'canceled', { product_id: 'pdt_team_month' }), queued: true });
+      const env = await committedMutation(name, {
+        read: recoveringRead(failing, mode, 'canceled', { product_id: 'pdt_team_month' }),
+        queued: true, retirePrice: retireOnSync ? 'on-sync' : false
+      });
 
       await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { productId: 'pdt_team_month' })]);
       expect(await env.worker?.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
@@ -2625,10 +2629,17 @@ describe('mutation windows, replaced references and regained references (PR #308
       expect(await env.watermark()).toBe(COMMITTED_AT);
       expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
 
-      // The enqueued sync reads the provider once it recovers and applies the product the live record names.
+      if (retireOnSync) {
+        env.retirePrice();
+        await expect(env.worker?.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+        expect(await env.watermark()).toBe(COMMITTED_AT);
+        env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+      }
       failing.value = false;
       expect(await env.worker?.runNext()).toMatchObject({ kind: 'subscription-sync', status: 'succeeded' });
-      expect(await env.stored()).toMatchObject({ status: 'canceled', planKey: 'team', priceId: 'price_team_dodo_month' });
+      expect(await env.stored()).toMatchObject({
+        status: 'canceled', planKey: retireOnSync ? 'pro' : 'team', priceId: retireOnSync ? 'price_pro_dodo_month' : 'price_team_dodo_month'
+      });
       expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('inactive');
       expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
     }

@@ -2759,12 +2759,26 @@ async function syncSubscriptionByIdForJob(
   const candidate = candidatePriceId
     ? findCatalogPriceReference(deps.catalog, subscription.provider, [candidatePriceId])
     : null;
-  const live = await fetchLiveSubscription(deps, subscription, candidate ?? undefined);
-  if (!live) {
-    return;
+  const window = readMutationStartedAt(subscription);
+  try {
+    const live = await fetchLiveSubscription(deps, subscription, candidate ?? undefined);
+    if (window && (!live || (!live.price && live.chargeUnconfirmed))) {
+      throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the state covered by the mutation window' });
+    }
+    if (!live) return;
+    await assertLease();
+    await applyLiveProviderState(deps, { billingAccount, subscription, ...live });
+    if (window && !live.price) {
+      const current = await getSubscriptionById(deps, subscription.id);
+      if (current && readMutationStartedAt(current) === window) {
+        throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'The linked read did not settle the mutation window' });
+      }
+    }
+  } catch (error) {
+    if (!window || isReconciliationLeaseConflict(error)) throw error;
+    // A sync queued before retirement can still own reconciliation for an open window.
+    throw windowReadFailed(error);
   }
-  await assertLease();
-  await applyLiveProviderState(deps, { billingAccount, subscription, ...live });
 }
 
 /**
@@ -2793,8 +2807,10 @@ async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubs
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
-    // A StoreKit read of another renewal says nothing about the bound charge's own revocation.
-    const checkCharge = subscription.provider === 'apple' &&
+    // StoreKit expiry and billing holds describe the original subscription. Revocations and
+    // observations that preserve access must cover the bound charge before advancing its order.
+    const subscriptionReduction = reducesAccess(state) && state.subscriptionStatus !== 'canceled';
+    const checkCharge = subscription.provider === 'apple' && !subscriptionReduction &&
       (Boolean(subscription.providerChargeId) || state.subscriptionStatus === 'canceled');
     const chargeUnconfirmed = checkCharge && !matchesProviderStateReference(subscription, state, 'providerChargeId');
     const requiredReference = checkCharge && !chargeUnconfirmed

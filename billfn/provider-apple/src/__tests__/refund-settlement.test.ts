@@ -232,6 +232,18 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
   });
 
+  it.each([[2, 'expired'], [3, 'paused']] as const)('applies a subscription status %s reported on a later charge', async (status, expected) => {
+    const env = await subscribed();
+    env.prices.length = 0;
+    env.live.status = status;
+    env.live.transactionId = 'txn_later';
+    const { id, billingAccountId } = env.verified.subscription;
+    expect(await env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id })).toMatchObject({
+      ok: true, data: { subscription: { status: expected, providerChargeId: 'txn_refund' }, entitlements: { status: 'inactive' } }
+    });
+    expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
+  });
+
   it('settles the refund Apple left to the customer when its REFUND notification arrives', async () => {
     const env = await subscribed();
 

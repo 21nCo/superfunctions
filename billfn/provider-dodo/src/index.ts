@@ -1310,7 +1310,7 @@ function dodoWebhookRecordKind(type: string, data: Record<string, unknown>): Dod
  */
 function mapDodoWebhookState(kind: DodoRecordKind, data: Record<string, unknown>): BillFnVerifiedBillingState | undefined {
   if (kind === 'subscription') {
-    return mapDodoSubscriptionState(data);
+    return readString(data, ['subscription_id']) ? mapDodoSubscriptionState(data) : undefined;
   }
   if (kind === 'other') {
     return undefined;

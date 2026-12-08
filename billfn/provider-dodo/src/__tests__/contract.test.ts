@@ -1355,6 +1355,16 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     });
   });
 
+  it('does not use a payment ID as proof of the subscription in a hold notice', async () => {
+    const sample = recorded.webhooks.subscriptionPastDue;
+    const event = await parse({
+      ...sample,
+      data: { ...sample.data, subscription_id: undefined, payment_id: PAYMENT_ID, status: 'on_hold' }
+    });
+    expect(event.signatureVerified).toBe(true);
+    expect(event.billingState).toBeUndefined();
+  });
+
   it('names the product, not the stale checkout price, after a plan change', async () => {
     const event = await parse(recorded.webhooks.subscriptionPlanChanged);
 

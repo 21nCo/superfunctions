@@ -371,15 +371,16 @@ describe('account paid entitlements', () => {
     const env = setup({ catalog: prices });
     const lifetime = await env.subscribe('nucleus', 'lifetime');
     await env.subscribe('premium');
-    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    const expectLifetimeWinner = async () => expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    await expectLifetimeWinner();
 
     prices.plans[1]!.prices.pop();
     env.advance(MINUTE);
     await expect(env.providerEvent('event_unverified', lifetime.providerSubscriptionId, status, type, false))
       .rejects.toMatchObject({ code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID' });
-    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    await expectLifetimeWinner();
     await expect(env.providerEvent('event_unlinked', 'sub_unlinked', status, type)).resolves.toMatchObject({ ok: true });
-    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    await expectLifetimeWinner();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await expect(env.providerEvent('event_retired_price', lifetime.providerSubscriptionId, status, type))
         .resolves.toMatchObject({ ok: true });
