@@ -1,0 +1,19 @@
+plugfn/core/tests/scopes/scope-performance.test.ts
+  s_2e113e3b95cd96::t_e8b7829cf97da9 35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3b4a939d92d7467afc3307461aab802d90fdbbdd",
+  "prompts": {},
+  "sessions": {
+    "s_2e113e3b95cd96": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b60ed079-5b7a-4336-a68a-47ec217ff4a4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

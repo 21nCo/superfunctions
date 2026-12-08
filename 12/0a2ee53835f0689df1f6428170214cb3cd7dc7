@@ -1,0 +1,19 @@
+package-lock.json
+  s_f4e813b550c264::t_bbe763c452d7ce 60784-60787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "120a2ee53835f0689df1f6428170214cb3cd7dc7",
+  "prompts": {},
+  "sessions": {
+    "s_f4e813b550c264": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d42-5141-77f2-b7a1-b8c943014f32",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

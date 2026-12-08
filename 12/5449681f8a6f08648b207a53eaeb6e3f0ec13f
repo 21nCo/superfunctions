@@ -1,0 +1,23 @@
+reviewfn/core/test/gates.test.ts
+  s_db50180d67654c::t_70af2cc3a60c2f 1317-1318,1328-1342
+  s_db50180d67654c::t_dba6801fb40f34 1343-1344
+reviewfn/core/src/panel/sarif.ts
+  s_db50180d67654c::t_c4a30631081ebd 624,712,715-720,727,731,793-794,815-816,822-825
+  s_db50180d67654c::t_70af2cc3a60c2f 733-734
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "125449681f8a6f08648b207a53eaeb6e3f0ec13f",
+  "prompts": {},
+  "sessions": {
+    "s_db50180d67654c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ae7-c2f4-7173-b1f5-fdfd73ec770a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

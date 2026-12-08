@@ -1,0 +1,31 @@
+datafn/server/README.md
+  s_e332fcc5cb16ff::t_94130e35c583f1 826-827
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_a7480a9106b84a::t_46454e11d9f27c 337-383
+datafn/server/src/namespace-erase.ts
+  s_a7480a9106b84a::t_f50caa590aafc6 586-588,590-593,702-705,754,771-775
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d7ed33165f1200e081c0d1ad25d3605063af4d9",
+  "prompts": {},
+  "sessions": {
+    "s_a7480a9106b84a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c8e9b5de-a346-459c-9277-c23025b18734",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e332fcc5cb16ff": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_e332fcc5cb16ff",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+plugfn/providers/src/aws-sts/xml.ts
+  s_5e39bb8d5bd51d::t_2bfdecfdfc6228 185-201,208
+plugfn/providers/tests/aws-sts/xml.test.ts
+  s_5e39bb8d5bd51d::t_650e4227390289 46-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd90f06261eb51d8a152ccea9462643f79a9c8e6",
+  "prompts": {},
+  "sessions": {
+    "s_5e39bb8d5bd51d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "17287384-0d7e-46cf-9e05-98d9cd702c8c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

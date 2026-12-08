@@ -1,0 +1,14 @@
+.github/datafn-mysql-test-driver/.npmrc
+  h_bdc5b81c173ee9 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b767128ca7c395cce6bf38fadc1c6ede770acdeb",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

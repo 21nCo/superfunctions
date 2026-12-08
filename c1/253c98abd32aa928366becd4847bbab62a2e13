@@ -1,0 +1,23 @@
+datafn/server/__tests__/request-log-fallback.test.ts
+  s_b31eb66eaf51aa::t_d66e1db529c495 19-21,27-31,102-129
+datafn/server/src/logging.ts
+  s_b31eb66eaf51aa::t_ac89429f0ce73b 74-78
+datafn/server/src/middleware/timing.ts
+  s_b31eb66eaf51aa::t_8679d2befb2ee4 7,86-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1253c98abd32aa928366becd4847bbab62a2e13",
+  "prompts": {},
+  "sessions": {
+    "s_b31eb66eaf51aa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c8f4f57b-1226-47b1-9379-d90ca0cc9c8c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

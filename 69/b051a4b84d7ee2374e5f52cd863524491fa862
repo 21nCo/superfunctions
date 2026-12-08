@@ -1,0 +1,27 @@
+filefn/docs/content/docs/core-concepts/visibility.md
+  s_fbd444a945c7e1::t_b5e19937264af4 48,54
+filefn/docs/content/docs/reference/changelog.md
+  s_fbd444a945c7e1::t_b31774e979bd21 12
+filefn/docs/static/llms-full.txt
+  s_fbd444a945c7e1::t_a33a1851f059ed 3149,3155,8306
+filefn/server/src/files/service.ts
+  s_fbd444a945c7e1::t_40da057d908b14 223-235,242,285-290,410-412,414-417,420-425,428,439-440,444,547-549,558,564-565,570-575,577-586,589,595-598,600-619,624-634,642,644-647,653-662,664-665,896,898-899
+filefn/server/tests/list-bounded-scan.test.ts
+  s_fbd444a945c7e1::t_8d3f3c2e5c40cb 23-26,63-77,80-89,101-108,177-185,192,248-249,312-321,325,332,345-350,357-383,444-479
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69b051a4b84d7ee2374e5f52cd863524491fa862",
+  "prompts": {},
+  "sessions": {
+    "s_fbd444a945c7e1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_fbd444a945c7e1",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

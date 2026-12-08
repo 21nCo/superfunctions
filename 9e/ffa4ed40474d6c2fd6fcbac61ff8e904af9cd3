@@ -1,0 +1,22 @@
+packages/db/src/adapters/sql-kv/index.test.ts
+  s_d6c5e9b8978844::t_59d1d145f8e425 122-129,216-217,220,231,234,241-243,246
+packages/db/README.md
+  s_d6c5e9b8978844::t_59d1d145f8e425 257-262,276-281
+  s_d6c5e9b8978844::t_0f6cf60fd1c849 282-283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9effa4ed40474d6c2fd6fcbac61ff8e904af9cd3",
+  "prompts": {},
+  "sessions": {
+    "s_d6c5e9b8978844": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a239cf-1e8a-70b0-889c-b23e26c60da8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

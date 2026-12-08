@@ -1,0 +1,55 @@
+authfn/adapters/lookup-cloudflare-do/package.json
+  s_39afba83b19ba5::t_8ff7005b7871e9 3,34
+authfn/adapters/lookup-dynamodb/package.json
+  s_39afba83b19ba5::t_4dbe2fd55fb065 3,36
+authfn/admin/package.json
+  s_39afba83b19ba5::t_ac41bb87e1cb3b 3,43,46-47
+authfn/api-keys/package.json
+  s_39afba83b19ba5::t_0e9b17ce5e130f 3,29
+authfn/client/package.json
+  s_39afba83b19ba5::t_92fa6025589efe 3,34,38-43
+authfn/core/package.json
+  s_39afba83b19ba5::t_dd93d28d83ce66 3
+authfn/docs/package.json
+  s_39afba83b19ba5::t_899dcd627e532a 26-32,44
+authfn/email-otp/package.json
+  s_39afba83b19ba5::t_7caeddaaf8ca4b 3,29
+authfn/multi-region/package.json
+  s_39afba83b19ba5::t_79a66d3f23fc34 3,29
+authfn/native-handoff/package.json
+  s_39afba83b19ba5::t_971d7087f492d0 3,29
+authfn/oauth-provider/package.json
+  s_39afba83b19ba5::t_63a570dea1bdd1 3,30
+authfn/password/package.json
+  s_39afba83b19ba5::t_2d07667261e98e 3,29
+authfn/schema-plugin/package.json
+  s_39afba83b19ba5::t_10eca0d6010571 3,29
+authfn/social-oauth/package.json
+  s_39afba83b19ba5::t_3fbf45fc332a7a 3,33
+authfn/two-factor/package.json
+  s_39afba83b19ba5::t_d67ffc8dc82fcb 3,29
+billfn/docs/package.json
+  s_39afba83b19ba5::t_e45da54aa72a8c 30,42
+filefn/docs/package.json
+  s_39afba83b19ba5::t_c9aad66203c56a 40-41,50
+mcpfn/auth/package.json
+  s_39afba83b19ba5::t_cf23b464c13798 37,42
+package-lock.json
+  s_39afba83b19ba5::t_9e2f7220b40274 1272,1276,1296,1302,1322,1328,1331-1332,1359,1362,1391,1395,1398-1403,1433,1525-1531,1543,1850,1853,3896,3900,3929,3933,3962,3966,4033,4036,4065,4068,4088,4098,4184,4187,4364,4376,11912-11913,11930,16840,16845
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a549114e6314c7fec0ee73993b79907ff157a55",
+  "prompts": {},
+  "sessions": {
+    "s_39afba83b19ba5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bcd372f6-acca-471f-a8eb-73949ced9c48",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

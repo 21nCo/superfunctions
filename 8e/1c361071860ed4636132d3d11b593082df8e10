@@ -1,0 +1,87 @@
+billfn/admin/package.json
+  s_b7546bb15c0313::t_d4f1ee97df616a 43
+billfn/bare/package.json
+  s_b7546bb15c0313::t_20c6a6fc5a879b 3,23
+billfn/core/package.json
+  s_b7546bb15c0313::t_af6fbcfb549c53 3
+billfn/docs/package.json
+  s_b7546bb15c0313::t_ee6fedc2fc6d94 31
+filefn/bare/package.json
+  s_b7546bb15c0313::t_e03e9260880d1a 3,23
+filefn/docs/package.json
+  s_b7546bb15c0313::t_5fe807abf04790 47
+filefn/processing/container/package.json
+  s_b7546bb15c0313::t_ac3e2a437cd304 18
+filefn/server/package.json
+  s_b7546bb15c0313::t_98239602ee78c1 3
+mailfn/facade/package.json
+  s_b7546bb15c0313::t_20860bbc2149d8 3
+memoryfn/admin/package.json
+  s_b7546bb15c0313::t_91dc2c82cb7a7b 36
+memoryfn/bare/package.json
+  s_b7546bb15c0313::t_5d1f6058e0091c 3,23
+memoryfn/typescript/package.json
+  s_b7546bb15c0313::t_66e363a9eca88e 3
+package-lock.json
+  s_b7546bb15c0313::t_8a97f110d5893f 4219,4233,4236,4265,4365,11833,11836,11880,12540,12598,16679,23953,23963,23966,24343,58530,59619,59622,59669,59727,59730,59736,59741,59786,59795,60789,60805,60808,60814,60822,60825-60829,60835-60836,60857,60860,60883,61303,61306,61329,61332,61335,61356,61359,61362,61382,61385,61408,61411
+packages/cli/package.json
+  s_b7546bb15c0313::t_3f57299b4206d6 3
+packages/superfunctions/package.json
+  s_b7546bb15c0313::t_f984d717d13d04 3,22
+plugfn/CHANGELOG.md
+  s_7292fab38d1243::t_7c5900abe5f5cf 3-8
+plugfn/admin/package.json
+  s_b7546bb15c0313::t_c968db6f2c1c05 43
+plugfn/bare/package.json
+  s_b7546bb15c0313::t_7f46f28ead622e 3,30,33
+plugfn/cli/package.json
+  s_b7546bb15c0313::t_7604f819f0336e 3
+plugfn/client/package.json
+  s_b7546bb15c0313::t_a315c77006ef21 31
+plugfn/core/package.json
+  s_b7546bb15c0313::t_69e332db1f819a 3
+plugfn/providers/package.json
+  s_b7546bb15c0313::t_1d34e92af42e80 87
+reviewfn/bare/package.json
+  s_b7546bb15c0313::t_703095908910df 3,31,34
+reviewfn/cli/package.json
+  s_b7546bb15c0313::t_8851d3ee3e0915 3,19-23,25
+reviewfn/context-composio/package.json
+  s_b7546bb15c0313::t_ed67d7cad6b97d 3,17
+reviewfn/core/package.json
+  s_b7546bb15c0313::t_33e79604cf075b 3
+reviewfn/github/package.json
+  s_b7546bb15c0313::t_441105c772b040 3,17
+reviewfn/harness-claude-code/package.json
+  s_b7546bb15c0313::t_5d0f54d0c0b445 3,27,30
+reviewfn/harness-cli/package.json
+  s_b7546bb15c0313::t_2cf789889b0182 3,27,30
+reviewfn/harness-codex/package.json
+  s_b7546bb15c0313::t_9a5f172051a5eb 3,28
+reviewfn/testing/package.json
+  s_b7546bb15c0313::t_7d6771d2f62d4c 3,17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e1c361071860ed4636132d3d11b593082df8e10",
+  "prompts": {},
+  "sessions": {
+    "s_7292fab38d1243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "47316ec3-27fb-4195-b8ce-202b4ef562b4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_47b2752235e57d::t_8b48a3e1f28e97 166,174,178
+datafn/docs/content/docs/reference/changelog.mdx
+  s_47b2752235e57d::t_969d9474b7775c 18
+datafn/docs/content/docs/reference/core/namespace-storage.mdx
+  s_47b2752235e57d::t_419517687e328c 27-28
+datafn/docs/public/llms-full.txt
+  s_47b2752235e57d::t_4c587ae33b91c3 15783,15791,15795,24242,26339-26340
+datafn/server/__tests__/commit-events-mysql.test.ts
+  s_47b2752235e57d::t_0cb849c0bcacb8 13-16,73-82,315-317,324-326,336-339,697-698,700-702
+datafn/server/__tests__/commit-events.test.ts
+  s_47b2752235e57d::t_aaca1a0e2c6194 906-908
+datafn/server/src/execution/commit-events.ts
+  s_39a868e1585a27::t_67be22ecae14f6 307-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f0d4ac58349d50886d34bc7d20fa899e2ed0fc5",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_47b2752235e57d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2276c-a296-7253-99f4-3b9b5c6c052a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_bb27ed95e86b63::t_7f6f74edb82043 14,52,54-58,68-69,75,78,81-82,91,106,110,114-125,127,135-138,143,153
+datafn/docs/content/docs/reference/changelog.mdx
+  s_bb27ed95e86b63::t_364bb7f7ea3b57 18
+datafn/docs/public/llms-full.txt
+  s_bb27ed95e86b63::t_5e92936d9af253 15631,15669,15671-15675,15685-15686,15692,15695,15698-15699,15708,15723,15727,15731-15742,15744,15752-15755,15760,15770,24226
+datafn/server/__tests__/commit-events.test.ts
+  s_bb27ed95e86b63::t_ff45324930b708 23,27-28,59-63,66,84-138,411-531,584-612,659-712
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_bb27ed95e86b63::t_46d82cd31054fc 4-10,13,17,38-39,93-131,140-145,152
+datafn/server/src/execution/commit-events.ts
+  s_bb27ed95e86b63::t_1d2c8c6921464d 86-87,145-164,271,437-443,466,468-471,473-474,541,549-551,569-571,573,576,579,581-582,590,618,637,658-666,675,678-682,699,707
+datafn/server/src/execution/internal-tables.ts
+  s_bb27ed95e86b63::t_ee56ae0ddc3222 91-92
+datafn/server/src/execution/sync/push.ts
+  s_bb27ed95e86b63::t_514a32d9bdbea1 1195-1201,1211,1491-1496
+datafn/server/src/server.ts
+  s_bb27ed95e86b63::t_a48fa6bf0525e1 80,1112-1113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ceed03a4322faca60a4f10360ff0cf5f29f075b9",
+  "prompts": {},
+  "sessions": {
+    "s_bb27ed95e86b63": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b8e0e76-b250-4aa4-8792-b3ed34c81287",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

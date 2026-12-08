@@ -1,0 +1,83 @@
+reviewfn/core/src/coordinator.ts
+  s_e6b48d208ac8c9::t_1eac5f8a9e3394 6,206-207
+reviewfn/core/src/panel/coordinator.ts
+  s_041496c35865c4::t_aadc2027c509bd 11,14,556-558,777-779,920,927-928
+reviewfn/core/src/panel/gates.ts
+  s_e6b48d208ac8c9::t_2f41f5c3e28cb5 58-62,64-68,71-74,76-92,288-296,300-321,324-327,330,427,429,431-433,496-501,503-507,509-512,516-517,519,521-522
+reviewfn/core/src/panel/validate.ts
+  s_39afba83b19ba5::t_6c2d0fb4a289f0 8,630-631,634,637,643-648
+reviewfn/core/src/redaction.ts
+  s_e6b48d208ac8c9::t_04bc78284087b4 20-23,33-54
+reviewfn/core/test/adversarial.test.ts
+  s_cbf85fb987d9ff::t_cc25504d278b3d 5,138-168
+reviewfn/core/test/gates.test.ts
+  s_f31cb298f994da::t_957dc756c1b792 4,257,259-263,265-291,295-318,322
+reviewfn/docs/content/docs/reference/gates.md
+  s_39afba83b19ba5::t_1642d52cb1a96a 66,101,107
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_39afba83b19ba5::t_dfb2a2de0eddb4 59
+reviewfn/docs/gates.md
+  s_39afba83b19ba5::t_802172da7e6261 63,98,104
+reviewfn/docs/panel-report-schema.md
+  s_cbf85fb987d9ff::t_893421a7b06bbb 56
+reviewfn/docs/static/llms-full.txt
+  s_c0fd0d5ca96800::t_b07371f677c84d 233,268,274,387
+reviewfn/testing/test/panel-gates.test.ts
+  s_f31cb298f994da::t_72a9ff98219ee2 669,1345-1349,1351,1353-1354,1356,1362-1371,1374,1377,1385-1386,1392,1397-1400,1403-1405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c86b1e8951a2a1cab24348dd9199fd32bcd47cf4",
+  "prompts": {},
+  "sessions": {
+    "s_041496c35865c4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5328f09-a5d9-4a81-a95e-f7c1b2e7ff7f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39afba83b19ba5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bcd372f6-acca-471f-a8eb-73949ced9c48",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c0fd0d5ca96800": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9b9925ea-46e9-46ab-ab08-2954bc494dcf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_cbf85fb987d9ff": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eb0ed3d0-628e-4a48-a460-ab147ed937fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e6b48d208ac8c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "daf95a05-4584-4e84-baba-287e2dc31403",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f31cb298f994da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aeaa829d-5f18-4423-9e73-a02a73171754",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

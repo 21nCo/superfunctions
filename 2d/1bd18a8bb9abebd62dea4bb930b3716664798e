@@ -1,0 +1,51 @@
+reviewfn/core/src/panel/sarif.ts
+  s_b257b153a2ff0e::t_ac7a9880313159 3-10,13-14,34,36-38,50-53,55-57,63-72,76-81,83-84,86-145,176-194,196,198-199,202,204-205,208-210,212-219,222-247,249,252-263,265-279,285,290-292,294-315,318-331,333,336,338,341-352,355-358,364-365,368,370-382,384-386,389,391-392
+reviewfn/core/src/panel/validate.ts
+  s_b257b153a2ff0e::t_84e03f46744975 6,8,10,613,616-620,622,625,627-629,631-641,643-645,647-665,667-673,677,679-695,802
+reviewfn/core/test/gates.test.ts
+  s_b257b153a2ff0e::t_e1cd4a34011031 5,26-35,41,44,48,51,57,74-76,80,85,94,99,110-111,114-115,125-144,167,185-256,284,300-301,305,320-373,477-486,504
+reviewfn/docs/content/docs/reference/gates.md
+  s_b257b153a2ff0e::t_68ea42f75c073f 38-40,46,63,73-75,77,89,93,97,101
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_b257b153a2ff0e::t_5ce95c3912ac5d 60
+reviewfn/docs/gates.md
+  s_b257b153a2ff0e::t_cb958ee487211d 35-37,43,60,70-72,74,86,90,94,98
+reviewfn/docs/panel-report-schema.md
+  s_b257b153a2ff0e::t_0309c218daae81 57
+reviewfn/docs/static/llms-full.txt
+  s_b257b153a2ff0e::t_de3c94db38aae8 205-207,213,230,240-242,244,256,260,264,268,382
+reviewfn/testing/test/panel-gates.test.ts
+  s_b257b153a2ff0e::t_66c4ade65c51e6 90,99,103-105,180,185-193,195,199-200,205-212,215,218-229,233,235,239,241,244,247,249-291
+reviewfn/cli/src/execution.ts
+  s_1eb217f2cbe12c::t_9d7b11d7715c64 51-53,58
+reviewfn/cli/test/gates-isolated.test.ts
+  s_1eb217f2cbe12c::t_e163e112d17d97 2,27-31,52-54,58-64,82,88-89,92-93,95-98
+reviewfn/core/src/panel/coordinator.ts
+  s_1eb217f2cbe12c::t_d846b2d9090f49 351
+reviewfn/core/src/panel/gates.ts
+  s_1eb217f2cbe12c::t_502523fc138bbe 1,3,9,11-12,23-26,28-29,34,41,47-54,61,83-102,104-105,107,116,124-127,135-137,139-140,146-149,151,154-155,157,160,165-188,190,193,195-196,199-209,212-256,259-262,265-266,271,273-276,281,283-284,296-308,313-315,320-324,326,328-329,332,335-351,354,366-367,370-373,376,378-380,382-383,387,391-393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d1bd18a8bb9abebd62dea4bb930b3716664798e",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b257b153a2ff0e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22304-9313-7ef1-9894-de3318dc10ba",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

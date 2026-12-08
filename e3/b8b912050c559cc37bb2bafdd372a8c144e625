@@ -1,0 +1,23 @@
+packages/cli/CHANGELOG.md
+  s_9e6ce574a49bda::t_3e53c01c0e8c7b 6
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_9e6ce574a49bda::t_23d0ad596b82a0 2144,2146-2147,2149-2151,2153,2155-2166,2168-2173,2178,2184,2186-2187,2189-2191,2194-2196
+packages/cli/src/utils/generators.ts
+  s_9e6ce574a49bda::t_b6f7be645c3e1b 314-318,320-321,323,325-332,413,433,437,467-468,470-471,854
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e3b8b912050c559cc37bb2bafdd372a8c144e625",
+  "prompts": {},
+  "sessions": {
+    "s_9e6ce574a49bda": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2266d-47c4-7792-8475-deb1b4a3ceea",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

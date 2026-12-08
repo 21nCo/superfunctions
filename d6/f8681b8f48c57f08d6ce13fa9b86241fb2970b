@@ -1,0 +1,65 @@
+reviewfn/cli/src/execution.ts
+  s_db50180d67654c::t_12845d7f0f5b0c 6,45
+reviewfn/core/src/panel/assembly.ts
+  s_db50180d67654c::t_f9d967981b1b4e 126-139
+reviewfn/core/src/panel/coordinator.ts
+  s_db50180d67654c::t_f265c021c9561a 11,19,556-557,775-777,781,786,978-979,1007-1012
+reviewfn/core/src/panel/gates.ts
+  s_db50180d67654c::t_058ae79209fa7c 21-26,57-74,141-143,281-289,292-293,387,452-454,457-458
+reviewfn/core/src/panel/render.ts
+  s_db50180d67654c::t_9bb752ec61f305 2,11,13
+reviewfn/core/src/redaction.ts
+  s_db50180d67654c::t_46e0849fe001ab 19-31
+reviewfn/core/test/adversarial.test.ts
+  s_db50180d67654c::t_8f680ac5d5d3d7 5,130-137
+reviewfn/core/test/gates.test.ts
+  s_db50180d67654c::t_e312f4ec698d45 4,142-157,257-287
+reviewfn/docs/content/docs/reference/gates.md
+  s_f37ab2f565a5ac::t_66e72d4781d0a7 66,95,99,101,107
+reviewfn/docs/gates.md
+  s_db50180d67654c::t_85cd9e007260c2 63,92,96,98,104
+reviewfn/docs/static/llms-full.txt
+  s_f421cdd7d4f18e::t_0f2ec761006829 233,262,266,268,274
+reviewfn/testing/test/panel-gates.test.ts
+  s_985d86c008ca64::t_20c966df79d6d9 9,132-134,174,1323-1401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d6f8681b8f48c57f08d6ce13fa9b86241fb2970b",
+  "prompts": {},
+  "sessions": {
+    "s_985d86c008ca64": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fdaeb73d-0211-4645-9496-fbe8de7bd29f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_db50180d67654c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ae7-c2f4-7173-b1f5-fdfd73ec770a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f37ab2f565a5ac": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "991f930a-35f3-4881-a7fd-0bb39218488b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f421cdd7d4f18e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c7181a9-1f66-4811-8f66-fb91b935351d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

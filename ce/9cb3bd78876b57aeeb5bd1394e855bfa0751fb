@@ -1,0 +1,39 @@
+filefn/client/src/__tests__/offline-queue.test.ts
+  s_857f5cb5cf2a6b::t_8509a10b7dc115 127-146,1584-1608
+filefn/client/src/client.ts
+  s_1eb217f2cbe12c::t_886d3e289fd01d 79
+filefn/client/src/offline/queue.ts
+  s_1eb217f2cbe12c::t_51e9293b6ef43b 688-690,693-698,769-770,1818-1829
+filefn/docs/content/docs/reference/changelog.md
+  s_1eb217f2cbe12c::t_9bdff6d1734e4d 12-13
+filefn/docs/static/llms-full.txt
+  s_1eb217f2cbe12c::t_bb1075e4587f37 8395-8396
+filefn/server/src/__tests__/client-file-ids.test.ts
+  s_1eb217f2cbe12c::t_a51c5bde89baab 183,194-195,3616-3695
+filefn/server/src/upload-sessions/service.ts
+  s_1eb217f2cbe12c::t_36f1ce7bedbe3d 1018-1028,1636-1642,1645,1653,1659,1665,1673-1676,1678-1700,1838,1860-1861,1870-1914
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce9cb3bd78876b57aeeb5bd1394e855bfa0751fb",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_857f5cb5cf2a6b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22387-b89b-7653-8bd5-5c5f4063ac40",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

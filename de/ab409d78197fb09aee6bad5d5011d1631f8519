@@ -1,0 +1,39 @@
+billfn/python/billfn/schema.py
+  s_75cb98736bb45b::t_ff55153e4e54cb 259,269-272
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_75cb98736bb45b::t_3da5a37856662d 14,50-56,244-248,879,881-889,927-935,1396,2400-2408,2430-2433,2435,2467-2471,2527-2528,2557,2579-2581,2604-2607,2619-2842
+billfn/core/src/schema.ts
+  s_75cb98736bb45b::t_636e731f6c008e 340,347-350
+billfn/core/src/service.ts
+  s_75cb98736bb45b::t_fe81aecf106d0d 808,822,835-838,862-866,869,872-874,879-880,885-896,903-914,983,1475-1476,2234,4549-4550,4564,5422-5425,5480-5495,5611-5614,5632,5634-5638,5672,5685,5694-5701,5721-5725,5727-5729,5731-5732,5735,5737-5746,5750-5751,5753-5760,7480-7481,7489-7491
+billfn/core/src/types.ts
+  s_75cb98736bb45b::t_38f151ec710fb4 405-410,517-525,627-632
+billfn/docs/content/docs/reference/schema.mdx
+  s_75cb98736bb45b::t_a8e1a4bbffcf24 68
+billfn/docs/content/docs/server/setup.mdx
+  s_75cb98736bb45b::t_e61de15a400069 306-313,330-339,347-350,374-381
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_75cb98736bb45b::t_b538c1097d7599 255-264,284-291
+billfn/provider-apple/src/index.ts
+  s_75cb98736bb45b::t_da9f0e68fe320e 1158-1160,1173-1180
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  s_75cb98736bb45b::t_77ef9e7503dc7a 156-177,253-263
+billfn/provider-dodo/src/index.ts
+  s_75cb98736bb45b::t_a1bc0fbe0649ab 57,556-560,1160-1162,1178-1180,1185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "deab409d78197fb09aee6bad5d5011d1631f8519",
+  "prompts": {},
+  "sessions": {
+    "s_75cb98736bb45b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9f4af339-b4ba-4c1a-9af0-0e97d2694d17",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

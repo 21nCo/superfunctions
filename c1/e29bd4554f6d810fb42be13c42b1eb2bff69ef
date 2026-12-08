@@ -1,0 +1,19 @@
+.github/workflows/latchkey-trial.yml
+  s_e720a9c554afbf::t_ca4b901620a1c4 28,33-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1e29bd4554f6d810fb42be13c42b1eb2bff69ef",
+  "prompts": {},
+  "sessions": {
+    "s_e720a9c554afbf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_e720a9c554afbf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

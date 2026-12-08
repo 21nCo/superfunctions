@@ -1,0 +1,19 @@
+apifn/cli/src/commands/check-publish.ts
+  s_5989477d0b066d::t_fe8ac78a6792c5 105-109,738,785
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "188772161e33b473a58c6889c5bd60c77d737c70",
+  "prompts": {},
+  "sessions": {
+    "s_5989477d0b066d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a17a73f-d3a0-4a0d-bca0-acea75e0336e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

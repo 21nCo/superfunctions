@@ -1,0 +1,30 @@
+devfn/cli/test/cli.test.ts
+  h_bdc5b81c173ee9 544-547
+devfn/core/test/oauth-relay-owner.test.ts
+  h_bdc5b81c173ee9 1,33,54-60
+devfn/core/test/replacement-contract.test.ts
+  h_bdc5b81c173ee9 92-93,106,116
+devfn/core/test/task-lifecycle.test.ts
+  h_bdc5b81c173ee9 795,1124
+devfn/core/test/tunnel-ngrok-lifecycle.test.ts
+  h_bdc5b81c173ee9 149-152,157
+devfn/proxy/test/oauth-relay-service.test.ts
+  h_bdc5b81c173ee9 11,86-87,592-593,605
+devfn/test-support/README.md
+  h_bdc5b81c173ee9 11,35-37,65-66,170-172
+devfn/test-support/leak-guard.mjs
+  h_bdc5b81c173ee9 17-18,41-43,47,421,445-447,472-473,477-478,482,484,489-492,510,536,1000-1001,1078-1079,1083,1085,1120,1123,1128,1166,1173,1178,1200,1203
+devfn/testing/test/leak-guard.test.ts
+  h_bdc5b81c173ee9 6,115-123,160,166-167,182,273-282,1025-1027,1032-1034,1045-1048,1051,1053-1057,1063-1064,1066,1095-1097,1100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "80745a3a77372df421c1960b254077eed43e82e9",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

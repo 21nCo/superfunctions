@@ -1,0 +1,23 @@
+langfn/README.md
+  s_36d049d5a70f1e::t_77c9e22805dbd2 17
+langfn/typescript/README.md
+  s_36d049d5a70f1e::t_32c135b4b9fb8b 17-18
+langfn/typescript/front-door.template.md
+  s_36d049d5a70f1e::t_f31e51a4f9f8af 15-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad9691acf3edb0d85299b9be87cbacbe69b8ed67",
+  "prompts": {},
+  "sessions": {
+    "s_36d049d5a70f1e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_36d049d5a70f1e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

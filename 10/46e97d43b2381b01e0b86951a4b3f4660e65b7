@@ -1,0 +1,21 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_bc8e1b6c4a5d13::t_ba19246ca21488 1199-1237,1433-1435
+packages/oauth-core/src/redaction.ts
+  s_bc8e1b6c4a5d13::t_f0848223c5788d 962-966,969-970,998-1002,1004,1014-1022,1178-1205,1219,1222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1046e97d43b2381b01e0b86951a4b3f4660e65b7",
+  "prompts": {},
+  "sessions": {
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

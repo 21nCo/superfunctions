@@ -1,0 +1,21 @@
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_b638d2df679985::t_4d5d3d948d1390 70-71,647-650
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_b638d2df679985::t_63c6874756924b 767-769,772,786-796,805-807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a418c68a9d21bd80fd9bbb95450c56f68c380e6d",
+  "prompts": {},
+  "sessions": {
+    "s_b638d2df679985": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-e156-7ae0-8251-eed37362ae93",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

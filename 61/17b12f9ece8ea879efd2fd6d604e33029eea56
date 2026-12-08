@@ -1,0 +1,23 @@
+langfn/typescript/README.md
+  s_d5a293352a5ea5::t_d9acdd96e621bb 7,17-18,92
+langfn/typescript/front-door.template.md
+  s_d5a293352a5ea5::t_b3b601419d32e5 5,15-16,87
+langfn/typescript/tests/package-contract.test.ts
+  s_d5a293352a5ea5::t_3b6822362ca1e8 65-66,68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6117b12f9ece8ea879efd2fd6d604e33029eea56",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+datafn/docs/public/llms-full.txt
+  s_39a868e1585a27::t_4beabdb1eb9875 15661,15763,15778,24242
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_39a868e1585a27::t_ee5b8c94ebcf90 44,146,161
+datafn/docs/content/docs/reference/changelog.mdx
+  s_39a868e1585a27::t_de7b95ec05f1a1 18
+datafn/server/__tests__/commit-events.test.ts
+  s_39a868e1585a27::t_55d6cab04d9ee2 1259-1270
+datafn/server/src/execution/commit-events.ts
+  s_39a868e1585a27::t_b4ceb89ba2a53e 20,338-339,354-355,360-371
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "525d2567147a0736fe4520164fb824d6628c1ae8",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

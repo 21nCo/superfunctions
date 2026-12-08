@@ -1,0 +1,39 @@
+mcpfn/auth/src/oauth-client.ts
+  s_9439e3e7e42307::t_1671a8b2d81c52 211-212,359,381-384,386-390
+mcpfn/auth/src/oauth-session-store.ts
+  s_9439e3e7e42307::t_fb0ec2941fdc9b 116-122,124-127,302-306,864,867,1159-1162,1166,1170-1171
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_e88b99fded0d77::t_097a42e0cd5cc7 3146-3156
+mcpfn/client/src/targets.ts
+  s_9439e3e7e42307::t_c0a0086646c269 97-99,103,106,112-117,137-155,158-159,161,171-172,178,181
+mcpfn/client/tests/transports.test.ts
+  s_e88b99fded0d77::t_af7ccea9a35d62 188,198,213-220,222-224,226-228,231-243
+mcpfn/auth/README.md
+  s_9439e3e7e42307::t_bf32bb16631811 325-330
+mcpfn/client/CHANGELOG.md
+  s_9439e3e7e42307::t_ea1f6110ea5f95 17-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e5f4fc2d64a8e6f91f7e8e9773f3f80abc6c898",
+  "prompts": {},
+  "sessions": {
+    "s_9439e3e7e42307": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bff6ce7b-425d-47aa-b7cd-40419d5ab1ad",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e88b99fded0d77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "277efe5e-7b88-45d7-921d-ccfe51886ece",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

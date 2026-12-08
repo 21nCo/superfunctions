@@ -1,0 +1,51 @@
+devfn/cli/package.json
+  s_416fe716ce7dba::t_91607c83e46e83 18
+devfn/cli/test/killed-lock-holders.test.ts
+  s_24b200a953f1ee::t_87f2e3a3214db1 117-123,127-128,130,133-141,144-148
+devfn/config/src/trust.ts
+  s_686a6edb703884::t_a19776db556fd9 42-44,51-52,54
+devfn/config/test/config.test.ts
+  s_416fe716ce7dba::t_ae34cb09de06f8 525,527,529-532,537-542
+devfn/core/src/orchestrator.ts
+  s_686a6edb703884::t_49b2946f12d4c3 9,960-966,971,975,981-982,984
+devfn/ports/README.md
+  s_686a6edb703884::t_6632ff004ec899 12
+devfn/ports/src/lock.ts
+  s_686a6edb703884::t_b44e85bb6c8199 43,84-92,142,144-151,199,214-216
+devfn/ports/test/lock-takeover.test.ts
+  s_416fe716ce7dba::t_bc5305e7b695cc 13-16,22-23,27-31,43,61-67,72-91,94,101,105,133,137,143,148,151,154,182,193-194
+package-lock.json
+  s_686a6edb703884::t_d0ea8e07e5ae35 10535
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "585b2878c060f1ec2bd9c5e0e75c32a636f8a0a1",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_416fe716ce7dba": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b06-c382-74d1-9b73-cadd6337b336",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_686a6edb703884": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b06-dee2-71e0-80d9-191a52d2a163",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

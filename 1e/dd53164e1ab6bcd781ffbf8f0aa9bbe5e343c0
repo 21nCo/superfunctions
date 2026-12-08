@@ -1,0 +1,39 @@
+reviewfn/cli/src/execution.ts
+  s_8d76897cb6f7c4::t_5a321251f4bfe9 6,198-202,212,219
+reviewfn/cli/src/panel.ts
+  s_8d76897cb6f7c4::t_f2127fa5a354dd 9,292-295
+reviewfn/cli/test/gates-isolated.test.ts
+  s_8d76897cb6f7c4::t_d62b6830739014 11,107-120
+reviewfn/cli/test/panel.test.ts
+  s_8d76897cb6f7c4::t_c0ae3f1a9c45d9 157,171-172,175-176,178-179,183
+reviewfn/core/src/artifacts.ts
+  s_8d76897cb6f7c4::t_4eb156d2f78404 147-150,152,214,228-229,231,455-464
+reviewfn/core/src/index.ts
+  s_8d76897cb6f7c4::t_7e36c877df596a 31
+reviewfn/core/src/panel/sarif.ts
+  s_8d76897cb6f7c4::t_4d8eccf959bf03 353-354,361-362,480-497,502-504,510-511,517,519-520
+reviewfn/core/test/gates.test.ts
+  s_8d76897cb6f7c4::t_84f6f97b622ae2 1278-1284,1354-1372,1392-1393,1406-1408
+reviewfn/docs/content/docs/reference/gates.md
+  s_8d76897cb6f7c4::t_4ee453013e6792 43,76
+reviewfn/docs/gates.md
+  s_8d76897cb6f7c4::t_b5e76469984e06 40,73
+reviewfn/docs/static/llms-full.txt
+  s_8d76897cb6f7c4::t_779dc08f1c5e76 210,243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1edd53164e1ab6bcd781ffbf8f0aa9bbe5e343c0",
+  "prompts": {},
+  "sessions": {
+    "s_8d76897cb6f7c4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22759-a90f-7963-853c-84d4278a1684",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

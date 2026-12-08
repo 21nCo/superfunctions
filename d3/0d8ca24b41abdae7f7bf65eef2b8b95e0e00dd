@@ -1,0 +1,25 @@
+plugfn/cli/src/commands/test.ts
+  s_b62914e6e0f9ab::t_1e71ec32243a53 2-3,457-460
+plugfn/cli/src/utils/load-config-file.ts
+  s_b62914e6e0f9ab::t_1e71ec32243a53 8-9,19,23,27,31,34
+plugfn/cli/tests/config-trust.test.ts
+  s_b62914e6e0f9ab::t_1e71ec32243a53 2,64-68,71,82,117,136-142
+plugfn/cli/src/commands/add-provider.ts
+  s_b62914e6e0f9ab::t_1e71ec32243a53 35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d30d8ca24b41abdae7f7bf65eef2b8b95e0e00dd",
+  "prompts": {},
+  "sessions": {
+    "s_b62914e6e0f9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22037-8a9d-7c03-8736-34292adec001",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+uifn/bare/README.md
+  s_50322c788f9acb::t_2797ac3d4f0a86 67
+uifn/registry/CHANGELOG.md
+  s_50322c788f9acb::t_5e261347a19bc3 9
+uifn/registry/README.md
+  s_50322c788f9acb::t_8eb48f31964edd 111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f735b88d4e4c33935f8d2ca7a82db89d8bb623e2",
+  "prompts": {},
+  "sessions": {
+    "s_50322c788f9acb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22af2-f933-7210-8031-43d5ca197873",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

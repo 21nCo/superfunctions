@@ -1,0 +1,19 @@
+packages/oauth-core/src/redaction.ts
+  s_d8f4e9229565af::t_f5a8bc15cfb9b8 1171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "016c0730dbd1d233e03352b9f8032ea1e69d7174",
+  "prompts": {},
+  "sessions": {
+    "s_d8f4e9229565af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c2caf160-8cd2-4ae4-9f3d-683d2722279d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

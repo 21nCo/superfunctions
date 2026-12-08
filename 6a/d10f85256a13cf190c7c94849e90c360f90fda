@@ -1,0 +1,23 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_c19bcc52fc1a2e::t_c3ab70711bc9cf 12
+filefn/docs/content/docs/sdk/server.md
+  s_c19bcc52fc1a2e::t_9878132b7c0a90 166-172
+filefn/docs/static/llms-full.txt
+  s_c19bcc52fc1a2e::t_96101ea1f50e2e 8310,9706-9712
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ad10f85256a13cf190c7c94849e90c360f90fda",
+  "prompts": {},
+  "sessions": {
+    "s_c19bcc52fc1a2e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_c19bcc52fc1a2e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

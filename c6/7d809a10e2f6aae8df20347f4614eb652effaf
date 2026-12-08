@@ -1,0 +1,19 @@
+apifn/core/src/redact.ts
+  s_32ffefe7bd4c6d::t_e55f7e914dfe39 598
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c67d809a10e2f6aae8df20347f4614eb652effaf",
+  "prompts": {},
+  "sessions": {
+    "s_32ffefe7bd4c6d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a45a8d41-9a33-4a16-b5f6-b511bc6c95f3",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

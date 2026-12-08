@@ -1,0 +1,21 @@
+langfn/admin/src/__tests__/admin.test.ts
+  s_39a868e1585a27::t_bb9c1fcffb7833 13,23-24,27-29,31,33-38,41,53,75,78,80,108-113,121-180,183
+langfn/admin/src/operator-service.ts
+  s_39a868e1585a27::t_22f5bce84a08ec 1,78-82,86-91,140-151,153-161,163-164,169-173,180,183,242,248-252,378-380,398-400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26003cbac7950524631c2410e10e4d5cf2529a19",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,73 @@
+clifn/core/CHANGELOG.md
+  s_bd7bf31273cc35::t_192d67b7df5070 3-8
+clifn/core/README.md
+  s_bd7bf31273cc35::t_4d7ba26b1ae6cc 297-298,304,307,314-315,319,430
+clifn/core/package.json
+  s_5a86c214ff9c75::t_98b6ea0696b690 3
+clifn/core/src/completion.ts
+  s_404997fa14c6c9::t_b1b4699849b2b8 2,4-6,79-82,129-406
+clifn/core/src/index.ts
+  s_404997fa14c6c9::t_02eee9552803b2 122-123
+clifn/core/tests/completion.test.ts
+  s_404997fa14c6c9::t_46b2b4e939344e 6-7,13-14,23-26,32-35,405-464,492-703,1083-1084
+clifn/core/tests/fixtures/cac/index.ts
+  s_404997fa14c6c9::t_25da8a892fd53b 12-15,25-26,34-35,39-52
+clifn/core/tests/fixtures/commander/index.ts
+  s_404997fa14c6c9::t_fe08ab1d2b9eed 11-12,25,33-39,41-52
+clifn/core/tests/fixtures/completion/commander15.ts
+  s_404997fa14c6c9::t_4942318ad909f8 1-132
+clifn/core/tests/fixtures/completion/program.ts
+  s_404997fa14c6c9::t_044ff4a702fc63 1-27
+clifn/docs/content/docs/cli-builder.md
+  s_bd7bf31273cc35::t_7cd69fd71f7365 36
+clifn/docs/content/docs/reference/core-readme.md
+  s_bd7bf31273cc35::t_a87ce14754f8c1 300-301,307,310,317-318,322,433
+clifn/docs/content/docs/reference/exports.md
+  s_bd7bf31273cc35::t_bbf44e770ff410 22
+clifn/docs/static/llms-full.txt
+  s_bd7bf31273cc35::t_5f7a088b974470 82,631-632,638,641,648-649,653,764,813
+devfn/cli/package.json
+  s_5a86c214ff9c75::t_0bce92f90ad638 17
+devfn/config/package.json
+  s_5a86c214ff9c75::t_0a6a46c0b82f56 22
+extfn/cli/package.json
+  s_5a86c214ff9c75::t_3ffd42355af698 38
+mailfn/cli/package.json
+  s_5a86c214ff9c75::t_82748a5df1a3b0 17
+package-lock.json
+  s_5a86c214ff9c75::t_73e0838c3e6340 8395,10476,10552,11152,15530,59685
+plugfn/cli/package.json
+  s_5a86c214ff9c75::t_42ea79351347e4 36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa86d317c609d54608422b103be53fb433c9e98e",
+  "prompts": {},
+  "sessions": {
+    "s_404997fa14c6c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb71a446-38ba-4274-9eec-e562ce17f87b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_5a86c214ff9c75": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "09e8e09e-cce6-4cce-a9a1-c340ea0ab8c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bd7bf31273cc35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b53a9b13-a72d-40e7-959c-33bea285719f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

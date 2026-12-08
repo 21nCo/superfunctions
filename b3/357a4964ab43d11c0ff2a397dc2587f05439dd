@@ -1,0 +1,87 @@
+authfn/adapters/lookup-cloudflare-do/package.json
+  s_2c6c17d90d2caa::t_0fb6761b86684d 3,34
+authfn/adapters/lookup-dynamodb/package.json
+  s_2c6c17d90d2caa::t_45d773a53913b1 3,36
+authfn/admin/package.json
+  s_2c6c17d90d2caa::t_5a67241b00af5e 3,43,46-47
+authfn/api-keys/package.json
+  s_2c6c17d90d2caa::t_203046b60c6714 3,29
+authfn/client/package.json
+  s_2c6c17d90d2caa::t_34c84848b68610 3,34,38-43
+authfn/core/package.json
+  s_2c6c17d90d2caa::t_a3ab183d8d6b2c 3
+authfn/core/src/__tests__/credential-placement.test.ts
+  s_2c6c17d90d2caa::t_f6f5c95571e5dd 1-290
+authfn/core/src/__tests__/gateway-resource-routing.test.ts
+  s_2c6c17d90d2caa::t_62dca6966bb833 1-1454
+authfn/core/src/__tests__/gateway-routing.test.ts
+  s_2c6c17d90d2caa::t_9d629ccbd378cb 23-24,243-244,808-883
+authfn/core/src/core/credential-placement.ts
+  s_2c6c17d90d2caa::t_b297aee35131ad 1-317
+authfn/core/src/core/gateway-routing.ts
+  s_2c6c17d90d2caa::t_3e21da154e4444 22-23,26-31,36-37,40-42,58-61,100-105,118-148,187-209,373-386,389-418,433-442,444-451,458,467-468,470,506-610,615-618,632,666-667,673-674,678-690,692-693,701,706-713,723-736,743,755-762,764-817,827-835,837,840,842-847,863-867,911-928,931-932,934-938,947,960-968,972-978,981-984,987-993,1039-1042,1057-1069,1074-1094,1399,1404-1410,1432-1437
+authfn/core/src/http/body-limit.ts
+  s_2c6c17d90d2caa::t_20c40fc5791e47 1,5-6,27-31,33-40,42,44,65,67
+authfn/core/src/http/router.ts
+  s_2c6c17d90d2caa::t_59a3c78e0c4f34 39-42,44-49,74,389-396,400-401,409-410,414-417
+authfn/docs/package.json
+  s_2c6c17d90d2caa::t_c4523557acc431 26-32,44
+authfn/email-otp/package.json
+  s_2c6c17d90d2caa::t_3fb66827fa957f 3,29
+authfn/multi-region/package.json
+  s_2c6c17d90d2caa::t_62aae9521ba4af 3,29
+authfn/multi-region/src/__tests__/index.test.ts
+  s_2c6c17d90d2caa::t_1a6bd9beb2b765 4,399-459
+authfn/multi-region/src/index.ts
+  s_2c6c17d90d2caa::t_2c4a7b55948af8 87,90,95-109,323,377
+authfn/native-handoff/package.json
+  s_2c6c17d90d2caa::t_4aac3ad2a0edff 3,29
+authfn/oauth-provider/package.json
+  s_2c6c17d90d2caa::t_8b06a78575f4b6 3,30
+authfn/oauth-provider/src/__tests__/endpoints.test.ts
+  s_2c6c17d90d2caa::t_36a0f644c586c3 3-10,52-81
+authfn/oauth-provider/src/metadata/index.ts
+  s_2c6c17d90d2caa::t_0d0ee0737df61f 19
+authfn/password/package.json
+  s_2c6c17d90d2caa::t_de994e6e315701 3,29
+authfn/schema-plugin/package.json
+  s_2c6c17d90d2caa::t_d042844f2265af 3,29
+authfn/social-oauth/package.json
+  s_2c6c17d90d2caa::t_c79e83c049aa56 3,33
+authfn/svelte/package.json
+  s_2c6c17d90d2caa::t_752b5c7fd4186b 3,32
+authfn/two-factor/package.json
+  s_2c6c17d90d2caa::t_500c2ee69886e1 3,29
+billfn/docs/package.json
+  s_f174b73a1f9c32::t_15f49f69e56852 30,42
+filefn/docs/package.json
+  s_2c6c17d90d2caa::t_0613b633860c08 40-41,50
+mcpfn/auth/package.json
+  s_2c6c17d90d2caa::t_8b530bc70e81e8 37,42
+package-lock.json
+  s_2c6c17d90d2caa::t_7cd3949b50927b 1272,1276,1296,1302,1322,1328,1331-1332,1359,1362,1391,1395,1398-1403,1433,1525-1531,1543,1850,1853,3896,3900,3929,3933,3962,3966,4033,4036,4065,4068,4088,4098,4158,4168,4184,4187,4364,4376,11913-11914,11931,16860,16865
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3357a4964ab43d11c0ff2a397dc2587f05439dd",
+  "prompts": {},
+  "sessions": {
+    "s_2c6c17d90d2caa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "71a48031-252d-45d4-8dbd-7ba078bd5000",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f174b73a1f9c32": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a72fecec-9f6d-4aa5-9c54-b7b1ad86e8b5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

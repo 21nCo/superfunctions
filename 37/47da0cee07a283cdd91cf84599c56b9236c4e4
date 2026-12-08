@@ -1,0 +1,29 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_9e6ce574a49bda::t_c2daed5eea1a61 44,46,100
+datafn/docs/content/docs/reference/changelog.mdx
+  s_9e6ce574a49bda::t_051deffe30bc80 18
+datafn/docs/public/llms-full.txt
+  s_9e6ce574a49bda::t_e0b3d81966fd30 15661,15663,15717,24242
+datafn/server/__tests__/commit-events.test.ts
+  s_9e6ce574a49bda::t_015d64d0da7931 799-800,803-806,809,813-815,817,821-824,828,832,836,856,867,875-880,883-939,948-949,968,981,990-991,997,1004,1006,1010,1013,1015,1017,1020-1024,1028,1038,1070,1072,1075,1474,1476,1478,1486-1494,1497-1507
+datafn/server/src/execution/commit-events.ts
+  s_9e6ce574a49bda::t_34566adb331b92 20,23,161-165,168-169,269-325
+datafn/server/src/server.ts
+  s_9e6ce574a49bda::t_37f8e69522ff77 80,1088-1090,1116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3747da0cee07a283cdd91cf84599c56b9236c4e4",
+  "prompts": {},
+  "sessions": {
+    "s_9e6ce574a49bda": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2266d-47c4-7792-8475-deb1b4a3ceea",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

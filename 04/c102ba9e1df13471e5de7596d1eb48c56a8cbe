@@ -1,0 +1,31 @@
+datafn/server/src/namespace-erase.ts
+  s_5bf58d8d93c9d1::t_f7454dc0a65d62 1123-1124,1130,1132-1137,1818,1831-1836
+datafn/client/src/sync/engine.ts
+  s_39a868e1585a27::t_0fe5990357c30a 681-682
+datafn/server/__tests__/namespace-erase.test.ts
+  s_39a868e1585a27::t_6e9857102fb754 1421-1440
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "04c102ba9e1df13471e5de7596d1eb48c56a8cbe",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_5bf58d8d93c9d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23722-cc2a-7b23-9f98-88b8d5999a27",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

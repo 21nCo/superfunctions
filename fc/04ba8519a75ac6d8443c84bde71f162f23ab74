@@ -1,0 +1,23 @@
+clifn/create/CHANGELOG.md
+  s_d5a293352a5ea5::t_f5b506ead516aa 3-6
+clifn/create/package.json
+  s_d5a293352a5ea5::t_38ef37e6ba93af 3
+package-lock.json
+  s_d5a293352a5ea5::t_cc9fa31880f6e1 8449
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc04ba8519a75ac6d8443c84bde71f162f23ab74",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

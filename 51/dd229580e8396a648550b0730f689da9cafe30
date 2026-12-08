@@ -1,0 +1,23 @@
+filefn/python/filefn/server/processing/service.py
+  s_9ca241cba7df8b::t_e3b7eb0ae2112c 107-128,370-392,397,401-406,408-412,420-431,433-434,438,446,448-456,458-460
+filefn/python/README.md
+  s_9ca241cba7df8b::t_aee0c9cc506aea 168
+filefn/python/tests/test_processing.py
+  s_9ca241cba7df8b::t_eca307b914c3c9 240-250,1025-1208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "51dd229580e8396a648550b0730f689da9cafe30",
+  "prompts": {},
+  "sessions": {
+    "s_9ca241cba7df8b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "17536321-0951-4d98-9bed-106eebdda6db",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

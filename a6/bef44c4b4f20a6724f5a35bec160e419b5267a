@@ -1,0 +1,19 @@
+apifn/core/__tests__/redact-families.test.ts
+  s_56af24b9e72383::t_72252b0afca8bb 7,13-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a6bef44c4b4f20a6724f5a35bec160e419b5267a",
+  "prompts": {},
+  "sessions": {
+    "s_56af24b9e72383": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23788-309a-7512-a41f-15270f711391",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

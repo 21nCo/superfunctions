@@ -1,0 +1,43 @@
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_5fd155cffdf6df::t_44a2dcaeb53299 210-214,218,221-225,227,229,231-233,240,245-246,258-267,269,287
+datafn/server/__tests__/relation-refusals.test.ts
+  s_0abc5b535b2f4f::t_c923c7dacdef05 87-88,411-511
+datafn/server/src/execution/mutation/relations.ts
+  s_0abc5b535b2f4f::t_36be8a30f929fb 23,703-706
+datafn/server/src/logger.ts
+  s_0abc5b535b2f4f::t_7d8dc55eadba35 44-79
+datafn/server/src/logging.ts
+  s_0abc5b535b2f4f::t_cfb2e1f2bd6d9c 6,56-57,61-64
+datafn/server/src/routes/rest.ts
+  s_0abc5b535b2f4f::t_7e5d4c880564ff 11,350-353
+datafn/server/src/routes/sync.ts
+  s_0abc5b535b2f4f::t_18ca8d2918cae1 17,485,490-492
+datafn/docs/content/docs/reference/changelog.mdx
+  s_0abc5b535b2f4f::t_49f9b9937ec921 23
+datafn/docs/public/llms-full.txt
+  s_0abc5b535b2f4f::t_bf6436ddf68835 22550-22554,22558,22561-22565,22567,22569,22571-22573,22580,22585-22586,22598-22607,22609,22627,24125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f6e1757c4940e6ecfa1e22ad5d1cf3d5ece66982",
+  "prompts": {},
+  "sessions": {
+    "s_0abc5b535b2f4f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8bbc57c-0974-4b7c-acbb-9ae12d532cd9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_5fd155cffdf6df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "592087f0-b813-4b3a-971b-af5666bfc52f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

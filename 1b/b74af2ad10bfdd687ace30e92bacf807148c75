@@ -1,0 +1,19 @@
+billfn/core/src/service.ts
+  s_dff1d207d2cef7::t_2a7a5a496ae047 5465-5466,5644-5648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1bb74af2ad10bfdd687ace30e92bacf807148c75",
+  "prompts": {},
+  "sessions": {
+    "s_dff1d207d2cef7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_dff1d207d2cef7",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

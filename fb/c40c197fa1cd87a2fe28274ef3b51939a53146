@@ -1,0 +1,21 @@
+billfn/core/turbo.json
+  s_24b200a953f1ee::t_48b2872d2a5e97 6
+packages/middleware/turbo.json
+  s_24b200a953f1ee::t_48b2872d2a5e97 1-9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fbc40c197fa1cd87a2fe28274ef3b51939a53146",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

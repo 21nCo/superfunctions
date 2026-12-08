@@ -1,0 +1,37 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_39a868e1585a27::t_7312176d300872 44
+datafn/docs/public/llms-full.txt
+  s_39a868e1585a27::t_828c818662c7f0 15661
+datafn/server/__tests__/commit-events-mysql.test.ts
+  s_39a868e1585a27::t_8db99faa980a68 17-23,82,229-255,355-356,768-769,771,810-812
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_39a868e1585a27::t_eb71cfd06cd3b8 160,173,177
+datafn/server/__tests__/commit-events.test.ts
+  s_39a868e1585a27::t_52628ed8b7aeab 35,797-931
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_39a868e1585a27::t_f7c2fd3127edc0 271,276
+datafn/server/src/execution/commit-events.ts
+  s_39a868e1585a27::t_b270f6e213299d 168-193,619
+datafn/server/src/execution/mutation/execute.ts
+  s_39a868e1585a27::t_ccc6ad71561890 1001-1004
+datafn/server/src/execution/mutation/relations.ts
+  s_39a868e1585a27::t_411cafe8a6c30e 25,635-636,652,705-718,726,744,747,752-768,966,1056,1078,1100
+datafn/server/src/execution/sync/push.ts
+  s_39a868e1585a27::t_81d33ab6527d2b 60,1222,1224,1227,1501-1510
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "599ba4009ceb01172014d58eb99bcbec1b746edb",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

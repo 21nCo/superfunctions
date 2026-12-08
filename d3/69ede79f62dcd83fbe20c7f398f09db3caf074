@@ -1,0 +1,23 @@
+.jscpd.json
+  s_2bae930c36a545::t_88d6837f8b8e2f 23-25
+.sonarcloud.properties
+  s_2bae930c36a545::t_f055debc97a428 10-11,28-29
+AGENTS.md
+  s_2bae930c36a545::t_81e0a0ba9d3af3 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d369ede79f62dcd83fbe20c7f398f09db3caf074",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

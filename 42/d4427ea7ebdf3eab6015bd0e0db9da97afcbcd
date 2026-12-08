@@ -1,0 +1,29 @@
+filefn/python/tests/test_processing_limits.py
+  s_1883f4674c876b::t_337241582e90b4 14-16,674-675,680,959-960,1323-1340,1366-1368,1370,1372-1373,2655,2658-2659,2854,2856,2897-2901,2903-2904,3794-3849
+filefn/docs/content/docs/reference/changelog.md
+  s_1883f4674c876b::t_ebe1d279578619 12
+filefn/docs/content/docs/sdk/python.md
+  s_1883f4674c876b::t_a04759d0acaa0a 111
+filefn/docs/static/llms-full.txt
+  s_1883f4674c876b::t_49e913777faf65 8290,9468
+filefn/python/README.md
+  s_1883f4674c876b::t_3a991f6b314a49 245
+filefn/python/filefn/processing/processors/pdf_preview.py
+  s_1883f4674c876b::t_4a0402ffced80a 52-54,60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42d4427ea7ebdf3eab6015bd0e0db9da97afcbcd",
+  "prompts": {},
+  "sessions": {
+    "s_1883f4674c876b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8e6d3dce-1f5d-4404-8422-cd193f434228",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

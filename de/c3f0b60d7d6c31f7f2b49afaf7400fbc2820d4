@@ -1,0 +1,21 @@
+authfn/client/src/__tests__/restorable-session.test.ts
+  s_39a868e1585a27::t_9864aa17ddae70 3961-4071
+authfn/client/src/restorable-session.ts
+  s_39a868e1585a27::t_5d5ea287b4a11a 158-159,475-479,548-552,1048,1090-1093,1183,1261-1262,1284,1662,1665-1666,1669-1702,1871,1875-1882,1909-1914
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dec3f0b60d7d6c31f7f2b49afaf7400fbc2820d4",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

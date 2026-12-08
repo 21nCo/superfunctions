@@ -1,0 +1,95 @@
+searchfn/adapter-contracts/package.json
+  s_34e3b2a6394e3e::t_a64f2b4259db03 3
+searchfn/adapter-contracts/src/index.ts
+  s_8232ffa91db5f4::t_79a7808742b948 5-11,56-61,82-83,111-115
+searchfn/adapter-contracts/src/testing.ts
+  s_8232ffa91db5f4::t_709fec9ca0ee07 195-255,333
+searchfn/adapter-elasticsearch/package.json
+  s_34e3b2a6394e3e::t_8ec14a276b55d1 3,34
+searchfn/adapter-elasticsearch/src/elasticsearch.ts
+  s_b279a0f1e2db62::t_af72459c632e52 12,20,65-71,73-74,82-129,185-205,300,325-331,342,347-351,360,365,448,454,456-461,466,472
+searchfn/adapter-indexeddb/package.json
+  s_34e3b2a6394e3e::t_ec57081d9a6b45 32
+searchfn/adapter-meilisearch/package.json
+  s_34e3b2a6394e3e::t_8d44b43615ba48 34
+searchfn/adapter-memory/package.json
+  s_34e3b2a6394e3e::t_62a7ff0e27287c 3,32
+searchfn/adapter-opensearch/__tests__/fake-opensearch.ts
+  s_34e3b2a6394e3e::t_ed3089f707f9a7 1-148
+searchfn/adapter-opensearch/__tests__/versioned-writes.test.ts
+  s_34e3b2a6394e3e::t_8f789a44e2e9c4 1-109
+searchfn/adapter-opensearch/package.json
+  s_34e3b2a6394e3e::t_15324f0ec07924 3,34-35
+searchfn/adapter-opensearch/src/opensearch.ts
+  s_b279a0f1e2db62::t_42a4227d301c6a 1,11-17,20-28
+searchfn/adapter-opensearch/vitest.config.ts
+  s_c651e8101d5b89::t_46007959b21e88 1-2,4-12
+searchfn/adapter-postgres/package.json
+  s_34e3b2a6394e3e::t_7626ec818ce94a 37
+searchfn/adapter-sqlite/package.json
+  s_34e3b2a6394e3e::t_a3c0f7c707da1e 49,70
+searchfn/admin/package.json
+  s_34e3b2a6394e3e::t_28b8860a0cf7a1 41,45
+searchfn/client/package.json
+  s_34e3b2a6394e3e::t_8a9a4aa53ebd53 65-66
+searchfn/datafn-provider/src/index.ts
+  s_b279a0f1e2db62::t_1cad0a5630f4b7 1,55-56,106,108-110,113-122,259-288,292,295-297
+searchfn/server/package.json
+  s_34e3b2a6394e3e::t_709d0770e1797c 22,25
+searchfn/adapter-elasticsearch/__tests__/elasticsearch.test.ts
+  s_c651e8101d5b89::t_bbc590f35b39f9 420-444
+searchfn/datafn-provider/__tests__/factory.test.ts
+  s_c651e8101d5b89::t_863137f781f260 249-347
+searchfn/datafn-provider/__tests__/revision-order.test.ts
+  s_c651e8101d5b89::t_54f2f0e1e67f5f 1-55
+searchfn/datafn-provider/package.json
+  s_c651e8101d5b89::t_42e0f73941fce5 3,52,60
+package-lock.json
+  s_c651e8101d5b89::t_3b98c8af6f2358 62882,62904,62907,62922,62938,62950,62953,62965,62968-62969,62983,63002,63011,63066,63070,63088,63090,63146,63149,63154,64501,64506
+searchfn/adapter-memory/src/index.ts
+  s_c651e8101d5b89::t_0feb44c84b102d 20-24,45-46,58,91-92,199-212,414,443,447-450,454
+searchfn/docs/content/docs/documentation/advanced/writing-an-adapter.mdx
+  s_c651e8101d5b89::t_b1e61d12e10488 116-125,207
+searchfn/docs/public/llms-full.txt
+  s_c651e8101d5b89::t_edc2e1cb613212 1537-1546,1628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3793ad3fd31b022acd7c57c5af2b4e9ca06d9f8f",
+  "prompts": {},
+  "sessions": {
+    "s_34e3b2a6394e3e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a249d0-4701-7391-a854-9ac406da62b0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_8232ffa91db5f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "59259169-0e21-42fe-8a0b-2c1d89e22e44",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b279a0f1e2db62": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4152545c-504e-4181-a06c-f5e96b804d39",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c651e8101d5b89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81058614-4754-4db3-8221-f1f8ea2edfc2",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

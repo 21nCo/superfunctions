@@ -1,0 +1,25 @@
+plugfn/docs/static/llms-full.txt
+  s_b62914e6e0f9ab::t_5ba78b6269194f 28
+clifn/core/tests/consumer-contract.table.ts
+  s_b62914e6e0f9ab::t_14632f96cc05ca 34
+plugfn/cli/src/utils/load-config-file.ts
+  s_b62914e6e0f9ab::t_14632f96cc05ca 1
+plugfn/cli/README.md
+  s_b62914e6e0f9ab::t_14632f96cc05ca 46-56,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77b39778c3254291e7e72307538139257614fd90",
+  "prompts": {},
+  "sessions": {
+    "s_b62914e6e0f9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22037-8a9d-7c03-8736-34292adec001",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

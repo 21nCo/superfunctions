@@ -1,0 +1,119 @@
+authfn/core/README.md
+  s_d9eb13673e2604::t_b30d538719df21 1-2,15-56,66,76,84,88,111,122,126,146-175
+catchfn/typescript/README.md
+  s_d9eb13673e2604::t_bc97ca80302b8b 1-2,9-18,328-332
+hostfn/cli/README.md
+  s_d9eb13673e2604::t_5c745e2647d656 1-2,38-45,50-55,59,1161,1164,1166,1168-1171,1173,1175
+langfn/README.md
+  s_d9eb13673e2604::t_9103509d0a0ed5 3,5,7,14,25,30
+langfn/RELEASE_GATE.md
+  s_d9eb13673e2604::t_5cd754d3cfe8e1 3
+langfn/docs/content/docs/getting-started.md
+  s_d9eb13673e2604::t_781a28dc8a17af 6
+langfn/docs/content/docs/index.md
+  s_d9eb13673e2604::t_910a88cf87e36c 8
+langfn/docs/content/docs/reference/release-gate.md
+  s_d9eb13673e2604::t_17e432dee0f0cf 6
+langfn/docs/content/docs/reference/typescript.md
+  s_d9eb13673e2604::t_f9febcc010aaef 8
+langfn/docs/static/llms-full.txt
+  s_d9eb13673e2604::t_fb65ec3f9c58f9 16,169,391,414
+langfn/typescript/README.md
+  s_d9eb13673e2604::t_d7097331436472 1,3,5-9,14,17,40-42,44-80,88,90,92-95
+langfn/typescript/README.template.md
+  s_d9eb13673e2604::t_aa68e086d90545 1-90
+langfn/typescript/package.json
+  s_d9eb13673e2604::t_1ecf72550f9cec 3
+langfn/typescript/src/http/routes.ts
+  s_d9eb13673e2604::t_5c07afc45a87ba 43
+langfn/typescript/src/mcp/client.ts
+  s_d9eb13673e2604::t_e94a56080c074c 9
+langfn/typescript/src/mcp/server.ts
+  s_d9eb13673e2604::t_0ac255e1b899f8 134
+langfn/typescript/tests/http-routes.test.ts
+  s_d9eb13673e2604::t_5aeef059450771 17
+langfn/typescript/tests/package-contract.test.ts
+  s_d9eb13673e2604::t_026dc62b2dac94 19,48-49,62-63
+langfn/typescript/tests/release-gate.test.ts
+  s_d9eb13673e2604::t_37f087a782d71c 205
+scripts/bare-readme.mjs
+  s_d9eb13673e2604::t_8d3e5d18011248 28-29,44-45,47-54,431-437,456-459,466
+scripts/bare-readme.test.mjs
+  s_d9eb13673e2604::t_d2e477bff8af88 302-309
+sendfn/typescript/README.md
+  s_d9eb13673e2604::t_955f7286cd0ddc 1,3-5,214-217,231-266
+authfn/adapters/lookup-cloudflare-do/package.json
+  s_d9eb13673e2604::t_3f2af91274fd80 34
+authfn/adapters/lookup-dynamodb/package.json
+  s_d9eb13673e2604::t_15a462a2a710b3 36
+authfn/admin/package.json
+  s_d9eb13673e2604::t_2e33c9db3d2646 43
+authfn/api-keys/package.json
+  s_d9eb13673e2604::t_7d20eb5b72f8fc 29
+authfn/client/package.json
+  s_d9eb13673e2604::t_59a69db9f4d7e8 34
+authfn/core/README.template.md
+  s_d9eb13673e2604::t_8dde6f6d327fbd 1-173
+authfn/core/package.json
+  s_d9eb13673e2604::t_2c5bc3668634a5 3
+authfn/docs/package.json
+  s_d9eb13673e2604::t_5f6be81c31b054 44
+authfn/email-otp/package.json
+  s_d9eb13673e2604::t_b3f596801ddf6f 29
+authfn/multi-region/package.json
+  s_d9eb13673e2604::t_225802429a0a3c 29
+authfn/native-handoff/package.json
+  s_d9eb13673e2604::t_250663c7f48e86 29
+authfn/oauth-provider/package.json
+  s_d9eb13673e2604::t_2d48e1705ac80b 30
+authfn/password/package.json
+  s_d9eb13673e2604::t_cb6264bacace1b 29
+authfn/schema-plugin/package.json
+  s_d9eb13673e2604::t_140570080950ef 29
+authfn/social-oauth/package.json
+  s_d9eb13673e2604::t_3eb85bcdb085fd 33
+authfn/two-factor/package.json
+  s_d9eb13673e2604::t_b8a5e69867bbf8 29
+billfn/docs/package.json
+  s_d9eb13673e2604::t_d7a6ea481de2ee 42
+catchfn/typescript/README.template.md
+  s_d9eb13673e2604::t_9d6e10025d8502 1-330
+catchfn/typescript/package.json
+  s_d9eb13673e2604::t_4fe103616c6bd0 3
+filefn/docs/package.json
+  s_d9eb13673e2604::t_069656df3ece84 50
+hostfn/admin/package.json
+  s_d9eb13673e2604::t_92ca474fc5610f 42
+hostfn/cli/README.template.md
+  s_d9eb13673e2604::t_a648a51f83cd8c 1-1175
+hostfn/cli/package.json
+  s_d9eb13673e2604::t_01b7e0606d78da 3
+mailfn/sendfn/package.json
+  s_d9eb13673e2604::t_659ab175a02c17 20
+mcpfn/auth/package.json
+  s_d9eb13673e2604::t_fb5421977112d8 42
+package-lock.json
+  s_d9eb13673e2604::t_e2877e2d18c70e 1276,1302,1328,1362,1395,1433,1543,1853,3900,3933,3966,4036,4068,4098,4187,4376,7540,11890,12675,12960,14979,16726,16805,63560,64015
+sendfn/admin/package.json
+  s_d9eb13673e2604::t_f14c26bce921e9 42
+sendfn/typescript/README.template.md
+  s_d9eb13673e2604::t_c9e4eebf7e1b83 1-267
+sendfn/typescript/package.json
+  s_d9eb13673e2604::t_439f3f87e7e809 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9b80bb54c1d071ba318f9c6d1e3815e3731ba689",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

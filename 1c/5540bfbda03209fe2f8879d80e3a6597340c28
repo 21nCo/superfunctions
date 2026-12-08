@@ -1,0 +1,27 @@
+apifn/cli/__tests__/config.test.ts
+  s_d5a293352a5ea5::t_b0e6f29755fd8d 119
+apifn/cli/__tests__/mcp-command.test.ts
+  s_d5a293352a5ea5::t_d419d0bacf6736 12,1210-1218,1327-1340,1380
+apifn/cli/src/commands/mcp-loader.ts
+  s_d5a293352a5ea5::t_78895b7c4fbc0c 119-133,139-140,144-145,147,150-154,156,158-159,161-162
+apifn/cli/src/commands/mcp.ts
+  s_d5a293352a5ea5::t_113ded7833a33d 507,517-518,799-802
+apifn/cli/src/config.ts
+  s_d5a293352a5ea5::t_1e47c69d960502 121-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c5540bfbda03209fe2f8879d80e3a6597340c28",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

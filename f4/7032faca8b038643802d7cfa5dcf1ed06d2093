@@ -1,0 +1,23 @@
+filefn/python/README.md
+  s_67a2bcec78bd9a::t_67b731ae5121f8 146
+filefn/python/filefn/server/upload_sessions/service.py
+  s_67a2bcec78bd9a::t_1bc0de8a919f81 1139-1145,1148-1152,1157,1205-1215
+filefn/python/tests/test_upload_flow.py
+  s_67a2bcec78bd9a::t_ad628647bb1385 1685-1686,1690-1694
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f47032faca8b038643802d7cfa5dcf1ed06d2093",
+  "prompts": {},
+  "sessions": {
+    "s_67a2bcec78bd9a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a0a5f9f9-9af7-4d92-aaad-49a94c9f2172",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

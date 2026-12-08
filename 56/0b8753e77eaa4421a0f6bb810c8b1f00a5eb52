@@ -1,0 +1,21 @@
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_66bcf020c8b827::t_f8c595327aff7b 210-211,217-225,229-237,239,247,249,267
+datafn/docs/public/llms-full.txt
+  s_66bcf020c8b827::t_c7247a76e8626b 22550-22551,22557-22565,22569-22577,22579,22587,22589,22607
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "560b8753e77eaa4421a0f6bb810c8b1f00a5eb52",
+  "prompts": {},
+  "sessions": {
+    "s_66bcf020c8b827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a25b78b-ccc7-4e93-b022-2ff9a46e4c83",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

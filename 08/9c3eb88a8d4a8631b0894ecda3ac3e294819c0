@@ -1,0 +1,19 @@
+AGENTS.md
+  s_d974af84e92ea8::t_8007cf0991e50c 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "089c3eb88a8d4a8631b0894ecda3ac3e294819c0",
+  "prompts": {},
+  "sessions": {
+    "s_d974af84e92ea8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a234fd-be08-70c2-b923-fc6db903ab7c",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

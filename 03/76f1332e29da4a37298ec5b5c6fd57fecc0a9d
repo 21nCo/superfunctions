@@ -1,0 +1,41 @@
+authfn/core/src/__tests__/gateway-resource-routing.test.ts
+  s_ef396c07dbfb8b::t_f7125db4f0b304 1064-1117
+authfn/core/src/__tests__/gateway-routing.test.ts
+  s_ef396c07dbfb8b::t_9a94f1cab12ef3 23,807,827,829-852,866-874,876-880
+authfn/multi-region/src/__tests__/index.test.ts
+  s_ef396c07dbfb8b::t_2bad2b75e1a654 4,399-459
+authfn/multi-region/src/index.ts
+  s_310a72ee4b037a::t_a411f7825b6a85 323,377
+authfn/oauth-provider/src/__tests__/endpoints.test.ts
+  s_ef396c07dbfb8b::t_c9c240480708f3 3-10,52-81
+authfn/oauth-provider/src/metadata/index.ts
+  s_310a72ee4b037a::t_e7bdb6bf4f0462 19
+authfn/core/src/core/gateway-routing.ts
+  s_ef396c07dbfb8b::t_35e994f60faaa3 918-920,985-989
+authfn/core/src/http/router.ts
+  s_ef396c07dbfb8b::t_bf4916adca7c81 40-42,47,389-395,399-400,408-409,413-416
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0376f1332e29da4a37298ec5b5c6fd57fecc0a9d",
+  "prompts": {},
+  "sessions": {
+    "s_310a72ee4b037a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b2479bd7-9aa8-4492-a29a-02ebaaf80045",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_ef396c07dbfb8b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b7a562aa-3ff2-46a1-ad66-2727dfc8fa66",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

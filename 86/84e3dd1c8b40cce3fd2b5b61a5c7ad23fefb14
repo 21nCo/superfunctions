@@ -1,0 +1,19 @@
+filefn/processing/container/src/config.ts
+  s_c23e81dcc5114d::t_d4b97be8d76345 124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8684e3dd1c8b40cce3fd2b5b61a5c7ad23fefb14",
+  "prompts": {},
+  "sessions": {
+    "s_c23e81dcc5114d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a228c7-19a3-7263-937b-c2c298770e2c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,49 @@
+reviewfn/core/test/panel-render.test.ts
+  s_dc72eb7ab1684b::t_adecb88814b49e 3,175-226
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_dc72eb7ab1684b::t_a5fe461fad2442 193,1061,1112
+reviewfn/core/src/panel/gates.ts
+  s_956a2e142a41a3::t_0f8777460c7bfd 101-102,384-389,489,491,530,537,539,549,558,651,661,691,698-713
+reviewfn/core/src/panel/assembly.ts
+  s_956a2e142a41a3::t_49c65b8975130e 1-110
+reviewfn/core/src/panel/coordinator.ts
+  s_956a2e142a41a3::t_64626fc1dcbc6e 18-19,23,894,948-952,954,956-957,959-962,976-977,979,1037-1043,1045-1054,1059
+reviewfn/core/src/panel/render.ts
+  s_956a2e142a41a3::t_9cada2029f2af4 37-41,46,51,83-92,101,113,149
+reviewfn/core/src/panel/size.ts
+  s_956a2e142a41a3::t_75ee6361a811a2 3,17-19,29-153,171-172,177,180-182,184,186,189-190,192-194,197-198,200-201,204-328,330
+reviewfn/core/src/panel/validate.ts
+  s_956a2e142a41a3::t_dccc994f20d03a 6,8,11-12,421-428,554-559,636-637,645,724,729,735-737,739-746,748-752,755,757-760,762-763,765-809,811-864,992
+reviewfn/docs/content/docs/reference/gates.md
+  s_956a2e142a41a3::t_69c83420b03a26 102
+reviewfn/docs/gates.md
+  s_956a2e142a41a3::t_50343d7051e4ad 99
+reviewfn/docs/static/llms-full.txt
+  s_956a2e142a41a3::t_749583735ff19d 269
+reviewfn/testing/test/panel-gates.test.ts
+  s_956a2e142a41a3::t_c48cc075a25700 154-164,824,832-834,875,908,914,917,919-922,924,927-947,949,952-1007
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bbff76d1a935ef0682e51e90d2fdf28cd31ec982",
+  "prompts": {},
+  "sessions": {
+    "s_956a2e142a41a3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3889f81a-6826-4be2-9bbb-6b369a3d3a62",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_dc72eb7ab1684b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a229d3-833c-7d41-8875-349c35903637",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

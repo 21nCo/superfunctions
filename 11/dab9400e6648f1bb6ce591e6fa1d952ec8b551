@@ -1,0 +1,33 @@
+billfn/core/src/types.ts
+  s_90538e56428bdb::t_c7f17db4fb3b33 412-413
+billfn/docs/content/docs/server/setup.mdx
+  s_90538e56428bdb::t_cfba52c06fc1ea 335-337,399-402
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_7fdabe5a50ed75::t_ec81f3ee7fcfa1 3105-3160,3649-3729
+billfn/core/src/service.ts
+  s_7fdabe5a50ed75::t_ccd371f2ce96f9 907-910,917-934,936,938,947,974-978,5865,5881,5888-5896,5917-5919,5928-5929,5934-5938
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "11dab9400e6648f1bb6ce591e6fa1d952ec8b551",
+  "prompts": {},
+  "sessions": {
+    "s_7fdabe5a50ed75": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_7fdabe5a50ed75",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_90538e56428bdb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2305b-53ca-7a12-b9e1-ac04be69254c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,87 @@
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_38678391b65fbf::t_c18415be03bc32 1-275
+datafn/server/__tests__/commit-events.test.ts
+  s_38678391b65fbf::t_7ded2d53b66583 1-458
+datafn/server/__tests__/drizzle-sqlite/suite.ts
+  s_38678391b65fbf::t_7f6cb1b7a704a4 13,62-65,72,156-197
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_38678391b65fbf::t_a22fd5a9331bcd 1-133
+.github/workflows/datafn-postgres.yml
+  s_4a92b5aa75be1f::t_a593f8c063aa42 5-6,94
+datafn/admin/package.json
+  s_4a92b5aa75be1f::t_11116a41f211a2 41
+datafn/cli/package.json
+  s_4a92b5aa75be1f::t_f8f315b106ab68 30
+datafn/client/package.json
+  s_4a92b5aa75be1f::t_fce7f4e1380900 23
+datafn/core/package.json
+  s_4a92b5aa75be1f::t_2301ea432e57e1 3
+datafn/core/src/namespace-storage.ts
+  s_4a92b5aa75be1f::t_ed0116d378cf02 36-37,182-197
+datafn/docs/content/docs/documentation/database/adapters.mdx
+  s_4a92b5aa75be1f::t_a2844312c6dba6 261-262
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_4a92b5aa75be1f::t_44d68d8bd2114e 1-138
+datafn/docs/content/docs/documentation/server/meta.json
+  s_4a92b5aa75be1f::t_822d944719c0ed 3
+datafn/docs/content/docs/reference/changelog.mdx
+  s_4a92b5aa75be1f::t_7332d6566a03c3 18
+datafn/docs/content/docs/reference/core/namespace-storage.mdx
+  s_4a92b5aa75be1f::t_43b7d47dbc0eea 25
+datafn/docs/public/llms-full.txt
+  s_4a92b5aa75be1f::t_9c4cc94ec89833 11022-11023,15618-15758,24202,26297
+datafn/docs/public/llms.txt
+  s_4a92b5aa75be1f::t_7c8d56d9cd5341 119
+datafn/extfn/package.json
+  s_4a92b5aa75be1f::t_6c8ca170fbed3e 35
+datafn/server/package.json
+  s_4a92b5aa75be1f::t_95727e9f118cb6 3,57
+datafn/server/src/execution/commit-events.ts
+  s_4a92b5aa75be1f::t_f695acfc5b5050 1-674
+datafn/server/src/execution/internal-tables.ts
+  s_4a92b5aa75be1f::t_276e34b532ac55 78-106,117-119,128-129
+datafn/server/src/execution/mutation/execute.ts
+  s_4a92b5aa75be1f::t_0f0b8626d82d94 46-53,1187-1188,1375-1398,1476,1478-1479,1481,1625,1627-1628,1700-1704
+datafn/server/src/execution/sync/push.ts
+  s_4a92b5aa75be1f::t_83ce81752a44e8 55-61,282-283,387,1395-1396,1398,1483-1488,1490
+datafn/server/src/execution/transact.ts
+  s_4a92b5aa75be1f::t_0a308108fd68eb 17,85,289,293-295
+datafn/server/src/index.ts
+  s_4a92b5aa75be1f::t_b102f9d0e296a2 164-188
+datafn/server/src/namespace-storage.test.ts
+  s_4a92b5aa75be1f::t_26963bdd2ed464 122-123
+datafn/server/src/namespace-storage.ts
+  s_4a92b5aa75be1f::t_88a9dfa29ae4df 58-59
+datafn/server/src/routes/sync.ts
+  s_4a92b5aa75be1f::t_13bd0dc42c8cee 25,481
+datafn/svelte/package.json
+  s_4a92b5aa75be1f::t_a96b45d21251e8 22
+datafn/swift-bridge/package.json
+  s_4a92b5aa75be1f::t_834acf25d97edf 27
+package-lock.json
+  s_4a92b5aa75be1f::t_beac39f2cd3a94 8814,8913,9118,9154,10141,10162,10165,10229,10464
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa50395ecdf30b7950143b836be4177faba2b44c",
+  "prompts": {},
+  "sessions": {
+    "s_38678391b65fbf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c2-8023-7510-a21d-072e5ae82e8f",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_4a92b5aa75be1f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18cd9dae-e9bc-4640-a662-b3150b8b69f4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

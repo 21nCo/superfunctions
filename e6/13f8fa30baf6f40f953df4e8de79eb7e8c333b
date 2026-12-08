@@ -1,0 +1,49 @@
+package-lock.json
+  s_5f795b74cdf3f6::t_b854413209b2af 16775,17335,19667
+mcpfn/auth/README.md
+  s_39a868e1585a27::t_a1125b2daf5617 152-196
+mcpfn/auth/package.json
+  s_39a868e1585a27::t_4cddb32d91ec32 3
+mcpfn/auth/src/oauth-client.ts
+  s_39a868e1585a27::t_0215f05c3039f3 11,16-21,27-37,64-68,75-113,122-136,149-167,172-187,229,244-262,267-280,282-283,312,327-339,343-356,358,362-366,368-385,387-395,399-403,408-418,449-552
+mcpfn/auth/src/oauth-session-store.ts
+  s_39a868e1585a27::t_944cdbcaacde06 1-368
+mcpfn/auth/tests/oauth-platform-legacy-store.test.ts
+  s_39a868e1585a27::t_fffaa2a66a9588 1-56
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_39a868e1585a27::t_9669c34cbc1edd 1-434
+mcpfn/cli/package.json
+  s_39a868e1585a27::t_e17d9369e17944 26
+mcpfn/docs/content/docs/reference/auth.md
+  s_39a868e1585a27::t_932c2e73ee1b9f 66-110
+mcpfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_aed83ea8424f73 501-545
+mcpfn/testing/package.json
+  s_39a868e1585a27::t_48c14ad427e9c4 33
+mcpfn/testing/tests/oauth-session-workers.test.ts
+  s_39a868e1585a27::t_ecdb31c3f1edf8 1-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e613f8fa30baf6f40f953df4e8de79eb7e8c333b",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_5f795b74cdf3f6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22379-f2d6-7c90-bf16-adcf68415935",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

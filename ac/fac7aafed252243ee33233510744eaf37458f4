@@ -1,0 +1,25 @@
+filefn/docs/content/docs/core-concepts/visibility.md
+  s_bc8e1b6c4a5d13::t_d161ed25dda67c 56-57
+filefn/docs/static/llms-full.txt
+  s_bc8e1b6c4a5d13::t_79180e825ede14 3157-3158
+filefn/server/src/files/service.ts
+  s_bc8e1b6c4a5d13::t_d695936edad598 123-128,195-199,215-220,222-223,316
+filefn/server/tests/list-bounded-scan.test.ts
+  s_bc8e1b6c4a5d13::t_f4fd7bb3b0c895 859-915
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "acfac7aafed252243ee33233510744eaf37458f4",
+  "prompts": {},
+  "sessions": {
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

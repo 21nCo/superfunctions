@@ -1,0 +1,57 @@
+authfn/adapters/lookup-cloudflare-do/package.json
+  s_1104c577d55c02::t_64b16f42f4ee14 3,34
+authfn/adapters/lookup-dynamodb/package.json
+  s_1104c577d55c02::t_1641dddf11ac38 3,36
+authfn/admin/package.json
+  s_1104c577d55c02::t_bd81081f2389d7 3,43,46-47
+authfn/api-keys/package.json
+  s_1104c577d55c02::t_689b0c52eb3b77 3,29
+authfn/client/package.json
+  s_1104c577d55c02::t_121aab019402f3 3,34,38-43
+authfn/core/package.json
+  s_1104c577d55c02::t_1ed0e1200848d9 3
+authfn/docs/package.json
+  s_1104c577d55c02::t_907781414957f4 26-32,44
+authfn/email-otp/package.json
+  s_1104c577d55c02::t_a211a78015fcde 3,29
+authfn/multi-region/package.json
+  s_1104c577d55c02::t_ad2f8fe1377d2d 3,29
+authfn/native-handoff/package.json
+  s_1104c577d55c02::t_980168f2c3534e 3,29
+authfn/oauth-provider/package.json
+  s_1104c577d55c02::t_086dba7a06d5fc 3,30
+authfn/password/package.json
+  s_1104c577d55c02::t_a0d2212775ef95 3,29
+authfn/schema-plugin/package.json
+  s_1104c577d55c02::t_f5697fd4d9b9d6 3,29
+authfn/social-oauth/package.json
+  s_1104c577d55c02::t_dfea2550ba3ec5 3,33
+authfn/svelte/package.json
+  s_1104c577d55c02::t_d6a89b3d5e1de3 3,32
+authfn/two-factor/package.json
+  s_1104c577d55c02::t_69c4c9564ee2de 3,29
+billfn/docs/package.json
+  s_1104c577d55c02::t_1672690bbbecc5 30,42
+filefn/docs/package.json
+  s_1104c577d55c02::t_5383a17cec2c28 40-41,50
+mcpfn/auth/package.json
+  s_1104c577d55c02::t_42b2d141398ea4 37,42
+package-lock.json
+  s_1104c577d55c02::t_8ce6b12daf4f74 1272,1276,1296,1302,1322,1328,1331-1332,1359,1362,1391,1395,1398-1403,1433,1525-1531,1543,1850,1853,3896,3900,3929,3933,3962,3966,4033,4036,4065,4068,4088,4098,4158,4168,4184,4187,4364,4376,11912-11913,11930,16859,16864
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96ff09a0b4054df6297620afe1413b9f3fe24cbd",
+  "prompts": {},
+  "sessions": {
+    "s_1104c577d55c02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "55c2ea0d-8c30-4302-ad0c-bb27376ca4b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

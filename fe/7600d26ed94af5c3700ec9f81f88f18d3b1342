@@ -1,0 +1,25 @@
+clifn/core/CHANGELOG.md
+  s_4e327c2e1abe8e::t_2ed9376390a187 5
+clifn/core/src/completion.ts
+  s_4e327c2e1abe8e::t_22d0770d411bcb 1369,1391-1397,1399,1404,1416,1418-1423,1427,1444,1448,1450-1454,1457-1462,1465,1467,1470-1475,1480-1483,1486-1489,1498,1519-1523
+clifn/core/tests/completion.test.ts
+  s_4e327c2e1abe8e::t_4997f4a558d891 407-408,410-411,936,940-942,944-949,957-965,978-979,997,1006-1007,1023-1025,1045,1047-1048,1074-1076,1156-1167,1186,1193-1194,1196-1201,1205,1207,1210-1220,1237,1239,1246-1249,1251-1252,1262,1264-1265,1267-1273,1987,1994
+clifn/core/tests/fixtures/completion/demo.fish.golden
+  s_4e327c2e1abe8e::t_5ac6672b8029e5 43,47,59,61-66,70,84,87-92,95-100,103,105-110,115-119,127,129,131,133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe7600d26ed94af5c3700ec9f81f88f18d3b1342",
+  "prompts": {},
+  "sessions": {
+    "s_4e327c2e1abe8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "26336a16-f3a9-4275-84be-f5e44a76d831",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

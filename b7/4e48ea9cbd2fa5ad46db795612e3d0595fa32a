@@ -1,0 +1,21 @@
+scripts/verify-uifn-package-graph.test.mjs
+  s_7ed01e116753d1::t_3edfee04e9fd06 2,105-110,130-140
+scripts/verify-uifn-package-graph.mjs
+  s_7ed01e116753d1::t_d453c69fbb6ef3 4,69,71-72,74,76,78,81,83-87,107,121-124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b74e48ea9cbd2fa5ad46db795612e3d0595fa32a",
+  "prompts": {},
+  "sessions": {
+    "s_7ed01e116753d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c6d-12fe-7401-9cca-786e0585b54f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

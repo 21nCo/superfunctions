@@ -1,0 +1,23 @@
+.sonarcloud.properties
+  s_bf0544926f22ca::t_aea7234e853971 9
+searchfn/bare/README.md
+  s_bf0544926f22ca::t_87bbca9aa241e3 162-163
+searchfn/bare/front-door.template.md
+  s_bf0544926f22ca::t_88215acd7407ca 40-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af2dfa8aa1b07d79b103c85a2dd6843958e46b38",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

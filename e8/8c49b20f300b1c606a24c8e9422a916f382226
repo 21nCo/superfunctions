@@ -1,0 +1,21 @@
+packages/cli/README.md
+  s_b7546bb15c0313::t_1858ec27302117 131,425,470-471,476,482-483,492,499-500
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_da6a8f239cd991 138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e88c49b20f300b1c606a24c8e9422a916f382226",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

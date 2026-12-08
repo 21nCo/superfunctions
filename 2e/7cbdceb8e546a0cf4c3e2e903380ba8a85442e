@@ -1,0 +1,25 @@
+langfn/admin/src/__tests__/admin.test.ts
+  s_f6679744a97651::t_8dd531e4c4d266 230-248
+langfn/admin/src/operator-service.ts
+  s_f6679744a97651::t_86f8f4393be64f 87-88,100-101,123-127,142-143,172-174,178,203,307,309,314-315,318
+langfn/typescript/src/observability/storage.ts
+  s_f6679744a97651::t_779af917517912 141-143,145,154-155,164
+langfn/typescript/tests/streaming-observability.test.ts
+  s_f6679744a97651::t_0855db2fc86ec4 309,315,320-321,323,326,333,335,340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2e7cbdceb8e546a0cf4c3e2e903380ba8a85442e",
+  "prompts": {},
+  "sessions": {
+    "s_f6679744a97651": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "238deca5-c3ed-4216-ba82-3690b0529e52",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

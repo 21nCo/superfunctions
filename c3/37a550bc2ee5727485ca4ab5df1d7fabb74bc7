@@ -1,0 +1,19 @@
+apifn/core/src/header-map.ts
+  s_81a03989c7ea14::t_5a346c16590430 58-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c337a550bc2ee5727485ca4ab5df1d7fabb74bc7",
+  "prompts": {},
+  "sessions": {
+    "s_81a03989c7ea14": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_81a03989c7ea14",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

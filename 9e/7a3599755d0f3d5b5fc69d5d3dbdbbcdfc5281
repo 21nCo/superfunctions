@@ -1,0 +1,19 @@
+reviewfn/harness-cli/test/adapter.test.ts
+  s_85473ec52b4e2b::t_5cb1df2b3be20f 510-532
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e7a3599755d0f3d5b5fc69d5d3dbdbbcdfc5281",
+  "prompts": {},
+  "sessions": {
+    "s_85473ec52b4e2b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f567022e-bd92-45e4-b6b8-2f40c4ddb4f2",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

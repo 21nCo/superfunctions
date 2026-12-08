@@ -1,0 +1,19 @@
+reviewfn/testing/test/panel-gates.test.ts
+  s_e61a56c4dbf4d2::t_b4573db69eb1c2 363
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4a1479cf738580dafb46a48f59f43cb7ccce65e4",
+  "prompts": {},
+  "sessions": {
+    "s_e61a56c4dbf4d2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22914-b94e-7030-b239-a837da2a00b4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

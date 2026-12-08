@@ -1,0 +1,31 @@
+authfn/core/src/core/account-claim.ts
+  s_431d17d7181666::t_ff8cf9cdf17517 89-90
+authfn/core/src/core/account.ts
+  s_431d17d7181666::t_f57fbf88eef258 125-126,183-185,190
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_431d17d7181666::t_0b9b13f267bcf3 241-245,270-271,277-288,302-308,313-316,321-328,331-332,334-350,391-395,406-407,414,423-425,435,438-442,455-456
+authfn/docs/content/docs/plugins/api-keys.md
+  s_431d17d7181666::t_eda3606bab876e 186
+authfn/docs/static/llms-full.txt
+  s_431d17d7181666::t_6510a2fb11d60a 5350
+authfn/oauth-provider/README.md
+  s_431d17d7181666::t_c6a24db998014c 137
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_431d17d7181666::t_f4e8af376d9902 13,734-825
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e69a384497435a68d87fa72b3fa920df97e8b8c",
+  "prompts": {},
+  "sessions": {
+    "s_431d17d7181666": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "032fe075-4815-4fe2-9bc1-390e590a2cdb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

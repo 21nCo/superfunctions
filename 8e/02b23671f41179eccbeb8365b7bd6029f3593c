@@ -1,0 +1,93 @@
+clifn/create/.gitignore
+  s_b1eef171f203fc::t_8adc7114b9d10e 1
+clifn/create/package.json
+  s_b1eef171f203fc::t_d26a2fa5b744b8 1-52
+clifn/create/src/index.ts
+  s_b1eef171f203fc::t_bf2b1260fc291c 1-4
+clifn/create/template/.github/workflows/ci.yml
+  s_b1eef171f203fc::t_890caac6f17c94 1-25
+clifn/create/template/_gitignore
+  s_b1eef171f203fc::t_712f15f5dc9686 1-4
+clifn/create/template/package.json
+  s_b1eef171f203fc::t_b4b7a26d207f47 1-29
+clifn/create/template/src/commands/completion.ts
+  s_b1eef171f203fc::t_a76f6b6f8f8b67 1-32
+clifn/create/template/src/commands/hello.ts
+  s_b1eef171f203fc::t_b1301a72fd4d44 1-12
+clifn/create/template/test/cli.test.ts
+  s_b1eef171f203fc::t_246fbe5a0fea2b 1-103
+clifn/create/template/tsconfig.json
+  s_b1eef171f203fc::t_3603283ed9d462 1-13
+clifn/create/tsconfig.json
+  s_b1eef171f203fc::t_44783caa6101aa 1-16
+clifn/create/turbo.json
+  s_b1eef171f203fc::t_416b1b91be303b 1-9
+clifn/create/vitest.config.ts
+  s_b1eef171f203fc::t_cc968b885dab13 1-13
+package-lock.json
+  s_b1eef171f203fc::t_5700179d0012f1 8447-8486,27228-27231
+clifn/create/CHANGELOG.md
+  s_b7546bb15c0313::t_7eb81115ebfb54 1-5
+clifn/create/README.md
+  s_b7546bb15c0313::t_4e0ed283ed10b2 1-53
+clifn/create/template/README.md
+  s_b7546bb15c0313::t_314b89b2036503 1-53
+clifn/create/template/src/commands/config.ts
+  s_b7546bb15c0313::t_11cc1c3e5fa901 1-29
+clifn/create/template/vitest.config.ts
+  s_66357875a9f763::t_5270ecc0905770 1-9
+clifn/create/src/create.ts
+  s_b1eef171f203fc::t_1b3ea83de27d86 1-272
+clifn/create/src/errors.ts
+  s_b1eef171f203fc::t_99906c75f4f7f7 1-21
+clifn/create/src/name.ts
+  s_b1eef171f203fc::t_39e62c734ee675 1-78
+clifn/create/src/template.ts
+  s_b1eef171f203fc::t_c0874ad44f6b4e 1-58
+clifn/create/template/src/cli.ts
+  s_b1eef171f203fc::t_1936c92a7ef9ba 1-106
+clifn/create/tests/create.test.ts
+  s_b1eef171f203fc::t_b2f476dbacbecb 1-281
+clifn/create/tests/e2e.test.ts
+  s_b1eef171f203fc::t_0a1d51d03ccf99 1-221
+clifn/create/tests/name.test.ts
+  s_b1eef171f203fc::t_b2f813c4826ba1 1-58
+clifn/create/tests/template.test.ts
+  s_b1eef171f203fc::t_e5bdef3f70f0b0 1-88
+release-packages.json
+  s_b1eef171f203fc::t_b42a45e5fb35b6 26
+superfunctions.owners.json
+  s_b1eef171f203fc::t_7d34400f69e38d 96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e02b23671f41179eccbeb8365b7bd6029f3593c",
+  "prompts": {},
+  "sessions": {
+    "s_66357875a9f763": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22674-e5d7-7cd1-bdde-49cb0b5c30e7",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b1eef171f203fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "477deda7-2939-4669-8bf2-85528861cbfb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

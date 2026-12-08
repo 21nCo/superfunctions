@@ -1,0 +1,51 @@
+clifn/core/src/openapi/__fixtures__/spec.json
+  s_8844a259d588e3::t_6e75dc8154c867 1-148
+clifn/core/package.json
+  s_8844a259d588e3::t_6e75dc8154c867 3,80-83,115-116
+clifn/core/src/openapi/body.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-273
+clifn/docs/static/llms-full.txt
+  s_8844a259d588e3::t_6e75dc8154c867 657-683,843
+clifn/core/src/openapi/__fixtures__/help.golden.txt
+  s_8844a259d588e3::t_6e75dc8154c867 1-129
+clifn/core/src/openapi/params.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-456
+clifn/docs/content/docs/reference/core-readme.md
+  s_8844a259d588e3::t_6e75dc8154c867 326-352
+clifn/docs/content/docs/reference/exports.md
+  s_8844a259d588e3::t_6e75dc8154c867 23
+clifn/core/tests/openapi.test.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-2823
+clifn/core/CHANGELOG.md
+  s_8844a259d588e3::t_6e75dc8154c867 3-7
+clifn/core/src/openapi/index.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-22
+clifn/core/tests/openapi.test-d.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-20
+clifn/core/README.md
+  s_8844a259d588e3::t_6e75dc8154c867 323-349
+clifn/core/src/openapi/generate.ts
+  s_8844a259d588e3::t_d9c3d8f3b0a62e 1019,1063-1066,1068-1088,1090-1095,1209-1210
+  s_8844a259d588e3::t_6e75dc8154c867 1-1018,1020-1062,1067,1089,1096-1208,1211-1483
+  s_8844a259d588e3::t_b494ca5ffc6672 1484
+clifn/core/src/openapi/problems.ts
+  s_8844a259d588e3::t_6e75dc8154c867 1-165
+package-lock.json
+  s_8844a259d588e3::t_5d484e56cb06ae 8937,9000-9012,9033-9041,11153-11165,11176-11184,11245-11257,11267-11275,11872-11884,11904-11912,16295-16307,16318-16326
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d715f8b894b4f40b29f3ad9fedf9a7be0b01352",
+  "prompts": {},
+  "sessions": {
+    "s_8844a259d588e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24019-be70-74b3-b367-a614edea8d0e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

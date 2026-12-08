@@ -1,0 +1,23 @@
+plugfn/core/README.md
+  s_b257b153a2ff0e::t_3b0f25b455b579 196
+plugfn/providers/src/github-app/minter.ts
+  s_b257b153a2ff0e::t_84ef1603b451c5 78-84,586-592,667-675,682-694,701-702,875-876,878-879,888,898-899,901,915,984-985,1050-1059,1062-1070,1072-1088
+plugfn/providers/tests/github-app/minter.test.ts
+  s_b257b153a2ff0e::t_ac26e5b1b675fd 39-40,881,885,1026-1124,1148,1157,1168,1339
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7e051efcd021a870722b347531479fbaf69cdcd0",
+  "prompts": {},
+  "sessions": {
+    "s_b257b153a2ff0e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22304-9313-7ef1-9894-de3318dc10ba",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

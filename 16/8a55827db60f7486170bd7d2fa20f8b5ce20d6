@@ -1,0 +1,21 @@
+billfn/core/src/schema.ts
+  s_413f205b8ef1fb::t_5f96a41b127a9f 281,285-288,292-295,374
+billfn/core/src/types.ts
+  s_413f205b8ef1fb::t_de4fd9b13c57b1 475-476,589-594
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "168a55827db60f7486170bd7d2fa20f8b5ce20d6",
+  "prompts": {},
+  "sessions": {
+    "s_413f205b8ef1fb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3e8b2b2-7154-43c9-b84f-c23a8aaa3c6b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

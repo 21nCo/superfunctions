@@ -1,0 +1,26 @@
+plugfn/core/src/storage/adapters/database.ts
+  s_79605df14f98bb::t_bbb82adb22aad4 23,603,832
+plugfn/core/src/storage/runtime-storage.ts
+  s_79605df14f98bb::t_bbb82adb22aad4 19,515
+plugfn/core/src/storage/adapters/errors.ts
+  s_79605df14f98bb::t_bbb82adb22aad4 1-6
+plugfn/core/tests/database-workflow-storage.test.ts
+  s_79605df14f98bb::t_0462be108dd0e8 129,132
+  s_79605df14f98bb::t_ee4f71a6f7df52 3,5,115-128,130-131,133-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae559b6c57528fac6fd5330a591a93278d671cde",
+  "prompts": {},
+  "sessions": {
+    "s_79605df14f98bb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a91-c24f-79a1-8e62-8faddb83b98e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

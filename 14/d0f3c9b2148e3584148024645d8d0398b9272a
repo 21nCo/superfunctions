@@ -1,0 +1,31 @@
+authfn/core/src/__tests__/gateway-resource-routing.test.ts
+  s_051164de78d98e::t_b9296c9035baa0 1,47-49,100-101,103-106,129,135,151,654-816
+authfn/core/src/core/gateway-routing.ts
+  s_051164de78d98e::t_0166d4352e7806 26-31,187-188,412-416,418-425,440,442,478-495,497-503,507-539,546,560,594,605-606,611-613,642,649,689-692,697-700,728,730-735,755,896-900,902
+authfn/core/src/http/body-limit.ts
+  s_f6afa242d3e260::t_5a9bc2bdfda4ea 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "14d0f3c9b2148e3584148024645d8d0398b9272a",
+  "prompts": {},
+  "sessions": {
+    "s_051164de78d98e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ca2570c6-1047-4e58-81f2-ac7de2bbbd73",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f6afa242d3e260": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "19ddeb5b-91e6-4ce0-9fd3-93d2cbe18aaa",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

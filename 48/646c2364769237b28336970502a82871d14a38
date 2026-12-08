@@ -1,0 +1,31 @@
+reviewfn/core/src/panel/gate-receipt.ts
+  s_4dfe129a4db2dd::t_100723e496855e 39-42,55
+reviewfn/core/src/redaction.ts
+  s_4dfe129a4db2dd::t_4ec33c351bef45 2-6,16-17,21-34,37-38
+reviewfn/core/test/rev37-display.contract.test.mjs
+  s_aa9131857dd6d2::t_ae86b59be21100 16-24,34-38,44,46,48,58-59,85,90-94,99-100,109-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "48646c2364769237b28336970502a82871d14a38",
+  "prompts": {},
+  "sessions": {
+    "s_4dfe129a4db2dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5007245-9f1d-4412-9f7f-a73e64ce8563",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_aa9131857dd6d2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24e03-cd3b-7951-83e3-9342b849c6f4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

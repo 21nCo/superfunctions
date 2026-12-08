@@ -1,0 +1,21 @@
+apifn/core/src/header-map.ts
+  s_d9eb13673e2604::t_ad4e238d4d9cc9 23
+apifn/core/src/integrations/logfn.ts
+  s_d9eb13673e2604::t_86067250a380ad 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26321b7e5420f795e5ec59b271243f2ee4e9cd91",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

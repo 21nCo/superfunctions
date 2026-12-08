@@ -1,0 +1,21 @@
+scripts/ci-vitest-junit.mjs
+  s_39ebc4ced6e70c::t_7e92b48551e059 12-17,56-106,113,117,120
+scripts/ci-vitest-junit.test.mjs
+  s_39ebc4ced6e70c::t_9ecc07f5712bf4 9,83-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f92d20d38ae9f78d53a9b130f63fd56fcdc40aec",
+  "prompts": {},
+  "sessions": {
+    "s_39ebc4ced6e70c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22903-e58e-7673-9ffe-205960c22314",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

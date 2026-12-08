@@ -1,0 +1,21 @@
+packages/db/src/adapters/drizzle/index.ts
+  s_629e99c638f250::t_4c59b363179b60 69
+packages/db/src/adapters/postgres-transaction.test.ts
+  s_629e99c638f250::t_2585aa4995fed6 1,29,31-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ece410ff16be4ad6b14f75f12a1e7e076333819d",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

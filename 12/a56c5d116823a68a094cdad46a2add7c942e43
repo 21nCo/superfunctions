@@ -1,0 +1,39 @@
+reviewfn/core/src/panel/assembly.ts
+  s_a5fd11cb9361f0::t_8ea601c4b6568f 72-96,100-102,105,126-129,131-174
+reviewfn/core/src/panel/coordinator.ts
+  s_a5fd11cb9361f0::t_1f994b317eabfa 19,35-39,971-977,979,984,987-988,998-1007
+reviewfn/core/src/panel/gates.ts
+  s_a5fd11cb9361f0::t_725e571c8fbb0a 383-386,528-530
+reviewfn/core/src/panel/size.ts
+  s_a5fd11cb9361f0::t_47624f303ed8a7 183,213
+reviewfn/core/src/panel/validate.ts
+  s_a5fd11cb9361f0::t_b0997f8e808dd3 11-12,560-567,620-621,654,680-685,741,753-763,797-807,809-815,817-831,836,840,844-849,851-852,871-915,928,935-937,942-945,963-965,974,977,980-982,985-990,992-1030
+reviewfn/docs/content/docs/reference/gates.md
+  s_a5fd11cb9361f0::t_beec921263517d 102,104
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_a5fd11cb9361f0::t_6e779f868aa6f4 60,106
+reviewfn/docs/gates.md
+  s_a5fd11cb9361f0::t_cdd81d56846dfc 99,101
+reviewfn/docs/panel-report-schema.md
+  s_a5fd11cb9361f0::t_bb28bce252d866 57,103
+reviewfn/docs/static/llms-full.txt
+  s_a5fd11cb9361f0::t_7eb472a90b160f 269,271,391,437
+reviewfn/testing/test/panel-gates.test.ts
+  s_a5fd11cb9361f0::t_c2724b8d2bc082 1176-1271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "12a56c5d116823a68a094cdad46a2add7c942e43",
+  "prompts": {},
+  "sessions": {
+    "s_a5fd11cb9361f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_a5fd11cb9361f0",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_40428b2a56a4d5::t_428e7adf1da60a 12
+filefn/docs/content/docs/sdk/python.md
+  s_40428b2a56a4d5::t_027ae0aaad103a 111
+filefn/docs/static/llms-full.txt
+  s_40428b2a56a4d5::t_d9002114358482 8290,9468
+filefn/python/README.md
+  s_40428b2a56a4d5::t_a14a4165dff264 245
+filefn/python/tests/test_processing_limits.py
+  s_40428b2a56a4d5::t_c4acb1987b8eca 3835-3838,3973,3977-3979,3983,4021,4024-4030,4032,4036-4037,4039-4046,4048-4051,4063-4065,4074-4076,4078-4079,4084,4086-4091,4106,4114,4130-4150
+filefn/python/filefn/processing/limits.py
+  s_40428b2a56a4d5::t_ca2ac5a8d5c929 437-440,464-469,473-496,504,507-508,518,522,527-529,1156-1162,1165,1167,1171,1174,1177,1180,1475-1477,1494-1497,1501-1507
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9164b7d63e402da0fd93f071ce8a3fc4abbe7288",
+  "prompts": {},
+  "sessions": {
+    "s_40428b2a56a4d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ad01f68d-3406-435c-b7ba-80ca2bc54586",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

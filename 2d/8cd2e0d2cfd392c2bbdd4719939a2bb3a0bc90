@@ -1,0 +1,39 @@
+plugfn/providers/src/aws-sts/grammar.ts
+  s_4c02d079d740db::t_9ee8a14494114b 45-48,50,62-64,108-123,127-132,181-182,185-186,210-227,233-240
+plugfn/providers/src/aws-sts/minter.ts
+  s_4c02d079d740db::t_9cbf3e8cecfc15 307-317,558
+plugfn/providers/src/aws-sts/xml.ts
+  s_4c02d079d740db::t_9cf864a4237519 7-10,60-76,84,89-94,103-104,114,134-135
+plugfn/providers/tests/aws-sts/grammar.test.ts
+  s_4c02d079d740db::t_b7cb847f30530d 61-74,99-104,116,124,126-129,133-152
+plugfn/providers/tests/aws-sts/xml.test.ts
+  s_4c02d079d740db::t_48aedb7365522b 33-70
+plugfn/core/README.md
+  s_1679eba51e629d::t_c36ded56b38f82 258,260-261
+plugfn/providers/tests/aws-sts/minter.test.ts
+  s_1679eba51e629d::t_2735233e2a985e 85-91,200-221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d8cd2e0d2cfd392c2bbdd4719939a2bb3a0bc90",
+  "prompts": {},
+  "sessions": {
+    "s_1679eba51e629d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "377f95e4-7028-4d39-922a-797a4ac01287",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_4c02d079d740db": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8009228b-5a76-448e-9db3-af1db57551de",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

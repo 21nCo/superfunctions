@@ -1,0 +1,37 @@
+filefn/server/src/files/service.ts
+  s_0a02ed6c062018::t_654a6d5ac6d5c8 104-105,118-128,130,195-199,201-203,206-208,216-218,220,225-230,233,258-260,267,271,277,422-429,433-457,461-467,471-472,476-492,535-568,576-578,587-589,593,599,602-606,611-613,621-628,636,640-644,646,651-656,658,660-661,664,667-668,674-677,682,684-686,690
+filefn/server/src/schema.ts
+  s_0a02ed6c062018::t_4bdd1f6ee3a914 30-33,168-170
+filefn/server/tests/list-bounded-scan.test.ts
+  s_0a02ed6c062018::t_b8d56cba2a6eb3 21-22,29-31,36,38-58,60-61,63-71,84-86,104-108,151-152,325,329,337-341,368-394,396-399,401,405,408-409,413-418,420,423-427,429,493-496,500-501,507-512,519,524-525,527-528,530-554,583-635
+filefn/docs/content/docs/core-concepts/visibility.md
+  s_0a02ed6c062018::t_4e854a70ca94ea 42,48,50,52
+filefn/docs/content/docs/reference/changelog.md
+  s_0a02ed6c062018::t_7da3c392569095 12
+filefn/docs/content/docs/reference/configuration.md
+  s_0a02ed6c062018::t_6c178d8cb1e842 37
+filefn/docs/static/llms-full.txt
+  s_0a02ed6c062018::t_783d56b5e4be32 3143,3149,3151,3153,8306,8417
+filefn/server/package.json
+  s_0a02ed6c062018::t_4218a12796b35a 36
+filefn/server/src/__tests__/upload-sessions.test.ts
+  s_0a02ed6c062018::t_de2bf3675b4113 697
+filefn/server/src/index.ts
+  s_0a02ed6c062018::t_f3dde979e6b2fb 79-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de6852aebe309efa028a5d1eea7bd89dcc5931df",
+  "prompts": {},
+  "sessions": {
+    "s_0a02ed6c062018": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "64e6643c-e77e-4483-98c7-93b30d3a7034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_6752a0d83dc5e7::t_1bbc44af4c0c80 398-401,403-404,667,702-706,711,721-722,726,736-738
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_6752a0d83dc5e7::t_9ec031ed67fd0e 1718-1793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4497cbfa525a927ee35dbc37d3ccdf3e9d70a383",
+  "prompts": {},
+  "sessions": {
+    "s_6752a0d83dc5e7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_6752a0d83dc5e7",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

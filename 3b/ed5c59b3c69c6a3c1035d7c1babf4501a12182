@@ -1,0 +1,33 @@
+datafn/server/__tests__/commit-events.test.ts
+  s_85b582ebd5c8a0::t_ba44685eecf8a2 1407-1429
+datafn/server/__tests__/idempotency-db.test.ts
+  s_85b582ebd5c8a0::t_e6d60c66354659 9,163-213
+datafn/server/src/execution/idempotency-db.ts
+  s_233d11e8c99fe5::t_47ba64762dbc7f 152-158
+datafn/server/src/execution/mutation/execute.ts
+  s_233d11e8c99fe5::t_2e43bad4567084 1875-1883
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3bed5c59b3c69c6a3c1035d7c1babf4501a12182",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_85b582ebd5c8a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2283f-0e08-7531-bca7-2472d85aacf7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

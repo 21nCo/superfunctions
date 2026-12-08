@@ -1,0 +1,56 @@
+apifn/core/__tests__/redact-capture.test.ts
+  s_dc8d5c8ba3c1bd::t_dcb0d236aefbac 1-173
+apifn/core/src/report-redaction.ts
+  s_dc8d5c8ba3c1bd::t_29e9e723a02362 400-403
+apifn/core/src/redact.ts
+  s_dc8d5c8ba3c1bd::t_43c6c680191975 26-27,50,91-93,95-96,99-101,105-113,173,199-229,231-232,237-245,281,287,301,306,311-315,321,323-325,328,331,337,340-341,432-433,442,458,467,489-491,514,552-554,563,569,602,630,661,688,807-808,812-814,817-818,821-822,857-858,862-863,865,872,874,876-877,881-887,889-898,901,917,950-951,979,985,1016,1018,1075
+  s_b7546bb15c0313::t_d727c1fb95a538 551
+apifn/collections/README.md
+  s_dc8d5c8ba3c1bd::t_3c5fa2125ff44b 142
+apifn/core/src/redact-syntax.ts
+  s_c1ab9a5d1a1a26::t_a38913114b1699 5
+  s_dc8d5c8ba3c1bd::t_ce29b7770cba28 13-14,143-144,164-301
+apifn/collections/__tests__/redaction.test.ts
+  s_dc8d5c8ba3c1bd::t_f24918c62cc730 3354-3355,3357-3358,3425-3428,3475-3478,3533,3576-3581,3700-3701,3704,3755-3875
+  s_5a86c214ff9c75::t_126e6e411e7f58 858
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "240a35cc26f955a10f051b0a32bd837f1af66c45",
+  "prompts": {},
+  "sessions": {
+    "s_5a86c214ff9c75": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "09e8e09e-cce6-4cce-a9a1-c340ea0ab8c5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c1ab9a5d1a1a26": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8a9ebb85-15e8-46d2-b9f7-f739e5de16e2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_dc8d5c8ba3c1bd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5dff3520-4905-44ab-b65b-c1c927fb5a3a",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

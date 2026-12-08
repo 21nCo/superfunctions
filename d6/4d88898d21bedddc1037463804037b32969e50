@@ -1,0 +1,25 @@
+uifn/theme-tailwind/README.md
+  s_f9e111a98d2db9::t_62530de10c6fd5 21-23
+  s_f9e111a98d2db9::t_591b3f50e2e5bf 24
+uifn/theme-tailwind/src/__tests__/theme-tailwind.test.ts
+  s_f9e111a98d2db9::t_62530de10c6fd5 215-229,231-232
+  s_f9e111a98d2db9::t_591b3f50e2e5bf 230
+uifn/theme-tailwind/src/index.ts
+  s_f9e111a98d2db9::t_62530de10c6fd5 175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d64d88898d21bedddc1037463804037b32969e50",
+  "prompts": {},
+  "sessions": {
+    "s_f9e111a98d2db9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d2c-a9fb-7823-8690-2f217b26785c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

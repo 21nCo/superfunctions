@@ -1,0 +1,21 @@
+uifn/tokens/src/__tests__/tokens.test.ts
+  s_c0f946004603a0::t_8a0b90d73ec9ca 97,109-110
+uifn/tokens/src/schema.ts
+  s_c0f946004603a0::t_6794f315859d07 169-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24e2e50996154477e208360e084a4d2c2ce52d84",
+  "prompts": {},
+  "sessions": {
+    "s_c0f946004603a0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-763a-7b62-a211-f7d2ee64bfff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

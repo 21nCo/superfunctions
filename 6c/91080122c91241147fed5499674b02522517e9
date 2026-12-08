@@ -1,0 +1,31 @@
+secfn/core/package.json
+  s_7a70ecf6a7e057::t_576009d528f3a5 48,59
+watchfn/typescript/README.md
+  s_7a70ecf6a7e057::t_576009d528f3a5 149
+watchfn/typescript/package.json
+  s_7a70ecf6a7e057::t_576009d528f3a5 64,72
+secfn/server/package.json
+  s_7a70ecf6a7e057::t_576009d528f3a5 45,48
+filefn/docs/package.json
+  s_7a70ecf6a7e057::t_576009d528f3a5 48
+filefn/server/package.json
+  s_7a70ecf6a7e057::t_576009d528f3a5 44
+package-lock.json
+  s_7a70ecf6a7e057::t_daa94bd1841205 12374,13100,37158,37167,37390,38443,38460,38470,38487,38497,38507,38514,38522,38547,38558,38571,38576,38587,38600,38607,38620,38655,38670,43191,45628,53400,53651,54580,54594,54650,57479,57581,57589,57604,57612,57620,57625,57630,57638,57649,57657,57853,63811,63822,64256,64265,74102,74115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c91080122c91241147fed5499674b02522517e9",
+  "prompts": {},
+  "sessions": {
+    "s_7a70ecf6a7e057": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ae6-1e03-75f3-88af-bbe6dd9e21d6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

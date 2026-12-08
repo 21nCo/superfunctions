@@ -1,0 +1,19 @@
+packages/cli/README.md
+  s_47cafd64324f0e::t_1ce758650c3cf6 470,476
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb17b15b863c91b13dd5e72c92225536389533ae",
+  "prompts": {},
+  "sessions": {
+    "s_47cafd64324f0e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "20f68d8e-24fc-4f2b-a4ce-4ba6dc28dc81",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

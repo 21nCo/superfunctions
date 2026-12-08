@@ -1,0 +1,21 @@
+apifn/core/src/redact-keys.ts
+  s_be09e33f55c81a::t_0479d76c8b3adf 288,292-293
+apifn/core/src/redact.ts
+  s_be09e33f55c81a::t_c2287858f3af73 378-379,979-982
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f49deca73e5e256eee9d49fcff31493d5d723863",
+  "prompts": {},
+  "sessions": {
+    "s_be09e33f55c81a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231d5-4d56-7f92-9d25-c346edaec73d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+apifn/core/__tests__/redact-families.test.ts
+  h_a39f9495f9ec1d 3674-3879
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4acea2d1587df9be301b6adeb9178f6ac8f1fd5e",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

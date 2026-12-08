@@ -1,0 +1,85 @@
+apifn/admin/package.json
+  s_bf0544926f22ca::t_b8ccffec1b9721 41
+apifn/cli/package.json
+  s_bf0544926f22ca::t_89f02dd2691247 27-31
+apifn/collections/__tests__/fixtures/redaction-vectors.json
+  s_bf0544926f22ca::t_6edc9556fb6c61 1-1185
+apifn/collections/package.json
+  s_bf0544926f22ca::t_c934b78e42d925 23
+apifn/contracts/__tests__/catalog.test.ts
+  s_bf0544926f22ca::t_89317def2accad 19,456,578,1218
+apifn/contracts/__tests__/credentials.test.ts
+  s_bf0544926f22ca::t_fc2950aec30386 13,19-20,70,74,103,1191
+apifn/contracts/__tests__/failure-event.test.ts
+  s_bf0544926f22ca::t_16862b038b00a2 6,43,45,200
+apifn/contracts/__tests__/helpers.ts
+  s_bf0544926f22ca::t_e869693563dcc4 9-17
+apifn/contracts/__tests__/release.test.ts
+  s_bf0544926f22ca::t_5656152b760928 12,205,212-214
+apifn/contracts/__tests__/schemas.test.ts
+  s_bf0544926f22ca::t_e2973538c61725 24,382
+apifn/contracts/package.json
+  s_bf0544926f22ca::t_36c318c1da5ca9 3,43
+apifn/core/__tests__/redact-capture.test.ts
+  s_bf0544926f22ca::t_e48c35f7197a96 1-207
+apifn/core/__tests__/testfn-adapter.test.ts
+  s_bf0544926f22ca::t_5d550e3e53b09c 14,22,233-245
+apifn/core/package.json
+  s_bf0544926f22ca::t_ecd2203f86f774 3
+apifn/core/src/header-map.ts
+  s_bf0544926f22ca::t_71dbf157fa4345 1-66
+apifn/core/src/index.ts
+  s_bf0544926f22ca::t_0104d554e85dd3 150-173
+apifn/core/src/integrations/logfn.ts
+  s_bf0544926f22ca::t_e2ba8e90137fb6 1,48-49,54-56,59,61-62,66,68-69,72-73,87,97-119
+apifn/core/src/integrations/testfn.ts
+  s_bf0544926f22ca::t_fb6b23b71e8786 141,223-225
+apifn/core/src/redact-automaton.ts
+  s_bf0544926f22ca::t_d0d851e1667eb0 1-100
+apifn/core/src/redact-cookie.ts
+  s_bf0544926f22ca::t_4510b2f1cd963e 1-156
+apifn/core/src/redact-keys.ts
+  s_bf0544926f22ca::t_5e0ca2170f024e 1-268
+apifn/core/src/redact-scan.ts
+  s_bf0544926f22ca::t_45ce473ccfe576 1-298
+apifn/core/src/redact-syntax.ts
+  s_bf0544926f22ca::t_da715f1583e569 1-489
+apifn/core/src/redact-text.ts
+  s_bf0544926f22ca::t_7b24aa4fa3e6db 1-240
+apifn/core/src/redact.ts
+  s_bf0544926f22ca::t_effaa2054b84c9 1-1274
+apifn/core/src/report-redaction.ts
+  s_bf0544926f22ca::t_50ccab47b0111a 1-558
+apifn/docsfn/package.json
+  s_bf0544926f22ca::t_d80783d4d461bd 32
+apifn/mock/package.json
+  s_bf0544926f22ca::t_8f59844f252826 3,23
+apifn/react/package.json
+  s_bf0544926f22ca::t_8bfb97c0f65ae8 22
+apifn/sdk/package.json
+  s_bf0544926f22ca::t_fc32da340a2c47 3,32
+apifn/sdk/src/version.ts
+  s_bf0544926f22ca::t_14557dd90033e6 3
+apifn/snippets/package.json
+  s_bf0544926f22ca::t_cb7c027a879eb5 3,23
+apifn/svelte/package.json
+  s_bf0544926f22ca::t_0504c976085436 50
+package-lock.json
+  s_bf0544926f22ca::t_2c64f70f981b91 97,115-119,141,264,267,306,396,430,433,447,810,813,847,850,864
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "94b8b311d6e23e1107ab431c3fd39ec032a70504",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

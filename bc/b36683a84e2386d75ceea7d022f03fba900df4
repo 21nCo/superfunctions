@@ -1,0 +1,57 @@
+.github/workflows/ci.yml
+  s_2216eee4585660::t_164d4af1a71226 535-538
+AGENTS.md
+  s_2216eee4585660::t_68faa63431daf5 63
+README.md
+  s_2216eee4585660::t_2b4a67b1327c26 264-286
+billfn/bare/README.md
+  s_2216eee4585660::t_a9c0db1c1ba4d4 1-2
+billfn/bare/README.template.md
+  s_2216eee4585660::t_2983cd10ab460a 1-56
+filefn/bare/README.md
+  s_2216eee4585660::t_ba1e99eeb4ef8e 1-2
+filefn/bare/README.template.md
+  s_2216eee4585660::t_1cbcf596f6a52f 1-49
+mailfn/facade/README.md
+  s_2216eee4585660::t_f4657980d198f2 1-2
+mailfn/facade/README.template.md
+  s_2216eee4585660::t_937ae08399e17b 1-49
+memoryfn/bare/README.md
+  s_2216eee4585660::t_2f91b5669b534b 1-2
+memoryfn/bare/README.template.md
+  s_2216eee4585660::t_389796e25bdd47 1-49
+package.json
+  s_2216eee4585660::t_81e4f685917d6c 66
+packages/superfunctions/README.md
+  s_2216eee4585660::t_5f1be58d4e7777 1-2
+packages/superfunctions/README.template.md
+  s_2216eee4585660::t_02fcdf4ea6c805 1-72
+plugfn/bare/README.md
+  s_2216eee4585660::t_a8e4303e936eeb 1-2
+plugfn/bare/README.template.md
+  s_2216eee4585660::t_ed4100d2f66f33 1-67
+reviewfn/bare/README.md
+  s_2216eee4585660::t_b84f5e19833a62 1-2
+reviewfn/bare/README.template.md
+  s_2216eee4585660::t_da4f3986a5ab0b 1-57
+scripts/bare-readme.mjs
+  s_2216eee4585660::t_3cdf7629c1253b 1-552
+scripts/bare-readme.test.mjs
+  s_2216eee4585660::t_c7dd13c11c9597 1-439
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bcb36683a84e2386d75ceea7d022f03fba900df4",
+  "prompts": {},
+  "sessions": {
+    "s_2216eee4585660": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2278e-af02-7780-b5a9-8086bcc1f040",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

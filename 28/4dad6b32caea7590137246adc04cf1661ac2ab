@@ -1,0 +1,39 @@
+filefn/python/README.md
+  s_9abaffff09a9fb::t_09ecd16377d6d3 137,142-147,174
+filefn/python/filefn/server/core.py
+  s_9abaffff09a9fb::t_0d0d6aad52bb91 165-176,245-246,251-253,255,259-261,266-267,269-271
+filefn/python/filefn/server/files/service.py
+  s_9abaffff09a9fb::t_a204c3003fc925 4,70-72,250-261,268-270,320-323,419,608-615,627
+filefn/python/filefn/server/models.py
+  s_9abaffff09a9fb::t_e7d87861b13b8a 25-27,38-39
+filefn/python/filefn/server/processing/service.py
+  s_9abaffff09a9fb::t_15113154d28b79 4,15,18,61-65,75-80,108-143,159,352-383,385-406,409,412,416-427,435-446,448-450,453,461,463-475
+filefn/python/filefn/server/schema.py
+  s_9abaffff09a9fb::t_c51f27b14e47ac 53,72,188-189
+filefn/python/filefn/server/upload_sessions/service.py
+  s_9abaffff09a9fb::t_c4266a51bfbda6 79-82,1123-1126,1138-1158,1162-1163,1183,1189,1220
+filefn/python/pyproject.toml
+  s_9abaffff09a9fb::t_7f77547b90f5cb 7
+filefn/python/tests/test_downloads.py
+  s_9abaffff09a9fb::t_f224222a609d64 32-36,38-39
+filefn/python/tests/test_processing.py
+  s_9abaffff09a9fb::t_6196b42001ebe2 4,6,30-31,72-76,78-79,245-255,405-409,419,425-426,431,442-1276
+filefn/python/tests/test_upload_flow.py
+  s_9abaffff09a9fb::t_b359a8c47eb328 3,34-38,40-41,1561-1800
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "284dad6b32caea7590137246adc04cf1661ac2ab",
+  "prompts": {},
+  "sessions": {
+    "s_9abaffff09a9fb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b32be742-4c03-4053-b490-06e6e0148c3d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
