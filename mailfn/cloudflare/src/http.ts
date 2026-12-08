@@ -12,7 +12,8 @@ import {
 } from '@mailfn/core';
 import {
   createRouter,
-  RouterError,
+  MethodNotAllowedError,
+  NotFoundError,
   type HttpMethod,
   type Route,
   type RouteContext,
@@ -44,13 +45,27 @@ export function createMailFnRouter(config: MailFnHttpHandlerConfig): Router<Mail
   return createRouter<MailFnHttpContext>({
     routes: createMailFnRoutes(config),
     context: (request) => ({ requestId: requestId(request) }),
-    onError: (error, request) => errorResponse(
-      error instanceof RouterError
-        ? new MailFnError({ code: 'MAILFN_NOT_FOUND', message: 'Route not found', status: error.statusCode })
-        : error,
-      requestId(request),
-    ),
+    onError: (error, request) => errorResponse(mailFnRouterError(error, request), requestId(request)),
   });
+}
+
+function mailFnRouterError(error: Error, request: Request): Error {
+  if (error instanceof NotFoundError) {
+    return new MailFnError({ code: 'MAILFN_NOT_FOUND', message: 'Route not found', status: 404 });
+  }
+  if (error instanceof MethodNotAllowedError) {
+    return new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', status: 405 });
+  }
+  if (error instanceof URIError) {
+    // The router decodes path parameters even when looking up allowed methods.
+    // Only classify a URIError as a client error when the path itself is malformed.
+    try {
+      decodeURIComponent(new URL(request.url).pathname);
+    } catch {
+      return new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding', status: 400 });
+    }
+  }
+  return error;
 }
 
 function createMailFnRoutes(config: MailFnHttpHandlerConfig): Route<MailFnHttpContext>[] {

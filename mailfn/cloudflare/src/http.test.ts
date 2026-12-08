@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { MailFn, MemoryMailFnObjectStore, MemoryMailFnStore, noOpSecretProtector, type ParsedMessage } from '@mailfn/core';
 import { createMailFnHttpHandler, createMailFnRouter } from './http.js';
 
+function createTestMailFn(): MailFn {
+  return new MailFn({
+    store: new MemoryMailFnStore(),
+    objects: new MemoryMailFnObjectStore(),
+    defaultDomain: 'inbound.example.com',
+  });
+}
+
 describe('MailFn Cloudflare HTTP API', () => {
   it('serves lifecycle APIs with envelopes, scoped authorization, binary evidence, and CORS', async () => {
     const mailfn = new MailFn({
@@ -84,7 +92,7 @@ describe('MailFn Cloudflare HTTP API', () => {
   });
 
   it('returns typed errors and never reflects credentials', async () => {
-    const mailfn = new MailFn({ store: new MemoryMailFnStore(), objects: new MemoryMailFnObjectStore(), defaultDomain: 'inbound.example.com' });
+    const mailfn = createTestMailFn();
     const router = createMailFnRouter({ mailfn });
     expect(router.getRoutes()).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: 'GET', path: '/health', meta: { auth: { mode: 'none' } } }),
@@ -102,10 +110,22 @@ describe('MailFn Cloudflare HTTP API', () => {
     await expect(missing.json()).resolves.toMatchObject({ error: { code: 'MAILFN_NOT_FOUND' } });
   });
 
-  it('lets token-manage-only credentials revoke inbox tokens without inbox-read scope', async () => {
-    const mailfn = new MailFn({
-      store: new MemoryMailFnStore(), objects: new MemoryMailFnObjectStore(), defaultDomain: 'inbound.example.com',
+  it.each([
+    { path: '/v1/inboxes/abc', status: 405, message: 'Method not allowed', allow: 'GET, PATCH, DELETE' },
+    { path: '/v1/inboxes/%', status: 400, message: 'Invalid URL path encoding', allow: null },
+  ])('returns a non-retryable error for PUT $path', async ({ path, status, message, allow }) => {
+    const handler = createMailFnHttpHandler({ mailfn: createTestMailFn() });
+    const response = await handler(new Request(`https://mailfn.test${path}`, { method: 'PUT' }));
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Allow')).toBe(allow);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false, data: null, error: { code: 'MAILFN_VALIDATION_FAILED', message, retryable: false },
     });
+  });
+
+  it('lets token-manage-only credentials revoke inbox tokens without inbox-read scope', async () => {
+    const mailfn = createTestMailFn();
     const bootstrap = await mailfn.bootstrapProject({ slug: 'token-manager', displayName: 'Token Manager' });
     const admin = await mailfn.authenticate(bootstrap.credential.token);
     const first = await mailfn.createInbox(admin, {

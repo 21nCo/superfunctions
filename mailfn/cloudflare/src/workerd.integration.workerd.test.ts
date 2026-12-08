@@ -16,14 +16,16 @@ import { applyMailFnMigrations } from './migrations.js';
 import { createCloudflareMailFn, createMailFnCloudflareHandlers, deriveCloudflareDeliveryId, type MailFnCloudflareEnv } from './worker.js';
 import { D1WebhookReplayStore } from './webhook.js';
 
-declare module 'cloudflare:test' {
-  interface ProvidedEnv extends MailFnCloudflareEnv {
-    MAILFN_DB: D1Database;
-    MAILFN_OBJECTS: R2Bucket;
-    MAILFN_PARSE_QUEUE: Queue<ParseJob>;
-    MAILFN_WEBHOOK_QUEUE: Queue<WebhookDeliveryJob>;
-    MAILFN_DOMAIN: string;
-    MAILFN_SECRET_KEY: string;
+declare global {
+  namespace Cloudflare {
+    interface Env extends MailFnCloudflareEnv {
+      MAILFN_DB: D1Database;
+      MAILFN_OBJECTS: R2Bucket;
+      MAILFN_PARSE_QUEUE: Queue<ParseJob>;
+      MAILFN_WEBHOOK_QUEUE: Queue<WebhookDeliveryJob>;
+      MAILFN_DOMAIN: string;
+      MAILFN_SECRET_KEY: string;
+    }
   }
 }
 
