@@ -1,0 +1,21 @@
+flowfn/typescript/src/core/schedule-timing.ts
+  s_fcf91837f9cdf5::t_98c8b1a796e745 45,49
+flowfn/typescript/src/core/scheduler-miss-retry.test.ts
+  s_fcf91837f9cdf5::t_e4d251745db050 17,26-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a2e7ce7d60f621eb01051bb1f639008bbadb76aa",
+  "prompts": {},
+  "sessions": {
+    "s_fcf91837f9cdf5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255bf-2734-75c2-95f3-8a324a8d5c32",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
