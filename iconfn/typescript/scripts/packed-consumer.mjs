@@ -5,11 +5,14 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyExamples, verifySvgAssets } from "./examples-check.mjs";
+import { verifyTreeShaking } from "./tree-shake-check.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "iconfn-packed-")));
 const require = createRequire(import.meta.url);
 const sdkOnly = process.argv.slice(2).includes("--sdk-only");
+const lockPackages = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8")).packages;
 
 function run(command, args, cwd, env = process.env) {
   return execFileSync(command, args, {
@@ -56,11 +59,15 @@ function dependencyPath(packages, parent, name) {
 }
 
 function consumerLock(consumer, packs) {
-  const source = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8")).packages;
   const packages = { "": { name: consumer.name, dependencies: consumer.dependencies } };
   const pending = packs.map(({ workspace }) => workspace);
   const seen = new Set(pending);
-  for (const { installed, manifest, archive } of packs) {
+  for (const { workspace, installed, manifest, archive } of packs) {
+    if (!archive) {
+      const { dev: _dev, ...locked } = lockPackages[workspace];
+      packages[installed] = locked;
+      continue;
+    }
     packages[installed] = {
       version: manifest.version, resolved: `file:${archive.filename}`, integrity: archive.integrity,
       dependencies: manifest.dependencies, bin: manifest.bin,
@@ -68,11 +75,11 @@ function consumerLock(consumer, packs) {
     };
   }
   for (const parent of pending) {
-    for (const name of Object.keys(source[parent].dependencies ?? {})) {
-      const dependency = dependencyPath(source, parent, name);
+    for (const name of Object.keys(lockPackages[parent].dependencies ?? {})) {
+      const dependency = dependencyPath(lockPackages, parent, name);
       if (seen.has(dependency)) continue;
       seen.add(dependency);
-      const entry = source[dependency];
+      const entry = lockPackages[dependency];
       if (entry.link) {
         assert.ok(packs.some(({ workspace }) => workspace === entry.resolved), `No packed workspace for ${name}`);
         continue;
@@ -91,7 +98,7 @@ function install(packs) {
   const consumer = {
     name: "iconfn-packed-consumer",
     private: true,
-    dependencies: Object.fromEntries(packs.map(({ manifest, archive }) => [manifest.name, `file:${archive.filename}`])),
+    dependencies: Object.fromEntries(packs.map(({ manifest, archive }) => [manifest.name, archive ? `file:${archive.filename}` : manifest.version])),
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
   // Reuse locked runtime tarballs so the isolated consumer needs no registry index.
@@ -142,7 +149,14 @@ try {
       assert.ok(!existsSync(join(temp, "node_modules", dependency)), `${dependency} must stay out of the SDK install`);
     }
     const cli = pack("iconfn/cli", ["README.md"], true);
-    install([core, bare, cli]);
+    const lucideName = "@iconify-json/lucide";
+    const lucideWorkspace = dependencyPath(lockPackages, core.workspace, lucideName);
+    const lucide = {
+      workspace: lucideWorkspace,
+      installed: `node_modules/${lucideName}`,
+      manifest: { name: lucideName, version: lockPackages[lucideWorkspace].version },
+    };
+    install([core, bare, cli, lucide]);
     const version = core.manifest.version;
     const env = { ...process.env, BARE_CLI_NO_NPM: "1" };
     const bareBin = join(temp, bare.installed, bare.manifest.bin.iconfn);
@@ -155,15 +169,36 @@ try {
     });
     assert.equal(mismatch.status, 1, mismatch.stderr);
     assert.ok(mismatch.stderr.includes(`Run npx ${expected}`), mismatch.stderr);
+    const frameworks = ["svg", "react", "svelte", "sprite"];
     writeFileSync(join(temp, "iconfn.config.json"), JSON.stringify({
-      icons: [], targets: [{ framework: "svg", outDir: "generated", importPath: "./icons" }],
+      icons: ["lucide:house", "lucide:arrow-right"],
+      targets: frameworks.map((framework) => ({
+        framework, outDir: `generated/${framework}`, ...(framework === "react" ? { importPath: "./icons" } : {}),
+      })),
     }));
-    invoke("generate");
-    invoke("generate", "--check");
-    assert.match(readFileSync(join(temp, "generated", "index.ts"), "utf8"), /export type IconName = never/);
+    for (const flags of [[], ["--check"]]) {
+      runNpm(["exec", "--offline", "--", "iconfn", "generate", ...flags], temp, env);
+    }
+    const { icons } = JSON.parse(readFileSync(join(temp, lucide.installed, "icons.json"), "utf8"));
+    verifySvgAssets(join(temp, "generated/svg"), icons);
+    assert.match(readFileSync(join(temp, "generated/react/LucideHouse.tsx"), "utf8"), /forwardRef/);
+    assert.match(readFileSync(join(temp, "generated/svelte/LucideHouse.svelte"), "utf8"), /<svg\b/);
+    assert.match(readFileSync(join(temp, "generated/sprite/sprite.svg"), "utf8"), /<symbol id="lucide-house"\s/);
+    for (const framework of frameworks) {
+      const { icons } = JSON.parse(readFileSync(join(temp, "generated", framework, "iconfn-licenses.json"), "utf8"));
+      assert.deepEqual(icons.map(({ icon, spdx }) => [icon, spdx]), [["lucide:arrow-right", "ISC"], ["lucide:house", "ISC"]]);
+    }
     mkdirSync(join(temp, "src"));
-    writeFileSync(join(temp, "src", "app.tsx"), 'const app = <div title="nothing to check" />;');
-    assert.deepEqual(JSON.parse(invoke("check", "--json")), { missing: [], unused: [], unknown: [] });
+    writeFileSync(join(temp, "src", "app.tsx"), 'import { MissingIcon } from "./icons";');
+    const check = spawnSync(process.execPath, [bareBin, "check", "--json"], {
+      cwd: temp, encoding: "utf8", timeout: 20_000, env,
+    });
+    assert.equal(check.status, 1, check.stderr);
+    assert.deepEqual(JSON.parse(check.stdout).missing, [
+      { file: "src/app.tsx", line: 1, kind: "import", name: "MissingIcon" },
+    ]);
+    await verifyTreeShaking(temp, icons, invoke);
+    verifyExamples(temp, invoke, icons);
     const oldCli = pack("iconfn/cli", ["README.md"], true, "0.0.0-test-only");
     install([core, bare, oldCli]);
     const command = `npx @iconfn/cli@${version}`;
