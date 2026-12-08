@@ -45,6 +45,7 @@ export function postgresMarkerFixture({
   };
   const tables = [...siblings, ...(target.oid ? [{ schema: target.schema, name: tokenTable }] : [])];
   return async (sql, params) => {
+    if (sql.includes('AS batch_comment')) return { rows: [] };
     if (sql.includes('AS tracker_columns')) {
       return { rows: [{ schema: params[0] ?? 'test_tracking', table: params[1], tracker_columns: ['namespace', 'version', 'updated_at'] }] };
     }

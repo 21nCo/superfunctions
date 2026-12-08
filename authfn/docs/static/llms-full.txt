@@ -329,7 +329,10 @@ Set the CLI connection's `search_path` to resolve AuthFn tables in one applicati
 Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
 use a model schema or a resolvable datasource schema. Correct the tracker if its relation is
 unknown or its version disagrees with the adapter's read.
-For partial retries, qualify tracker and model mappings or apply the remaining original files.
+Mixed AuthFn upgrades create a record beside the tracker until all files apply. The migration
+role needs permission to create tables in the tracker schema.
+Resume with the same configuration and libraries or apply the remaining original files. Correct
+any token mapping or `search_path` disagreement before generating again.
 
 The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
 255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves

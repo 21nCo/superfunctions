@@ -3,7 +3,7 @@
  */
 
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import { quotePostgresIdentifier } from './introspection.js';
+import { postgresBatchComment, postgresBatchTable, quotePostgresIdentifier } from './introspection.js';
 import {
   resolvePhysicalTableName,
   type MigrationPlan,
@@ -134,6 +134,10 @@ function escapeSqlString(value: string, dialect: Dialect): string {
   }
 
   return `'${escaped}'`;
+}
+
+function postgresString(value: string): string {
+  return `E${escapeSqlString(value.replaceAll('\\', '\\\\'), 'postgres')}`;
 }
 
 function escapeJavaScriptTemplateLiteral(value: string): string {
@@ -743,7 +747,7 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const key = tracker ? quotePostgresIdentifier(tracker.namespace) : 'namespace';
   const version = tracker ? quotePostgresIdentifier(tracker.version) : 'version';
   const timestamp = tracker ? tracker.timestamp && quotePostgresIdentifier(tracker.timestamp) : 'updated_at';
-  const namespace = tracker ? `E${escapeSqlString(plan.namespace.replaceAll('\\', '\\\\'), 'postgres')}` : `'${plan.namespace}'`;
+  const namespace = tracker ? postgresString(plan.namespace) : `'${plan.namespace}'`;
   const where = `WHERE ${key} = ${namespace}`;
   const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
   const timestampColumn = timestamp ? `, ${timestamp}` : '';
@@ -753,6 +757,49 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
       `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
     down: update(plan.fromVersion),
   };
+}
+
+function postgresBatchStatement(plan: MigrationPlan, statements: string[], down = false): string[] {
+  const { postgresBatch: batch, postgresTracker: tracker } = plan;
+  if (!batch || !tracker) return statements;
+  const [schema, trackerName, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
+  const table = `${schema}.${trackerName}`;
+  const record = `${schema}.${quotePostgresIdentifier(postgresBatchTable(tracker))}`;
+  const comment = postgresString(postgresBatchComment + JSON.stringify(batch));
+  const current = (namespace: string) => `COALESCE((SELECT ${version} FROM ${table} WHERE ${key} = ${namespace}), 0)`;
+  const anyVersion = (predicate: (before: number, after: number) => string) => '(' + batch.members.map(
+    ({ namespace, fromVersion, toVersion }) => `${current(postgresString(namespace))} ${down ? predicate(toVersion, fromVersion) : predicate(fromVersion, toVersion)}`,
+  ).join(' OR ') + ')';
+  const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace}: ` +
+    'the application schema, batch record or tracker versions changed. Inspect the tracker and regenerate before retrying.');
+  // One statement works both in autocommit and in a runner's existing transaction.
+  const body = `BEGIN
+  LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE;
+  IF pg_catalog.to_regnamespace(${postgresString(quotePostgresIdentifier(batch.schema))}) IS NULL
+     OR ${current(postgresString(plan.namespace))} <> ${down ? plan.toVersion : plan.fromVersion}
+     OR ${anyVersion((before, after) => `NOT IN (${before}, ${after})`)} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF pg_catalog.to_regclass(${postgresString(record)}) IS NULL THEN
+    IF ${anyVersion((before) => `<> ${before}`)} THEN
+      RAISE EXCEPTION USING MESSAGE = ${error};
+    END IF;
+    CREATE TABLE ${record} ();
+    COMMENT ON TABLE ${record} IS ${comment};
+  ELSIF pg_catalog.obj_description(pg_catalog.to_regclass(${postgresString(record)}), 'pg_class') IS DISTINCT FROM ${comment} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+${statements.join('\n')}
+  IF ${current(postgresString(plan.namespace))} <> ${down ? plan.fromVersion : plan.toVersion} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF NOT ${anyVersion((_before, after) => `<> ${after}`)} THEN
+    DROP TABLE ${record};
+  END IF;
+END;`;
+  let delimiter = '$migration$';
+  while (body.includes(delimiter)) delimiter = delimiter.replace(/\$$/, '_$');
+  return [`DO ${delimiter}\n${body}\n${delimiter};`];
 }
 
 // ============================================================================
@@ -777,7 +824,8 @@ export function generateDrizzleMigration(
 
   const statements = [
     `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
-    ...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...versionStatements(plan, false).up,
+    ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
+      '-- Update schema version', ...versionStatements(plan, false).up]),
   ];
 
   return {
@@ -808,7 +856,8 @@ export function generatePrismaMigration(
 
   const statements = [
     `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
-    ...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...versionStatements(plan).up,
+    ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
+      '-- Update schema version', ...versionStatements(plan).up]),
   ];
 
   return {
@@ -859,6 +908,7 @@ export function generateKyselyMigration(
 
   const upStatements: string[] = [];
   const downStatements: string[] = [];
+  const batchDown: string[] = [];
   let usesRawSql = dialect === 'mysql';
 
   for (const diff of plan.changes) {
@@ -869,8 +919,12 @@ export function generateKyselyMigration(
         const render = (sql: string) => sql.startsWith('--')
           ? `  // ${sql.slice(3).replace(/[\r\n]/g, ' ')}`
           : `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
-        upStatements.push(...up.map(render));
-        downStatements.push(...down.map(render));
+        if (plan.postgresBatch) {
+          batchDown.push(...down);
+        } else {
+          upStatements.push(...up.map(render));
+          downStatements.push(...down.map(render));
+        }
         usesRawSql = true;
       }
       continue;
@@ -1037,8 +1091,13 @@ export function generateKyselyMigration(
   if (plan.postgresTracker) {
     const { up, down } = versionStatements(plan);
     const render = (sql: string) => `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
-    upStatements.push('', '  // Update schema version', ...up.map(render));
-    downStatements.push('', '  // Revert schema version', render(down));
+    if (plan.postgresBatch) {
+      upStatements.push(...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...up]).map(render));
+      downStatements.push(...postgresBatchStatement(plan, [...batchDown, down], true).map(render));
+    } else {
+      upStatements.push('', '  // Update schema version', ...up.map(render));
+      downStatements.push('', '  // Revert schema version', render(down));
+    }
     usesRawSql = true;
     return migrationFile();
   }

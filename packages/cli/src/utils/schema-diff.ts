@@ -1,5 +1,5 @@
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import type { DatabaseTable, PostgresVersionTracker } from './introspection.js';
+import type { DatabaseTable, PostgresMigrationBatch, PostgresVersionTracker } from './introspection.js';
 import {
   databaseStringLength,
   isUnboundedMySqlTextType,
@@ -199,6 +199,7 @@ export interface MigrationPlan {
   toVersion: number;
   changes: TableDiff[];
   postgresTracker?: PostgresVersionTracker;
+  postgresBatch?: PostgresMigrationBatch;
 }
 
 /**

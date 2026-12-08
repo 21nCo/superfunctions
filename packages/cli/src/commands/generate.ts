@@ -3,6 +3,7 @@
  */
 
 import fs from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { loadConfig } from '../utils/config.js';
 import {
@@ -31,12 +32,16 @@ import {
   introspectPostgresSchemaObjects,
   resolvePostgresMigrationTarget,
   resolvePostgresVersionTracker,
+  postgresBatchTable,
+  readPostgresMigrationBatch,
   readPostgresTrackedVersion,
   introspectMySQL,
   mysqlConnectionDatabase,
   introspectSQLite,
   type DatabaseTable,
   type PostgresMigrationTable,
+  type PostgresMigrationBatch,
+  type PostgresVersionTracker,
 } from '../utils/introspection.js';
 import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
@@ -141,6 +146,24 @@ function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, curr
 function oauthTokenTable(library: LibrarySchema) {
   const name = resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL);
   return { name, required: indexPhysicalTables(library.namespace, library.tables, true).get(name) };
+}
+
+function verifyPostgresBatch(batch: PostgresMigrationBatch, versions: Map<LibrarySchema, number>) {
+  const matches = [...versions].filter(([lib, version]) => version < lib.version ||
+    batch.members.some(({ namespace }) => namespace === lib.namespace));
+  if (matches.length !== batch.members.length || !matches.some(([lib, version]) => version === lib.version) ||
+    !batch.members.every(({ namespace, fromVersion, toVersion, schemaDigest }) =>
+    matches.some(([lib, version]) => lib.namespace === namespace && lib.version === toVersion &&
+      schemaDigest === postgresLibrarySchemaDigest(lib) && (version === fromVersion || version === toVersion)))) {
+    throw new Error(`Cannot resume PostgreSQL migration batch ${batch.id} in ${batch.schema}: ` +
+      'the selected namespaces, versions or models differ. Use the original configuration and migration files.');
+  }
+}
+
+function postgresLibrarySchemaDigest(lib: LibrarySchema): string {
+  const schema = JSON.stringify([lib.libraryName, lib.tables, lib.placementIndexId],
+    (_key, value) => typeof value === 'bigint' ? { bigint: String(value) } : value);
+  return createHash('sha256').update(schema).digest('hex');
 }
 
 function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
@@ -509,7 +532,9 @@ export async function generateMigrations(
     let postgresTarget: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>> | undefined;
     const markerTables = new Set<string>();
     const plannedTables: PostgresMigrationTable[] = [];
-    let appliedTables: PostgresMigrationTable[] | undefined;
+    const appliedTables: PostgresMigrationTable[] = [];
+    let tracker: PostgresVersionTracker | undefined;
+    let batch: PostgresMigrationBatch | undefined;
     if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
       const tokenTargets = [];
       for (const lib of plannableLibraries) {
@@ -523,20 +548,24 @@ export async function generateMigrations(
             markerTables.add(name);
             tables.push({ name, model: OAUTH_TOKEN_MODEL, namespace: lib.namespace, token: true });
           }
-          (appliedTables ??= []).push(...tables);
+          appliedTables.push(...tables);
           continue;
         }
         if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });
         plannedTables.push(...tables);
       }
       if (plannableLibraries.some((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version)) {
+        tracker = await resolvePostgresVersionTracker(db, config.adapter);
+        batch = await readPostgresMigrationBatch(db, tracker);
+        if (batch) verifyPostgresBatch(batch, preflightVersions);
         postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
-          ...[...appliedTables ?? [], ...plannedTables].map(({ name }) => name)], !appliedTables?.length || plannedTables.length === 0);
-        const { schema } = postgresTarget;
+          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema);
+        const { schema, visibleSchemas } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
             required?.indexes?.map((index) => index.name) ?? [], {
-              adapter: config.adapter, namespace: lib.namespace, required: Boolean(required), creationSchema: required ? undefined : schema,
+              adapter: config.adapter, namespace: lib.namespace, required: Boolean(required),
+              creationSchema: required ? undefined : schema, recordedSchema: batch?.schema, visibleSchema: visibleSchemas.get(name),
             });
           if (marker.schema !== schema) {
             const tables = plannedTables.map(({ name }) => `${schema}.${name}`).join(', ');
@@ -546,9 +575,15 @@ export async function generateMigrations(
           if (marker.table || required) markerTables.add(name);
         }
       }
+    } else if (connection.dialect === 'postgres') {
+      const selectedTracker = await resolvePostgresVersionTracker(db, config.adapter, false);
+      const active = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
+      if (active) {
+        const selection = libraryFilter ? `with library filter ${libraryFilter}` : 'without the original libraries';
+        throw new Error(`Cannot resume PostgreSQL migration batch ${active.id} in ${active.schema} ${selection}. Use the original libraries or migration files.`);
+      }
     }
     const postgresSchema = postgresTarget?.schema;
-    const tracker = postgresTarget ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
     if (tracker) {
       for (const lib of plannableLibraries) {
         const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
@@ -558,14 +593,14 @@ export async function generateMigrations(
         preflightVersions.set(lib, version);
       }
     }
-    const currentTables = postgresSchema
-      ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter, appliedTables)
+    const currentTables = postgresTarget
+      ? await introspectPostgresMigrationTables(db, postgresTarget.schema, plannedTables, config.adapter, appliedTables, postgresTarget)
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
 
     // Plan each library before rendering anything so the batch can be validated together.
-    const pendingMigrations: Array<{ plan: MigrationPlan; tables: TableSchema[]; adapterType: MigrationAdapter }> = [];
+    const pendingMigrations: Array<{ plan: MigrationPlan; library: LibrarySchema; tables: TableSchema[]; adapterType: MigrationAdapter }> = [];
     const claims: PostgresPlanClaim[] = [];
 
     for (const lib of plannableLibraries) {
@@ -624,10 +659,23 @@ export async function generateMigrations(
         }
       }
 
-      pendingMigrations.push({ plan, tables: lib.tables, adapterType });
+      pendingMigrations.push({ plan, library: lib, tables: lib.tables, adapterType });
     }
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
+    const isBatchRetry = batch !== undefined;
+    if (tracker && postgresSchema && (batch || (pendingMigrations.length > 1 &&
+      plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, preflightVersions.get(lib) ?? lib.version))))) {
+      const members = pendingMigrations.map(({ plan: { namespace, fromVersion, toVersion }, library }) =>
+        ({ namespace, fromVersion, toVersion, schemaDigest: postgresLibrarySchemaDigest(library) }));
+      batch ??= { id: randomUUID(), schema: postgresSchema, trackerColumns: [tracker.namespace, tracker.version], members };
+      const name = postgresBatchTable(tracker);
+      if (new Set(members.map(({ namespace }) => namespace)).size !== members.length ||
+        (tracker.schema === postgresSchema && claims.some((claim) => claim.kind !== 'column' && claim.name === name))) {
+        throw new Error(`Cannot plan PostgreSQL migration batch ${tracker.schema}.${name}: conflicting namespaces or relation claims.`);
+      }
+      for (const { plan } of pendingMigrations) plan.postgresBatch = batch;
+    }
     if (postgresTarget && claims.length) {
       const { schema, identifierLimit } = postgresTarget;
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column')
@@ -636,6 +684,14 @@ export async function generateMigrations(
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }
 
+    if (isBatchRetry && !dryRun && fs.existsSync(migrationsDir)) {
+      const files = fs.readdirSync(migrationsDir);
+      for (const { plan } of pendingMigrations) {
+        const name = `_${plan.namespace}_v${plan.toVersion}`;
+        const original = files.find((file) => file.replace(/^\d+/, '').replace(/\.(sql|ts)$/, '') === name);
+        if (original) throw new Error(`Cannot regenerate PostgreSQL migration ${original}: the pending file is already in ${migrationsDir}. Apply it or move it out of the migration directory before regenerating.`);
+      }
+    }
     const generatedFiles = pendingMigrations.map(({ plan, tables, adapterType: adapter }) =>
       renderMigration(adapter, plan, tables, connection.dialect as Dialect));
     for (const file of generatedFiles) console.log(`   ✅ Generated: ${file.filename}\n`);

@@ -3,6 +3,7 @@
  * Queries information_schema or equivalent to discover current database structure
  */
 
+import { createHash } from 'node:crypto';
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
 import type { AdapterConfig, PrismaConfig } from '../index.js';
 import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
@@ -79,6 +80,50 @@ export interface PostgresVersionTracker {
   namespace: string;
   version: string;
   timestamp?: string;
+}
+
+export interface PostgresMigrationBatch {
+  id: string;
+  schema: string;
+  trackerColumns: [string, string];
+  members: Array<{ namespace: string; fromVersion: number; toVersion: number; schemaDigest: string }>;
+}
+
+export const postgresBatchComment = 'superfunctions-authfn-v4-batch:';
+
+export function postgresBatchTable(tracker: Pick<PostgresVersionTracker, 'table'>) {
+  const hash = createHash('sha256').update(tracker.table).digest('hex').slice(0, 20);
+  return `_superfunctions_migration_${hash}`;
+}
+
+// The reserved relation's catalog comment holds the manifest without changing the version tracker schema.
+export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersionTracker): Promise<PostgresMigrationBatch | undefined> {
+  const name = postgresBatchTable(tracker);
+  const { rows: [row] } = await postgresQuery(db, `
+    SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind
+    FROM pg_catalog.pg_namespace n
+    LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $2 AND c.relpersistence = 'p'
+    WHERE n.nspname = $1 AND EXISTS (
+      SELECT FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = $2
+      UNION ALL SELECT FROM pg_catalog.pg_class r WHERE r.relnamespace = n.oid AND r.relname = $2
+    )
+  `, [tracker.schema, name]);
+  if (!row) return undefined;
+  const invalid = new Error(`Cannot verify PostgreSQL migration batch record ${tracker.schema}.${name}. Check the reserved relation and resume with the original migration files.`);
+  if (row.kind !== 'r' || !row.batch_comment?.startsWith(postgresBatchComment)) throw invalid;
+  let batch: PostgresMigrationBatch;
+  try {
+    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length));
+  } catch {
+    throw invalid;
+  }
+  if (typeof batch?.id !== 'string' || !batch.id || typeof batch.schema !== 'string' || !batch.schema ||
+    batch.trackerColumns?.[0] !== tracker.namespace || batch.trackerColumns?.[1] !== tracker.version ||
+    !Array.isArray(batch.members) || batch.members.length < 2 || batch.members.some((member) =>
+      typeof member?.namespace !== 'string' || typeof member.schemaDigest !== 'string' || !Number.isSafeInteger(member.fromVersion) ||
+      !Number.isSafeInteger(member.toVersion) || member.fromVersion < 0 || member.fromVersion >= member.toVersion) ||
+    new Set(batch.members.map(({ namespace }) => namespace)).size !== batch.members.length) throw invalid;
+  return batch;
 }
 
 export function quotePostgresIdentifier(name: string): string {
@@ -167,24 +212,33 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
   return { schema, table, namespace, version, timestamps, label };
 }
 
-export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker> {
+export function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker>;
+export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required: false): Promise<PostgresVersionTracker | undefined>;
+export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required = true): Promise<PostgresVersionTracker | undefined> {
   const { schema, table, namespace, version, timestamps, label } = await postgresTrackerDefinition(config);
   const unresolved = `Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`;
-  if (!table) throw new Error(unresolved);
+  if (!table) {
+    if (!required) return undefined;
+    throw new Error(unresolved);
+  }
   const { rows: [resolved] } = await postgresQuery(db, `
     SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
-        WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns
+        WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns,
+      ($1::pg_catalog.text IS NULL AND EXISTS (
+        SELECT FROM pg_catalog.pg_class shadow WHERE shadow.relname = c.relname
+          AND shadow.oid <> c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
+          AND ($3::boolean OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
+            AND batch.relnamespace IN (c.relnamespace, shadow.relnamespace)))
+      )) AS ambiguous_tracker
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE c.oid = pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END)
       AND c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')
-      AND ($1 IS NOT NULL OR NOT EXISTS (
-        SELECT FROM pg_catalog.pg_class shadow WHERE shadow.relname = c.relname
-          AND shadow.oid <> c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
-      ))
-  `, [schema ?? null, table]);
+  `, [schema ?? null, table, required, postgresBatchTable({ table })]);
+  if (resolved?.ambiguous_tracker) throw new Error(unresolved);
   if (!resolved || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
+    if (!required) return undefined;
     throw new Error(unresolved);
   }
   return { schema: resolved.schema, table: resolved.table, namespace, version,
@@ -319,49 +373,51 @@ export interface PostgresMigrationTable {
   token?: boolean;
 }
 
-export async function resolvePostgresMigrationTarget(db: any, names: string[], allowCreationSchema: boolean) {
+export async function resolvePostgresMigrationTarget(db: any, names: string[], recordedSchema?: string) {
   const { rows } = await postgresQuery(db, `
     SELECT target.name, n.nspname::pg_catalog.text AS schema, ${postgresRelationKind} AS kind,
       pg_catalog.current_schema()::pg_catalog.text AS creation_schema,
+      pg_catalog.to_regnamespace(pg_catalog.quote_ident($2::pg_catalog.text)) IS NOT NULL AS recorded_schema_exists,
+      EXISTS (SELECT FROM pg_catalog.pg_class recorded JOIN pg_catalog.pg_namespace rn ON rn.oid = recorded.relnamespace
+        WHERE rn.nspname = $2 AND recorded.relname = target.name AND recorded.relkind = 'r') AS recorded_table_exists,
       pg_catalog.current_setting('max_identifier_length')::pg_catalog.int4 AS identifier_limit
     FROM (SELECT 1) settings
     LEFT JOIN pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS target(name, position) ON true
     LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     ORDER BY target.position
-  `, [[...new Set(names)]]);
+  `, [[...new Set(names)], recordedSchema ?? null]);
   const firstTable = rows.find(({ kind }) => kind === 'table' || kind === 'partitioned table');
-  const schema: string | undefined = firstTable?.schema ?? (allowCreationSchema ? rows[0]?.creation_schema : undefined);
+  const schema: string | undefined = recordedSchema ?? firstTable?.schema ?? rows[0]?.creation_schema;
+  if (recordedSchema && !rows[0]?.recorded_schema_exists) {
+    throw new Error(`Cannot resume PostgreSQL migration batch: recorded application schema ${recordedSchema} is missing.`);
+  }
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL application schema for the AuthFn upgrade (${names.join(', ')}). Check search_path and retry.`);
   if (schema.startsWith('pg_temp_')) {
     throw new Error(`Cannot plan the AuthFn upgrade in temporary PostgreSQL schema ${schema} (${names.join(', ')}). Set search_path to a persistent application schema and retry.`);
   }
   for (const relation of rows) {
-    if (relation.schema && relation.schema !== schema) {
+    if (!recordedSchema && relation.schema && relation.schema !== schema) {
       throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
         `${relation.kind} ${relation.schema}.${relation.name} resolves outside the introspected schema. ` +
         'Set search_path to the application schema and check table visibility, or generate other libraries separately.');
     }
   }
-  return { schema, identifierLimit: Number(rows[0].identifier_limit) };
+  const visibleSchemas = new Map<string, string>(rows.filter((row) => row.schema).map((row) => [row.name, row.schema]));
+  const existingTables = new Set<string>(rows.filter((row) => recordedSchema ? row.recorded_table_exists : row.kind === 'table').map((row) => row.name));
+  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables };
 }
 
 export async function introspectPostgresMigrationTables(
   db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
-  appliedTables?: PostgresMigrationTable[],
+  appliedTables: PostgresMigrationTable[], resolution: { visibleSchemas: Map<string, string>; existingTables: Set<string> },
 ): Promise<DatabaseTable[]> {
-  if (targets.length === 0) return [];
-  let mappedSchema: string | undefined;
-  for (const target of [...appliedTables ?? [], ...targets]) {
-    const mapping = await assertPostgresModelTarget(adapter, target, schema, target.token ? { required: false } : undefined); // NOSONAR S9382: Report the first invalid mapping in planning order.
-    if (appliedTables?.includes(target)) mappedSchema ??= mapping;
+  for (const target of [...appliedTables, ...targets]) {
+    const token = target.token ? { required: false, visibleSchema: resolution.visibleSchemas.get(target.name),
+      missing: !resolution.existingTables.has(target.name) } : undefined;
+    await assertPostgresModelTarget(adapter, target, schema, token); // NOSONAR S9382: Report the first invalid mapping in planning order.
   }
-  if (appliedTables && !mappedSchema) {
-    const names = targets.map(({ name }) => `${schema}.${name}`).join(', ');
-    throw new Error(`Cannot verify PostgreSQL application schema on partial retry for ${names}: ` +
-      `${adapter.type} has no schema-qualified model mapping. Verify the application mapping or resume with the original migration files.`);
-  }
-  return introspectPostgres(db, schema);
+  return targets.length ? introspectPostgres(db, schema) : [];
 }
 
 async function drizzlePostgresModel(
@@ -398,32 +454,33 @@ async function drizzlePostgresModel(
 }
 
 async function assertPostgresModelTarget(
-  adapter: AdapterConfig, target: PostgresMigrationTable, schema: string, token?: { required: boolean },
+  adapter: AdapterConfig, target: PostgresMigrationTable, schema: string,
+  token?: { required: boolean; visibleSchema?: string; missing?: boolean },
 ) {
   const { model, name, namespace } = target;
   const label = token ? 'AuthFn token table' : `table for ${namespace}.${model}`;
   const verify = (kind: string, model?: { schema?: string; table: string }) => {
-    if (model && model.schema === schema && model.table === name) return model.schema;
+    const visible = token?.visibleSchema ?? schema;
+    if (model && model.schema === schema && model.table === name && visible === schema) {
+      if (token?.missing) throw new Error(`Cannot verify PostgreSQL ${label} ${schema}.${name}: the mapped table is missing.`);
+      return;
+    }
     const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
-    throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${schema}.${name}. Verify the mapping and search_path before retrying.`);
+    throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${visible}.${name}. Expected ${schema}.${name}. Verify the mapping and search_path before retrying.`);
   };
   if (adapter.type === 'prisma' && adapter.prisma) {
     const delegate = adapter.prisma.modelMap?.[model];
     if (token?.required || delegate) return verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
     const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
-    if (mapping) {
-      verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
-      return mapping.schema;
-    }
+    if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
   }
-  return undefined;
 }
 
 /** Resolve the same relation the application would use, including search_path shadowing. */
 export async function introspectPostgresMarker(
   db: any, name: string, marker: string, indexNames: string[],
-  options?: { adapter: AdapterConfig; namespace: string; required: boolean; creationSchema?: string },
+  options?: { adapter: AdapterConfig; namespace: string; required: boolean; creationSchema?: string; recordedSchema?: string; visibleSchema?: string },
 ): Promise<PostgresMarkerCatalog> {
   const { rows: [relation] } = await postgresQuery(db, `
     SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
@@ -432,18 +489,19 @@ export async function introspectPostgresMarker(
       a.attnum, pg_catalog.current_schema()::text AS creation_schema,
       pg_catalog.current_setting('server_encoding') AS encoding,
       pg_catalog.current_setting('max_identifier_length')::integer AS identifier_limit
-    FROM (SELECT pg_catalog.to_regclass(pg_catalog.quote_ident($1)) AS oid) target
+    FROM (SELECT pg_catalog.to_regclass(CASE WHEN $3::pg_catalog.text IS NULL THEN pg_catalog.quote_ident($1)
+      ELSE pg_catalog.format('%I.%I', $3, $1) END) AS oid) target
     LEFT JOIN pg_catalog.pg_class c ON c.oid = target.oid
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
-  `, [name, marker]);
-  const schema = relation?.schema ?? options?.creationSchema ?? relation?.creation_schema;
+  `, [name, marker, options?.recordedSchema ?? null]);
+  const schema = relation?.schema ?? options?.recordedSchema ?? options?.creationSchema ?? relation?.creation_schema;
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
   const target = `${schema}.${name}`;
   const { oid, attnum, encoding, identifier_limit } = relation;
   if (options) {
     await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
-      schema, { required: Boolean(oid) || options.required });
+      schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema });
   }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);

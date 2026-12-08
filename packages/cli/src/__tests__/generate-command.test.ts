@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
 import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
+import { FileMigrationProvider, Kysely, Migrator, PostgresDialect } from 'kysely';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
 import type { DatabaseTable } from '../utils/introspection.js';
@@ -593,6 +595,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
       },
     ];
 
+    it('allows a filtered PostgreSQL generation without a configured tracker', async () => {
+      connectPostgres(postgresMarkerFixture());
+      delete postgresAdapter!.drizzle!.schemaVersionsTable;
+      plugFnCliTables = [siblingSchema];
+      const { stdout, stderr } = await runCli({ mixed: true, args: ['plugfn', '--dry-run'] });
+      expect(stderr).toBe('');
+      expect(stdout).toContain(`CREATE TABLE IF NOT EXISTS ${plugTable}`);
+    });
+
     it.each([false, true])('finds conflicting public index claims with AuthFn first = %s', async (authFirst) => {
       plugFnCliTables = [siblingWithIndex(tokenIndex)];
       connectPostgres(postgresMarkerFixture({
@@ -883,8 +894,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query(`BEGIN;
           CREATE SCHEMA ${schema}; CREATE SCHEMA ${sibling};
           SET LOCAL search_path TO ${schema}, ${sibling};
-          CREATE TABLE ${trackerName} (namespace text PRIMARY KEY, version integer, updated_at timestamptz);
-          INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
+          CREATE TYPE tracker_key AS ENUM ('${authNamespace}', '__tenant', 'tenant', 'plugfn');
+          CREATE TABLE ${trackerName} (namespace tracker_key PRIMARY KEY, version integer, updated_at timestamptz);
+          INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now()), ('plugfn', 1, now());
           CREATE TABLE ${sibling}.${trackerName} (LIKE ${trackerName} INCLUDING ALL);
           INSERT INTO ${sibling}.${trackerName} SELECT * FROM ${trackerName};
         `);
@@ -909,9 +921,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const authFirst = existingSibling;
         const planningPath = `SET LOCAL search_path TO public, ${schema}, ${sibling}, pg_catalog`;
         const reversedPath = `SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`;
+        const versions = () => Promise.all([authNamespace, 'plugfn'].map(version));
+        const records = async () => (await client.query(`
+          SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND left(c.relname, 26) = '_superfunctions_migration_'
+        `, [schemaName])).rows.map(({ name }) => name);
         await client.query(`
-          INSERT INTO ${trackerName} VALUES ('plugfn', 1, now());
-          INSERT INTO ${sibling}.${trackerName} VALUES ('plugfn', 1, now());
           CREATE TABLE ${plugTable} (id text PRIMARY KEY, legacy_id text);
           ${existingSibling ? `CREATE INDEX ${siblingIndex} ON ${plugTable} (legacy_id);` : ''}
           CREATE TABLE ${authAnchor} (id text PRIMARY KEY);
@@ -939,7 +954,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         for (const claim of [`${apiKeys}_pkey`, `${apiKeys}_user_id_key`, `${authAnchor}_test_alias_key`]) {
           plugFnCliTables = [siblingWithIndex(claim)];
           await expectPostgresRefusal(new RegExp(`${claim}.*also claimed by`), { authFirst, dryRun: authFirst });
-          expect([await version(authNamespace), await version('plugfn')]).toEqual([3, 1]);
+          expect(await versions()).toEqual([3, 1]);
         }
         plugFnCliTables = [siblingWithIndex(siblingIndex, existingSibling ? plugTable : newPlugTable)];
         const { stderr } = await runCli({ mixed: true, authFirst });
@@ -952,26 +967,64 @@ describe('generate-migration AuthFn v4 preflight', () => {
           SAVEPOINT before_apply; CREATE TABLE ${schema}.${apiKeys} (id text)`);
         await expect(client.query(authSql)).rejects.toMatchObject({ code: '42P07' });
         await client.query('ROLLBACK TO before_apply');
-        expect(await version(authNamespace)).toBe(3);
+        expect(await versions()).toEqual([3, 1]);
+        expect(await records()).toEqual([]);
+        // Inject a database error after the DDL and both version statements, before cleanup.
+        await expect(client.query(authSql.replace('  IF NOT (', '  RAISE EXCEPTION \'test failure after version writes\';\n  IF NOT (')))
+          .rejects.toThrow('test failure after version writes');
+        await client.query('ROLLBACK TO before_apply');
+        expect(await versions()).toEqual([3, 1]);
+        expect(await records()).toEqual([]);
+        expect((await client.query(`SELECT to_regclass($1) AS relation`, [`${schema}.${apiKeys}`])).rows[0].relation).toBeNull();
         await client.query(authFirst ? authSql :
           fs.readFileSync(path.join(migrationsDir, files.find((file) => file.includes('_plugfn_v2'))!), 'utf8'));
         const afterFirst = authFirst ? [4, 1] : [3, 2];
-        const pendingModel = authFirst ? plugTable : authAnchor;
-        postgresAdapter!.drizzle!.schema = { [pendingModel]: pgSchema(schemaName).table(pendingModel, {}) };
+        expect(await versions()).toEqual(afterFirst);
+        const [record] = await records();
+        expect(record).toBeDefined();
+        const filtered = await runCli({ mixed: true, args: ['plugfn', '--dry-run'] });
+        expect(filtered.stderr).toMatch(/Cannot resume PostgreSQL migration batch.*library filter plugfn/);
+        expect(filtered.stdout).not.toContain('File:');
+        expect(await versions()).toEqual(afterFirst);
+        process.exitCode = undefined;
+        useAdapter('kysely');
+        expect((await runCli({ mixed: true, args: ['plugfn'] })).stderr).toMatch(/Cannot verify PostgreSQL schema version tracker/);
+        expect(await versions()).toEqual(afterFirst);
+        process.exitCode = undefined;
+        postgresAdapter = drizzleConfig;
+        if (authFirst) {
+          plugFnCliTables = [];
+          await expectPostgresRefusal(/Cannot resume PostgreSQL migration batch.*models differ/);
+          expect(await versions()).toEqual(afterFirst);
+          await client.query(planningPath);
+          useAdapter('kysely', `${schemaName}.${trackerName}`);
+          plugFnCliTables = [siblingWithIndex(siblingIndex)];
+          await client.query(`SAVEPOINT ordinary; DROP TABLE ${schema}."${record}"`);
+          const ordinary = await runCli({ mixed: true, args: ['--dry-run'] });
+          expect(ordinary.stderr).toBe('');
+          expect(ordinary.stdout).toContain(`DROP INDEX ${schema}."${siblingIndex}"`);
+          expect(ordinary.stdout).not.toContain(`COMMENT ON TABLE ${schema}."${record}"`);
+          await client.query('ROLLBACK TO ordinary');
+          const interrupted = await runCli({ mixed: true, args: ['--dry-run'] });
+          expect(interrupted.stderr).toBe('');
+          expect(interrupted.stdout).toContain(`COMMENT ON TABLE ${schema}."${record}"`);
+          expect(await versions()).toEqual(afterFirst);
+          postgresAdapter = drizzleConfig;
+          await client.query(`SAVEPOINT claimed; DROP INDEX ${schema}.${siblingIndex}; CREATE SEQUENCE ${schema}.${siblingIndex}`);
+          await expectPostgresRefusal(new RegExp(`${siblingIndex}.*occupied by sequence`));
+          expect(await versions()).toEqual(afterFirst);
+          await client.query('ROLLBACK TO claimed');
+        }
         for (const searchPath of [planningPath, reversedPath]) {
           await client.query(searchPath);
-          await expectPostgresRefusal(/Cannot (?:verify PostgreSQL application schema on partial retry|plan the AuthFn upgrade.*resolves outside)/);
-          expect([await version(authNamespace), await version('plugfn')]).toEqual(afterFirst);
+          const replay = await runCli({ mixed: true, args: ['--dry-run'] });
+          expect(replay.stderr).toBe('');
+          expect(replay.stdout).toContain(`COMMENT ON TABLE ${schema}."${record}"`);
         }
-        const appliedModel = authFirst ? authAnchor : newPlugTable;
-        postgresAdapter!.drizzle!.schema = { [appliedModel]: pgSchema(schemaName).table(appliedModel, {}) };
-        await client.query(planningPath);
-        if (authFirst) {
-          plugFnCliTables = [siblingWithIndex(`${apiKeys}_pkey`)];
-          await expectPostgresRefusal(new RegExp(`${apiKeys}_pkey.*occupied by index`));
-          expect([await version(authNamespace), await version('plugfn')]).toEqual(afterFirst);
-          plugFnCliTables = [siblingWithIndex(siblingIndex)];
-        }
+        const pending = files.find((file) => file.includes(authFirst ? '_plugfn_v2' : `_${authNamespace}_v4`))!;
+        await expectPostgresRefusal(new RegExp(`Cannot regenerate PostgreSQL migration ${pending}`));
+        fs.renameSync(path.join(migrationsDir, pending), path.join(testDir, pending));
+        if (!authFirst) useAdapter('kysely', `${schemaName}.${trackerName}`);
         const partialRetry = await runCli({ mixed: true });
         expect(partialRetry.stderr).toBe('');
         const retryFiles = fs.readdirSync(migrationsDir).filter((file) => !files.includes(file));
@@ -980,7 +1033,27 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(retrySql).toContain(authFirst
           ? `DROP INDEX ${schema}."${siblingIndex}"` : `CREATE TABLE ${schema}."${apiKeys}"`);
         await client.query(reversedPath);
-        await client.query(retrySql);
+        if (authFirst) {
+          await client.query(retrySql);
+        } else {
+          await expectPostgresRefusal(new RegExp(`Cannot regenerate PostgreSQL migration ${retryFiles[0]}`));
+          const db = new Kysely({ dialect: new PostgresDialect({ pool: {
+            connect: async () => Object.assign(client, { release() {} }), end: async () => {},
+          } }) });
+          const dependencies = path.resolve(path.dirname(createRequire(import.meta.url).resolve('kysely')), '../../..');
+          fs.symlinkSync(dependencies, path.join(testDir, 'node_modules'), 'dir');
+          const provider = new FileMigrationProvider({ fs: fs.promises, path, migrationFolder: migrationsDir });
+          const migrator = new Migrator({ db, provider, migrationTableSchema: schemaName, disableTransactions: true });
+          expect(Object.keys(await provider.getMigrations())).toEqual([path.parse(retryFiles[0]).name]);
+          expect((await migrator.migrateToLatest()).error).toBeUndefined();
+          expect(await records()).toEqual([]);
+          expect((await migrator.migrateDown()).error).toBeUndefined();
+          expect(await records()).toEqual([record]);
+          expect(await versions()).toEqual(afterFirst);
+          expect((await migrator.migrateToLatest()).error).toBeUndefined();
+          await db.destroy();
+        }
+        expect(await records()).toEqual([]);
 
         const { rows: [targets] } = await client.query(`
           SELECT to_regclass($1)::text AS app_table, to_regclass($2)::text AS shadow_table,
@@ -989,17 +1062,52 @@ describe('generate-migration AuthFn v4 preflight', () => {
         `, [`${schema}.${apiKeys}`, `${sibling}.${apiKeys}`, `${schema}.${siblingIndex}`,
           `${sibling}.${siblingIndex}`]);
         expect(targets).toEqual({ app_table: apiKeys, shadow_table: null, app_index: 'id', shadow_index: 'legacy_id' });
-        expect(await version(authNamespace)).toBe(4);
-        expect(await version('plugfn')).toBe(2);
+        await client.query('SAVEPOINT stale_file');
+        await expect(client.query(authSql)).rejects.toThrow(/Cannot apply PostgreSQL migration batch.*versions changed/);
+        await client.query('ROLLBACK TO stale_file');
+        expect(await versions()).toEqual([4, 2]);
         const shadow = await client.query(`
-          SELECT version FROM ${sibling}.${trackerName} WHERE namespace IN ($1, 'plugfn') ORDER BY namespace
+          SELECT version FROM ${sibling}.${trackerName} WHERE namespace IN ($1, 'plugfn') ORDER BY namespace::text
         `, [authNamespace]);
         expect(shadow.rows).toEqual([{ version: 1 }, { version: 3 }]);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
         const retry = await runCli({ mixed: true });
         expect(retry.stderr).toBe('');
         expect(retry.stdout).toContain('No migrations needed');
-        expect(fs.readdirSync(migrationsDir).sort()).toEqual([...files, ...retryFiles].sort());
+        expect(fs.readdirSync(migrationsDir).sort()).toEqual([...files.filter((file) => file !== pending), ...retryFiles].sort());
+      }), 60_000);
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('verifies token mapping when AuthFn applied first = %s', (authFirst) =>
+      withPostgresFixture(async ({ client, schema, schemaName, sibling, version }) => {
+        const drizzle = postgresAdapter!.drizzle!;
+        drizzle.schema = { oauth_provider_tokens: authFirst ? pgSchema(schemaName).table(tokenTable, {}) : pgTable(tokenTable, {}) };
+        plugFnCliTables = [];
+        await client.query(`
+          CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text);
+          CREATE TABLE ${sibling}.${tokenTable} (LIKE ${tokenTable});
+        `);
+        const initial = await runCli({ mixed: true });
+        expect(initial.stderr).toBe('');
+        const files = fs.readdirSync(migrationsDir);
+        const applied = files.find((file) => file.includes(authFirst ? `_${authNamespace}_v4` : '_plugfn_v2'))!;
+        await client.query(fs.readFileSync(path.join(migrationsDir, applied), 'utf8'));
+        await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
+        await expectPostgresRefusal(/AuthFn token table.*Drizzle maps to AuthFn Fixture.*search_path targets AuthFn Sibling/);
+        const versions = () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name)));
+        expect(await versions()).toEqual(authFirst ? [4, 1] : [3, 2]);
+        await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
+        const pending = files.find((file) => file !== applied)!;
+        fs.renameSync(path.join(migrationsDir, pending), path.join(testDir, pending));
+        const replay = await runCli({ mixed: true });
+        expect(replay.stderr).toBe('');
+        const replayFile = fs.readdirSync(migrationsDir).find((file) => !files.includes(file))!;
+        const replaySql = fs.readFileSync(path.join(migrationsDir, replayFile), 'utf8');
+        expect(replaySql).toContain(`UPDATE ${schema}."${trackerName}" SET "version" = ${authFirst ? 2 : 4}`);
+        await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
+        await client.query(replaySql);
+        expect(await versions()).toEqual([4, 2]);
+        const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = 'plugfn'`);
+        expect(shadow.rows).toEqual([{ version: 1 }]);
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
@@ -1033,6 +1141,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           const prisma = postgresAdapter!.prisma!.prisma;
           prisma._engineConfig.inlineSchema = 'datasource db { schemas = ["app", "shadow"] }';
           const models = prisma._runtimeDataModel.models;
+          models.Tracker.schema = schemaName;
           const connection = await connect();
           connection.rawConnection = {
             async $queryRawUnsafe(sql: string, ...params: unknown[]) {
@@ -1047,6 +1156,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           models.Token.schema = `AuthFn Sibling ${process.pid}`;
           await refuseAtVersionThree(/AuthFn token table: Prisma maps to AuthFn Sibling .*search_path targets AuthFn Fixture/);
           models.Token.schema = schemaName;
+          delete models.Tracker.schema;
           await refuseAtVersionThree(/Cannot verify PostgreSQL schema version tracker tracker .* for prisma/);
           const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = $1`, [authNamespace]);
           expect(shadow.rows[0].version).toBe(3);
