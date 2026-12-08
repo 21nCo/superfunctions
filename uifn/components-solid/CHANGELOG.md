@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.15
+## 0.0.16
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.15
+
+- Update exact UIfn package versions for shape-aware styled components.
 
 ## 0.0.14
 

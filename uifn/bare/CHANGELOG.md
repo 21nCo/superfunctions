@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.17
+
+- Track `@uifn/core` and `@uifn/registry` 0.0.17.
+
 ## 0.0.16
 
-- Track `@uifn/core` and `@uifn/registry` 0.0.16.
+- Update exact UIfn package versions for shape-aware styled components.
 
 ## 0.0.15
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.11
+## 0.0.12
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.11
+
+- Apply the square, soft, and round appearance shapes to styled components.
 
 ## 0.0.10
 

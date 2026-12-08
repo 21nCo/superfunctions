@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.16
+## 0.0.17
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
 
 ## 0.0.15
 

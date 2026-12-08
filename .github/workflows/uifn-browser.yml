@@ -12,6 +12,7 @@ on:
     paths:
       - "uifn/**"
       - ".github/workflows/uifn-browser.yml"
+      - "scripts/verify-uifn-browser.mjs"
       - "scripts/verify-uifn-bundle-size.mjs"
       - "scripts/verify-uifn-bundle-size.test.mjs"
       - "scripts/uifn-adapter-dom-bindings.mjs"
@@ -110,6 +111,43 @@ jobs:
       # Vite production builds of one-primitive apps against uifn/examples/size-fixtures/budgets.json.
       - name: Check per-primitive bundle size
         run: node scripts/verify-uifn-bundle-size.mjs
+
+  shape:
+    name: uifn Svelte shape baselines
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Pin the fonts and Chromium renderer used to record the screenshot hashes.
+    container: mcr.microsoft.com/playwright:v1.59.1-noble@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install and build the Svelte workbench dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild
+          node scripts/ci-install-rollup-native.mjs
+          ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
+
+      - name: Verify the six shape baselines
+        run: npm run verify:uifn-browser -- --shape-only
+
+      - name: Upload mismatched shape snapshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uifn-svelte-shape-failures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: uifn/.conduct/evidence/browser-qa/svelte-shape-failures
+          if-no-files-found: ignore
+          retention-days: 14
 
   browser:
     name: uifn browser (${{ matrix.engine }})

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.15
+## 0.0.16
 
 - Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.15
+
+- Update exact UIfn package versions for shape-aware styled components.
 
 ## 0.0.14
 
