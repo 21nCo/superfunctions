@@ -34,8 +34,9 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     cards,
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
   };
-  // The docs home overview's wide tables scroll inside their own focusable region.
-  const compiled = rails.isHome && data.compiled ? wrapTables(data.compiled) : data.compiled;
+  // Wide tables on every page scroll inside their own focusable region, so a phone-width
+  // page never scrolls sideways.
+  const compiled = data.compiled ? wrapTables(data.compiled) : data.compiled;
   return { ...data, compiled, rails };
 }
 

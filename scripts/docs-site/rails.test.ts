@@ -40,7 +40,7 @@ function runtime() {
     "../../../guide/getting-started.md": "---\ntitle: Getting started\ndescription: Install & run.\n---\n## Install\n\nRun it.",
     "../../../guide/guides/index.md": "---\ntitle: Guides\ndescription: Task guides.\n---\n# Guides\n\nAll guides: [One](./one), [up](../getting-started \"Start\"), [site](https://example.com/x), [top](#guides), `[raw](./raw)`.\n\n```md\n[fenced](./fenced)\n```",
     "../../../guide/guides/one.md": "---\ntitle: One\n---\nFirst.",
-    "../../../guide/guides/two.md": "---\ntitle: Two\n---\nSecond.",
+    "../../../guide/guides/two.md": "---\ntitle: Two\n---\nSecond.\n\n## Options\n\n| Name | Default |\n| --- | --- |\n| a | b |",
     "../../../pages/docs/extra/index.md": "---\ntitle: Extra & more\n---\nSee [next](./next.md).",
   }, {});
 }
@@ -136,6 +136,11 @@ describe("Rails docs helpers", () => {
     expect(start.rails).toMatchObject({ isHome: false, showTitle: true, markdownPath: "/docs/getting-started.md", cards: [] });
     const guides = await load("guides");
     expect(guides.rails.showTitle).toBe(false);
+    // Tables on every page, not only the home overview, scroll inside their own region.
+    const two = await load("guides/two");
+    const tables = two.compiled?.blocks.filter((block) => block.type === "table") ?? [];
+    expect(tables).toHaveLength(1);
+    expect(tables[0].html).toMatch(/^<div class="rails-table-scroll" tabindex="0" role="region" aria-label="Options table"><table>/);
   });
 
   it("wraps tables in a focusable scroll region labelled by the heading before them", () => {

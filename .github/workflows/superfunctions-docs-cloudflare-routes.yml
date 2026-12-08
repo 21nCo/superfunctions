@@ -37,6 +37,7 @@ on:
           - logfn
           - uifn
           - watchfn
+          - apifn
       environment:
         description: Docs route environment
         required: true
@@ -112,5 +113,6 @@ jobs:
           CLOUDFLARE_ZONE_ID_LOGFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_LOGFN_COM }}
           CLOUDFLARE_ZONE_ID_UIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_UIFN_DEV }}
           CLOUDFLARE_ZONE_ID_WATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_WATCHFN_COM }}
+          CLOUDFLARE_ZONE_ID_APIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_APIFN_DEV }}
           DOCS_PRODUCTS: ${{ github.event.inputs.product }}
         run: node scripts/cloudflare-docs/sync-routes.mjs live --products="$DOCS_PRODUCTS"
