@@ -1,6 +1,6 @@
 'use client';
 
-import { use, useEffect, useId, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 
 export function Mermaid({ chart }: { chart: string }) {
@@ -25,9 +25,20 @@ function cachePromise<T>(key: string, setPromise: () => Promise<T>): Promise<T> 
   return promise;
 }
 
+// The render is cached by chart and theme, never by useId(): a component that suspends before it
+// first commits can get a new id on retry, and use() then gets a new promise and throws (React #482).
+// The id is also a plain DOM id, which mermaid needs for its render element.
+function renderId(chart: string, theme: string): string {
+  let hash = 0;
+  for (let index = 0; index < chart.length; index += 1) {
+    hash = (Math.imul(hash, 31) + chart.charCodeAt(index)) >>> 0;
+  }
+  return `mermaid-${hash.toString(36)}-${theme}`;
+}
+
 function MermaidContent({ chart }: { chart: string }) {
-  const id = useId();
   const { resolvedTheme } = useTheme();
+  const theme = resolvedTheme === 'dark' ? 'dark' : 'default';
   const { default: mermaid } = use(cachePromise('mermaid', () => import('mermaid')));
 
   mermaid.initialize({
@@ -35,12 +46,12 @@ function MermaidContent({ chart }: { chart: string }) {
     securityLevel: 'loose',
     fontFamily: 'inherit',
     themeCSS: 'margin: 1.5rem auto 0;',
-    theme: resolvedTheme === 'dark' ? 'dark' : 'default',
+    theme,
   });
 
   const { svg, bindFunctions } = use(
-    cachePromise(`${id}-${chart}-${resolvedTheme}`, () => {
-      return mermaid.render(id, chart.replaceAll('\\n', '\n'));
+    cachePromise(`${theme}-${chart}`, () => {
+      return mermaid.render(renderId(chart, theme), chart.replaceAll('\\n', '\n'));
     }),
   );
 
