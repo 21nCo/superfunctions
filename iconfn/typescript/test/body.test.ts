@@ -70,6 +70,7 @@ describe("prepareIconBody", () => {
     '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
     '<path style="display:none !important; display:inline" stroke="currentColor"/><path stroke="red" stroke-width="2"/>',
     '<path class="revealed" style="display:none !important" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
+    '<defs><g id="shape"><path display="none" stroke="currentColor"/><path stroke="red"/></g></defs><use href="#shape"/>',
     '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
   ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
@@ -146,6 +147,20 @@ describe("prepareIconBody", () => {
         + '<use display="none" href="#iconfn-FixtureIcon-1" stroke="currentColor" stroke-width="var(--iconfn-stroke-width, inherit)"/>'
         + '<use href="#iconfn-FixtureIcon-1" stroke="red"/>',
     });
+  });
+
+  it.each([
+    ["currentColor", "", true],
+    ["red", ' stroke="currentColor"', false],
+  ])("checks the referenced %s paint before assigning a hidden use's token", (paint, stroke, eligible) => {
+    const body = `<defs><symbol id="shape"><path stroke="${paint}"/></symbol></defs>`
+      + `<use display="none" href="#shape" class="reveal"${stroke}/>`;
+    const { rootStroke, tokenStroke, body: output } = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(rootStroke).toBe(false);
+    expect(tokenStroke).toBe(eligible);
+    expect(output).toBe(eligible
+      ? prepare(body).replace('class="reveal"/>', 'class="reveal" stroke-width="var(--iconfn-stroke-width, inherit)"/>')
+      : prepare(body));
   });
 
   it("applies stroke tokens to host-provided geometry only in the standalone target", () => {

@@ -67,17 +67,26 @@ export function planTokenStroke(
   roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp, standalone: boolean,
 ): { rootStroke: boolean; latent: ReadonlySet<StrokeElement> } {
   const visited = Array.from({ length: 4 }, () => new Set<StrokeElement>());
+  const visitedInUse = new Map<StrokeElement, Array<Set<StrokeElement>>>();
   const animated = animatedDisplayTargets(roots, elementsById);
   const latent = new Set<StrokeElement>();
-  const pending = roots.map((node) => ({ node, inherited: false, referenced: false, visible: true }));
+  const pending: Array<{
+    node: StrokeElement; inherited: boolean; referenced: boolean; visible: boolean;
+    use?: { node: StrokeElement; hidden: boolean };
+  }> = roots.map((node) => ({ node, inherited: false, referenced: false, visible: true }));
   while (pending.length) {
-    const { node, inherited, referenced, visible: parentVisible } = pending.pop()!;
+    const { node, inherited, referenced, visible: parentVisible, use } = pending.pop()!;
     if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
     const { value: display, important } = presentationValue(node, "display");
     const hidden = display?.toLowerCase() === "none" && (important || !animated.has(node));
     if (hidden && (!standalone || important)) continue;
     const visible = parentVisible && !hidden;
-    const seen = visited[Number(inherited) + (visible ? 0 : 2)];
+    let scope = visited;
+    if (!visible && use) {
+      scope = visitedInUse.get(use.node) ?? [new Set<StrokeElement>(), new Set<StrokeElement>()];
+      visitedInUse.set(use.node, scope);
+    }
+    const seen = scope[Number(inherited) + (!visible && !use ? 2 : 0)];
     if (seen.has(node)) continue;
     seen.add(node);
     const stroke = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
@@ -85,16 +94,16 @@ export function planTokenStroke(
     if (node.element === "use") {
       const href = referenceTarget(node);
       const target = href && elementsById.get(href);
-      // A latent reference may share its definition with a currently visible
-      // fixed-color instance. Apply its width only where the instance inherits it.
-      if (target && visible) pending.push({ node: target, inherited: stroke, referenced: true, visible });
+      if (target) pending.push({ node: target, inherited: stroke, referenced: true, visible, use: use ?? { node, hidden: !visible } });
       else if (href && standalone) paints = true;
     }
     if (paints && stroke) {
       if (visible) return { rootStroke: true, latent };
-      latent.add(node);
+      // Read the resolved artwork for eligibility, but keep a latent width
+      // on the use instance, which may share its definition with visible art.
+      if (!use || use.hidden) latent.add(use?.node ?? node);
     }
-    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false, visible });
+    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false, visible, use });
   }
   return { rootStroke: false, latent };
 }
