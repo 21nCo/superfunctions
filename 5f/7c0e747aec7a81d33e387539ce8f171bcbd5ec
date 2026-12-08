@@ -1,0 +1,19 @@
+uifn/svelte/README.md
+  s_c2b4bd2dd675d8::t_9dc9dbd3386e13 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5f7c0e747aec7a81d33e387539ce8f171bcbd5ec",
+  "prompts": {},
+  "sessions": {
+    "s_c2b4bd2dd675d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625bcfc6-d7f3-4d4d-a5ec-948e253815f9",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
