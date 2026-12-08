@@ -71,7 +71,7 @@ export function findNpmWorkspace(rootDir: string, options: WorkspaceSearchOption
     const probeArgs = ['--input-type=commonjs', '-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')];
     const plannedMember = options.includePlannedMember && !existsSync(path.join(rootDir, 'package.json'));
     // Check prospective members with npm's filesystem matcher without touching the project.
-    const plannedDirectory = plannedMember ? mkdtempSync(path.join(tmpdir(), 'uifn-planned-workspace-')) : undefined;
+    const plannedDirectory = plannedMember ? mkdtempSync(path.resolve(tmpdir(), 'uifn-planned-workspace-')) : undefined;
     let output: string;
     try {
       output = execFileSync(process.execPath, probeArgs, {

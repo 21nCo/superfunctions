@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli';
 import { encodePreset, normalizePreset } from '../preset';
 import { applyPreset, initProject, readProjectPreset } from '../preset/project';
@@ -513,8 +513,9 @@ it.each([
   { kind: 'planned workspace member with an object-form backslash glob', workspaces: { packages: ['packages\\*'] }, refresh: true },
   { kind: 'planned workspace member under a backslash exclusion', workspaces: ['packages/*', '!packages\\app'], refresh: true },
   { kind: 'project excluded from its workspace despite a backslash re-inclusion', workspaces: ['packages/*', '!packages/app', 'packages\\app'], refresh: false },
+  { kind: 'planned workspace member with a relative temporary directory', workspaces: ['packages/*'], refresh: true, relativeTemp: true },
   { kind: 'standalone under a null workspace field', workspaces: null, refresh: false },
-])('initializes a $kind with the correct lockfile guidance', async ({ workspaces, refresh }) => {
+])('initializes a $kind with the correct lockfile guidance', async ({ workspaces, refresh, relativeTemp }) => {
   await withProject(async directory => {
     const parent = path.join(directory, 'app');
     mkdirSync(parent);
@@ -525,12 +526,18 @@ it.each([
     writeFileSync(lockPath, lockSource);
     const expected = refresh ? [{ code: 'UIFN_PRESET_LOCKFILE_REFRESH_REQUIRED', path: '../../package-lock.json' }] : [];
     const preset = encodePreset({});
-    const dry = initProject({ rootDir, preset, dryRun: true });
-    expect(dry).toMatchObject({ ok: true, requiredActions: expected });
-    expect(existsSync(rootDir)).toBe(false);
-    expect(initProject({ rootDir, preset })).toMatchObject({ ok: true, requiredActions: expected });
+    vi.stubEnv('TMPDIR', relativeTemp ? path.relative(process.cwd(), directory) : directory);
+    try {
+      const dry = initProject({ rootDir, preset, dryRun: true });
+      expect(dry).toMatchObject({ ok: true, requiredActions: expected });
+      expect(existsSync(rootDir)).toBe(false);
+      expect(initProject({ rootDir, preset })).toMatchObject({ ok: true, requiredActions: expected });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(existsSync(path.join(rootDir, 'package.json'))).toBe(true);
     expect(readFileSync(lockPath, 'utf8')).toBe(lockSource);
+    expect(readdirSync(directory)).toEqual(['app']);
   });
 });
 
