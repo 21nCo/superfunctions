@@ -1,9 +1,9 @@
-import { minimatch } from "minimatch";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
 import { planInstall } from '../plan';
 import { checksumContent, readLockFile, selectedFromLock, serializeLockFile, serializeSelectedComponents } from '../lockfile';
 import { buildRegistry } from '../build-registry';
+import { readNpmWorkspaceManifest } from '../npm-workspaces';
 import { assertContainedPath, commitTransaction, type TransactionChange } from '../transaction';
 import { decodePreset, encodePreset, normalizePreset } from './codec';
 import { assertApprovedInit, compilePreset, type PresetCompilePlan } from './compiler';
@@ -313,7 +313,7 @@ function governingLockfile(rootDir: string): { pathname: string; packageKey: str
     const pathname = directory === rootDir ? assertContainedPath(rootDir, 'package-lock.json') : path.join(directory, 'package-lock.json');
     if (existsSync(pathname)) {
       if (directory === rootDir) localLock = { pathname, packageKey: '' };
-      else if (hasWorkspaceMetadata(directory, rootDir)) {
+      else if (readNpmWorkspaceManifest(directory, rootDir)) {
         return { pathname, packageKey: path.relative(directory, rootDir).split(path.sep).join('/') };
       }
     }
@@ -321,26 +321,6 @@ function governingLockfile(rootDir: string): { pathname: string; packageKey: str
     if (parent === directory) return localLock;
     directory = parent;
   }
-}
-
-function hasWorkspaceMetadata(directory: string, rootDir: string): boolean {
-  try {
-    const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
-    const workspaces = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages;
-    if (Array.isArray(workspaces)) {
-      const relative = path.relative(directory, rootDir).split(path.sep).join('/');
-      const patterns = workspaces.filter((value): value is string => typeof value === 'string');
-      const matches = (pattern: string) => minimatch(relative, pattern.replace(/^(?:\.\/|\/)+/, '').replace(/\/$/, ''));
-      let included = false;
-      for (const pattern of patterns) {
-        const prefix = /^!*/.exec(pattern)![0].length;
-        if (matches(pattern.slice(prefix))) included = prefix % 2 === 0;
-      }
-      return included;
-    }
-    return false;
-  } catch { /* Unreadable workspace metadata cannot establish ownership. */ }
-  return false;
 }
 
 // Lock resolution belongs to npm. Never guess integrity hashes or run install

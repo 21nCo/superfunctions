@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import semver from 'semver';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
+import { findNpmWorkspaceManifest } from './npm-workspaces';
 import {
   checksumContent,
   checksumFile,
@@ -143,26 +144,54 @@ function effectiveRangeRequiresVersion(spec: unknown, version: string): boolean 
   });
 }
 
-function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknown>, name: string): boolean {
-  const spec = pins[name];
-  if (typeof spec !== 'string') return false;
-  const match = Object.entries(overrides).find(([selector]) => {
+function npmOverrideRule(overrides: object, name: string, spec: string): [string, unknown] | undefined {
+  return Object.entries(overrides).find(([selector]) => {
     if (selector === name) return true;
     if (!selector.startsWith(`${name}@`)) return false;
     const range = semver.validRange(selector.slice(name.length + 1));
     return Boolean(range && (!semver.validRange(spec) || semver.intersects(spec, range)));
   });
-  if (!match) return false;
-  const [selector, value] = match;
+}
+
+function npmOverrideSpec(rule: [string, unknown] | undefined, rootPins: Record<string, unknown>, name: string): unknown {
+  if (!rule) return undefined;
+  const [selector, value] = rule;
   const range = selector.slice(name.length + 1) || '*';
-  const direct = (value && typeof value === 'object' ? value['.'] ?? range : value) || '*';
-  if (typeof direct !== 'string') return true;
-  return direct !== '*' && (direct.startsWith('$') ? pins[direct.slice(1)] : direct) !== spec;
+  const definition = value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+  const direct = (definition ? definition['.'] ?? range : value) || '*';
+  return typeof direct === 'string' && direct.startsWith('$') ? rootPins[direct.slice(1)] ?? null : direct;
+}
+
+function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknown>, name: string): boolean {
+  const spec = pins[name];
+  if (typeof spec !== 'string') return false;
+  const override = npmOverrideSpec(npmOverrideRule(overrides, name, spec), pins, name);
+  return override !== undefined && override !== '*' && override !== spec;
 }
 
 function newNpmOverrideConflict(overrides: unknown, before: Record<string, unknown>, after: Record<string, unknown>): string | undefined {
   if (!overrides || typeof overrides !== 'object') return undefined;
   return Object.keys(after).find(name => conflictsWithNpmOverride(overrides, after, name) && !conflictsWithNpmOverride(overrides, before, name));
+}
+
+function workspaceOverrideConflict(
+  workspaceRoot: Record<string, unknown>,
+  member: Record<string, unknown>,
+  pins: Record<string, unknown>,
+  advanced: RegistryPlanDependency[],
+): RegistryPlanDependency | undefined {
+  const { overrides } = workspaceRoot;
+  if (!overrides || typeof overrides !== 'object') return undefined;
+  const rootPins = npmDirectDependencies(workspaceRoot);
+  const scoped = typeof member.name === 'string'
+    ? npmOverrideRule(overrides, member.name, typeof member.version === 'string' ? member.version : '0.0.0')?.[1]
+    : undefined;
+  return advanced.find(({ name, resolvedVersion }) => {
+    const spec = String(pins[name]);
+    const rule = (scoped && typeof scoped === 'object' ? npmOverrideRule(scoped, name, spec) : undefined) ?? npmOverrideRule(overrides, name, spec);
+    const override = npmOverrideSpec(rule, rootPins, name);
+    return override !== undefined && override !== '*' && !effectiveRangeRequiresVersion(override, resolvedVersion);
+  });
 }
 
 interface RequestedArtifact {
@@ -344,8 +373,14 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     const effective = npmDirectDependencies(packageJson);
     const shadowed = advanced.find(({ name, resolvedVersion }) => !effectiveRangeRequiresVersion(effective[name], resolvedVersion));
     if (shadowed) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Another dependency section pins ${shadowed.name} to ${String(effective[shadowed.name])}.`);
-    const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);
-    if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden} conflicts with the updated dependencies.`);
+    const workspaceRoot = findNpmWorkspaceManifest(rootDir);
+    if (workspaceRoot) {
+      const overridden = workspaceOverrideConflict(workspaceRoot, packageJson, effective, advanced);
+      if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm workspace root override for ${overridden.name} conflicts with ${overridden.resolvedVersion}.`);
+    } else {
+      const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);
+      if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden} conflicts with the updated dependencies.`);
+    }
   }
   const packageContents = `${JSON.stringify(packageJson, null, 2)}\n`;
   const packageNextSha256 = checksumContent(packageContents);
