@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, validateContrastPair } from '../oklch';
-import { flattenTokens, UIFnTokenError, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
+import { flattenTokens, UIFnTokenError, type DesignToken, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
 import { assertSemanticStylesUseTokens, resolveTokenReferences, validateTokenTheme } from '../validate';
 
 import { completeTheme } from './helpers';
@@ -72,6 +72,26 @@ describe('semantic token validation', () => {
     expect(result.publicNames).toContain('radius.md');
     expect(result.publicNames).toContain('motion.easing.standard');
     expect(result.motionAlternatives).toBe(3);
+  });
+
+  it('accepts optional coarse control dimension tokens', () => {
+    const theme = completeTheme();
+    expect(validateTokenTheme(theme).publicNames).not.toContain('control.coarseSize.md');
+    const coarseSize: Record<string, DesignToken> = {
+      sm: { $type: 'dimension', $value: '2.5rem' },
+      md: { $type: 'dimension', $value: '2.75rem' },
+      lg: { $type: 'dimension', $value: '3rem' },
+    };
+    theme.tokens.control = { ...theme.tokens.control, coarseSize };
+    expect(validateTokenTheme(theme).publicNames).toEqual(expect.arrayContaining([
+      'control.coarseSize.sm', 'control.coarseSize.md', 'control.coarseSize.lg',
+    ]));
+
+    coarseSize.md = { $type: 'number', $value: 44 };
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: expect.objectContaining({ path: 'control.coarseSize.md', expected: 'dimension' }),
+    }));
   });
 
   it('accepts optional scrim, focus ring and info roles', () => {

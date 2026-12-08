@@ -1,8 +1,20 @@
 # Changelog
 
-## 0.0.17
+## 0.0.20
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
 
 ## 0.0.16
 

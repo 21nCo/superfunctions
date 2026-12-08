@@ -55,10 +55,10 @@ export const docsProducts = {
     packageName: "@mdfn/docs",
     docsDir: "mdfn/docs",
     kind: "sveltekit-cloudflare",
-    zoneName: "mdfn.com",
+    zoneName: "mdfn.dev",
     hosts: {
       dev: "mdfn.21n.site",
-      live: "mdfn.com",
+      live: "mdfn.dev",
     },
   },
   plugfn: {
@@ -125,10 +125,10 @@ export const docsProducts = {
     packageName: "@devfn/docs",
     docsDir: "devfn/docs",
     kind: "sveltekit-cloudflare",
-    zoneName: "devfn.com",
+    zoneName: "devfn.dev",
     hosts: {
       dev: "devfn.21n.site",
-      live: "devfn.com",
+      live: "devfn.dev",
     },
   },
   extfn: {

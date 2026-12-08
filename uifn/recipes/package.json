@@ -1,6 +1,6 @@
 {
   "name": "@uifn/recipes",
-  "version": "0.0.11",
+  "version": "0.0.14",
   "description": "Typed multi-target style recipes for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -26,8 +26,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/theme": "0.0.10",
-    "@uifn/tokens": "0.0.6"
+    "@uifn/theme": "0.0.13",
+    "@uifn/tokens": "0.0.7"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

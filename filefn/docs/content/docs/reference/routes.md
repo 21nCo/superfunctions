@@ -7,7 +7,7 @@ description: Every HTTP route filefn exposes — methods, paths, request shapes,
 
 The kernel exposes 24 paths covering 27 operations. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
 
-For an interactive explorer, see the [API page](../../api/filefn).
+For an interactive explorer, see the [API page](/docs/api/filefn).
 
 ## Upload sessions
 
@@ -120,6 +120,6 @@ A completion publishes in two steps. After storage finalization and its checks, 
 
 ## See also
 
-- [API explorer](../../api/filefn) — full interactive spec.
+- [API explorer](/docs/api/filefn) — full interactive spec.
 - [Errors](./errors) — per-error reference.
 - [Envelopes](./envelopes) — request / response wrapper.

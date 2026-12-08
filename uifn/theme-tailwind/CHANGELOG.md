@@ -1,8 +1,20 @@
 # Changelog
 
-## 0.0.13
+## 0.0.16
 
 - Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.15
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the profile persistence change.
 
 ## 0.0.12
 
