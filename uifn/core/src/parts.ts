@@ -477,9 +477,11 @@ export function resolveUIFnNativeOptionKeys(
 }
 
 // The selection each native select first showed: what a form reset returns
-// it to, so a later change does not move the reset baseline.
-// Created on first use, so importing this module has no side effects.
-let nativeSelectResetKeys: WeakMap<object, ReadonlySet<string>> | undefined;
+// it to, so a later change does not move the reset baseline. Kept on the
+// element under a registered symbol (looked up on use, so importing this
+// module has no side effects), so every bundle of this module (each entry
+// point carries its own copy) shares one baseline per select.
+const nativeSelectResetBaseline = (): symbol => Symbol.for('uifn.nativeSelect.resetKeys');
 
 function nativeSelectedFlags(
   options: ReadonlyArray<{ option: UIFnNativeOptionLike; key: string | undefined }>,
@@ -522,11 +524,11 @@ export function syncUIFnNativeSelectOptions(
     : []);
   const options = Array.from(list).map((option) => ({ option, key: resolveNativeOptionKey(option, lookup) }));
   const multiple = state.mode === 'multiple';
-  nativeSelectResetKeys ??= new WeakMap();
-  let resetKeys = nativeSelectResetKeys.get(select);
+  const baselineHolder = select as Record<symbol, ReadonlySet<string> | undefined>;
+  let resetKeys = baselineHolder[nativeSelectResetBaseline()];
   if (!resetKeys) {
     resetKeys = selectedKeys;
-    nativeSelectResetKeys.set(select, resetKeys);
+    baselineHolder[nativeSelectResetBaseline()] = resetKeys;
   }
   const live = nativeSelectedFlags(options, selectedKeys, multiple);
   const reset = resetKeys === selectedKeys ? live : nativeSelectedFlags(options, resetKeys, multiple);

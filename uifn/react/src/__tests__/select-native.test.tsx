@@ -108,6 +108,29 @@ describe('React Select.Native', () => {
     expect(new FormData(form).get('duration')).toBe('30');
   });
 
+  it('resets a controlled select to its first value straight after form.reset()', async () => {
+    function Controlled() {
+      const [value, setValue] = React.useState<string | null>('30');
+      return (
+        <form data-testid="form">
+          <Select groups={groups} value={value} onValueChange={setValue} name="duration">
+            <Select.Native data-testid="native" />
+          </Select>
+        </form>
+      );
+    }
+    render(<Controlled />);
+    const form = screen.getByTestId('form') as HTMLFormElement;
+    const select = screen.getByTestId('native') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '60' } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(select.value).toBe('60');
+    form.reset();
+    expect(new FormData(form).get('duration')).toBe('30');
+  });
+
   it('keeps an item whose value serializes to an empty string distinct from no selection', () => {
     const onValueChange = vi.fn();
     render(
