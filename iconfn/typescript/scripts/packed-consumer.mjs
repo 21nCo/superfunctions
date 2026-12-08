@@ -174,7 +174,7 @@ try {
     assert.ok(installedMismatch.stderr.includes(`Run ${command}`), installedMismatch.stderr);
     assert.throws(() => runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), { status: 1 });
     install([cli]);
-    assert.equal(runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), version);
+    assert.equal(runNpm(["exec", "--offline", "--", `@iconfn/cli@${version}`, "--version"], temp, env), version);
     console.log(`Checked ${bare.archive.filename}: SDK-only install and version-matched ${cli.archive.filename}`);
   }
 } finally {
