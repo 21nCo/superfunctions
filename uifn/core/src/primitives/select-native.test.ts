@@ -38,7 +38,7 @@ describe('Select native part', () => {
     const state = select.getState();
     expect(props.id).toBe(state.ids.native);
     expect(props.attributes).toMatchObject({ name: 'duration', required: false });
-    expect(props.attributes?.multiple).toBeUndefined();
+    expect(props.attributes?.multiple).toBe(false);
     expect(props.aria).toMatchObject({ labelledby: state.ids.label, invalid: false });
     expect(props.disabled).toBe(false);
   });

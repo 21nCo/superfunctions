@@ -6,6 +6,8 @@ import { Select } from '../index';
 
 afterEach(() => cleanup());
 
+type AnyProps = Record<string, unknown>;
+
 const groups = [
   { label: 'Short', options: [{ value: '15', label: '15 minutes' }, { value: '30', label: '30 minutes' }] },
   { label: 'Long', options: [{ value: '60', label: '1 hour' }] },
@@ -65,6 +67,15 @@ describe('React Select.Native', () => {
     const label = screen.getByTestId('note').closest('label') as HTMLLabelElement;
     expect(label.hasAttribute('for')).toBe(false);
     expect(label.control).toBe(screen.getByTestId('note'));
+  });
+
+  it("keeps the root's single mode when the app passes multiple to the part", () => {
+    render(
+      <Select groups={groups} defaultValue="30" name="duration">
+        <Select.Native data-testid="native" {...({ multiple: true } as AnyProps)} />
+      </Select>,
+    );
+    expect((screen.getByTestId('native') as HTMLSelectElement).multiple).toBe(false);
   });
 
   it('follows the root value when the app renders its own options', () => {

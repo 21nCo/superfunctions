@@ -478,7 +478,8 @@ export function resolveUIFnNativeOptionKeys(
 
 // The selection each native select first showed: what a form reset returns
 // it to, so a later change does not move the reset baseline.
-const nativeSelectResetKeys = new WeakMap<object, ReadonlySet<string>>();
+// Created on first use, so importing this module has no side effects.
+let nativeSelectResetKeys: WeakMap<object, ReadonlySet<string>> | undefined;
 
 function nativeSelectedFlags(
   options: ReadonlyArray<{ option: UIFnNativeOptionLike; key: string | undefined }>,
@@ -519,6 +520,7 @@ export function syncUIFnNativeSelectOptions(
     : []);
   const options = Array.from(list).map((option) => ({ option, key: resolveNativeOptionKey(option, lookup) }));
   const multiple = state.mode === 'multiple';
+  nativeSelectResetKeys ??= new WeakMap();
   let resetKeys = nativeSelectResetKeys.get(select);
   if (!resetKeys) {
     resetKeys = selectedKeys;

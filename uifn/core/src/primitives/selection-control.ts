@@ -1028,7 +1028,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           name: state.name,
           form: state.form,
           required: state.required,
-          multiple: mode === 'multiple' ? true : undefined,
+          // The root's mode decides: a select the controller treats as single
+          // must not let the element take several choices.
+          multiple: mode === 'multiple',
         },
         aria: { labelledby: ids.ids.label, describedby, invalid: state.invalid, readonly: state.readOnly ? true : undefined },
         on: {
@@ -1063,7 +1065,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ? 'on'
         : null;
       const key = argument.key ?? booleanPartKey;
-      return mergePartProps(generatedFor(part, key), argument.userProps, { component: config.primitive, part, required: { id: true } });
+      return mergePartProps(generatedFor(part, key), argument.userProps, {
+        component: config.primitive,
+        part,
+        required: { id: true },
+        invariants: part === 'native' ? { attributes: ['multiple'] } : undefined,
+      });
     },
   }]));
 
