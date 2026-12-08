@@ -121,6 +121,30 @@ describe('appearance profile store', () => {
     }
   });
 
+  it('rejects a name saved by the ID callback before inserting the outer profile', () => {
+    const createId = vi.fn();
+    const store = createProfileStore(undefined, { createId });
+    createId.mockImplementationOnce(() => {
+      store.save('night', night);
+      return 'test-outer-id';
+    }).mockReturnValue('test-inner-id');
+    expect(() => store.save('Night', night)).toThrow('A profile already uses that name.');
+    expect(store.list().map(profile => profile.id)).toEqual(['test-inner-id']);
+  });
+
+  it('rejects an ID taken while reading the submitted appearance', () => {
+    const store = createProfileStore(undefined, { createId: () => 'test-shared-id' });
+    const appearance = {
+      ...night,
+      get shape() {
+        store.save('Inner', defaultAppearance);
+        return night.shape;
+      },
+    };
+    expect(() => store.save('Outer', appearance)).toThrow('A unique profile ID is required.');
+    expect(store.list().map(profile => profile.name)).toEqual(['Inner']);
+  });
+
   it('validates trimmed names and rejects duplicate names and IDs without losing profiles', () => {
     const createId = vi.fn(() => 'test-profile-id');
     const store = createProfileStore(undefined, { createId });
@@ -183,9 +207,13 @@ describe('appearance profile store', () => {
     expect(readStorage().activeId).toBe(readable.id);
   });
 
-  it('keeps changes in memory for an incompatible newer profile collection', () => {
+  it.each([
+    { id: 'test-future-id', label: 'Future Profile', settings: {} },
+    { id: 'test-future-id', name: 'Future Profile', settings: {} },
+    { id: 'test-future-id', name: 'Future Profile', appearance: { future: true } },
+  ])('keeps changes in memory for an incompatible newer row with %j', row => {
     const storage = createMemoryProfileStorage();
-    const stored = JSON.stringify({ schemaVersion: 2, activeId: 'test-future-id', profiles: [{ id: 'test-future-id', label: 'Future Profile', settings: {} }] });
+    const stored = JSON.stringify({ schemaVersion: 2, activeId: row.id, profiles: [row] });
     storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
     const store = createProfileStore(storage, { createId: () => 'test-memory-id' });
     const profile = store.save('Temporary', night);

@@ -61,6 +61,10 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+function hasAppearanceChoice(value: Record<string, unknown>): boolean {
+  return APPEARANCE_FIELDS.some(field => Object.hasOwn(value, field));
+}
+
 function readJson(serialized: string, repairs: AppearanceRepair[], path: string): unknown {
   try {
     return JSON.parse(serialized) as unknown;
@@ -114,7 +118,7 @@ export function parseAppearance(serialized: string, registry: AppearanceProfileR
   const envelope = record(parsed);
   const options = parserOptions(registry);
   let value = parsed;
-  const hasLegacyChoices = envelope && APPEARANCE_FIELDS.some(field => Object.hasOwn(envelope, field));
+  const hasLegacyChoices = envelope && hasAppearanceChoice(envelope);
   const explicitlyVersioned = envelope && Object.hasOwn(envelope, 'schemaVersion');
   if (envelope && (Object.hasOwn(envelope, 'appearance') || Object.hasOwn(envelope, 'schemaVersion')) &&
       (!hasLegacyChoices || (explicitlyVersioned && record(envelope.appearance)))) {
@@ -199,11 +203,14 @@ export function createProfileStore(
         const entry = record(value);
         const id = entry?.id;
         const name = trimName(entry?.name);
+        const savedAppearance = record(entry?.appearance);
+        const opaqueAppearance = futureSchema && (!savedAppearance ||
+          (Object.keys(savedAppearance).length > 0 && !hasAppearanceChoice(savedAppearance)));
         if (typeof id === 'string' && id.trim()) {
           if (seenIds.has(id)) conflictingRows = true;
           seenIds.add(id);
         }
-        if (!entry || typeof id !== 'string' || !id.trim() || !name) {
+        if (!entry || typeof id !== 'string' || !id.trim() || !name || opaqueAppearance) {
           repairs.push({ path, reason: 'invalid-field' });
           if (futureSchema) {
             rows.set(Symbol(), { opaque: value });
@@ -278,10 +285,12 @@ export function createProfileStore(
     save(name, appearance) {
       const validName = requireName(name);
       const id = (options.createId ?? randomProfileId)();
+      const value = repairAppearance(appearanceRecord(appearance), parser, [], 'appearance');
+      // The caller's ID factory or appearance properties can perform another store operation.
       if (typeof id !== 'string' || !id.trim() || rows.has(id) || opaqueIds.has(id) || activeId === id) {
         throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
       }
-      return writeProfile(id, validName, repairAppearance(appearanceRecord(appearance), parser, [], 'appearance'));
+      return writeProfile(id, requireName(validName), value);
     },
     rename(id, name) {
       const profile = requireProfile(id);
