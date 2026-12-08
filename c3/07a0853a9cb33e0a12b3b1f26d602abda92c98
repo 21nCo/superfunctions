@@ -1,0 +1,87 @@
+superconsole/package.json
+  s_73b44d7615c1a5::t_5120ff359a4214 30-31,33
+uifn/components-react/package.json
+  s_73b44d7615c1a5::t_15d0deb8aab013 3,19
+uifn/components-solid/package.json
+  s_73b44d7615c1a5::t_da9560a744d93f 3,19
+uifn/components-svelte/package.json
+  s_73b44d7615c1a5::t_b00e60250b0cba 3,21
+uifn/create/package.json
+  s_73b44d7615c1a5::t_579958b1e5aa3a 26-28,31
+uifn/registry/src/preset/compiler.ts
+  s_73b44d7615c1a5::t_44a2dbd43b0b8b 284-286,293-295,301-304
+uifn/storybook/src/__tests__/storybook.test.ts
+  s_73b44d7615c1a5::t_0d036c700a463f 43
+mdfn/components-react/package.json
+  s_a8e89cbc617ba3::t_4a7252436e006d 5
+mdfn/components-solid/package.json
+  s_a8e89cbc617ba3::t_cc78027ddf21e8 5
+mdfn/components-svelte/package.json
+  s_a8e89cbc617ba3::t_5ce4245776c370 5
+uifn/adapter-kit/CHANGELOG.md
+  s_a8e89cbc617ba3::t_66b65a3d6f95de 3-6
+uifn/adapter-kit/package.json
+  s_a8e89cbc617ba3::t_9bfae3b62a248b 3,24
+uifn/bare/CHANGELOG.md
+  s_a8e89cbc617ba3::t_6388f500dd4d70 3-6
+uifn/bare/package.json
+  s_a8e89cbc617ba3::t_7f95fa1091f123 3,30,33
+uifn/components-react/CHANGELOG.md
+  s_a8e89cbc617ba3::t_bdef62158ab0df 3-6
+uifn/components-solid/CHANGELOG.md
+  s_a8e89cbc617ba3::t_846188cc34d8aa 3-6
+uifn/components-svelte/CHANGELOG.md
+  s_a8e89cbc617ba3::t_08b213427f87a3 3-6
+uifn/core/CHANGELOG.md
+  s_a8e89cbc617ba3::t_16015bd0c8348e 3-6
+uifn/core/package.json
+  s_a8e89cbc617ba3::t_f09ca039a022b4 3
+uifn/dom/CHANGELOG.md
+  s_a8e89cbc617ba3::t_9bc64514cf178e 3-6
+uifn/dom/package.json
+  s_a8e89cbc617ba3::t_80a6c270ce36c4 3,28
+uifn/react/CHANGELOG.md
+  s_a8e89cbc617ba3::t_6393fc49d5306f 3-6
+uifn/react/package.json
+  s_a8e89cbc617ba3::t_cf141d82f3bd0e 3,44-46
+uifn/registry/CHANGELOG.md
+  s_a8e89cbc617ba3::t_6830bde59422a4 3-6
+uifn/registry/package.json
+  s_a8e89cbc617ba3::t_cca037cd269015 3
+uifn/solid/CHANGELOG.md
+  s_a8e89cbc617ba3::t_5b3013c378b84e 3-6
+uifn/solid/package.json
+  s_a8e89cbc617ba3::t_be93c3c4a1d7f8 3,49-51
+uifn/storybook/CHANGELOG.md
+  s_a8e89cbc617ba3::t_6ec908e6e7128e 3-6
+uifn/storybook/package.json
+  s_a8e89cbc617ba3::t_ef57475400933e 3,45
+uifn/svelte/CHANGELOG.md
+  s_a8e89cbc617ba3::t_76383126c55add 3-6
+uifn/svelte/package.json
+  s_a8e89cbc617ba3::t_a04ba9defa5e64 3,57-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c307a0853a9cb33e0a12b3b1f26d602abda92c98",
+  "prompts": {},
+  "sessions": {
+    "s_73b44d7615c1a5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8248fa2a-7466-415b-a948-74fa1e404743",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a8e89cbc617ba3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a254a1-944c-7cc1-94bc-323c88e14b45",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
