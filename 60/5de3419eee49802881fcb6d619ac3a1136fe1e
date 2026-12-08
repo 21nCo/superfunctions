@@ -1,0 +1,63 @@
+watchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_2d4c88a8b11707 31-34
+  s_f6d6e3cf2e378a::t_c99ec675248066 3
+logfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_11c82a1f861a7e 12-13
+  s_f6d6e3cf2e378a::t_094d67ab1c30bd 3
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  s_baff4645bebecd::t_1e975fd0baa43d 29-33,51-55,74-78,114-118
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  s_baff4645bebecd::t_26d1b38ba643a0 33-37
+catchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_4748264b15aa4e 3
+catchfn/docs/content/docs/time-window-queries.md
+  s_baff4645bebecd::t_ff0fec5d885e5d 3
+iconfn/docs/content/docs/cli.md
+  s_baff4645bebecd::t_c4fb9860d9e2db 1-34
+iconfn/docs/content/docs/core.md
+  s_baff4645bebecd::t_ca5f383aed3384 1-23
+iconfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_b1cbe71960b111 32,37,48
+iconfn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_61cc2196933756 5,15-16
+iconfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_399bd65de7a5f9 6
+logfn/docs/content/docs/development.md
+  s_baff4645bebecd::t_02a76ee6999c82 3
+logfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_54fac713f6ed1a 15-16
+logfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_3ed0c58f2e94e8 3
+scripts/cloudflare-docs/select-products.mjs
+  s_baff4645bebecd::t_aff571e5f73f5c 74-78
+scripts/workspaces.test.mjs
+  s_baff4645bebecd::t_5c7561c39a2758 24
+uifn/package-graph.json
+  s_baff4645bebecd::t_1d6e9f710cb892 32
+watchfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_76bd72c42ef435 10-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "605de3419eee49802881fcb6d619ac3a1136fe1e",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f6d6e3cf2e378a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2563e-4f56-70f3-a218-3096819d6886",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

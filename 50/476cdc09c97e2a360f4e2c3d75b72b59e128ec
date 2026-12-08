@@ -1,0 +1,25 @@
+sendfn/python/examples/basic_email.py
+  s_84420d4f593f07::t_7c331a60e5422e 15
+sendfn/python/examples/suppression.py
+  s_84420d4f593f07::t_a827c8414b25b6 16
+sendfn/python/examples/templates.py
+  s_84420d4f593f07::t_73fd97d30df802 15
+sendfn/python/sendfn/email/aws_ses.py
+  s_84420d4f593f07::t_daa416c62e3379 186,195-199,254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "50476cdc09c97e2a360f4e2c3d75b72b59e128ec",
+  "prompts": {},
+  "sessions": {
+    "s_84420d4f593f07": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255e5-2086-78a2-bbc3-5c0361832750",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
