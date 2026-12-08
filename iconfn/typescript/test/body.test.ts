@@ -57,9 +57,12 @@ describe("prepareIconBody", () => {
     '<path stroke="red" stroke-width="2"/>',
     '<path stroke="currentColor" style="stroke:red" stroke-width="2"/>',
     '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
+    '<defs><path id="shape" stroke="red" stroke-width="2"/></defs><use href="#shape" stroke="currentColor"/>',
+    '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
+    '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
   ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
-      tokenStroke: false, body,
+      tokenStroke: false, body: prepare(body),
     });
   });
 
@@ -68,5 +71,18 @@ describe("prepareIconBody", () => {
     const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
     expect(prepared.tokenStroke).toBe(true);
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
+  it("detects an inherited currentColor stroke in a referenced symbol", () => {
+    const body = '<defs><symbol id="shape"><path stroke-width="2"/></symbol></defs><use href="#shape" stroke="currentColor"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.tokenStroke).toBe(true);
+    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
+  it.each(["bogus", "calc(1px + 1px)"])("preserves the authored inline width %s", (width) => {
+    const body = `<path stroke="currentColor" stroke-width="2" style="stroke-width:${width}"/>`;
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.body).toBe(`<path stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)" style="stroke-width:${width}"/>`);
   });
 });

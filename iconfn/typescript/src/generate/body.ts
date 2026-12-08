@@ -31,11 +31,14 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
-const paintedElements = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect", "use"]);
+const paintedElements = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
+const paintServers = new Set(["linearGradient", "radialGradient"]);
+const nonRendering = new Set(["defs", "clipPath", "mask", "linearGradient", "radialGradient"]);
+const strokeLength = /^\+?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|px|cm|mm|q|in|pt|pc|em|ex|ch|rem|lh|rlh|vw|vh|vmin|vmax)?$/i;
 
-type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean };
+type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean; children?: Start[] };
 
-function usesCurrentColorStroke(attributes: Start["attributes"], inherited: boolean): boolean {
+function usesCurrentColorStroke(attributes: Start["attributes"], inherited: boolean, elementsById: ReadonlyMap<string, Start>): boolean {
   const attribute = attributes.find(([name]) => name === "stroke")?.[1];
   const style = attributes.find(([name]) => name === "style")?.[1] ?? "";
   let inline: string | undefined;
@@ -47,9 +50,40 @@ function usesCurrentColorStroke(attributes: Start["attributes"], inherited: bool
       important = paint[2] !== undefined;
     }
   }
-  const paint = (inline ?? attribute)?.trim().toLowerCase();
-  if (paint === undefined || paint === "inherit" || paint === "unset") return inherited;
-  return paint.replace(localUrl, "").trim() === "currentcolor";
+  const paint = (inline ?? attribute)?.trim();
+  if (paint === undefined || /^(inherit|unset)$/i.test(paint)) return inherited;
+  if (paint.replace(localUrl, "").trim().toLowerCase() !== "currentcolor") return false;
+  for (const [, , id] of paint.matchAll(localUrl)) {
+    if (paintServers.has(elementsById.get(id)?.element ?? "")) return false;
+  }
+  return true;
+}
+
+function hasCurrentColorStroke(roots: Start[], elementsById: ReadonlyMap<string, Start>): boolean {
+  const visited = [new Set<Start>(), new Set<Start>()];
+  const pending = roots.map((node) => ({ node, inherited: false, referenced: false }));
+  while (pending.length) {
+    const { node, inherited, referenced } = pending.pop()!;
+    if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
+    const seen = visited[Number(inherited)];
+    if (seen.has(node)) continue;
+    seen.add(node);
+    const stroke = usesCurrentColorStroke(node.attributes, inherited, elementsById);
+    if (paintedElements.has(node.element) && stroke) return true;
+    if (node.element === "use") {
+      const href = node.attributes.find(([name]) => name === "href")?.[1]
+        ?? node.attributes.find(([name]) => name === "xlink:href")?.[1];
+      const target = href && elementsById.get(href.slice(1));
+      if (target) pending.push({ node: target, inherited: stroke, referenced: true });
+    }
+    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false });
+  }
+  return false;
+}
+
+function tokenizedWidth(value: string): string {
+  // An invalid declaration must stay invalid, so it cannot take precedence at computed-value time.
+  return strokeLength.test(value.trim()) ? `var(${strokeProperty}, ${value})` : value;
 }
 
 function textXml(value: string): string {
@@ -103,8 +137,9 @@ export function prepareIconBody(
   const chunks: Array<string | Start> = [];
   const ids = new Map<string, string>();
   const parser = new SaxesParser({ xmlns: true });
-  const inheritedStroke = [false];
-  let tokenStroke = false;
+  const elementsById = new Map<string, Start>();
+  const roots: Start[] = [];
+  const ancestors: Start[] = [];
   let depth = 0;
 
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
@@ -130,16 +165,20 @@ export function prepareIconBody(
       }
       checked.push([name, value]);
     }
+    const start: Start = { element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing };
+    chunks.push(start);
     if (strokeTokens) {
-      const stroke = usesCurrentColorStroke(checked, inheritedStroke[inheritedStroke.length - 1]);
-      inheritedStroke.push(stroke);
-      tokenStroke ||= stroke && paintedElements.has(tag.local);
+      const parent = ancestors.at(-1);
+      if (parent) (parent.children ??= []).push(start);
+      else roots.push(start);
+      ancestors.push(start);
+      const id = tag.attributes.id?.value;
+      if (id) elementsById.set(id, start);
     }
-    chunks.push({ element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing });
   });
   parser.on("closetag", (tag) => {
     if (depth-- <= 1) return;
-    if (strokeTokens) inheritedStroke.pop();
+    if (strokeTokens) ancestors.pop();
     if (!tag.isSelfClosing) chunks.push(`</${tag.local}>`);
   });
   parser.on("text", (text) => chunks.push(textXml(text)));
@@ -151,6 +190,7 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
+  const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
@@ -165,11 +205,11 @@ export function prepareIconBody(
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
-    if (tokenStroke && name === "stroke-width") return `var(${strokeProperty}, ${rewritten})`;
+    if (tokenStroke && name === "stroke-width") return tokenizedWidth(rewritten);
     if (tokenStroke && name === "style") {
       return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
         (_match, separator: string, property: string, width: string, suffix: string) =>
-          `${separator}${property}var(${strokeProperty}, ${width})${suffix}`);
+          `${separator}${property}${tokenizedWidth(width)}${suffix}`);
     }
     return rewritten;
   };

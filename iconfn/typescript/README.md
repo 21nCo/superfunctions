@@ -125,8 +125,9 @@ still work, the default is `1em`, and explicit `width` and `height` take precede
 
 Icons with a `currentColor` stroke also accept `stroke="regular"` or `stroke="strong"`.
 These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fallbacks
-of `1.75` and `2.25`. Icons without a `currentColor` stroke ignore the stroke tokens.
-The fallbacks work without installing UIfn. Plain SVG output keeps its source sizes and strokes.
+of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
+Icons without a `currentColor` stroke ignore the tokens. Width expressions such
+as `calc()` keep their authored values. The fallbacks work without installing UIfn.
 
 ## Svelte target
 
