@@ -52,6 +52,33 @@
         }
       }
     },
+    "/items/paged": {
+      "get": {
+        "operationId": "listPagedItems",
+        "tags": ["PagedItems"],
+        "parameters": [
+          { "name": "pageToken", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": { "type": "array" },
+                    "nextCursor": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/items/{itemId}": {
       "parameters": [{ "$ref": "#/components/parameters/ItemId" }],
       "get": {

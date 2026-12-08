@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.11
+## 0.0.12
 
 - Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
+
+## 0.0.11
+
+- Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.
 
 ## 0.0.10
 

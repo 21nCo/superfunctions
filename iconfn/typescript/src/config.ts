@@ -7,8 +7,10 @@ import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 export interface IconFnConfig {
   $schema?: string;
   icons: Array<string | { icon: string; name: string }>;
-  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string }>;
+  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string; importPath?: string }>;
   allowLicenses?: string[];
+  spriteUrl?: string;
+  check?: { include?: string[]; stringProps?: string[] };
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
@@ -20,7 +22,7 @@ export interface LoadedIconFnConfig {
 
 const validate = new Ajv({ allErrors: true, ownProperties: true }).compile<IconFnConfig>(schema);
 
-function errorLocation(error: ErrorObject): string {
+export function errorLocation(error: ErrorObject): string {
   const field = error.keyword === "required" ? error.params.missingProperty
     : error.keyword === "additionalProperties" ? error.params.additionalProperty : undefined;
   const suffix = typeof field === "string" ? `/${field.replaceAll("~", "~0").replaceAll("/", "~1")}` : "";
@@ -59,6 +61,9 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
   for (const segment of path.slice(root.length).split(separators)) {
     if (!segment || segment === ".") continue;
     const candidate = join(current, segment);
+    if (segment !== ".." && candidate !== base && isWithinDirectory(base, candidate) && !isPortableOutputName(segment)) {
+      throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
+    }
     try {
       lstatSync(candidate);
     } catch (error) {
@@ -67,9 +72,6 @@ function canonicalOutput(base: string, path: string, location: string, escape: s
       }
       // Recursive creation must also keep every new parent inside the project.
       if (!isWithinDirectory(base, candidate)) throw new Error(escape);
-      if (segment !== ".." && !isPortableOutputName(segment)) {
-        throw new Error(`${location}: output directory name ${JSON.stringify(segment)} is not portable across filesystems`);
-      }
       current = candidate;
       continue;
     }
@@ -101,27 +103,59 @@ export function resolveOutputDirectory(base: string, outDir: string, location: s
     (rawPath !== normalizedPath && !isWithinDirectory(base, canonicalOutput(base, rawPath, location, escape)))) {
     throw new Error(escape);
   }
+  const invalid = directory.slice(base.length).split(sep).find((name) => name && !isPortableOutputName(name));
+  if (invalid) {
+    throw new Error(`${location}: output directory name ${JSON.stringify(invalid)} is not portable across filesystems`);
+  }
   return directory;
 }
 
-/** Read and validate the JSON configuration without executing project code. */
-export function loadConfig(path: string): LoadedIconFnConfig {
+export function validateConfig(config: unknown, path: string, configDir: string): asserts config is IconFnConfig {
+  if (!validate(config)) {
+    const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n") ?? "";
+    throw new Error(`${path}: invalid IconFn config\n${details}`);
+  }
+  if (config.spriteUrl !== undefined) {
+    const { spriteUrl } = config;
+    try {
+      const absolute = /^[a-z][a-z0-9+.-]*:/i.test(spriteUrl);
+      if (spriteUrl.startsWith("//") || spriteUrl.startsWith("?") || /[\s\u0000-\u001f\u007f#\\]/u.test(spriteUrl) ||
+        (absolute && !/^https?:\/\/[^/]/i.test(spriteUrl))) {
+        throw new Error("Expected a relative path or explicit HTTP(S) URL");
+      }
+      const url = absolute ? new URL(spriteUrl) : new URL(spriteUrl, "https://iconfn.invalid/");
+      if (url.username || url.password) throw new Error("Unexpected credentials");
+    } catch {
+      throw new Error(`${path} $/spriteUrl: use a relative path or an explicit HTTP(S) sprite URL without credentials, whitespace, or a fragment`);
+    }
+  }
+  validateComponentNames(config.icons, path);
+  config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`));
+}
+
+export function readConfigSnapshot(path: string): LoadedIconFnConfig & { file: string; contents: Buffer } {
   let file: string;
+  let contents: Buffer;
   let config: unknown;
   try {
     file = realpathSync.native(path);
-    config = JSON.parse(readFileSync(file, "utf8"));
+    contents = readFileSync(file);
+    config = JSON.parse(contents.toString("utf8"));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${path} $: ${message}`, { cause: error });
   }
-  if (!validate(config)) {
-    const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n");
-    throw new Error(`${path}: invalid IconFn config\n${details}`);
-  }
+  const configDir = dirname(file);
+  validateConfig(config, path, configDir);
+  return { config, configDir, file, contents };
+}
 
-  const base = dirname(file);
-  validateComponentNames(config.icons, path);
-  config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(base, outDir, `${path} $/targets/${index}/outDir`));
-  return { config, configDir: base };
+/** Read and validate the JSON configuration without executing project code. */
+export function loadConfig(path: string): LoadedIconFnConfig {
+  const { config, configDir } = readConfigSnapshot(path);
+  return { config, configDir };
+}
+
+export function iconReference(item: IconFnConfig["icons"][number]): string {
+  return typeof item === "string" ? item : item.icon;
 }

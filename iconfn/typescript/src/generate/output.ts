@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
 import { isPortableOutputName } from "../paths.js";
@@ -10,6 +10,15 @@ export interface OutputTarget {
   directory: string;
   icons: GeneratedFile[];
   notices: GeneratedFile[];
+}
+
+interface LockOutput {
+  directory: string;
+  path: string;
+  previous?: string;
+  pending: string;
+  complete: string;
+  rollback: string;
 }
 
 type OutputWrite = GeneratedFile & { previousName?: string };
@@ -78,7 +87,7 @@ function inspect(target: OutputTarget, check: boolean) {
   return { ...target, icons: writes(target.icons), notices: writes(target.notices), remove };
 }
 
-function atomicWrite(directory: string, { path, contents, previousName }: OutputWrite): void {
+function withStagedWrite(directory: string, contents: string, apply: (temp: string) => void): void {
   const temp = join(directory, `.iconfn-${randomUUID()}.tmp`);
   const fd = openSync(temp, "wx");
   try {
@@ -87,6 +96,14 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
     } finally {
       closeSync(fd);
     }
+    apply(temp);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function atomicWrite(directory: string, { path, contents, previousName }: OutputWrite): void {
+  withStagedWrite(directory, contents, (temp) => {
     const destination = join(directory, path);
     if (previousName && previousName !== path) {
       // Rename the existing file to fix its spelling before replacing its
@@ -94,12 +111,49 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
       renameSync(join(directory, previousName), destination);
     }
     renameSync(temp, destination);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  });
 }
 
-export function applyOutputs(targets: OutputTarget[], check: boolean): string[] {
+function assertLockContents(path: string, expected?: string): void {
+  const entry = lookup(path);
+  const matches = expected === undefined ? !entry : entry?.isFile() && readFileSync(path, "utf8") === expected;
+  if (!matches) throw new Error(`IconFn lock file ${path} changed during generation. Retry generation.`);
+}
+
+function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
+  const { directory, previous, pending, complete, rollback } = lock;
+  // A group member can finish an already-approved update by replacing the
+  // lock in its writable parent, even when the lock itself is read-only.
+  if (previous !== undefined && previous !== pending) accessSync(lockPath, constants.W_OK);
+
+  withStagedWrite(directory, complete, (finished) => {
+    withStagedWrite(directory, rollback, (before) => {
+      if (previous === pending) {
+        assertLockContents(lockPath, previous);
+      } else {
+        // Publish the new pins and their recovery flag together before touching outputs.
+        withStagedWrite(directory, pending, (staged) => {
+          assertLockContents(lockPath, previous);
+          renameSync(staged, lockPath);
+        });
+      }
+      try {
+        applyTargets();
+      } catch (error) {
+        if (rollback !== pending) {
+          assertLockContents(lockPath, pending);
+          renameSync(before, lockPath);
+        }
+        throw error;
+      }
+      // If publication fails here, the new pins and recovery flag are still available.
+      assertLockContents(lockPath, pending);
+      renameSync(finished, lockPath);
+    });
+  });
+}
+
+export function applyOutputs(targets: OutputTarget[], check: boolean, lock: LockOutput): string[] {
   const destinations: string[][] = [];
   for (const { directory } of targets) {
     const destination = directory.split(sep).map(portableName);
@@ -120,17 +174,28 @@ export function applyOutputs(targets: OutputTarget[], check: boolean): string[] 
       }
     }
   }
+  const lockPath = join(lock.directory, lock.path);
+  const lockParts = lockPath.split(sep).map(portableName);
+  if (destinations.some((output) => mayContainPath(lockParts, output))) {
+    throw new Error(`IconFn lock file ${lockPath} overlaps an output directory`);
+  }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
-  for (const { directory, icons, notices, remove } of operations) {
-    if (icons.length + notices.length + remove.length === 0) continue;
-    changed.push(...icons.map(({ path }) => join(directory, path)), ...remove,
-      ...notices.map(({ path }) => join(directory, path)));
-    if (check) continue;
-    mkdirSync(directory, { recursive: true });
-    for (const file of icons) atomicWrite(directory, file);
-    for (const path of remove) rmSync(path);
-    for (const file of notices) atomicWrite(directory, file);
-  }
+  const applyTargets = () => {
+    for (const { directory, icons, notices, remove } of operations) {
+      if (icons.length + notices.length + remove.length === 0) continue;
+      changed.push(...icons.map(({ path }) => join(directory, path)), ...remove,
+        ...notices.map(({ path }) => join(directory, path)));
+      if (check) continue;
+      mkdirSync(directory, { recursive: true });
+      for (const file of icons) atomicWrite(directory, file);
+      for (const path of remove) rmSync(path);
+      for (const file of notices) atomicWrite(directory, file);
+    }
+  };
+  const lockChanged = lock.previous !== lock.complete;
+  if (lockChanged) changed.push(lockPath);
+  if (check || !lockChanged) applyTargets();
+  else applyWithLock(lock, lockPath, applyTargets);
   return changed.sort();
 }

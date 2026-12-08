@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Dialog",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"dialog","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"56097ca262b8165ddf3b3b076cc10801681bebad555bb00a427b33c69bde79dc","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"dialog","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"3e1276379cbbaa2e7ed0b325a83f0e90f1589bf6e5fad95b5a08b097fac9343b","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.11
+## 0.0.12
 
 - Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.11
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
 
 ## 0.0.10
 

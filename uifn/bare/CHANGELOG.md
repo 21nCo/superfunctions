@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.11
+## 0.0.12
 
 - Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.11
+
+- Update `@uifn/registry`.
 
 ## 0.0.10
 

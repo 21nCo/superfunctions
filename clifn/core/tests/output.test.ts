@@ -146,6 +146,17 @@ describe("createOutput", () => {
     );
   });
 
+  it("renders a blank line for each sparse table row", () => {
+    const stdout: string[] = [];
+    const output = createOutput({ stdout: (text) => stdout.push(text) });
+    const rows = Array<{ name: string }>(3);
+    rows[1] = { name: "long name" };
+
+    output.table({ columns: ["name"], rows });
+
+    expect(stdout).toEqual(["name     \n---------\n\nlong name\n\n"]);
+  });
+
   it("keeps spinner support available behind the output service", () => {
     vi.useFakeTimers();
 
