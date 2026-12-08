@@ -11,16 +11,18 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 ## Install
 
-Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then install the packed tarball:
+Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then pack and install them together, as the package's own packed-install check does (their current versions are not on npm yet):
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
 cd superfunctions
 npm ci
 npx turbo run build --filter=@watchfn/core...
-npm pack --workspace @watchfn/core
+npm pack --workspace @watchfn/core --workspace @superfunctions/http --workspace @superfunctions/observability --workspace @superfunctions/db
 # then, in your project:
-npm install /path/to/superfunctions/watchfn-core-*.tgz
+npm install /path/to/superfunctions/watchfn-core-*.tgz /path/to/superfunctions/superfunctions-http-*.tgz /path/to/superfunctions/superfunctions-observability-*.tgz
+# for the SQLite storage, also:
+npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
 ```
 
 ## Pages

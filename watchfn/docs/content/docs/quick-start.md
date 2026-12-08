@@ -32,7 +32,7 @@ the install steps on the [docs home](/docs).
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 
 ```sh
-npm install @superfunctions/db drizzle-orm better-sqlite3
+npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
 ```
 
 ```ts

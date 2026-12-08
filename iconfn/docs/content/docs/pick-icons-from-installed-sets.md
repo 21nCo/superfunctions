@@ -12,8 +12,8 @@ npx @iconfn/cli list --json
 
 Search looks at icon and alias names, categories and tags in local Iconify
 packages. It ranks exact names first, followed by prefixes, substrings and
-category or tag matches. A query that matches a set's own tags or category returns
-all of that set's icons at the category rank. Within each rank, names sort alphabetically. The
+category or tag matches. When a query matches a set's own tags or category, that set's usable icons
+also rank at the category rank, unless their names match at a higher rank. Within each rank, names sort alphabetically. The
 default limit is 20.
 
 Add checks the icon and its license, sorts the configured icons by reference
