@@ -10088,6 +10088,12 @@ const STYLED_COMPONENT_SEEDS = [
         "exportName": "SelectHiddenInput",
         "element": "input",
         "cardinality": "many"
+      },
+      {
+        "id": "native",
+        "exportName": "SelectNative",
+        "element": "select",
+        "cardinality": "one"
       }
     ],
     "partValueTypes": {
@@ -10280,6 +10286,15 @@ const STYLED_COMPONENT_SEEDS = [
           "voidElement": true,
           "parentId": "root",
           "value": "item-1",
+          "repeat": 1
+        },
+        {
+          "id": "native",
+          "exportName": "SelectNative",
+          "many": false,
+          "element": "select",
+          "voidElement": false,
+          "parentId": "root",
           "repeat": 1
         }
       ]

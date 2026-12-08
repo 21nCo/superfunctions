@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext, untrack } from 'svelte';
-  import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
+  import { resolveUIFnDefaultPartContent, observeUIFnNativeSelectOptions, syncUIFnNativeSelectOptions } from '@uifn/core/parts';
   import {
     type AnyRecord,
     type SvelteElementName,
@@ -77,14 +77,32 @@
   // represented by Svelte child/slot hydration markers. UIFn projects their
   // value through native attributes/properties instead.
   const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
+  const nativeSelect = initialDefinition.name === 'Select' && initialPart === 'native';
+  let mountedNode: HTMLElement | null = null;
+  const syncNativeOptions = (): void => {
+    if (mountedNode instanceof HTMLSelectElement) syncUIFnNativeSelectOptions(mountedNode, bridge.getSnapshot().state);
+  };
+  let stopObservingOptions: (() => void) | undefined;
   const action = createSveltePartAction((node) => {
+    stopObservingOptions?.();
+    stopObservingOptions = undefined;
+    mountedNode = node as HTMLElement | null;
     bridge.registerElement(
       part,
       many ? value : undefined,
-      node as HTMLElement | null,
+      mountedNode,
       part === 'portal' ? container : undefined,
     );
+    // Options added or removed later (the app's own) follow the selection too.
+    if (nativeSelect && mountedNode) stopObservingOptions = observeUIFnNativeSelectOptions(mountedNode, syncNativeOptions);
   }, () => bridge.notifyDomCommit());
+  // A native select's options (generated or the app's own) follow the
+  // selection: live selectedness and the form-reset default, matched by item.
+  $effect(() => {
+    epoch;
+    fallbackContent;
+    if (nativeSelect) untrack(syncNativeOptions);
+  });
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
@@ -115,6 +133,18 @@
       {@render children?.()}
       {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
         <path d={fallbackContent.d} fill="currentColor"></path>
+      {:else if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'select-options'}
+        {#each fallbackContent.options as entry, index (entry.kind === 'optgroup' ? `group:${entry.label}:${index}` : `option:${entry.key ?? ''}`)}
+          {#if entry.kind === 'optgroup'}
+            <optgroup label={entry.label}>
+              {#each entry.options as option (option.key)}
+                <option value={option.value} data-uifn-key={option.key} selected={option.selected} disabled={option.disabled}>{option.label}</option>
+              {/each}
+            </optgroup>
+          {:else}
+            <option value={entry.value} data-uifn-key={entry.key} selected={entry.selected} disabled={entry.disabled}>{entry.label}</option>
+          {/if}
+        {/each}
       {:else}
         {fallbackContent ?? ''}
       {/if}

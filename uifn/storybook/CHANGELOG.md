@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Update exact UIfn package versions for `Select.Native`.
+
 ## 0.0.11
 
 - Update exact UIfn package versions for brand palette support.

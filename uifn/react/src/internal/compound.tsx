@@ -6,7 +6,10 @@ import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
   mergePartProps,
   resolveUIFnDefaultPartContent,
+  observeUIFnNativeSelectOptions,
+  syncUIFnNativeSelectOptions,
   type UIFnDefaultPartContent,
+  type UIFnSelectOptionContent,
   type UIFnPartProps,
 } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
@@ -483,6 +486,15 @@ function renderReactDefaultPartContent(content: UIFnDefaultPartContent | undefin
   if (content && typeof content === 'object' && content.kind === 'svg-path') {
     return <path d={content.d} fill="currentColor" />;
   }
+  if (content && typeof content === 'object' && content.kind === 'select-options') {
+    // React selects options through the select's value, not `selected`.
+    const option = (entry: UIFnSelectOptionContent) => (
+      <option key={`option:${entry.key ?? ''}`} value={entry.value} data-uifn-key={entry.key} disabled={entry.disabled}>{entry.label}</option>
+    );
+    return content.options.map((entry) => (entry.kind === 'optgroup'
+      ? <optgroup key={`group:${entry.label}`} label={entry.label}>{entry.options.map(option)}</optgroup>
+      : option(entry)));
+  }
   return typeof content === 'string' ? content : undefined;
 }
 
@@ -564,13 +576,42 @@ export function ReactPrimitivePart({
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
-  const defaultChildren = children ?? renderReactDefaultPartContent(
-    resolveUIFnDefaultPartContent(
-      definition.name,
-      part,
-      bridge.getSnapshot().state,
-    ),
-  );
+  const defaultContent = children == null
+    ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
+    : undefined;
+  const defaultChildren = children ?? renderReactDefaultPartContent(defaultContent);
+  const nativeSelect = definition.name === 'Select' && part === 'native';
+  // A native select is uncontrolled in React: the server markup starts on the
+  // selection, and after each render the options are put on it by item key.
+  if (nativeSelect && reactProps.value === undefined && reactProps.defaultValue === undefined) {
+    const selectedKeys = new Set(bridge.getSnapshot().state.selectedKeys as readonly string[] | undefined);
+    const items = (bridge.getSnapshot().state.items ?? []) as ReadonlyArray<{ id: string; serializedValue: string }>;
+    const selected = items.filter((item) => selectedKeys.has(item.id)).map((item) => item.serializedValue);
+    reactProps.defaultValue = reactProps.multiple ? selected : selected[0] ?? '';
+  }
+  React.useEffect(() => {
+    if (nativeSelect) syncUIFnNativeSelectOptions(bridge.getElement(part), bridge.getSnapshot().state);
+  });
+  // Options that change outside this render (a child's own state, a form
+  // reset) follow the selection too.
+  const optionObserver = React.useRef<{ element: unknown; stop: () => void } | null>(null);
+  React.useEffect(() => {
+    const element = nativeSelect ? bridge.getElement(part) : null;
+    if (optionObserver.current?.element === element) return;
+    optionObserver.current?.stop();
+    optionObserver.current = element
+      ? {
+          element,
+          stop: observeUIFnNativeSelectOptions(element, () => {
+            syncUIFnNativeSelectOptions(element, bridge.getSnapshot().state);
+          }),
+        }
+      : null;
+  });
+  React.useEffect(() => () => {
+    optionObserver.current?.stop();
+    optionObserver.current = null;
+  }, []);
   const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,
     actions: bridge.getActions(),

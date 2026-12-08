@@ -11,7 +11,7 @@ import { openComponentPartRecipe } from '../component';
 describe('style recipes', () => {
   it('provides stable selectors for every public styled component and anatomy part', () => {
     expect(COMPONENT_RECIPE_COUNT).toBe(69);
-    expect(COMPONENT_RECIPE_PART_COUNT).toBe(465);
+    expect(COMPONENT_RECIPE_PART_COUNT).toBe(466);
     for (const [component, recipe] of Object.entries(COMPONENT_RECIPES)) {
       expect(recipe.rootSelector).toBe(`[data-uifn-component="${component}"][data-uifn-part="root"]`);
       expect(recipe.cssLayer).toBe('uifn.components');

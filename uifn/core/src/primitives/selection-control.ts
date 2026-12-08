@@ -13,9 +13,21 @@ import {
   type UIFnEnvironment,
 } from '../environment';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { mergePartProps, type UIFnPartEvent, type UIFnPartProps } from '../parts';
+import {
+  mergePartProps,
+  resolveUIFnNativeOptionKeys,
+  syncUIFnNativeSelectOptions,
+  type UIFnNativeOptionLike,
+  type UIFnPartEvent,
+  type UIFnPartProps,
+} from '../parts';
 
 export type UIFnSelectionKey = string;
+/** The parts of a native <select> element the selection controller reads and corrects. */
+interface NativeSelectLike {
+  readonly options?: ArrayLike<UIFnNativeOptionLike>;
+}
+
 export type UIFnSelectionValue = UIFnSelectionKey | readonly UIFnSelectionKey[] | null;
 export type UIFnSelectionMode = 'single' | 'multiple';
 
@@ -1001,6 +1013,39 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           form: state.form,
           checked: nativeChoice ? nativeChecked : undefined,
           required: nativeChoice ? state.required : undefined,
+        },
+      };
+    }
+    if (part === 'native') {
+      // A native <select> (Select.Native): the platform picker takes part in
+      // the form itself, so options carry serialized values and a change maps
+      // them back to item keys.
+      return {
+        ...common,
+        data: { ...common.data, state: undefined },
+        disabled: state.disabled,
+        attributes: {
+          name: state.name,
+          form: state.form,
+          required: state.required,
+          multiple: mode === 'multiple' ? true : undefined,
+        },
+        aria: { labelledby: ids.ids.label, describedby, invalid: state.invalid, readonly: state.readOnly ? true : undefined },
+        on: {
+          change: (event) => {
+            const target = event?.currentTarget as NativeSelectLike | null | undefined;
+            const current = store.getState();
+            if (!current.readOnly && !current.disabled) {
+              const chosen: UIFnNativeOptionLike[] = target?.options
+                ? Array.from(target.options).filter((option) => option.selected)
+                : event?.value !== undefined ? [{ value: event.value, selected: true }] : [];
+              const keys = resolveUIFnNativeOptionKeys(chosen, current as unknown as Readonly<Record<string, unknown>>);
+              actions.setValue(mode === 'multiple' ? keys : keys[0] ?? null);
+            }
+            // Keep the element on the committed selection (read-only, a
+            // refused change, or a controlled value the app kept).
+            syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>);
+          },
         },
       };
     }

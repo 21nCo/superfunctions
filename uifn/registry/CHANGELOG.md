@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for brand palette support.

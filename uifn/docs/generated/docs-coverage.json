@@ -5,9 +5,9 @@
   "registryVersion": "0.0.1",
   "primitiveCount": 69,
   "requiredSectionCount": 897,
-  "mappedFieldCount": 12376,
+  "mappedFieldCount": 12379,
   "sampleCount": 414,
-  "definitionSha256": "77118ab1dbcc9bab034d8903b6c1e04a8271e69865fc34533ecdd92d8616c629",
+  "definitionSha256": "c83b7741feb185e78bde4d88027b2bd664819996342c408ec284e6572129c183",
   "generatorSha256": "17fbc15ea8bb9955f6a63e2d2fef3be8d4cdda0ad03047e86fd8b58979955a95",
   "pages": [
     {
@@ -34674,6 +34674,18 @@
           "section": "anatomy"
         },
         {
+          "field": "anatomy[14].cardinality",
+          "section": "anatomy"
+        },
+        {
+          "field": "anatomy[14].element",
+          "section": "anatomy"
+        },
+        {
+          "field": "anatomy[14].id",
+          "section": "anatomy"
+        },
+        {
           "field": "behaviorFamily",
           "section": "overview"
         },
@@ -35218,7 +35230,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 229,
+      "fieldCount": 232,
       "sampleIds": [
         "select-react-package",
         "select-react-source",
@@ -35227,8 +35239,8 @@
         "select-solid-package",
         "select-solid-source"
       ],
-      "markdownSha256": "0dcb7ce42095056b4103c63f7a14ee3dce16a791879e2afe4a9a0f90d0a6149c",
-      "htmlSha256": "5b55faaebd5793b5f531f24798106f9d4bd374f84f9b28cc74da13d172c7ada3"
+      "markdownSha256": "6ad4bbb059bae3edd2136a5ad3d222d90c9abf3402cebdbc25977c0d6b4f5f94",
+      "htmlSha256": "561f7ac36820edcf01519ee5bd8c09fa6e974a31531ea1cbdf10a13298128627"
     },
     {
       "primitive": "separator",

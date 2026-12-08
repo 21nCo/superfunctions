@@ -11,7 +11,34 @@ export interface UIFnSvgPathContent {
   readonly d: string;
 }
 
-export type UIFnDefaultPartContent = string | UIFnSvgPathContent;
+/**
+ * One `<option>` of a native select. `value` is the item's serialized form
+ * value; `key` is the item's key (absent on the empty option), which adapters
+ * render as `data-uifn-key` so a change maps back to the exact item.
+ */
+export interface UIFnSelectOptionContent {
+  readonly kind: 'option';
+  readonly key?: string;
+  readonly value: string;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly selected: boolean;
+}
+
+/** An `<optgroup>` holding the options of one item group. */
+export interface UIFnSelectOptionGroupContent {
+  readonly kind: 'optgroup';
+  readonly label: string;
+  readonly options: readonly UIFnSelectOptionContent[];
+}
+
+/** The options a native select renders when the app gives it no children. */
+export interface UIFnSelectOptionsContent {
+  readonly kind: 'select-options';
+  readonly options: readonly (UIFnSelectOptionContent | UIFnSelectOptionGroupContent)[];
+}
+
+export type UIFnDefaultPartContent = string | UIFnSvgPathContent | UIFnSelectOptionsContent;
 
 function contentRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object'
@@ -32,6 +59,7 @@ export function resolveUIFnDefaultPartContent(
   if (primitive === 'QRCode' && part === 'image' && typeof state.path === 'string') {
     return Object.freeze({ kind: 'svg-path', d: state.path });
   }
+  if (primitive === 'Select' && part === 'native') return selectOptionsContent(state);
   if (primitive !== 'Select' || part !== 'valueText') return undefined;
   const selectedKeys = Array.isArray(state.selectedKeys)
     ? state.selectedKeys.filter((value): value is string => typeof value === 'string')
@@ -348,5 +376,196 @@ export function createPartController<
         part: options.part ?? name,
       });
     },
+  };
+}
+
+function selectOptionsContent(state: Readonly<Record<string, unknown>>): UIFnSelectOptionsContent {
+  const selectedKeys = new Set(Array.isArray(state.selectedKeys)
+    ? state.selectedKeys.filter((value): value is string => typeof value === 'string')
+    : []);
+  const items = (Array.isArray(state.items) ? state.items : [])
+    .map(contentRecord)
+    .filter((item): item is Record<string, unknown> => item !== null && typeof item.id === 'string');
+  const options: Array<UIFnSelectOptionContent | { kind: 'optgroup'; label: string; options: UIFnSelectOptionContent[] }> = [];
+  const groups = new Map<string, UIFnSelectOptionContent[]>();
+  // A single select leads with an empty option while no listed item is
+  // chosen (or while it can be cleared), so the element never picks the first
+  // item on its own.
+  const itemChosen = items.some((item) => selectedKeys.has(item.id as string));
+  if (state.mode !== 'multiple' && (!itemChosen || state.nullable === true)) {
+    const placeholder = typeof state.placeholder === 'string' ? state.placeholder : '';
+    options.push(Object.freeze({ kind: 'option', value: '', label: placeholder, disabled: false, selected: !itemChosen }));
+  }
+  for (const item of items) {
+    const id = item.id as string;
+    const label = [item.label, item.textValue, item.value, id].find((value): value is string => typeof value === 'string' && value.length > 0) ?? id;
+    const option: UIFnSelectOptionContent = Object.freeze({
+      kind: 'option',
+      key: id,
+      value: typeof item.serializedValue === 'string' ? item.serializedValue : id,
+      label,
+      disabled: item.disabled === true,
+      selected: selectedKeys.has(id),
+    });
+    const group = typeof item.group === 'string' && item.group.length > 0 ? item.group : undefined;
+    if (!group) {
+      options.push(option);
+      continue;
+    }
+    let members = groups.get(group);
+    if (!members) {
+      members = [];
+      groups.set(group, members);
+      options.push({ kind: 'optgroup', label: group, options: members });
+    }
+    members.push(option);
+  }
+  return Object.freeze({
+    kind: 'select-options',
+    options: Object.freeze(options.map((entry) => entry.kind === 'optgroup'
+      ? Object.freeze({ ...entry, options: Object.freeze([...entry.options]) })
+      : entry)),
+  });
+}
+
+/** The parts of a native `<option>` the selection helpers read and set. */
+export interface UIFnNativeOptionLike {
+  readonly value: string;
+  selected: boolean;
+  defaultSelected?: boolean;
+  getAttribute?(name: string): string | null;
+}
+
+interface UIFnNativeOptionLookup {
+  readonly keys: ReadonlySet<string>;
+  readonly bySerializedValue: ReadonlyMap<string, string>;
+}
+
+function nativeOptionLookup(state: Readonly<Record<string, unknown>>): UIFnNativeOptionLookup {
+  const keys = new Set<string>();
+  const bySerializedValue = new Map<string, string>();
+  for (const entry of Array.isArray(state.items) ? state.items : []) {
+    const item = contentRecord(entry);
+    if (!item || typeof item.id !== 'string') continue;
+    keys.add(item.id);
+    const serialized = typeof item.serializedValue === 'string' ? item.serializedValue : item.id;
+    if (!bySerializedValue.has(serialized)) bySerializedValue.set(serialized, item.id);
+  }
+  return { keys, bySerializedValue };
+}
+
+function resolveNativeOptionKey(option: UIFnNativeOptionLike, lookup: UIFnNativeOptionLookup): string | undefined {
+  const key = option.getAttribute?.('data-uifn-key');
+  if (key) return lookup.keys.has(key) ? key : undefined;
+  if (option.value === '') return undefined;
+  return lookup.bySerializedValue.get(option.value);
+}
+
+/**
+ * The item keys the given options stand for: an option's `data-uifn-key`
+ * (generated options), else the item with its serialized value (options the
+ * app renders itself). The empty option stands for no item and is skipped.
+ */
+export function resolveUIFnNativeOptionKeys(
+  options: ReadonlyArray<UIFnNativeOptionLike>,
+  state: Readonly<Record<string, unknown>>,
+): string[] {
+  const lookup = nativeOptionLookup(state);
+  return options
+    .map((option) => resolveNativeOptionKey(option, lookup))
+    .filter((key): key is string => key !== undefined);
+}
+
+/**
+ * Put a native select's options on the selection in `state`: each option's
+ * live `selected` and its `defaultSelected` (what a form reset returns to).
+ * Options are matched to items by key, so items that share or omit a
+ * serialized value are told apart; a single select with no listed item chosen
+ * shows its empty option, or no option when it has none.
+ */
+export function syncUIFnNativeSelectOptions(
+  element: unknown,
+  state: Readonly<Record<string, unknown>>,
+): void {
+  const select = element as { options?: ArrayLike<UIFnNativeOptionLike>; selectedIndex?: number } | null;
+  const list = select?.options;
+  if (!select || !list) return;
+  const lookup = nativeOptionLookup(state);
+  const selectedKeys = new Set(Array.isArray(state.selectedKeys)
+    ? state.selectedKeys.filter((value): value is string => typeof value === 'string')
+    : []);
+  const options = Array.from(list).map((option) => ({ option, key: resolveNativeOptionKey(option, lookup) }));
+  const itemChosen = options.some(({ key }) => key !== undefined && selectedKeys.has(key));
+  let emptyChosen = false;
+  for (const { option, key } of options) {
+    let selected = key !== undefined && selectedKeys.has(key);
+    // Only the first empty option stands for "nothing chosen".
+    if (key === undefined && option.value === '' && state.mode !== 'multiple' && !itemChosen && !emptyChosen) {
+      selected = true;
+      emptyChosen = true;
+    }
+    if (option.defaultSelected !== undefined) option.defaultSelected = selected;
+    option.selected = selected;
+  }
+  // A single select falls back to its first option when none is selected;
+  // with nothing chosen and no empty option, show no option instead.
+  if (state.mode !== 'multiple' && !itemChosen && !emptyChosen && select.selectedIndex !== undefined) {
+    select.selectedIndex = -1;
+  }
+}
+
+/**
+ * Call `onChange` whenever a native select's options change: options added or
+ * removed (for example options the app renders later), an option's `value` or
+ * `data-uifn-key` edited, or its form reset. Returns a stop function.
+ */
+export function observeUIFnNativeSelectOptions(element: unknown, onChange: () => void): () => void {
+  interface OptionObserver {
+    observe(target: unknown, options: { childList: boolean; subtree: boolean; attributes: boolean; attributeFilter: string[] }): void;
+    disconnect(): void;
+  }
+  interface ListenerTarget {
+    addEventListener(type: string, listener: () => void): void;
+    removeEventListener(type: string, listener: () => void): void;
+  }
+  const Observer = (globalThis as { MutationObserver?: new (callback: () => void) => OptionObserver }).MutationObserver;
+  if (!Observer || !element || typeof (element as { nodeType?: unknown }).nodeType !== 'number') return () => {};
+  const select = element as ListenerTarget & { form?: ListenerTarget | null };
+  let active = true;
+  const run = (): void => {
+    if (active) onChange();
+  };
+  // The reset event fires on the form before the browser resets the options;
+  // apply the selection once that is done. The listener sits on the select's
+  // current form (wherever it lives: document, shadow root or a fragment
+  // inserted later) and moves whenever the form owner may have changed.
+  let form: ListenerTarget | null = null;
+  const onReset = (): void => {
+    setTimeout(run, 0);
+  };
+  const bindForm = (): void => {
+    const next = active ? select.form ?? null : null;
+    if (next === form) return;
+    form?.removeEventListener('reset', onReset);
+    form = next;
+    form?.addEventListener('reset', onReset);
+  };
+  // Run after any other observer of the same mutations (frameworks re-apply
+  // their own select value there), so this selection is the one that stays.
+  const observer = new Observer(() => queueMicrotask(() => {
+    bindForm();
+    run();
+  }));
+  observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['value', 'data-uifn-key'] });
+  const rebindEvents = ['change', 'focusin', 'pointerdown'] as const;
+  for (const type of rebindEvents) select.addEventListener(type, bindForm);
+  bindForm();
+  // A template-built select joins its tree after this runs.
+  queueMicrotask(bindForm);
+  return () => {
+    active = false;
+    observer.disconnect();
+    for (const type of rebindEvents) select.removeEventListener(type, bindForm);
+    bindForm();
   };
 }

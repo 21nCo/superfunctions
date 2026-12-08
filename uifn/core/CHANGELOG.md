@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
 ## 0.0.10
 
 - Align the core version with the registry and the UIfn front-door package.
