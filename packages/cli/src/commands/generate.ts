@@ -570,8 +570,12 @@ export async function generateMigrations(
       if (pendingCount > 0) {
         tracker = selectedTracker;
         const markerUpgrade = tokenTargets.length > 0;
-        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
-          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, markerUpgrade && pendingCount > 1);
+        const freshMixedUpgrade = !batch && markerUpgrade && pendingCount > 1;
+        // Current libraries still supply mapping checks when resuming a recorded batch.
+        if (freshMixedUpgrade) appliedTables.length = 0;
+        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name),
+          ...(freshMixedUpgrade ? [] : markerTables),
+          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, freshMixedUpgrade);
         const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.

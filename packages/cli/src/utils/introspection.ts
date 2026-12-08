@@ -90,7 +90,8 @@ export interface PostgresMigrationBatch {
 }
 
 export const postgresBatchComment = 'superfunctions-authfn-v4-batch:';
-export const postgresHistoryReceiptComment = 'superfunctions-authfn-v4-kysely-history:v1';
+export const postgresHistoryReceiptComment = 'superfunctions-authfn-v4-kysely-history:v2';
+export const postgresHistoryReceiptColumns = ['namespace', 'operation', 'tracker_row'];
 
 export function postgresBatchTable(tracker: Pick<PostgresVersionTracker, 'table'>) {
   const hash = createHash('sha256').update(tracker.table).digest('hex').slice(0, 20);
@@ -108,9 +109,12 @@ export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersi
   if (!row) return undefined;
   const invalid = new Error(`Cannot verify PostgreSQL migration batch record ${tracker.schema}.${name}. Check the reserved relation and resume with the original migration files.`);
   if (row.kind !== 'r' || !row.batch_comment?.startsWith(postgresBatchComment)) throw invalid;
+  const separator = row.batch_comment.lastIndexOf(':');
+  const schemaOid = row.batch_comment.slice(separator + 1);
+  if (!/^\d+$/.test(schemaOid)) throw invalid;
   let batch: PostgresMigrationBatch;
   try {
-    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length));
+    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length, separator));
   } catch {
     throw invalid;
   }
@@ -120,20 +124,36 @@ export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersi
       typeof member?.namespace !== 'string' || typeof member.schemaDigest !== 'string' || !Number.isSafeInteger(member.fromVersion) ||
       !Number.isSafeInteger(member.toVersion) || member.fromVersion < 0 || member.fromVersion >= member.toVersion) ||
     new Set(batch.members.map(({ namespace }) => namespace)).size !== batch.members.length) throw invalid;
+  const { rows: [current] } = await postgresQuery(db,
+    'SELECT pg_catalog.to_regnamespace(pg_catalog.quote_ident($1))::pg_catalog.oid::pg_catalog.text AS oid', [batch.schema]);
+  if (current?.oid !== schemaOid) {
+    throw new Error(`Cannot resume PostgreSQL migration batch ${batch.id}: recorded application schema ${batch.schema} changed. Restore the original schema before retrying.`);
+  }
   return batch;
+}
+
+export function postgresHistoryReceiptMismatch(oid: string) {
+  return `(SELECT pg_catalog.string_agg(COALESCE(expected.name, actual.name), ', ')
+    FROM pg_catalog.unnest(ARRAY[${postgresHistoryReceiptColumns.map((name) => `'${name}'`).join(', ')}]) expected(name)
+    FULL JOIN (SELECT attname::pg_catalog.text AS name, atttypid, attnotnull, attgenerated, attidentity
+      FROM pg_catalog.pg_attribute WHERE attrelid = ${oid} AND attnum > 0 AND NOT attisdropped) actual USING (name)
+    WHERE expected.name IS NULL OR NOT COALESCE(actual.atttypid = 'pg_catalog.text'::pg_catalog.regtype
+      AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '', false))`;
 }
 
 export async function assertPostgresHistoryReceiptTarget(db: any, tracker: PostgresVersionTracker) {
   const name = postgresHistoryReceiptTable(tracker);
-  const row = await readPostgresReservedRelation(db, tracker.schema, name);
-  if (row && (row.kind !== 'r' || row.batch_comment !== postgresHistoryReceiptComment)) {
-    throw new Error(`Cannot verify PostgreSQL migration history receipts at ${tracker.schema}.${name}. Check the reserved relation before retrying.`);
+  const row = await readPostgresReservedRelation(db, tracker.schema, name, true);
+  if (row && (row.kind !== 'r' || row.batch_comment !== postgresHistoryReceiptComment || row.mismatch)) {
+    throw new Error(`Cannot verify PostgreSQL migration history receipts at ${tracker.schema}.${name}` +
+      `${row.mismatch ? `: incompatible columns ${row.mismatch}` : ''}. Check the reserved relation before retrying.`);
   }
 }
 
-async function readPostgresReservedRelation(db: any, schema: string, name: string) {
+async function readPostgresReservedRelation(db: any, schema: string, name: string, receipt = false) {
   const { rows: [row] } = await postgresQuery(db, `
     SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind
+      ${receipt ? `, ${postgresHistoryReceiptMismatch('c.oid')} AS mismatch` : ''}
     FROM pg_catalog.pg_namespace n
     LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $2 AND c.relpersistence = 'p'
     WHERE n.nspname = $1 AND EXISTS (
