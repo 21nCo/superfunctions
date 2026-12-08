@@ -45,6 +45,8 @@ on:
       - superfunctions-authfn-docs-live-*
     paths:
       - datafn/docs/**
+      - billfn/docs/**
+      - hostfn/docs/**
       - extfn/docs/**
       - reviewfn/docs/**
       - memoryfn/docs/**
@@ -81,6 +83,8 @@ on:
         options:
           - all
           - datafn
+          - billfn
+          - hostfn
           - extfn
           - reviewfn
           - memoryfn

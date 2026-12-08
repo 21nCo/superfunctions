@@ -31,7 +31,7 @@ if (environment === "dev") {
   }
 }
 
-const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false });
+const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false, environment });
 const dryRun = hasFlag("dry-run");
 const skipBuild = hasFlag("skip-build");
 
