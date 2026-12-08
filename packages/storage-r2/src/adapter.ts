@@ -292,8 +292,11 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
         : undefined;
       const object = await binding.get(key, options);
       if (!object) throw createNotFoundError();
-      // Workers return a native stream. Expose it as the consumer's Web Streams type.
-      return object.body as ReadableStream;
+      const { body } = object;
+      if (!(body instanceof ReadableStream)) {
+        throw new TypeError('R2 binding did not return a ReadableStream');
+      }
+      return body;
     },
   };
 }

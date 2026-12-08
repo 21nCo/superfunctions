@@ -221,6 +221,25 @@ describe('@superfunctions/storage-r2', () => {
       expect(binding.createMultipartUpload).not.toHaveBeenCalled();
     });
 
+    it('rejects a reader-shaped download body that is not a native stream', async () => {
+      const { binding } = recordingBinding();
+      binding.get.mockResolvedValueOnce({
+        body: {
+          locked: false,
+          cancel: async () => {},
+          getReader: () => ({
+            read: async () => ({ done: true }),
+            releaseLock: () => {},
+          }),
+        },
+      });
+
+      const storage = createR2StorageAdapter({ binding });
+      await expect(storage.openDownloadStream!({ key: 'k' })).rejects.toThrow(
+        'R2 binding did not return a ReadableStream'
+      );
+    });
+
     it('rejects invalid keys before invoking the binding', async () => {
       const { binding } = recordingBinding();
       const storage = createR2StorageAdapter({ binding });
