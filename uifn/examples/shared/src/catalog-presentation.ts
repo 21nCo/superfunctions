@@ -1815,7 +1815,7 @@ function safeLocalStorageSet(key: string, value: string): void {
   }
 }
 
-function applyCatalogTheme(shell: HTMLElement, theme: string): void {
+export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
   const accepted = ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'];
   const next = accepted.includes(theme) ? theme : 'light';
   shell.dataset.uifnTheme = next;

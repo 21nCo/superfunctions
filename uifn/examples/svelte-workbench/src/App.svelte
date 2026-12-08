@@ -14,6 +14,7 @@
     allQaContracts,
     activateCatalogUi,
     activateWorkbenchRoute,
+    applyCatalogTheme,
     catalogComponentDetailsHtml,
     catalogDemoCodeHtml,
     catalogDemoFixtureDescription,
@@ -107,6 +108,8 @@
     const syncLocation = () => {
       path = stripCatalogBasePath(window.location.pathname, basePath);
       search = window.location.search;
+      const restoredTheme = new URLSearchParams(search).get("theme");
+      if (shellElement && restoredTheme) applyCatalogTheme(shellElement, restoredTheme);
     };
     window.addEventListener("popstate", syncLocation);
     return () => window.removeEventListener("popstate", syncLocation);
