@@ -250,6 +250,18 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       const state = exactCharge
         ? mapApplePurchaseResponse(response.payload, expectation, config.catalogPriceIdFor)
         : mapAppleSubscriptionResponse(response.payload, expectation, config.catalogPriceIdFor, input.price?.priceId);
+      if (!input.price && !exactCharge && providerChargeId && state.providerChargeId !== providerChargeId &&
+        !['expired', 'paused', 'failed'].includes(state.subscriptionStatus)) {
+        try {
+          const charge = await read(providerChargeId, true);
+          const bound = mapApplePurchaseResponse(charge.payload, {
+            ...expectation, reference: providerChargeId, matchCharge: true, bundleId: charge.bundleId ?? null
+          }, config.catalogPriceIdFor);
+          if (bound.subscriptionStatus === 'canceled') return bound;
+        } catch (error) {
+          if (!isStoreKitNotFound(error)) throw error;
+        }
+      }
       if (response.environment === 'sandbox' && !acceptsSandbox(config)) {
         // A sandbox subscription has no access in this deployment: it is expired unless it already ended.
         return TERMINAL_APPLE_STATES.has(state.subscriptionStatus)

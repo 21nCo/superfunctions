@@ -2645,17 +2645,28 @@ describe('mutation windows, replaced references and regained references (PR #308
     }
   );
 
-  it('retries the queued retired-price notice through repeated read failures before finalizing its receipt', async () => {
+  it.each(['read', 'snapshot'] as const)('retries a queued retired-price notice after a %s failure', async (stage) => {
     const name = 'retired_retry';
-    const failing = { value: true };
+    const failing = { value: stage === 'read' };
+    let failSnapshot = false;
+    const db = interceptDb(memoryAdapter({ debug: false }), {
+      async updateMany(params, next) {
+        if (failSnapshot && params.model === 'entitlementSnapshots') {
+          failSnapshot = false;
+          throw new Error('test snapshot write failure');
+        }
+        return next();
+      }
+    });
     const env = await committedMutation(name, {
-      read: recoveringRead(failing, 'throws', 'canceled'), queued: true, retirePrice: true
+      db, read: recoveringRead(failing, 'throws', 'canceled'), queued: true, retirePrice: true
     });
     await deliver(env.billfn, [at(name, 'inside', 'active', '02.000')]);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    failSnapshot = stage === 'snapshot';
+    for (let attempt = 0; attempt < (stage === 'read' ? 2 : 1); attempt += 1) {
       await expect(env.worker?.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
       expect(await env.processed(`evt_${name}_inside`)).toBe(false);
-      expect(await env.watermark()).toBe(COMMITTED_AT);
+      expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
       env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
     }
     failing.value = false;

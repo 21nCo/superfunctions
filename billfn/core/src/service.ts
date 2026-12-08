@@ -636,13 +636,18 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       await scheduleSubscriptionSync(subscription, event.selection);
       return;
     }
-    const applied = await applyVerificationState(deps, {
-      ...read,
-      keepMutationWindow: true,
-      providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
-    });
-    if (applied) {
-      await closeMutationWindow(deps, subscription.id, readMutationStartedAt(subscription), read.price ? undefined : read.subscription);
+    try {
+      const applied = await applyVerificationState(deps, {
+        ...read,
+        keepMutationWindow: true,
+        providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
+      });
+      if (applied) {
+        await closeMutationWindow(deps, subscription.id, readMutationStartedAt(subscription), read.price ? undefined : read.subscription);
+      }
+    } catch (error) {
+      if (read.price || isReconciliationLeaseConflict(error)) throw error;
+      throw windowReadFailed(error);
     }
   }
 
@@ -6682,6 +6687,9 @@ async function applyParsedWebhookEvent(
     event.type.startsWith('refund.') || event.type.startsWith('dispute.')
   );
   const retired = subscription && !projection.price && event.signatureVerified;
+  if (retired && providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction') {
+    return null;
+  }
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
@@ -7648,6 +7656,9 @@ async function applyLiveProviderState(
   options: { onReplayDeferred?: (subscription: BillFnSubscription) => Promise<void> } = {}
 ): Promise<ProjectionResult> {
   if (!input.price) {
+    if (input.chargeUnconfirmed) {
+      throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
+    }
     const applied = await applyVerificationState(deps, { ...input, keepMutationWindow: true });
     if (applied) {
       await closeMutationWindow(deps, input.subscription.id, readMutationStartedAt(input.subscription), input.subscription);

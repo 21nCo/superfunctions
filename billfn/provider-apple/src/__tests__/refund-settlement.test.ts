@@ -23,7 +23,7 @@ interface SubscribedOptions {
 
 async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
-  const live: { status: number; appAccountToken?: string; transactionId?: string } = { status: 1 };
+  const live: { status: number; appAccountToken?: string; transactionId?: string; chargeRevoked?: boolean } = { status: 1 };
   const transaction = () => ({
     originalTransactionId: 'orig_refund',
     transactionId: 'txn_refund',
@@ -40,9 +40,9 @@ async function subscribed(options: SubscribedOptions = {}) {
     if (options.oneTime && path === '/inApps/v2/history/orig_refund') {
       return Response.json({ signedTransactions: [encodePayload(transaction())] });
     }
-    if (options.oneTime && path === '/inApps/v1/transactions/txn_refund') {
+    if ((options.oneTime || live.chargeRevoked) && path === '/inApps/v1/transactions/txn_refund') {
       return Response.json({
-        signedTransactionInfo: encodePayload({ ...transaction(), revocationDate: live.status === 5 ? Date.now() : undefined })
+        signedTransactionInfo: encodePayload({ ...transaction(), revocationDate: live.status === 5 || live.chargeRevoked ? Date.now() : undefined })
       });
     }
     if (!options.oneTime && path === '/inApps/v1/subscriptions/orig_refund') {
@@ -183,9 +183,7 @@ describe('Apple refund settlement', () => {
 
     env.live.appAccountToken = undefined;
     env.live.transactionId = 'txn_later';
-    expect(await env.billfn.syncSubscription(request)).toMatchObject({
-      ok: true, data: { subscription: { status: 'active', providerChargeId: 'txn_refund' }, entitlements: { status: 'active' } }
-    });
+    await expect(env.billfn.syncSubscription(request)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
 
     env.live.transactionId = undefined;
     expect(await env.billfn.syncSubscription(request)).toMatchObject({
@@ -224,12 +222,34 @@ describe('Apple refund settlement', () => {
     clock.current += 2000;
     env.live.status = status;
     env.live.transactionId = 'txn_later';
-    expect(await env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id })).toMatchObject({
-      ok: true, data: { subscription: { status: 'active', providerChargeId: 'txn_refund' } }
-    });
+    await expect(env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id }))
+      .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
     clock.current += 1000;
     expect((await env.deliver('notif_delayed_current_refund', 'REFUND', undefined, undefined, { signedDate })).ok).toBe(true);
     expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
+  });
+
+  it('syncs the bound refund even when StoreKit reports a later active renewal', async () => {
+    const env = await subscribed();
+    env.prices.length = 0;
+    env.live.transactionId = 'txn_later';
+    env.live.chargeRevoked = true;
+    const { id, billingAccountId } = env.verified.subscription;
+    expect(await env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id })).toMatchObject({
+      ok: true, data: { subscription: { status: 'canceled', providerChargeId: 'txn_refund' }, entitlements: { status: 'inactive' } }
+    });
+    expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
+  });
+
+  it.each([1, 3])('retains access for remaining seats when Apple revokes %s of 3', async (revokedSeatQuantity) => {
+    const env = await subscribed();
+    env.prices.length = 0;
+    await env.deliver('notif_seat_revoke', 'REFUND', undefined, undefined, {
+      subtype: 'SEATS', fields: { quantity: 3, multiSeatInfo: { revokedSeatQuantity, priceTiers: [] } }
+    });
+    const expected = { status: revokedSeatQuantity === 1 ? 'active' : 'inactive' };
+    expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: expected } });
+    expect(await env.billfn.recomputeEntitlements(env.verified.subscription.billingAccountId)).toMatchObject(expected);
   });
 
   it.each([[2, 'expired'], [3, 'paused']] as const)('applies a subscription status %s reported on a later charge', async (status, expected) => {
