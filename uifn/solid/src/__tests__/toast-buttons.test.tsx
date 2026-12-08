@@ -49,6 +49,24 @@ describe('Solid Toast.Action and Toast.Close', () => {
     expect(action?.hasAttribute('type')).toBe(false);
   });
 
+  it('keep the button type when a render callback chooses a native button', () => {
+    let submits = 0;
+    const host = mount(() => (
+      <form onSubmit={(event) => { event.preventDefault(); submits += 1; }}>
+        <Toast toasts={toasts}>
+          <Toast.Root value="a">
+            <Toast.Action value="a" as="span" render={(payload) => <button {...payload.props()}>Undo</button>} />
+          </Toast.Root>
+        </Toast>
+      </form>
+    ));
+    const action = host.querySelector<HTMLButtonElement>('button[data-toast-id="a"]');
+    expect(action?.getAttribute('type')).toBe('button');
+    expect(action?.hasAttribute('role')).toBe(false);
+    action?.click();
+    expect(submits).toBe(0);
+  });
+
   it('leave native roles alone on other elements', () => {
     const host = mount(() => (
       <Toast toasts={toasts}>

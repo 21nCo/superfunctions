@@ -546,7 +546,9 @@ interface SolidPrimitiveElementRuntimeProps {
 }
 
 // A button-like part rendered `as` an element with no `type` attribute (a
-// `<span>`) takes the button role in place of a dead `type="button"`.
+// `<span>`) takes the button role in place of a dead `type="button"`. A
+// `render` callback picks its own element, so its props stay as the part
+// gives them.
 function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIFnPartProps {
   if (typeof component !== 'string' || component === 'button' || component === 'input') return partProps;
   if (partProps.attributes?.type !== 'button') return partProps;
@@ -577,7 +579,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     if (runtime.many && value() === undefined) {
       throw new TypeError(`${runtime.bridge.definition.name}.${runtime.part} requires a value prop.`);
     }
-    const next = withElementSemantics(component, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
+    const next = withElementSemantics(render ? undefined : component, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
     if (runtime.source().forceMount && next.hidden !== undefined) {
       const forced = { ...next };
       delete forced.hidden;
