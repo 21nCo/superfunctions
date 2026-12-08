@@ -33,6 +33,40 @@ describe('React Select.Native', () => {
     error.mockRestore();
   });
 
+  it('goes back to the committed selection when the app cancels a change', async () => {
+    const onValueChange = vi.fn();
+    render(
+      <form data-testid="form">
+        <Select groups={groups} defaultValue="30" onValueChange={onValueChange} name="duration">
+          <Select.Native data-testid="native" onChange={(event: React.ChangeEvent) => event.preventDefault()} />
+        </Select>
+      </form>,
+    );
+    const select = screen.getByTestId('native') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '60' } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(select.value).toBe('30');
+    expect(new FormData(screen.getByTestId('form') as HTMLFormElement).getAll('duration')).toEqual(['30']);
+  });
+
+  it('leaves Select.Label on an input it already wraps', async () => {
+    render(
+      <Select groups={groups} defaultValue="30" name="duration">
+        <Select.Label>Duration <input data-testid="note" /></Select.Label>
+        <Select.Native data-testid="native" />
+      </Select>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const label = screen.getByTestId('note').closest('label') as HTMLLabelElement;
+    expect(label.hasAttribute('for')).toBe(false);
+    expect(label.control).toBe(screen.getByTestId('note'));
+  });
+
   it('follows the root value when the app renders its own options', () => {
     render(
       <Select items={[{ value: 'apple', label: 'Apple' }, { value: 'pear', label: 'Pear' }]} value="pear" onValueChange={() => {}}>

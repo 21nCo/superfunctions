@@ -562,7 +562,7 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
   }
   const Observer = (globalThis as { MutationObserver?: new (callback: () => void) => OptionObserver }).MutationObserver;
   if (!Observer || !element || typeof (element as { nodeType?: unknown }).nodeType !== 'number') return () => {};
-  interface LabelLike { tagName?: string; htmlFor?: string; removeAttribute?(name: string): void }
+  interface LabelLike { tagName?: string; htmlFor?: string; control?: unknown; removeAttribute?(name: string): void }
   const select = element as ListenerTarget & {
     form?: ListenerTarget | null;
     id?: string;
@@ -589,7 +589,8 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
       else linkedLabel.htmlFor = '';
     }
     linkedLabel = null;
-    if (label && label.htmlFor === '') {
+    // A label that already labels another control (a nested input) keeps it.
+    if (label && label.htmlFor === '' && (label.control == null || label.control === select)) {
       label.htmlFor = id;
       linkedLabel = label;
       linkedId = id;
@@ -604,6 +605,12 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
   // inserted later) and moves whenever the form owner may have changed.
   let form: ListenerTarget | null = null;
   const onReset = (): void => {
+    setTimeout(run, 0);
+  };
+  // After every change, once all handlers have run: an app handler that
+  // cancels the change keeps Select from committing it, and the element must
+  // go back to the committed selection rather than show the rejected choice.
+  const onChangeSettled = (): void => {
     setTimeout(run, 0);
   };
   const bindForm = (): void => {
@@ -623,6 +630,7 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
   observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['value', 'data-uifn-key'] });
   const rebindEvents = ['change', 'focusin', 'pointerdown'] as const;
   for (const type of rebindEvents) select.addEventListener(type, bindForm);
+  select.addEventListener('change', onChangeSettled);
   bindForm();
   // A template-built select joins its tree after this runs.
   queueMicrotask(bindForm);
@@ -630,6 +638,7 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
     active = false;
     observer.disconnect();
     for (const type of rebindEvents) select.removeEventListener(type, bindForm);
+    select.removeEventListener('change', onChangeSettled);
     bindForm();
   };
 }
