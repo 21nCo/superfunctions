@@ -18,6 +18,7 @@ interface SubscribedOptions {
   revoke?: () => Promise<Response>;
   advancedCommerceToken?: () => Promise<string>;
   oneTime?: boolean;
+  clock?: { current: number };
 }
 
 async function subscribed(options: SubscribedOptions = {}) {
@@ -78,6 +79,7 @@ async function subscribed(options: SubscribedOptions = {}) {
   }];
   const billfn = createBillFn({
     db,
+    now: options.clock ? () => new Date(options.clock!.current) : undefined,
     catalog: {
       plans: [
         {
@@ -130,13 +132,13 @@ async function subscribed(options: SubscribedOptions = {}) {
     transactionId?: string,
     revocationPercentage?: unknown,
     /** Further signed transaction fields, and the notification subtype. */
-    extra: { subtype?: unknown; fields?: Record<string, unknown> } = {}
+    extra: { subtype?: unknown; fields?: Record<string, unknown>; signedDate?: number } = {}
   ) => {
     notification = {
       notificationUUID,
       notificationType,
       ...('subtype' in extra ? { subtype: extra.subtype } : {}),
-      signedDate: Date.now(),
+      signedDate: extra.signedDate ?? Date.now(),
       data: {
         environment: 'Production',
         signedTransactionInfo: encodePayload({
@@ -211,6 +213,23 @@ describe('Apple refund settlement', () => {
     expect(response.ok && response.data.entitlements?.expiresAt).toBeUndefined();
     expect(current.ok && current.data.entitlements?.expiresAt).toBeUndefined();
     expect(recomputed?.expiresAt).toBeUndefined();
+  });
+
+  it.each([1, 5])('allows a delayed refund of the current charge after reading another charge with status %s', async (status) => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock });
+    env.prices.length = 0;
+    const { id, billingAccountId } = env.verified.subscription;
+    const signedDate = clock.current + 1000;
+    clock.current += 2000;
+    env.live.status = status;
+    env.live.transactionId = 'txn_later';
+    expect(await env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id })).toMatchObject({
+      ok: true, data: { subscription: { status: 'active', providerChargeId: 'txn_refund' } }
+    });
+    clock.current += 1000;
+    expect((await env.deliver('notif_delayed_current_refund', 'REFUND', undefined, undefined, { signedDate })).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
   });
 
   it('settles the refund Apple left to the customer when its REFUND notification arrives', async () => {

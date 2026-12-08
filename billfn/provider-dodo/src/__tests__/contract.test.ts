@@ -501,6 +501,15 @@ describe('fetchSubscription -> GET /subscriptions/{id}', () => {
     await expect(read(SUBSCRIPTION_ID)).resolves.toMatchObject({ subscriptionStatus: 'paused', providerSubscriptionId: SUBSCRIPTION_ID });
     await expect(read('test-other-subscription')).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
   });
+
+  it.each([undefined, 'unknown-status'])('rejects a linked charge read with status %s', async (status) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getOneTimePayment.response, status }
+    });
+    const charge = subscription({ providerSubscriptionId: undefined, providerChargeId: PAYMENT_ID });
+    await expect(provider(api.fetchMock).fetchSubscription!({ subscription: charge }))
+      .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
 });
 
 describe('cancelSubscription and resumeSubscription -> PATCH /subscriptions/{id}', () => {

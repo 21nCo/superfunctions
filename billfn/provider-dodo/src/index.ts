@@ -452,7 +452,11 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           if (classifyDodoPayment(payment) !== 'one_time') {
             throw unusableDodoRead(`payment ${input.subscription.providerChargeId}`);
           }
-          return mapDodoPaymentState(payment, 'one_time');
+          const state = mapDodoPaymentState(payment, 'one_time');
+          if (state.subscriptionStatus === 'pending') {
+            throw unusableDodoRead(`payment ${input.subscription.providerChargeId}`);
+          }
+          return state;
         }
         throw createBillFnError({
           code: 'BILLFN_VALIDATION_ERROR',
