@@ -612,9 +612,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         { authFirst: true, dryRun: true });
     });
 
-    it('refuses a sibling table that resolves outside the token schema', async () => {
+    it.each([true, false])('refuses a sibling table outside the token schema with existing token = %s', async (exists) => {
       plugFnCliTables = [siblingSchema];
-      connectPostgres(postgresMarkerFixture({ siblings: [{ name: plugTable, schema: 'public' }] }));
+      connectPostgres(postgresMarkerFixture({ relation: exists ? {} : { oid: null, schema: null }, siblings: [{ name: plugTable, schema: 'public' }] }));
       await expectPostgresRefusal(/Tenant\.OAuth.*public\.plugfn_test_plug_table.*search_path/);
     });
 
@@ -681,7 +681,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
       indexes: [{ name: 'test_sibling_token_idx', fields, unique: true }],
     } as TableSchema);
 
-    it.each([false, true])('refuses a sibling index on the retirement marker with AuthFn first = %s', async (authFirst) => {
+    it.each([[false, 3], [true, 3], [false, 4]] as const)('refuses a sibling marker index with AuthFn first = %s and version %s', async (authFirst, version) => {
+      authVersion = version;
       plugFnCliTables = [markerSiblingTable(['id', markerColumn])];
       connectPostgres(postgresMarkerFixture({ marker: {} }));
       await expectPostgresRefusal(new RegExp(`Tenant\\.OAuth\\.${markerIndexClaim}`), { authFirst, plugNamespace: 'tenant' });

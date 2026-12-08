@@ -494,7 +494,7 @@ export async function generateMigrations(
     console.log('🔍 Introspecting database schema...');
     const db = getRawConnection(connection);
     let postgresTarget: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>> | undefined;
-    let tracker: MigrationPlan['postgresTracker'];
+    const markerTables = new Set<string>();
     const plannedTables: PostgresMigrationTable[] = [];
     if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
       const tokenTargets = [];
@@ -504,7 +504,7 @@ export async function generateMigrations(
         preflightVersions.set(lib, version);
         if (version >= lib.version) {
           anchors.push(...indexPhysicalTables(lib.namespace, lib.tables).keys());
-          if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) anchors.push(resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL));
+          if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) markerTables.add(resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL));
           continue;
         }
         if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });
@@ -513,26 +513,34 @@ export async function generateMigrations(
         }
       }
       if (plannableLibraries.some((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version)) {
-        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...anchors,
+        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables, ...anchors,
           ...plannedTables.map(({ name }) => name)], anchors.length === 0 || plannedTables.length === 0);
+        const { schema } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
             required?.indexes?.map((index) => index.name) ?? [], {
-              adapter: config.adapter, namespace: lib.namespace, required: Boolean(required), creationSchema: postgresTarget.schema,
+              adapter: config.adapter, namespace: lib.namespace, required: Boolean(required), creationSchema: required ? undefined : schema,
             });
-          if (marker.schema !== postgresTarget.schema) throw new Error(`PostgreSQL token table ${marker.schema}.${name} moved outside ${postgresTarget.schema}. Recheck search_path and retry.`);
-          markers.set(lib, marker);
-        }
-        tracker = await resolvePostgresVersionTracker(db, config.adapter);
-        for (const lib of plannableLibraries) {
-          const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Verify the tracker in planning order.
-          if (preflightVersions.get(lib) !== version) {
-            throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
+          if (marker.schema !== schema) {
+            const tables = plannedTables.map(({ name }) => `${schema}.${name}`).join(', ');
+            throw new Error(`Cannot plan PostgreSQL token table ${marker.schema}.${name} with the selected batch (${tables}). Check search_path or generate the schemas separately.`);
           }
+          markers.set(lib, marker);
+          if (marker.table || required) markerTables.add(name);
         }
       }
     }
     const postgresSchema = postgresTarget?.schema;
+    const tracker = postgresTarget ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
+    if (tracker) {
+      for (const lib of plannableLibraries) {
+        const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
+        if (preflightVersions.has(lib) && preflightVersions.get(lib) !== version) {
+          throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
+        }
+        preflightVersions.set(lib, version);
+      }
+    }
     const currentTables = postgresSchema
       ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter)
       : await introspectCurrentTables(connection);
@@ -607,10 +615,6 @@ export async function generateMigrations(
       const { schema, identifierLimit } = postgresTarget;
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
-      const markerTables = new Set([...markers].flatMap(([lib, catalog]) => {
-        const { name, required } = oauthTokenTable(lib);
-        return catalog.table || required ? [name] : [];
-      }));
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }
 
