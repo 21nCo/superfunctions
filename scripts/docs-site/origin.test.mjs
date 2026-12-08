@@ -58,7 +58,7 @@ it.each(["extfn", "authfn", "filefn"])("%s generator owns public URLs independen
 it.skipIf(process.platform === "win32")("actual deploy CLI forwards public targets and Node compatibility for all consumers", () => {
   const base = mkdtempSync(join(tmpdir(), "docs-deploy-origin-"));
   try {
-    for (const file of ["scripts/cloudflare-docs/config.mjs", "scripts/cloudflare-docs/deploy.mjs"]) put(base, file, readFileSync(join(root, file)));
+    for (const file of ["scripts/cloudflare-docs/config.mjs", "scripts/cloudflare-docs/deploy.mjs", "scripts/fumadocs-next-config.mjs"]) put(base, file, readFileSync(join(root, file)));
     for (const product of ["extfn", "authfn", "filefn"]) {
       put(base, `${product}/docs/package.json`, readFileSync(join(root, product, "docs/package.json")));
       put(base, `${product}/docs/.svelte-kit/cloudflare/_worker.js`, "// controlled built fixture\n");
