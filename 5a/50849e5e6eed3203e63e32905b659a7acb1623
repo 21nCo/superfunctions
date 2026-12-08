@@ -1,0 +1,29 @@
+mailfn/cloudflare/src/http.test.ts
+  s_059a1787787e94::t_051af001e77614 4,112-154,157,159
+mailfn/cloudflare/src/http.ts
+  s_a026e48c45b1ee::t_13b08764f37821 8,18,36-41,67-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a50849e5e6eed3203e63e32905b659a7acb1623",
+  "prompts": {},
+  "sessions": {
+    "s_059a1787787e94": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02e82758-1849-4e2f-bf9b-71324261a04a",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a026e48c45b1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25362-2811-7cd0-9cf7-630361d6279f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
