@@ -3,10 +3,10 @@
   "phase": "PHASE_12",
   "generatedBy": "generate-uifn-phase-12.mjs",
   "implementationEvidence": true,
-  "catalogSha256": "1964e07eb0f9fc077eaf26bf31c4e06b43a57a258398dca6b0d7bac1a0b7c960",
-  "outputSha256": "c71343aa4e29eefb7ef38221a812e1f476bd68b0600e66a4bfadd9d25a6a24f6",
+  "catalogSha256": "f3a58bf3c424b0876860a49d99a0c05a8d3fc7c8de0116ac42c2db0d3c49cdcf",
+  "outputSha256": "6444b0d346a544e58d6d4659109ef6828161017d293e1fbf43814e7719b5bb05",
   "primitiveCount": 69,
-  "anatomyCount": 466,
+  "anatomyCount": 465,
   "primitives": [
     {
       "id": "accordion",
@@ -2629,8 +2629,7 @@
         "SelectItemIndicator",
         "SelectGroup",
         "SelectGroupLabel",
-        "SelectHiddenInput",
-        "SelectNative"
+        "SelectHiddenInput"
       ],
       "anatomy": [
         {
@@ -2702,11 +2701,6 @@
           "cardinality": "many",
           "element": "input",
           "id": "hiddenInput"
-        },
-        {
-          "cardinality": "one",
-          "element": "select",
-          "id": "native"
         }
       ],
       "bindableValues": [

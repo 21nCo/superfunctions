@@ -119,9 +119,9 @@ async function runSelectionCommand(command: keyof typeof commandFlags, args: str
   return 0;
 }
 
-export async function runCli(args: string[], io: CliIO = console): Promise<number> {
+export async function runCli(args: string[], io: CliIO = console, cliVersion = version): Promise<number> {
   if (args.length === 1 && args[0] === "--version") {
-    io.log(version);
+    io.log(cliVersion);
     return 0;
   }
   if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {

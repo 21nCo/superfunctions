@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.13
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
 ## 0.0.12
 
-- Add `Select.Native`, a native `<select>` part for system pickers.
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
 
 ## 0.0.11
 

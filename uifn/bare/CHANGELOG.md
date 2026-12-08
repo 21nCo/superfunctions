@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
 ## 0.0.11
 
-- Track `@uifn/core` and `@uifn/registry` 0.0.11.
+- Update `@uifn/registry`.
 
 ## 0.0.10
 

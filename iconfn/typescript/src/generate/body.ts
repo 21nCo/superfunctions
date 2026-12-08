@@ -1,5 +1,5 @@
 import { SaxesParser } from "saxes";
-import { strokeProperty } from "../component-tokens.js";
+import { hasCurrentColorStroke, tokenizedWidth, type StrokeElement } from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -31,60 +31,7 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
-const paintedElements = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
-const paintServers = new Set(["linearGradient", "radialGradient"]);
-const nonRendering = new Set(["defs", "clipPath", "mask", "linearGradient", "radialGradient"]);
-const strokeLength = /^\+?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|px|cm|mm|q|in|pt|pc|em|ex|ch|rem|lh|rlh|vw|vh|vmin|vmax)?$/i;
-
-type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean; children?: Start[] };
-
-function usesCurrentColorStroke(attributes: Start["attributes"], inherited: boolean, elementsById: ReadonlyMap<string, Start>): boolean {
-  const attribute = attributes.find(([name]) => name === "stroke")?.[1];
-  const style = attributes.find(([name]) => name === "style")?.[1] ?? "";
-  let inline: string | undefined;
-  let important = false;
-  for (const declaration of style.split(";")) {
-    const paint = /^\s*stroke\s*:\s*([^!]+?)(\s*!\s*important)?\s*$/i.exec(declaration);
-    if (paint && (!important || paint[2])) {
-      inline = paint[1];
-      important = paint[2] !== undefined;
-    }
-  }
-  const paint = (inline ?? attribute)?.trim();
-  if (paint === undefined || /^(inherit|unset)$/i.test(paint)) return inherited;
-  if (paint.replace(localUrl, "").trim().toLowerCase() !== "currentcolor") return false;
-  for (const [, , id] of paint.matchAll(localUrl)) {
-    if (paintServers.has(elementsById.get(id)?.element ?? "")) return false;
-  }
-  return true;
-}
-
-function hasCurrentColorStroke(roots: Start[], elementsById: ReadonlyMap<string, Start>): boolean {
-  const visited = [new Set<Start>(), new Set<Start>()];
-  const pending = roots.map((node) => ({ node, inherited: false, referenced: false }));
-  while (pending.length) {
-    const { node, inherited, referenced } = pending.pop()!;
-    if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
-    const seen = visited[Number(inherited)];
-    if (seen.has(node)) continue;
-    seen.add(node);
-    const stroke = usesCurrentColorStroke(node.attributes, inherited, elementsById);
-    if (paintedElements.has(node.element) && stroke) return true;
-    if (node.element === "use") {
-      const href = node.attributes.find(([name]) => name === "href")?.[1]
-        ?? node.attributes.find(([name]) => name === "xlink:href")?.[1];
-      const target = href && elementsById.get(href.slice(1));
-      if (target) pending.push({ node: target, inherited: stroke, referenced: true });
-    }
-    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false });
-  }
-  return false;
-}
-
-function tokenizedWidth(value: string): string {
-  // An invalid declaration must stay invalid, so it cannot take precedence at computed-value time.
-  return strokeLength.test(value.trim()) ? `var(${strokeProperty}, ${value})` : value;
-}
+type Start = StrokeElement & { selfClosing: boolean };
 
 function textXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -190,7 +137,7 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById);
+  const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;

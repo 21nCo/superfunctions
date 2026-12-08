@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,6 +6,7 @@ import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
+import { fileEntry, readStableFile } from "./stable-file.js";
 import { closestIconNames, createIconResolver, findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
@@ -29,6 +30,11 @@ const rootAttributes = new Set([
 ]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
+const pathNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
+const pathPair = `${pathNumber}(?:[\\s,]+|(?=[+-]))${pathNumber}`;
+const straightPath = new RegExp(
+  `^\\s*[Mm]\\s*${pathPair}\\s*(?:[Ll]\\s*${pathPair}|[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
+);
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -90,12 +96,11 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
 
 function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: SourceTools): boolean {
   const supported = Object.hasOwn(presentationByElement, element) ? presentationByElement[element] : undefined;
-  // The tokenizer finds punctuation in a lowercased copy. Preserve offsets
-  // when a character such as İ expands during lowercasing.
-  const tokenSource = Array.from(css, (character) => {
-    return character.toLowerCase().length === character.length ? character : "·".repeat(character.length);
-  }).join("");
-  const tokens = getCssTokens(`.iconfn-source { ${tokenSource} }`);
+  // Iconify locates tokens in a lowercased copy and slices the original text.
+  if (css.toLowerCase().length !== css.length) {
+    throw new Error("SVG inline style contains a character that changes length when lowercased. Use SVG attributes or replace that character.");
+  }
+  const tokens = getCssTokens(`.iconfn-source { ${css} }`);
   if (!Array.isArray(tokens)) throw new Error("invalid SVG inline style");
   if (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close") {
     throw new Error("expected only declarations in the SVG inline style");
@@ -120,7 +125,7 @@ function checkInlineStyle(css: string, element: string, { getCssTokens, presenta
 
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
-function checkSource(file: string, tools: SourceTools): void {
+function checkSource(contents: string, tools: SourceTools): void {
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0;
   let hasRootPaint = false;
@@ -144,6 +149,9 @@ function checkSource(file: string, tools: SourceTools): void {
     for (const { local, name, value, uri } of Object.values(tag.attributes)) {
       if (uri === xmlnsNamespace) continue;
       if (/^on/i.test(local)) throw new Error(`unsupported attribute ${name}`);
+      if (atRoot && name === "preserveAspectRatio" && !/^\s*xMidYMid(?:\s+meet)?\s*$/.test(value)) {
+        throw new Error("non-default root preserveAspectRatio is unsupported. Use the default fitting or adjust the source viewBox and drawing.");
+      }
       if (name === "style") {
         const hasDeclarations = checkInlineStyle(value, tag.local, tools);
         if (atRoot && hasDeclarations) hasRootPaint = true;
@@ -160,7 +168,7 @@ function checkSource(file: string, tools: SourceTools): void {
     }
   });
   parser.on("closetag", () => { depth--; });
-  parser.write(readFileSync(file, "utf8")).close();
+  parser.write(contents).close();
 }
 
 function invalidFile(file: string, error: unknown): Error {
@@ -168,10 +176,42 @@ function invalidFile(file: string, error: unknown): Error {
   return new Error(`Cannot import custom SVG ${JSON.stringify(file)}: ${details}`, { cause: error });
 }
 
-function paintsFill(element: SvgElement): boolean {
-  if (fillable.has(element.tag)) return true;
-  return element.children.some((child) => child.type === "tag" &&
-    inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
+function fillCoverage(root: SvgElement) {
+  const ids = new Map<string, SvgElement>();
+  const animatedPaths = new Set<string>();
+  const pending = [root];
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (typeof item.attribs.id === "string") ids.set(item.attribs.id, item);
+    if (item.attribs.attributeName === "d" && (item.tag === "animate" || item.tag === "set")) {
+      const href = item.attribs.href ?? item.attribs["xlink:href"];
+      if (typeof href === "string" && href.startsWith("#")) animatedPaths.add(href.slice(1));
+    }
+    for (const child of item.children) if (child.type === "tag") pending.push(child);
+  }
+  const cached = new Map<SvgElement, boolean>();
+  function paintsFill(element: SvgElement): boolean {
+    const prior = cached.get(element);
+    if (prior !== undefined) return prior;
+    // Keep the paint for an unresolved or cyclic use reference.
+    cached.set(element, true);
+    let result: boolean;
+    if (element.tag === "use") {
+      const href = element.attribs.href ?? element.attribs["xlink:href"];
+      const target = typeof href === "string" && href.startsWith("#") ? ids.get(href.slice(1)) : undefined;
+      result = !target || paintsFill(target);
+    } else if (fillable.has(element.tag)) {
+      // A single straight segment has no area, even with implicit closure.
+      result = !(element.tag === "path" && element.children.length === 0 &&
+        !animatedPaths.has(String(element.attribs.id ?? "")) && straightPath.test(String(element.attribs.d ?? "")));
+    } else {
+      result = element.children.some((child) => child.type === "tag" &&
+        inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
+    }
+    cached.set(element, result);
+    return result;
+  }
+  return paintsFill;
 }
 
 function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
@@ -179,57 +219,47 @@ function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   if (/<(?:linearGradient|radialGradient)[\s/>]/.test(svg.getBody())) return;
   // Resolve implicit black fills on a copy. Ignore fills with no painted shape.
   const copy = new tools.SVG(svg.toString());
+  const copyFills = fillCoverage(copy.$svg);
   const { colors } = tools.parseColors(copy, {
-    defaultColor: (_property, element) => element.tag === "line" ? { type: "none" } : defaultFill,
+    defaultColor: (property, element) => property !== "fill" || copyFills(element) ? defaultFill : { type: "none" },
     callback: (attribute, original, _parsed, _tag, element) => {
-      return attribute === "fill" && element && !paintsFill(element) ? "unset" : original;
+      return attribute === "fill" && element && !copyFills(element) ? "unset" : original;
     },
   });
   const visible = colors.filter((color) => typeof color === "string" || !tools.isEmptyColor(color));
   if (visible.length > 1 || typeof visible[0] === "string") return;
+  const sourceFills = fillCoverage(svg.$svg);
   tools.parseColors(svg, {
-    defaultColor: (_property, element) => ({ type: element.tag === "line" ? "none" : "current" }),
+    defaultColor: (property, element) => ({ type: property !== "fill" || sourceFills(element) ? "current" : "none" }),
     callback: (attribute, original, parsed, _tag, element) => {
-      if (attribute === "fill" && element && !paintsFill(element)) return original;
+      if (attribute === "fill" && element && !sourceFills(element)) return original;
       return parsed && "alpha" in parsed && parsed.alpha === 1 ? "currentColor" : original;
     },
   });
 }
 
-async function importSet(
+function importSet(
   tools: Tools, directory: string, prefix: string, config: CustomConfig[string], report: (message: string) => void,
-): Promise<Map<string, ResolvedIcon>> {
+): Map<string, ResolvedIcon> {
   const files = svgFiles(directory, report);
-  for (const file of files.values()) {
-    const path = join(directory, file);
-    try {
-      checkSource(path, tools);
-    } catch (error) {
-      throw invalidFile(path, error);
-    }
-  }
-
-  const names = new Map([...files].map(([name, file]) => [file, name]));
-  let imported: Awaited<ReturnType<Tools["importDirectory"]>>;
-  try {
-    // importDirectory runs cleanupSVG and accepts only our prechecked files.
-    imported = await tools.importDirectory(directory, {
-      prefix, includeSubDirs: false, ignoreImportErrors: false,
-      keyword: ({ file, ext }) => names.get(file + ext),
-    });
-  } catch (error) {
-    const keyword = error instanceof Error ? /^Failed to import "([^"]+)"/.exec(error.message)?.[1] : undefined;
-    const file = keyword && files.get(keyword);
-    throw invalidFile(file ? join(directory, file) : directory, error);
-  }
-
+  const imported = tools.blankIconSet(prefix);
   const metadata: ResolvedIcon["set"] = {
     name: prefix, package: `local:${prefix}`, version: "local", source: "local",
     license: { title: config.license, spdx: config.license }, author: { name: config.author },
   };
   const icons = new Map<string, ResolvedIcon>();
   for (const [name, file] of files) {
+    const path = join(directory, file);
     try {
+      if (realpathSync.native(directory) !== directory) throw new Error("the source directory changed during import");
+      const expected = fileEntry(path);
+      const contents = readStableFile(path, expected).toString("utf8");
+      if (realpathSync.native(directory) !== directory) throw new Error("the source directory changed during import");
+      checkSource(contents, tools);
+      // Run Iconify's cleanup on the same bytes that passed the source check.
+      const source = new tools.SVG(contents);
+      tools.cleanupSVG(source, {});
+      imported.fromSVG(name, source);
       const svg = imported.toSVG(name);
       if (!svg) throw new Error("the SVG importer did not produce an icon");
       if (config.monochrome) useCurrentColor(tools, svg);
@@ -237,7 +267,7 @@ async function importSet(
       prepareIconBody(icon.body, `${prefix}:${name}`, "Custom");
       icons.set(name, icon);
     } catch (error) {
-      throw invalidFile(join(directory, file), error);
+      throw invalidFile(path, error);
     }
   }
   return icons;
@@ -263,7 +293,7 @@ export async function loadCustomSets(
   });
   const tools = await loadTools(require);
   for (const { prefix, definition, directory } of sources) {
-    sets.set(prefix, await importSet(tools, directory, prefix, definition, report));
+    sets.set(prefix, importSet(tools, directory, prefix, definition, report));
   }
   return sets;
 }
@@ -278,8 +308,10 @@ function resolveCustomIcon(ref: string, name: string, set: Map<string, ResolvedI
   throw new Error(`Unknown icon "${ref}" in custom set "${ref.split(":")[0]}".${hint}`);
 }
 
-export function createProjectIconResolver(configDir: string, custom?: CustomSets) {
-  const installed = createIconResolver(configDir);
+export function createProjectIconResolver(
+  configDir: string, custom?: CustomSets, pinnedPackage?: (prefix: string) => string | undefined,
+) {
+  const installed = createIconResolver(configDir, pinnedPackage);
   return {
     pin: (prefix: string) => custom?.has(prefix)
       ? { package: `local:${prefix}`, version: "local" } : installed.metadata(prefix),

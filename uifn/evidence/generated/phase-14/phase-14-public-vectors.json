@@ -3,11 +3,11 @@
   "generatedBy": "generate-uifn-phase-14.mjs",
   "phase": "PHASE_14",
   "requirement": "PARITY-001",
-  "catalogSha256": "161d485d2ad69dd6a35574b24ce85dfd0c79451dda26f3730aa6b6715c9e59e7",
-  "catalogSourceSha256": "1964e07eb0f9fc077eaf26bf31c4e06b43a57a258398dca6b0d7bac1a0b7c960",
+  "catalogSha256": "b7c6c8b5ad0c3d7746fb04f3648794a3e7799cdd82c77eade6b06a893213da55",
+  "catalogSourceSha256": "f3a58bf3c424b0876860a49d99a0c05a8d3fc7c8de0116ac42c2db0d3c49cdcf",
   "primitiveCount": 69,
   "interactiveCount": 51,
-  "anatomyCount": 466,
+  "anatomyCount": 465,
   "canonicalVectorCount": 69,
   "frameworks": [
     "react",
@@ -3280,12 +3280,6 @@
           "element": "input",
           "cardinality": "many",
           "value": "item"
-        },
-        {
-          "id": "native",
-          "component": "Native",
-          "element": "select",
-          "cardinality": "one"
         }
       ],
       "approvedException": null
