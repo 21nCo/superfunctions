@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Toast } from '../index';
+import { Switch, Toast } from '../index';
 
 afterEach(() => cleanup());
 
@@ -69,5 +69,14 @@ describe('React Toast.Action and Toast.Close', () => {
     );
     expect(screen.getByText('Undo').getAttribute('type')).toBe('button');
     expect(screen.getByDisplayValue('Close').getAttribute('type')).toBe('button');
+  });
+
+  it('leaves the generated input type of other parts to the part', () => {
+    const { container } = render(
+      <Switch name="newsletter" value="yes">
+        <Switch.HiddenInput asChild><input type="hidden" /></Switch.HiddenInput>
+      </Switch>,
+    );
+    expect(container.querySelector('input[name="newsletter"]')?.getAttribute('type')).toBe('checkbox');
   });
 });

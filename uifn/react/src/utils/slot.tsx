@@ -92,12 +92,16 @@ function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: 
   // `<span>`) is given the button role instead of a dead `type`. A `<button>`
   // child, or an input that would submit or reset a form, still takes the
   // part's type, so a trigger never submits.
-  if (child.type === 'input' && child.props.type !== undefined && !FORM_ACTION_INPUT_TYPES.has(String(child.props.type).toLowerCase())) {
-    merged.type = child.props.type;
-  }
-  else if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type)) {
-    delete merged.type;
-    if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
+  // Only a button-like part's `type="button"` gives way; a part's other input
+  // types (a hidden checkbox) are its own contract.
+  if (merged.type === 'button') {
+    const childType = child.props.type === undefined ? undefined : String(child.props.type).toLowerCase();
+    if (child.type === 'input') {
+      if (childType !== undefined && !FORM_ACTION_INPUT_TYPES.has(childType)) merged.type = child.props.type;
+    } else if (!TYPED_ELEMENTS.has(child.type)) {
+      delete merged.type;
+      if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
+    }
   }
   if (merged.disabled === true && !supportsNativeDisabled(child.type)) {
     delete merged.disabled;
