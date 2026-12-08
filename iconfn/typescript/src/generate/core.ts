@@ -28,7 +28,7 @@ export async function generate(
   });
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
-  const resolver = createProjectIconResolver(configDir, custom);
+  const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
   if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.map(iconReference), resolver.pin);
   const resolved = config.icons.map((item) => ({
     name: componentName(item),
@@ -61,10 +61,11 @@ export async function generate(
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  const contents = renderLock(icons, configName, previous?.lock);
+  const update = renderLock(icons, configName, previous?.lock);
   return applyOutputs(outputs, check, {
     directory: configDir,
-    file: { path: lockName, contents },
+    path: lockName,
     previous: previous?.contents,
+    ...update,
   });
 }

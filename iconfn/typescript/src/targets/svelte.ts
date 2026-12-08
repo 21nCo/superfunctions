@@ -1,6 +1,6 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
-import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
+import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
@@ -44,7 +44,7 @@ function component({ name, icon, license, instanceParts, tokenStroke }: Prepared
     "  stroke={strokeToken ? undefined : stroke}",
     ...(tokenStroke ? [
       '  stroke-width={strokeToken ?? rest["stroke-width"]}',
-      `  style={strokeToken ? "${strokeProperty}: " + strokeToken + "; " + (rest.style ?? "") : rest.style}`,
+      `  ${svelteStrokeStyle("strokeToken")}`,
     ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',
