@@ -8,7 +8,8 @@ type Declaration = { value: string; priority?: string };
 type MountedControl = () => Declaration | undefined;
 type ControlStack = { original: Declaration | undefined; mounts: MountedControl[] };
 
-// Only an opted-in control size (and later mounts over it) needs live ownership.
+const controlSizeVariables = new Set(PUBLIC_TOKEN_GROUPS.control.size.map(size => cssVariableName(['control', 'size', size])));
+// An ordinary control size can be underneath a later pointer-dependent size.
 const mountedControls = new WeakMap<StyleTarget, Map<ThemeVariable, ControlStack>>();
 
 export function controlSizeOverrides(vars: ThemeVariables): Record<ThemeVariable, string> {
@@ -118,13 +119,14 @@ export function mountInlineThemeVars(
       let stack = stacks.get(name);
       const base = vars[name] === undefined ? undefined : { value: vars[name] };
       const coarse = pointer && overrides[name] !== undefined ? { value: overrides[name] } : undefined;
-      if (!stack && !coarse) {
+      if (!controlSizeVariables.has(name)) {
         if (base) {
           previous.set(name, original);
           style.setProperty(name, base.value);
         }
         continue;
       }
+      if (!base && !coarse) continue;
       if (!stack) {
         stack = { original, mounts: [] };
         stacks.set(name, stack);

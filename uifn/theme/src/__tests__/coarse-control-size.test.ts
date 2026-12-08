@@ -149,6 +149,32 @@ describe('coarse control sizes', () => {
     }
   });
 
+  it('preserves a live coarse-only mount when its earlier ordinary mount is removed', () => {
+    const pointer = new EventTarget() as EventTarget & { matches: boolean };
+    pointer.matches = true;
+    vi.stubGlobal('matchMedia', () => pointer);
+    const original = touchTheme();
+    const theme = { ...original, tokens: { ...original.tokens, control: { coarseSize: original.tokens.control.coarseSize } } };
+    const key = '--uifn-control-size-md';
+    const inline = new Map([[key, '1rem']]);
+    const root = {
+      style: {
+        setProperty: (name: string, value: string) => inline.set(name, value),
+        getPropertyValue: (name: string) => inline.get(name) ?? '',
+      },
+    };
+    try {
+      const ordinary = mountTheme('uifn-light', { root });
+      const coarse = mountTheme(theme, { root });
+      ordinary.unmount();
+      expect(inline.get(key)).toBe('2.75rem');
+      coarse.unmount();
+      expect(inline.get(key)).toBe('1rem');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores the root and removes the pointer listener when stylesheet adoption fails', () => {
     const pointer = new EventTarget() as EventTarget & { matches: boolean };
     pointer.matches = true;
