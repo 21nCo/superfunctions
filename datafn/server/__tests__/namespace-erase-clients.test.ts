@@ -14,6 +14,7 @@ import { createDatafnServer, type DatafnServer } from "../src/index.js";
 import { ensureInternalTable } from "../src/execution/internal-tables.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 import { datafnMultiRegionPlugin } from "../src/plugins/multi-region.js";
+import { createMemorySearchProvider } from "../src/testing.js";
 
 type Ctx = { actorId: string; namespace: string };
 
@@ -1306,6 +1307,26 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
 
       expect(reindexed).toBe(true);
       expect([...search.documents]).toEqual(["user:bob|notes|note_b"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("removes a multi-region record's search document from its region's index", async () => {
+    const provider = createMemorySearchProvider();
+    const directory = createMemoryIndexedDirectoryStore();
+    const { server } = await setup({
+      searchProvider: provider,
+      plugins: [datafnMultiRegionPlugin({ regionId: "region:test", directory })],
+    });
+    const find = () => provider.search({ resource: "notes", query: "erasable", limit: 10, regionFilter: ["region:test"] });
+    try {
+      await mutate(server, "alice", "org:acme", { operation: "insert", id: "note_1", record: { title: "Erasable" } });
+      expect(await find()).toEqual(["note_1"]);
+
+      await server.eraseNamespace("org:acme");
+
+      expect(await find()).toEqual([]);
     } finally {
       await server.close();
     }

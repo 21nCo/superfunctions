@@ -1707,6 +1707,7 @@ async function deindexRows(input: NamespaceEraseInput, model: string, ids: reado
       ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
     })),
     operation: "delete",
+    ...(input.searchRegionId ? { regionId: input.searchRegionId } : {}),
   });
 }
 
