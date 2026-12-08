@@ -1,26 +1,33 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 
-const baselinePath = path.resolve(
-  process.cwd(),
-  process.env.UIFN_VISUAL_BASELINE_PATH ?? "uifn/examples/browser-qa/baselines/visual-hashes.json"
+const defaultBaselinePath = path.resolve("uifn/examples/browser-qa/baselines/visual-hashes.json");
+const configuredBaselinePath = path.resolve(process.env.UIFN_VISUAL_BASELINE_PATH ?? defaultBaselinePath);
+const configuredDirectory = path.dirname(configuredBaselinePath);
+const baselineDirectory = existsSync(configuredDirectory) ? realpathSync(configuredDirectory) : configuredDirectory;
+const baselinePath = path.join(baselineDirectory, path.basename(configuredBaselinePath));
+const defaultDirectory = path.dirname(defaultBaselinePath);
+const defaultBaseline = existsSync(defaultDirectory)
+  ? path.join(realpathSync(defaultDirectory), path.basename(defaultBaselinePath))
+  : defaultBaselinePath;
+const shapeReferenceDirectory = path.join(
+  baselineDirectory,
+  baselinePath === defaultBaseline ? "svelte-shapes" : `${path.basename(baselinePath)}.svelte-shapes`
 );
 const robustHashQuantizationStep = 8;
 const robustHashOffsets = [0, 2, 4, 6];
 let baselineManifest;
 
-function loadBaselineManifest() {
-  if (baselineManifest) return baselineManifest;
+function readBaselineManifest() {
   if (!existsSync(baselinePath)) {
-    baselineManifest = { schemaVersion: 2, hashes: {}, robustHashes: {} };
-    return baselineManifest;
+    return { schemaVersion: 2, hashes: {}, robustHashes: {} };
   }
-  baselineManifest = JSON.parse(readFileSync(baselinePath, "utf8"));
-  baselineManifest.hashes ??= {};
-  baselineManifest.robustHashes ??= {};
-  return baselineManifest;
+  const manifest = JSON.parse(readFileSync(baselinePath, "utf8"));
+  manifest.hashes ??= {};
+  manifest.robustHashes ??= {};
+  return manifest;
 }
 
 function replaceBaselineFile(filePath, contents) {
@@ -67,7 +74,7 @@ function createRobustHashes(image) {
 
 function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
-  return path.join(path.dirname(baselinePath), "svelte-shapes", `${key.theme}-${key.shape}.png`);
+  return path.join(shapeReferenceDirectory, `${key.theme}-${key.shape}.png`);
 }
 
 function readShapeReference(key, actual, expectedHash) {
@@ -99,38 +106,66 @@ function matchesShapePixels(actual, expected) {
   return true;
 }
 
-function recordBaseline(manifest, key, baselineKey, hash, robustHashes, buffer) {
-  const next = {
-    ...manifest,
-    schemaVersion: 2,
-    hashes: { ...manifest.hashes, [baselineKey]: hash },
-    robustHashes: { ...manifest.robustHashes, [baselineKey]: robustHashes },
-  };
-  const referencePath = shapeReferencePath(key);
-  if (key.shape && !referencePath) throw new Error(`Unsupported shape baseline ${baselineKey}`);
-  const previous = referencePath && existsSync(referencePath) ? readFileSync(referencePath) : undefined;
-  if (referencePath) replaceBaselineFile(referencePath, buffer);
+function recordBaseline(key, baselineKey, hash, robustHashes, buffer) {
+  mkdirSync(baselineDirectory, { recursive: true });
+  const lockPath = `${baselinePath}.lock`;
   try {
-    replaceBaselineFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
+    mkdirSync(lockPath);
   } catch (error) {
-    if (previous) replaceBaselineFile(referencePath, previous);
-    else if (referencePath) rmSync(referencePath);
+    if (error.code === "EEXIST") {
+      throw new Error(`Visual baseline recording is locked at ${path.relative(process.cwd(), lockPath)}`, { cause: error });
+    }
     throw error;
   }
-  baselineManifest = next;
+
+  try {
+    if (baselinePath !== defaultBaseline) {
+      const target = statSync(baselinePath, { throwIfNoEntry: false });
+      const canonical = statSync(defaultBaseline, { throwIfNoEntry: false });
+      if (target && canonical && target.dev === canonical.dev && target.ino === canonical.ino) {
+        throw new Error("Custom visual baseline manifests must not alias the canonical manifest");
+      }
+    }
+    const manifest = readBaselineManifest();
+    const next = {
+      ...manifest,
+      schemaVersion: 2,
+      hashes: { ...manifest.hashes, [baselineKey]: hash },
+      robustHashes: { ...manifest.robustHashes, [baselineKey]: robustHashes },
+    };
+    const referencePath = shapeReferencePath(key);
+    if (key.shape && !referencePath) throw new Error(`Unsupported shape baseline ${baselineKey}`);
+    if (referencePath && lstatSync(shapeReferenceDirectory, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("Shape reference recording requires a directory without a symbolic link");
+    }
+    const previous = referencePath && existsSync(referencePath) ? readFileSync(referencePath) : undefined;
+    if (referencePath) replaceBaselineFile(referencePath, buffer);
+    try {
+      replaceBaselineFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
+    } catch (error) {
+      if (previous) replaceBaselineFile(referencePath, previous);
+      else if (referencePath) rmSync(referencePath);
+      throw error;
+    }
+    baselineManifest = next;
+    return manifest;
+  } finally {
+    rmdirSync(lockPath);
+  }
 }
 
 function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
-  const manifest = loadBaselineManifest();
   const baselineKey = visualBaselineKey(key);
   const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const manifest = updateAllowed
+    ? recordBaseline(key, baselineKey, hash, robustHashes, buffer)
+    : (baselineManifest ??= readBaselineManifest());
   const expectedHash = manifest.hashes[baselineKey];
   const expectedRobustHashes = manifest.robustHashes[baselineKey];
   const robustMatch = !key.shape && Array.isArray(expectedRobustHashes) &&
     expectedRobustHashes.some((expected, index) => expected === robustHashes[index]);
 
   if (updateAllowed) {
-    recordBaseline(manifest, key, baselineKey, hash, robustHashes, buffer);
     return {
       ok: true,
       mode: "threshold-hash-manifest",
