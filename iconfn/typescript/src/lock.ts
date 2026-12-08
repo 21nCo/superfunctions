@@ -1,33 +1,12 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv from "ajv";
 import { errorLocation } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
-import { generatedBy } from "./generate/headers.js";
 import { iconNamePattern, referencePattern, type ResolvedIcon } from "./resolve.js";
 
 export const lockName = "iconfn.lock.json";
-
-function isOwnedUpdate(path: string, contents: string): boolean {
-  const file = lstatSync(path, { throwIfNoEntry: false });
-  if (!file) return false;
-  if (!file.isFile() || readFileSync(path, "utf8") !== contents) {
-    throw new Error(`IconFn cannot use the pending-update path ${path}: an unrelated entry already exists.`);
-  }
-  return true;
-}
-
-export function pendingUpdate(configDir: string, configName: string) {
-  const digest = createHash("sha256").update(configName).digest("hex");
-  const path = join(configDir, `.iconfn-${digest}.pending`);
-  const contents = `# ${generatedBy}\n${JSON.stringify(configName)}\n`;
-  return { path, contents, exists: isOwnedUpdate(path, contents) };
-}
-
-export function clearPendingUpdate({ path, contents }: ReturnType<typeof pendingUpdate>): void {
-  if (isOwnedUpdate(path, contents)) rmSync(path);
-}
 
 type SetPin = Pick<ResolvedIcon["set"], "package" | "version">;
 type LockedIcon = Pick<ResolvedIcon, "width" | "height"> & { bodySha256: string };

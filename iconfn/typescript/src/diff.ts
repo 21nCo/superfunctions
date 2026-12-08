@@ -1,12 +1,13 @@
 import { basename } from "node:path";
 import { iconReference, readConfigSnapshot } from "./config.js";
 import { createProjectIconResolver, loadCustomSets } from "./custom.js";
-import { lockName, pendingUpdate, readLock, snapshotIcon } from "./lock.js";
+import { pendingUpdate } from "./generate/pending-update.js";
+import { lockName, readLock, snapshotIcon } from "./lock.js";
 
 export async function diffIcons(configPath: string, report: (message: string) => void) {
   const { config, configDir, file } = readConfigSnapshot(configPath);
   const configName = basename(file);
-  if (pendingUpdate(configDir, configName).exists) {
+  if (pendingUpdate(configDir, configName).records.length) {
     report(`IconFn has a pending output update for ${JSON.stringify(configName)}. Run iconfn generate to finish it. If the sets changed, inspect the diff before using --update-lock.`);
   }
   const lock = readLock(configDir, configName)?.current;

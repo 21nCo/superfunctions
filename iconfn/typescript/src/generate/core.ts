@@ -2,11 +2,12 @@ import { basename } from "node:path";
 import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
-import { checkSetPins, lockName, pendingUpdate, readLock, renderLock } from "../lock.js";
+import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
 import { emitters, type PreparedIcon } from "../targets/index.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
 import { applyOutputs } from "./output.js";
+import { pendingUpdate } from "./pending-update.js";
 
 interface GenerateOptions {
   check?: boolean;

@@ -34,7 +34,7 @@ function animatedDisplayTargets(roots: StrokeElement[], elementsById: ReadonlyMa
   return targets;
 }
 
-function presentationValue(node: StrokeElement, name: string): string | undefined {
+function presentationValue(node: StrokeElement, name: string) {
   const style = attribute(node, "style") ?? "";
   let inline: string | undefined;
   let important = false;
@@ -48,13 +48,13 @@ function presentationValue(node: StrokeElement, name: string): string | undefine
     inline = match[1].trim();
     important = match[2] !== undefined;
   }
-  return inline ?? attribute(node, name)?.trim();
+  return { value: inline ?? attribute(node, name)?.trim(), important };
 }
 
 function usesCurrentColorStroke(
   node: StrokeElement, inherited: boolean, elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp,
 ): boolean {
-  const paint = presentationValue(node, "stroke");
+  const { value: paint } = presentationValue(node, "stroke");
   if (paint === undefined || /^(inherit|unset)$/i.test(paint)) return inherited;
   if (paint.replace(localUrl, "").trim().toLowerCase() !== "currentcolor") return false;
   for (const [, , id] of paint.matchAll(localUrl)) {
@@ -75,8 +75,9 @@ export function hasCurrentColorStroke(
     const seen = visited[Number(inherited)];
     if (seen.has(node)) continue;
     seen.add(node);
-    const hasHostClass = standalone && Boolean(attribute(node, "class")?.trim());
-    if (!hasHostClass && !animated.has(node) && presentationValue(node, "display")?.toLowerCase() === "none") continue;
+    const { value: display, important } = presentationValue(node, "display");
+    const canReveal = !important && (animated.has(node) || (standalone && Boolean(attribute(node, "class")?.trim())));
+    if (!canReveal && display?.toLowerCase() === "none") continue;
     const stroke = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
     if (paintedElements.has(node.element) && stroke) return true;
     if (node.element === "use") {

@@ -70,6 +70,7 @@ describe("prepareIconBody", () => {
     '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
     '<g display="none"><path stroke="currentColor"/></g><path stroke="red" stroke-width="2"/>',
     '<path style="display:none !important; display:inline" stroke="currentColor"/><path stroke="red" stroke-width="2"/>',
+    '<path class="revealed" style="display:none !important" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
     '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
   ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({

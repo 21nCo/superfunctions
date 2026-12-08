@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
-import { clearPendingUpdate, type pendingUpdate } from "../lock.js";
 import { isPortableOutputName } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
+import { clearPendingUpdate, startPendingUpdate, type pendingUpdate } from "./pending-update.js";
 
 export interface OutputTarget {
   directory: string;
@@ -117,23 +117,16 @@ function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => v
   const { pending } = lock;
   if (lock.previous !== undefined) accessSync(lockPath, constants.W_OK);
   const apply = (restore: () => void) => withStagedWrite(lock.directory, lock.file.contents, (staged) => {
-    // Stage the complete recovery record before publishing it. An interrupted
-    // stage does not occupy the pending path, and no hard links are needed.
-    if (!pending.exists) {
-      withStagedWrite(lock.directory, pending.contents, (marker) => {
-        if (lookup(pending.path)) throw new Error(`IconFn pending-update path ${pending.path} appeared after preflight. Retry generation.`);
-        renameSync(marker, pending.path);
-      });
-    }
+    const started = pending.records.length ? undefined : startPendingUpdate(pending);
     try {
       // A failed lock replacement should leave every target untouched.
       renameSync(staged, lockPath);
     } catch (error) {
-      if (!pending.exists) {
+      if (started) {
         try {
           const entry = lookup(lockPath);
           const unchanged = lock.previous === undefined ? !entry : entry?.isFile() && readFileSync(lockPath, "utf8") === lock.previous;
-          if (unchanged) clearPendingUpdate(pending);
+          if (unchanged) clearPendingUpdate(pending, [started.directory], started.createdContainer);
         } catch {
           // Preserve the recovery record if the previous lock cannot be verified.
         }
@@ -146,6 +139,7 @@ function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => v
       restore();
       throw error;
     }
+    if (started) clearPendingUpdate(pending, [started.directory], started.createdContainer);
   });
   if (lock.previous === undefined) {
     apply(() => rmSync(lockPath));
@@ -197,9 +191,9 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
   };
   const lockChanged = lock.previous !== lock.file.contents;
   if (lockChanged) changed.push(lockPath);
-  if (check && lock.pending.exists) changed.push(lock.pending.path);
+  if (check && lock.pending.records.length) changed.push(lock.pending.path);
   if (check || !lockChanged) applyTargets();
   else applyWithLock(lock, lockPath, applyTargets);
-  if (!check && (lock.pending.exists || lockChanged)) clearPendingUpdate(lock.pending);
+  if (!check && lock.pending.records.length) clearPendingUpdate(lock.pending, lock.pending.records);
   return changed.sort();
 }
