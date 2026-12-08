@@ -1,7 +1,7 @@
 import { createUIFnPartId } from '../algorithms/id';
 import type { UIFnPartProps } from '../parts';
 import { defineUIFnStaticContract, freezeUIFnParts } from './static-contract';
-import { resolveFieldControlInputs, type FieldControlBinding } from './field';
+import { resolveFieldControlInputs, type FieldControlBinding } from './field-control';
 
 type IdleState = Readonly<{ status: 'idle' }>;
 

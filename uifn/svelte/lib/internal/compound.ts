@@ -298,10 +298,14 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    */
   private readonly idReferenceSources = new Map<object | string, Map<string, boolean>>();
   private projectedWithRoots = false;
-  /** The control that claimed this field first (Field.Control or an Input inside it), by its owner token. */
-  private fieldControlOwner: object | null = null;
-  private fieldControlOwnerName = '';
-  /** The claimed control's own id when it differs from the generated control id. */
+  /**
+   * The controls mounted in this field (Field.Control or an Input inside it),
+   * in claim order; the first is the field's control.
+   */
+  private readonly fieldClaimants: Array<{ readonly owner: object; readonly name: string }> = [];
+  private readonly fieldClaimantsWarned = new WeakSet<object>();
+  private fieldDuplicateCheckQueued = false;
+  /** The field control's own id when it differs from the generated control id. */
   private fieldControlId: string | null = null;
   private idReferenceChangePending = false;
 
@@ -514,45 +518,65 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   }
 
   /**
-   * Claim this field for a control. The first control to claim it (in render
-   * order, so the same on the server and the client) becomes the field's
-   * control; a later one is refused and reported through the environment's
-   * `warn`, and on the console in development mode.
+   * Claim this field for a control. The first mounted claimant (in render
+   * order, so the same on the server and the client) is the field's control;
+   * when it is released the next one takes over. A claimant that still shares
+   * the field once the current render settles is reported through the
+   * environment's `warn`, and on the console in development mode, so a control
+   * replaced by another (a keyed remount or an `{#if}` swap) is not reported.
    */
-  claimFieldControl(owner: object, name: string): boolean {
-    if (this.fieldControlOwner === null || this.fieldControlOwner === owner) {
-      this.fieldControlOwner = owner;
-      this.fieldControlOwnerName = name;
-      return true;
-    }
-    const message = `${name} is not used as the ${this.definition.name}'s control: ${this.fieldControlOwnerName} was rendered first. Render one control per ${this.definition.name}.`;
-    this.environment.warn?.({
-      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
-      component: this.definition.name,
-      part: 'control',
-      message,
-      details: { control: this.fieldControlOwnerName, refused: name },
-    });
-    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
-    return false;
+  claimFieldControl(owner: object, name: string): void {
+    if (this.fieldClaimants.some((claimant) => claimant.owner === owner)) return;
+    this.fieldClaimants.push({ owner, name });
+    if (this.fieldClaimants.length > 1) this.scheduleFieldDuplicateCheck();
   }
 
-  /** The claimed control's element id; the field's label follows it when it is not the generated control id. */
+  isFieldControlOwner(owner: object): boolean {
+    return this.fieldClaimants[0]?.owner === owner;
+  }
+
+  /** The field control's element id; the field's label follows it when it is not the generated control id. */
   setFieldControlId(owner: object, id: string | null): void {
-    if (owner !== this.fieldControlOwner || id === this.fieldControlId) return;
+    if (!this.isFieldControlOwner(owner) || id === this.fieldControlId) return;
     this.fieldControlId = id;
     this.emit();
   }
 
   releaseFieldControl(owner: object): void {
     this.releaseIdReferenceSource(owner);
-    if (owner !== this.fieldControlOwner) return;
-    this.fieldControlOwner = null;
-    this.fieldControlOwnerName = '';
-    if (this.fieldControlId !== null) {
-      this.fieldControlId = null;
-      this.emit();
-    }
+    const index = this.fieldClaimants.findIndex((claimant) => claimant.owner === owner);
+    if (index < 0) return;
+    this.fieldClaimants.splice(index, 1);
+    if (index !== 0) return;
+    // The next claimant becomes the control and re-projects with the field's binding.
+    this.fieldControlId = null;
+    if (!this.destroyed) this.emit();
+  }
+
+  private scheduleFieldDuplicateCheck(): void {
+    if (this.fieldDuplicateCheckQueued) return;
+    this.fieldDuplicateCheckQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.fieldDuplicateCheckQueued = false;
+      const [control, ...refused] = this.fieldClaimants;
+      for (const claimant of refused) {
+        if (this.fieldClaimantsWarned.has(claimant.owner)) continue;
+        this.fieldClaimantsWarned.add(claimant.owner);
+        this.warnFieldControlDuplicate(control!.name, claimant.name);
+      }
+    });
+  }
+
+  private warnFieldControlDuplicate(control: string, refused: string): void {
+    const message = `${refused} is not used as the ${this.definition.name}'s control: ${control} was rendered first. Render one control per ${this.definition.name}.`;
+    this.environment.warn?.({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      component: this.definition.name,
+      part: 'control',
+      message,
+      details: { control, refused },
+    });
+    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
   }
 
   /**
@@ -564,7 +588,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (part === 'label' && this.fieldControlId !== null) {
       return { ...props, attributes: { ...props.attributes, for: this.fieldControlId } };
     }
-    if (part === 'control' && this.fieldControlOwner !== null && source !== undefined && source !== this.fieldControlOwner) {
+    const owner = this.fieldClaimants[0]?.owner;
+    if (part === 'control' && owner !== undefined && source !== undefined && source !== owner) {
       const aria = { ...(props.aria as Record<string, unknown> | undefined) };
       delete aria.describedby;
       delete aria.errormessage;

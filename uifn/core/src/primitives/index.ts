@@ -218,6 +218,7 @@ export {
   type FieldContractParts,
   type FieldControlBinding,
   type FieldControlInputs,
+  type ResolvedFieldControlInputs,
 } from './field';
 export { FieldsetContract, type FieldsetProps, type FieldsetState, type FieldsetContractParts } from './fieldset';
 export { FormContract, type FormProps, type FormState, type FormContractParts } from './form';

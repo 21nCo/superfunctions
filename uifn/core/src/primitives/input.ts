@@ -1,7 +1,7 @@
 import { createUIFnPartId } from '../algorithms/id';
 import type { UIFnPartProps } from '../parts';
 import { defineUIFnStaticContract, freezeUIFnParts } from './static-contract';
-import { resolveFieldControlInputs, type FieldControlBinding } from './field';
+import { resolveFieldControlInputs, type FieldControlBinding } from './field-control';
 
 export interface InputProps {
   readonly type?: string; readonly value?: string | number; readonly defaultValue?: string | number; readonly name?: string;

@@ -11,6 +11,9 @@
     controlId?: string;
     fieldControl?: 'before' | 'after';
     environment?: UIFnEnvironment;
+    readOnly?: boolean;
+    controlReadonly?: boolean;
+    remountKey?: number;
   }
 
   let {
@@ -22,19 +25,24 @@
     controlId,
     fieldControl,
     environment,
+    readOnly = false,
+    controlReadonly,
+    remountKey = 0,
   }: Props = $props();
 </script>
 
-<Field.Root {invalid} {required} {environment}>
+<Field.Root {invalid} {required} {readOnly} {environment}>
   <Field.Label data-testid="label">Name</Field.Label>
   {#if fieldControl === 'before'}
     <Field.Control data-testid="field-control" />
   {/if}
-  {#if control === 'input'}
-    <Input.Root data-testid="control" id={controlId} />
-  {:else}
-    <Textarea.Root data-testid="control" id={controlId} />
-  {/if}
+  {#key remountKey}
+    {#if control === 'input'}
+      <Input.Root data-testid="control" id={controlId} readonly={controlReadonly} />
+    {:else}
+      <Textarea.Root data-testid="control" id={controlId} readonly={controlReadonly} />
+    {/if}
+  {/key}
   {#if fieldControl === 'after'}
     <Field.Control data-testid="field-control" />
   {/if}

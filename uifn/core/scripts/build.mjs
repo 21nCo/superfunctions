@@ -32,7 +32,7 @@ function primitiveMetadata() {
 
 /** Helpers a primitive's own entry exports beside its runtime, for adapters that import only that entry. */
 const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
-  field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs'] },
+  field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs', 'ResolvedFieldControlInputs'] },
 });
 
 async function writePrimitiveEntries(primitives) {

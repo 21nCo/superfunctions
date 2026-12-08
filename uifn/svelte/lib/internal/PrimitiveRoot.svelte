@@ -45,11 +45,18 @@
     ? getContext<SveltePrimitiveBridge<any> | undefined>(SVELTE_FIELD_CONTEXT)
     : undefined;
   const fieldOwner = {};
-  const fieldClaimed = field?.claimFieldControl(fieldOwner, `${initialDefinition.name}.Root`) === true;
-  const readFieldBinding = (): FieldControlBinding | undefined => (fieldClaimed && field
+  field?.claimFieldControl(fieldOwner, `${initialDefinition.name}.Root`);
+  // Ownership can move to this control later, when the control before it unmounts.
+  const readFieldBinding = (): FieldControlBinding | undefined => (field?.isFieldControlOwner(fieldOwner)
     ? getFieldControlBinding(field.getPartProps('control', undefined, {}, fieldOwner))
     : undefined);
-  const withField = (props: AnyRecord, binding: FieldControlBinding | undefined): AnyRecord => (binding ? { ...props, field: binding } : props);
+  const withField = (props: AnyRecord, binding: FieldControlBinding | undefined): AnyRecord => {
+    if (initialDefinition.fieldRole !== 'control') return props;
+    // The native `readonly` spelling shares the `readOnly` input, so a field's read-only state is not bypassed.
+    const { readonly, ...rest } = props;
+    const normalized = readonly === undefined ? props : { ...rest, readOnly: rest.readOnly ?? readonly };
+    return binding ? { ...normalized, field: binding } : normalized;
+  };
 
   const initial = splitSvelteRootProps(withField(untrack(() => runtimeProps), readFieldBinding()), inputNames);
   const environment: UIFnEnvironment = {
@@ -61,7 +68,7 @@
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
   if (initialDefinition.fieldRole === 'field') setContext(SVELTE_FIELD_CONTEXT, bridge);
-  if (fieldClaimed && field) onDestroy(() => field.releaseFieldControl(fieldOwner));
+  if (field) onDestroy(() => field.releaseFieldControl(fieldOwner));
 
   const referenceSource = {};
 
@@ -109,7 +116,7 @@
   });
 
   // The field re-projects when its state or rendered description and error change.
-  $effect(() => (fieldClaimed && field
+  $effect(() => (field
     ? field.subscribe(() => {
       untrack(() => {
         fieldEpoch += 1;
@@ -119,7 +126,8 @@
 
   // An app-supplied id wins over the field's control id; the label follows it.
   $effect(() => {
-    if (!fieldClaimed || !field) return;
+    if (!field) return;
+    fieldBinding;
     const id = typeof partProps.id === 'string' ? partProps.id : null;
     field.setFieldControlId(fieldOwner, id !== null && id !== fieldBinding?.id ? id : null);
   });

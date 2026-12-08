@@ -8,8 +8,9 @@ const { renderSsr, hydrateStrict } = useSsrHarness('/tests/field-control-ssr-ent
 
 afterEach(() => cleanup());
 
+// A handoff runs through the field's bridge and then the control's, so allow a few rounds.
 async function settle(): Promise<void> {
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 8; index += 1) {
     await tick();
     await Promise.resolve();
   }
@@ -103,6 +104,46 @@ describe('Field labels the Input or Textarea inside it', () => {
     render(FieldControlHarness, { props: { fieldControl: 'after', environment: { mode: 'development' } } });
     await settle();
     expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('Field.Control is not used as the Field\'s control'));
+  });
+
+  it('hands the field to a control that replaces the first one', async () => {
+    const warn = vi.fn();
+    const view = render(FieldControlHarness, { props: { required: true, invalid: true, withError: true, environment: { warn } } });
+    await settle();
+
+    await view.rerender({ control: 'textarea', required: true, invalid: true, withError: true, environment: { warn } });
+    await settle();
+    const textarea = byTestId('control');
+    expect(textarea.tagName.toLowerCase()).toBe('textarea');
+    expect(byTestId('label').getAttribute('for')).toBe(textarea.id);
+    expect(textarea.hasAttribute('required')).toBe(true);
+    expect(textarea.getAttribute('aria-describedby')).toBe(byTestId('error').id);
+
+    await view.rerender({ control: 'textarea', required: true, invalid: true, withError: true, environment: { warn }, remountKey: 1 });
+    await settle();
+    expect(byTestId('control')).not.toBe(textarea);
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBe(byTestId('control'));
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('hands the field to the input when a Field.Control rendered first goes away', async () => {
+    const warn = vi.fn();
+    const view = render(FieldControlHarness, { props: { fieldControl: 'before', environment: { warn } } });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('field-control').id);
+
+    await view.rerender({ fieldControl: undefined });
+    await settle();
+    expect(document.querySelector('[data-testid="field-control"]')).toBeNull();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBe(byTestId('control'));
+  });
+
+  it('keeps the field read-only when the control passes readonly={false}', async () => {
+    render(FieldControlHarness, { props: { readOnly: true, controlReadonly: false } });
+    await settle();
+    expect(byTestId('control').hasAttribute('readonly')).toBe(true);
   });
 
   it.each(['input', 'textarea'] as const)('labels the %s in server output and keeps it through hydration', async (control) => {

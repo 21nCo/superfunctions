@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   FieldContract,
   getFieldControlBinding,
@@ -44,6 +44,10 @@ describe('field control binding', () => {
     expect(resolveFieldControlInputs({ field }).name).toBe('field-name');
     const own = { invalid: true };
     expect(resolveFieldControlInputs(own)).toBe(own);
+    // A literal the field can overwrite is widened in the result type.
+    const resolved = resolveFieldControlInputs({ field, disabled: false as const, rows: 3 });
+    expectTypeOf(resolved.disabled).toEqualTypeOf<boolean | undefined>();
+    expectTypeOf(resolved.rows).toEqualTypeOf<number>();
   });
 
   it.each([
