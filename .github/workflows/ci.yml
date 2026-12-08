@@ -88,6 +88,9 @@ jobs:
       - name: Verify the Vitest JUnit preload
         run: node --test scripts/ci-vitest-junit.test.mjs
 
+      - name: Verify the fumadocs docs SEO files
+        run: node --test scripts/fumadocs-static-seo.test.mjs
+
       # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
       # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
       - name: Install Turbo

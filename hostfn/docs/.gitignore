@@ -1,3 +1,7 @@
 .vercel
 .next
 .source
+
+# Written by scripts/fumadocs-static-seo.mjs at build time
+/public/docs/
+/public/docs.md

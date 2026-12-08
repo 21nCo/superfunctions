@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * Writes the static SEO and AI files for a fumadocs docs app (billfn, datafn,
+ * hostfn, searchfn) into its public/ folder, so every host serves them next to
+ * the pages (Vercel, `next start` and the Cloudflare static export):
+ *
+ *   /docs/sitemap.xml        every docs page on the site's canonical origin
+ *   /docs.md, /docs/<p>.md   each page as plain Markdown
+ *   /docs/llms.txt           outline with links          (--llms)
+ *   /docs/llms-full.txt      every page's Markdown        (--llms)
+ *
+ * `--llms-from public` copies an app's own public/llms.txt and llms-full.txt to
+ * /docs/ instead of generating them.
+ *
+ * Usage, from the docs app folder (content in ./content/docs):
+ *   node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev [--llms | --llms-from public]
+ * NEXT_PUBLIC_SITE_URL, when set, replaces --origin (deploys set it per host).
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+/** Sorts by UTF-16 code units, so the output does not depend on the locale. */
+const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function parseFrontmatter(raw) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (!match) return { data: {}, body: raw };
+  const data = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const field = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(line);
+    if (!field) continue;
+    let value = field[2].trim();
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+      value = value.slice(1, -1);
+    }
+    data[field[1]] = value;
+  }
+  return { data, body: raw.slice(match[0].length) };
+}
+
+/** content/docs/a/index.mdx -> /docs/a ; content/docs/index.mdx -> /docs */
+export function routeForFile(relPath) {
+  const parts = relPath.replaceAll("\\", "/").replace(/\.mdx?$/, "").split("/");
+  if (parts.at(-1) === "index") parts.pop();
+  return parts.length ? `/docs/${parts.join("/")}` : "/docs";
+}
+
+/** Drops MDX module lines (top-level import/export) outside code fences. */
+export function mdxToMarkdown(body) {
+  const out = [];
+  let fence = null;
+  for (const line of body.split(/\r?\n/)) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      out.push(line);
+      continue;
+    }
+    if (!fence && /^(import|export)\s/.test(line)) continue;
+    out.push(line);
+  }
+  return `${out.join("\n").trim()}\n`;
+}
+
+export function pageMarkdown(page) {
+  const body = mdxToMarkdown(page.body);
+  const head = [];
+  if (!/^#\s/.test(body) && page.title) head.push(`# ${page.title}`);
+  if (page.description && !body.includes(page.description)) head.push(`> ${page.description}`);
+  return head.length ? `${head.join("\n\n")}\n\n${body}` : body;
+}
+
+export function collectPages(contentDir) {
+  const pages = [];
+  const walk = (dir) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => byCodeUnit(a.name, b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.mdx?$/.test(entry.name)) {
+        const { data, body } = parseFrontmatter(fs.readFileSync(full, "utf8"));
+        if (data.draft === "true") continue;
+        pages.push({
+          route: routeForFile(path.relative(contentDir, full)),
+          title: data.title ?? "",
+          description: data.description ?? "",
+          body,
+        });
+      }
+    }
+  };
+  walk(contentDir);
+  return pages.sort((a, b) => {
+    if (a.route === "/docs") return -1;
+    if (b.route === "/docs") return 1;
+    return byCodeUnit(a.route, b.route);
+  });
+}
+
+const xmlEscape = (value) =>
+  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+export function sitemapXml(origin, pages) {
+  const urls = pages.map((page) => `  <url><loc>${xmlEscape(origin + page.route)}</loc></url>`);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`;
+}
+
+export function llmsTxt(name, origin, pages) {
+  const home = pages.find((page) => page.route === "/docs");
+  const lines = [`# ${name} docs`, ""];
+  if (home?.description) lines.push(`> ${home.description}`, "");
+  lines.push("Each page is also available as Markdown: add `.md` to its URL.", "", "## Pages", "");
+  for (const page of pages) {
+    const summary = page.description ? `: ${page.description}` : "";
+    lines.push(`- [${page.title || page.route}](${origin}${page.route}.md)${summary}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function llmsFullTxt(name, pages) {
+  return `# ${name} docs (full)\n\n${pages.map((page) => pageMarkdown(page).trim()).join("\n\n---\n\n")}\n`;
+}
+
+/**
+ * @param {{ appDir: string, name: string, origin: string, llms?: "generate" | "public" }} options
+ * @returns {number} the number of pages written
+ */
+export function writeStaticSeo({ appDir, name, origin, llms }) {
+  const publicDir = path.join(appDir, "public");
+  const outDir = path.join(publicDir, "docs");
+  const pages = collectPages(path.join(appDir, "content", "docs"));
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.rmSync(path.join(publicDir, "docs.md"), { force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, "sitemap.xml"), sitemapXml(origin, pages));
+  for (const page of pages) {
+    const file = path.join(publicDir, `${page.route.slice(1)}.md`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, pageMarkdown(page));
+  }
+  if (llms === "generate") {
+    fs.writeFileSync(path.join(outDir, "llms.txt"), llmsTxt(name, origin, pages));
+    fs.writeFileSync(path.join(outDir, "llms-full.txt"), llmsFullTxt(name, pages));
+  } else if (llms === "public") {
+    for (const file of ["llms.txt", "llms-full.txt"]) {
+      const source = path.join(publicDir, file);
+      if (!fs.existsSync(source)) throw new Error(`--llms-from public: missing ${source}`);
+      fs.copyFileSync(source, path.join(outDir, file));
+    }
+  }
+  return pages.length;
+}
+
+export function parseArgs(argv, env) {
+  const value = (flag) => {
+    const index = argv.indexOf(flag);
+    return index === -1 ? undefined : argv[index + 1];
+  };
+  const name = value("--name");
+  const origin = (env.NEXT_PUBLIC_SITE_URL || value("--origin") || "").replace(/\/+$/, "");
+  const llmsFrom = value("--llms-from");
+  if (!name || !/^https?:\/\/[a-z0-9.:-]+$/i.test(origin)) {
+    throw new Error("usage: fumadocs-static-seo.mjs --name <Product> --origin https://<host> [--llms | --llms-from public]");
+  }
+  if (llmsFrom !== undefined && llmsFrom !== "public") throw new Error("--llms-from takes only: public");
+  if (llmsFrom && argv.includes("--llms")) throw new Error("use --llms or --llms-from, not both");
+  const llms = llmsFrom ? "public" : argv.includes("--llms") ? "generate" : undefined;
+  return { name, origin, llms };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  try {
+    const options = parseArgs(process.argv.slice(2), process.env);
+    const count = writeStaticSeo({ appDir: process.cwd(), ...options });
+    console.log(`fumadocs-static-seo: ${count} pages -> public/docs (sitemap, Markdown${options.llms ? ", llms" : ""})`);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+}

@@ -1,17 +1,19 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
 import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout } from "@superfunctions/docs-theme";
+import { DocsRootLayout, docsRobots } from "@superfunctions/docs-theme";
 import type { Metadata } from "next";
 
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ??
-  (process.env.VERCEL_PROJECT_PRODUCTION_URL
-    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-    : "http://localhost:6004");
+  (process.env.NODE_ENV === "development"
+    ? "http://localhost:6004"
+    : "https://billfn.com");
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  // Only live builds are indexable; previews and local builds are noindex.
+  robots: docsRobots(process.env),
   title: {
     default: "BillFn Docs",
     template: "%s | BillFn Docs",
