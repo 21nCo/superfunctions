@@ -111,3 +111,31 @@ export function docsPageMetadata(page: DocsPageInfo, siteName: string, env: Docs
     },
   };
 }
+
+/** Site path of the docs page at `slug`: "/docs" for the index. */
+export function docsPagePath(slug?: readonly string[]): string {
+  return slug?.length ? `/docs/${slug.join("/")}` : "/docs";
+}
+
+export type DocsPageLookup = (slug?: string[]) => { title: string; description?: string } | undefined;
+
+/**
+ * `generateMetadata` for a `[[...slug]]` docs route. `lookup` returns the page's
+ * front matter, and `notFound` is next/navigation's, called for an unknown slug.
+ */
+export function docsGenerateMetadata(
+  lookup: DocsPageLookup,
+  siteName: string,
+  notFound: () => never,
+  env: DocsSiteEnv,
+): (props: { params: Promise<{ slug?: string[] }> }) => Promise<DocsPageMetadata> {
+  return async (props) => {
+    const { slug } = await props.params;
+    const page = lookup(slug) ?? notFound();
+    return docsPageMetadata(
+      { title: page.title, description: page.description, path: docsPagePath(slug) },
+      siteName,
+      env,
+    );
+  };
+}

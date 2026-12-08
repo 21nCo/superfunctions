@@ -3,8 +3,10 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   createBaseLayoutOptions,
+  docsGenerateMetadata,
   docsOgImagePath,
   docsPageMetadata,
+  docsPagePath,
   docsRobots,
   docsRootMetadata,
   isIndexableDocsBuild,
@@ -82,4 +84,22 @@ test('page metadata is canonical to the page and carries the site name', () => {
     { url: '/opengraph-image', width: 1200, height: 630, alt: 'Setup | DataFn Docs' },
   ]);
   assert.equal(metadata.twitter.description, 'Install it.');
+});
+
+test('generated page metadata resolves the slug and rejects unknown pages', async () => {
+  assert.equal(docsPagePath(undefined), '/docs');
+  assert.equal(docsPagePath([]), '/docs');
+  assert.equal(docsPagePath(['guides', 'setup']), '/docs/guides/setup');
+
+  const pages = { 'guides/setup': { title: 'Setup', description: 'Install it.' } };
+  const notFound = () => {
+    throw new Error('NEXT_NOT_FOUND');
+  };
+  const generateMetadata = docsGenerateMetadata((slug) => pages[(slug ?? []).join('/')], 'DataFn Docs', notFound, {
+    CLOUDFLARE_DOCS_DEPLOY: '1',
+  });
+  const metadata = await generateMetadata({ params: Promise.resolve({ slug: ['guides', 'setup'] }) });
+  assert.deepEqual(metadata.alternates, { canonical: '/docs/guides/setup' });
+  assert.equal(metadata.openGraph.images[0].url, '/docs/opengraph-image.png');
+  await assert.rejects(generateMetadata({ params: Promise.resolve({ slug: ['missing'] }) }), /NEXT_NOT_FOUND/);
 });

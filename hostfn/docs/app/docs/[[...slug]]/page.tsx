@@ -1,4 +1,4 @@
-import { docsPageMetadata } from "@superfunctions/docs-theme";
+import { docsGenerateMetadata } from "@superfunctions/docs-theme";
 import { source } from "@/lib/source";
 import {
   DocsBody,
@@ -45,18 +45,9 @@ export async function generateStaticParams() {
   return source.generateParams();
 }
 
-export async function generateMetadata(props: {
-  params: Promise<{ slug?: string[] }>;
-}) {
-  const params = await props.params;
-  const page = source.getPage(params.slug);
-  if (!page) notFound();
-
-  const data = page.data as any;
-  const docsPath = params.slug?.length ? `/docs/${params.slug.join("/")}` : "/docs";
-  return docsPageMetadata(
-    { title: data.title, description: data.description, path: docsPath },
-    "HostFn Docs",
-    process.env,
-  );
-}
+export const generateMetadata = docsGenerateMetadata(
+  (slug) => source.getPage(slug)?.data as { title: string; description?: string } | undefined,
+  "HostFn Docs",
+  notFound,
+  process.env,
+);

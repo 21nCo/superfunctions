@@ -139,10 +139,10 @@ function deployNextStatic(productId, docsDir, name) {
 
   // The routes only send /docs* to this Worker, so the site metadata points at a copy
   // of the exported Open Graph image under /docs (OG_IMAGE_PATH).
+  // Every next-static site has app/opengraph-image.tsx, so a missing export is a build fault.
   const ogImage = path.join(outDir, "opengraph-image");
-  if (fs.existsSync(ogImage)) {
-    fs.copyFileSync(ogImage, path.join(stageDir, ...OG_IMAGE_PATH.split("/").filter(Boolean)));
-  }
+  assertFile(ogImage, `Missing exported Open Graph image: ${ogImage}`);
+  fs.copyFileSync(ogImage, path.join(stageDir, ...OG_IMAGE_PATH.split("/").filter(Boolean)));
 
   const apiAssets = path.join(outDir, "api");
   if (fs.existsSync(apiAssets)) {
