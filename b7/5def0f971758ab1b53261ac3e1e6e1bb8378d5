@@ -1,0 +1,21 @@
+uifn/core/src/primitives/select-native.test.ts
+  s_f1fc0ba9b68cc1::t_2dc4b66a730fde 103-117
+uifn/core/src/primitives/selection-control.ts
+  s_f1fc0ba9b68cc1::t_59bbc36a11b34c 1047-1063
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b75def0f971758ab1b53261ac3e1e6e1bb8378d5",
+  "prompts": {},
+  "sessions": {
+    "s_f1fc0ba9b68cc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0da0fb8c-2cb8-4437-9cc7-2f148ad4963a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
