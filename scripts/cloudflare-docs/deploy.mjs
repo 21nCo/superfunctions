@@ -44,15 +44,16 @@ for (const productId of products) {
   const docsDir = path.join(repoRoot, product.docsDir);
   const name = workerName(productId, environment);
 
+  if (!skipBuild) buildDocs(product, docsDir, environment);
+  if (product.kind === "sveltekit-cloudflare" && !dryRun) {
+    // Exercise the generated SvelteKit server before uploading it, including its
+    // indexing policy, also when uploading an earlier build (--skip-build).
+    run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], {
+      cwd: docsDir,
+      env: { DOCS_SITE_ENVIRONMENT: environment },
+    });
+  }
   if (!skipBuild) {
-    buildDocs(product, docsDir, environment);
-    if (product.kind === "sveltekit-cloudflare" && !dryRun) {
-      // Exercise the generated SvelteKit server before uploading it.
-      run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], {
-        cwd: docsDir,
-        env: { DOCS_SITE_ENVIRONMENT: environment },
-      });
-    }
     fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
   } else {
     // The build bakes in the indexing policy, so never upload one built for another environment.

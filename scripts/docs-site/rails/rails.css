@@ -198,7 +198,8 @@ body {
 }
 
 /* Anchored headings land below the sticky header (its measured height). */
-.rails-docs :is(h1, h2, h3, h4, h5, h6)[id] {
+.rails-docs :is(h1, h2, h3, h4, h5, h6)[id],
+#rails-content {
   scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
 }
 

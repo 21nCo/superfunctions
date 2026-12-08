@@ -175,12 +175,8 @@ export function absoluteLinks(markdown: string, base: string): string {
   return markdown
     .split("\n")
     .map((line) => {
-      // A definition may put its destination on the next line: `[id]:` then `  ./page`.
-      if (labelOnly) {
-        labelOnly = false;
-        const next = /^(\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
-        if (next) return `${next[1]}${destination(next[2])}${next[3]}`;
-      }
+      const pendingLabel = labelOnly;
+      labelOnly = false;
       const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
       if (marker) {
         if (!fence) fence = marker;
@@ -188,6 +184,11 @@ export function absoluteLinks(markdown: string, base: string): string {
         return line;
       }
       if (fence) return line;
+      // A definition may put its destination on the next line: `[id]:` then `  ./page`.
+      if (pendingLabel) {
+        const next = /^(\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
+        if (next) return `${next[1]}${destination(next[2])}${next[3]}`;
+      }
       if (/^ {0,3}\[(?!\^)[^\]]+\]:\s*$/.test(line)) {
         labelOnly = true;
         return line;
