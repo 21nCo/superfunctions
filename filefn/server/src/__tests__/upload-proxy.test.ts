@@ -632,7 +632,7 @@ describe('FILE-16 per-session storage keys', () => {
       await expect(service.completeSession(created.uploadSessionId, ctx)).rejects.toThrow('connection reset');
 
       const result = await service.completeSession(created.uploadSessionId, ctx);
-      expect(result).toEqual({ fileId: row.fileId, versionId: row.completionVersionId });
+      expect(result).toEqual({ uploadSessionId: created.uploadSessionId, fileId: row.fileId, versionId: row.completionVersionId });
       await expect(service.completeSession(created.uploadSessionId, ctx)).resolves.toEqual(result);
 
       expect(db.all('files').filter((f) => f.fileId === result.fileId)).toHaveLength(1);
@@ -663,7 +663,7 @@ describe('FILE-16 per-session storage keys', () => {
     await expect(service.completeSession(created.uploadSessionId, ctx)).rejects.toThrow('connection reset');
     const result = await service.completeSession(created.uploadSessionId, ctx);
 
-    expect(result).toEqual({ fileId: row.fileId, versionId: row.completionVersionId });
+    expect(result).toEqual({ uploadSessionId: created.uploadSessionId, fileId: row.fileId, versionId: row.completionVersionId });
     expect(db.all('files')).toHaveLength(1);
     expect(db.all('fileVersions')).toHaveLength(1);
     expect(sessionRow(db, created.uploadSessionId).status).toBe('completed');
