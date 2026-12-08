@@ -11,6 +11,7 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/clifn/docs/content/docs/**/*.md",
         "$TURBO_ROOT$/extfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",
         "$TURBO_ROOT$/plugfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",
         "$TURBO_ROOT$/mailfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",

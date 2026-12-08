@@ -7,7 +7,7 @@ description: Wire any parser to the shared action runner and preserve command ow
 
 ```ts
 import { parseArgs } from "node:util";
-import { runAction } from "@clifn/core/runner";
+import { resolveRunnerOptions, runAction } from "@clifn/core";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -24,15 +24,13 @@ if (positionals[0] === "greet") {
       return { data: { greeting: `Hello, ${name}!` } };
     },
     { name: values.name ?? "world" },
-    { mode: values.json ? "json" : "text" },
+    resolveRunnerOptions({ json: values.json }),
   );
 }
 ```
 
-In text mode, emit user-facing messages with `ctx.output`. In JSON mode, returned `data` is serialized to stdout. `RunnerOptions` accepts `mode` (`"text"` or `"json"`) along with `quiet`, `verbose`, `color`, `cwd`, `env`, `stdout`, `stderr`, `nonInteractive`, and an `onDiagnostics` listener. The context's `exec` and `scaffold` services inherit its working directory; `exec` also inherits its environment.
+In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](/docs/json-output). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
 
-Return `exitCode` for an expected product failure you have handled. An invalid or negative returned exit code normalizes to zero, so set explicit positive codes for failure cases. Thrown failures normalize to code 1. The runner does not print collected diagnostics automatically; use `onDiagnostics` or your own output policy to present them.
+Return an `exitCode` to tell the shell about a handled result. The runner normalizes a negative or invalid returned exit code to zero. In document mode, throw a typed error to produce `ok: false`. The JSON guide describes failure codes and how to handle parse errors before an action starts.
 
-To add a `completion bash`, `completion zsh` or `completion fish` command, pass `fromCommander(program)`, `fromCac(cli)` or a hand-written spec to `renderCompletion(spec, shell)` from `@clifn/core/completion` and print the script; `completionInstructions(name, shell)` gives the lines that tell users where to save it. See the [package README](/docs/reference/core-readme) for the full example.
-
-See the [runner source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/runner.ts) and [package examples](/docs/reference/core-readme) for `commander` and `cac` integration.
+For Commander and cac, use the parser's command tree to [generate shell completions](/docs/completion). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.

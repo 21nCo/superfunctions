@@ -13,7 +13,7 @@ output.info("loading");
 output.json({ ok: true, count: 3 });
 ```
 
-In text mode, messages have stable level prefixes; errors go to stderr. In JSON mode, messages become one JSON record per line and spinners do nothing. `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
+In text mode, messages have stable level prefixes; errors go to stderr. With standalone `createOutput({ mode: "json" })`, messages become one JSON record per line and spinners do nothing. For a command that promises a single stdout result, use [runner document mode](/docs/json-output). `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
 
 ## Diagnostics
 

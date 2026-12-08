@@ -6,10 +6,11 @@ description: Interactive input, terminal feedback, and machine-readable pipes.
 `@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
 
 ```ts
-import { prompt } from "@clifn/core/prompt";
+import { createPrompt } from "@clifn/core/prompt";
 import { ui } from "@clifn/core/ui";
 
 // Inside a runAction handler; `targetFlag` comes from your parsed options.
+const prompt = createPrompt({ output: process.stderr, nonInteractive: ctx.nonInteractive });
 const targets = ["local", "staging"];
 const target = ctx.nonInteractive
   ? targets.find((choice) => choice === targetFlag)
@@ -19,6 +20,8 @@ if (ctx.nonInteractive || (await prompt.confirm(`Continue with ${target}?`))) {
   ui.success(`selected ${target}`);
 }
 ```
+
+The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](/docs/terminal).
 
 `@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](/docs/output-and-diagnostics).
 

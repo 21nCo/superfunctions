@@ -1,0 +1,46 @@
+---
+title: App directories
+description: Find per-user config, state and cache paths on Linux, macOS and Windows.
+---
+
+Use the same app name for your settings, credentials and update check. Pick one lowercase path segment such as `my-cli`, even when the npm name is scoped. Start with a letter or digit and use up to 64 characters from `a-z`, `0-9`, `.`, `_` and `-`. For Windows, also avoid trailing dots and device names such as `nul` or `con.txt`. Invalid names throw `CLIFN_INVALID_APP_NAME`.
+
+| Purpose | Linux and macOS | Windows |
+| --- | --- | --- |
+| Config and preferences | `$XDG_CONFIG_HOME/<app>` or `~/.config/<app>` | `%APPDATA%\<app>` or `~\AppData\Roaming\<app>` |
+| State that persists between runs | `$XDG_STATE_HOME/<app>` or `~/.local/state/<app>` | `%LOCALAPPDATA%\<app>\State` or `~\AppData\Local\<app>\State` |
+| Discardable cache | `$XDG_CACHE_HOME/<app>` or `~/.cache/<app>` | `%LOCALAPPDATA%\<app>\Cache` or `~\AppData\Local\<app>\Cache` |
+
+Empty or relative overrides fall back to the home-based paths. Windows roots can be drive-absolute or UNC shares. Drive-relative, device and extended-length paths fall back to the defaults. If a fallback needs a home directory and it is unusable, resolution throws `CLIFN_INVALID_HOME_DIRECTORY`.
+
+`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. It creates missing directories and parents, requests mode `0700` on POSIX, accepts an existing directory and reports `ENOTDIR` for a file at the target.
+
+## Save a setting
+
+`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](/docs/configuration) describes the explicit-path and project-local forms.
+
+This example redirects the settings store to a disposable config directory on each platform.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createProjectConfig } from "@clifn/core/config";
+
+const root = mkdtempSync(join(tmpdir(), "my-cli-config-"));
+try {
+  const settings = createProjectConfig({
+    appName: "my-cli",
+    env: { XDG_CONFIG_HOME: root, APPDATA: root },
+  });
+  settings.set("theme", "dark");
+  assert.equal(settings.get("theme"), "dark");
+  assert.equal(settings.path, join(root, "my-cli", "config.json"));
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+```
+
+Omit the `env` override in production to use the user's config directory.

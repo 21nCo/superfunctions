@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2
+
+- Rewrote the npm README around the cliFn starter and added guides with tested examples for JSON output, terminal behavior, app directories, update checks and shell completion (CLI-17).
+
 ## 0.12.1
 
 - Added opt-in cursor paging to generated OpenAPI commands (CLI-52). Use `--cursor` to start at a specific page and `--all` to collect items across pages, with `--max-pages` defaulting to 10. JSON mode prints the collected items in one result document.
