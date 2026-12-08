@@ -35,6 +35,10 @@ describes the options for selecting icon sets and generating files.
 
 Load an IconFn JSON configuration and resolve icon data from locally installed Iconify packages.
 
+```sh
+npm install iconfn @iconify-json/lucide
+```
+
 ```ts
 import { loadConfig, resolveIcon } from "iconfn";
 
@@ -67,7 +71,44 @@ missing and unused icon references in your source files.
 
 ## Icon generation and licenses
 
-The license manifest records each icon set's published metadata, and the attribution notices use the set's author and license links when available. When redistributing icons, include any license text and notice files required by the upstream terms.
+## Configuration and generation
+
+Put `iconfn.config.json` beside the icon sources and generated directories. The
+[configuration schema](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/schema/iconfn.config.schema.json) describes each field.
+
+| Field | Meaning |
+| --- | --- |
+| `$schema` | Optional schema URL for editor validation and completion. |
+| `icons` | Icon references in `prefix:name` form, or objects with `icon` and `name` to assign a PascalCase component name. |
+| `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
+| `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
+| `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
+| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
+| `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
+
+Run `npx iconfn generate` after editing the config. Commit the config, lockfile,
+generated files and attribution notices. In CI, run `npx iconfn generate --check`
+to detect stale files and `npx iconfn check` to spot missing icon references.
+Use `--config` to select a different file, `--help` for command syntax and
+`--version` for the installed CLI version.
+
+## License policy
+
+| License metadata | Generation policy |
+| --- | --- |
+| MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0, Unlicense | Allowed by default. |
+| CC-BY-3.0, CC-BY-4.0, OFL-1.1 | Allowed by default with attribution recorded. |
+| CC-BY-SA, GPL, LGPL, MPL-2.0 and other declared terms | Require an exact `allowLicenses` entry. Compound expressions are matched as published. |
+| Missing or unknown metadata and non-commercial terms | Always refused. |
+| Declared `LicenseRef-*` on a local set | Accepted with the declared author and attribution recorded. |
+
+Each output directory contains `iconfn-licenses.json`, with one entry per icon
+and its set, package, version, SPDX identifier, author, license links and
+`attributionRequired` flag. `ICON-NOTICES.txt` lists the sets requiring
+attribution. Generated artwork files also identify their source in comments.
+When redistributing icons, include the license text and notices required by the
+upstream terms. IconFn reports license metadata as published by each set. It
+does not provide legal advice.
 
 ## Pick icons from installed sets
 
@@ -272,6 +313,20 @@ Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set
 `"monochrome": true` to use `currentColor` for a single opaque paint colour.
 Multi-colour icons and gradients retain their colours.
+
+## Runnable examples
+
+The [examples](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/examples/README.md) cover named React and Svelte imports,
+plain SVG assets, and the sprite wrappers. Import named components from the React
+or Svelte output's `index.ts`. Serve the SVG files as assets or import their markup
+from the SVG index. React and Svelte components accept
+ordinary SVG attributes and `className` or `class`, respectively. Provide a
+`title` to name the icon and set `role="img"`. Icons without titles are
+decorative and have `aria-hidden="true"` and `focusable="false"`.
+
+The [specification](https://github.com/21nCo/superfunctions/blob/dev/iconfn/SPEC.md) describes supported inputs, generated files and
+command exit codes. Bundler plugins, Vue and other framework targets, icon fonts,
+a catalog page, a Python port and a Super Console integration are later work.
 
 ## Documentation
 
