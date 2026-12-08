@@ -161,8 +161,13 @@ export type {
 } from "./namespace-storage.js";
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
-// Re-export SearchProvider for consumer use
-export type { SearchProvider } from "./search-provider.js";
+export type {
+  PolicySearchCandidate,
+  PolicySearchRequest,
+  SearchPolicyCapabilities,
+  SearchProvider,
+} from "./search-provider.js";
+export type { SearchPolicy, SearchSourcePolicy } from "./execution/search/search-policy.js";
 
 // Re-export status types
 export type { StatusResult } from "./routes/status.js";

@@ -1,11 +1,58 @@
 import type { SearchIndexUpdate } from "@datafn/core";
+import type { SortTerm } from "./core-types.js";
+import type { SearchPolicy } from "./execution/search/search-policy.js";
+
+/** Each flag attests to enforcement of that restriction for every policy source. */
+export interface SearchPolicyCapabilities {
+  readonly resources?: true;
+  readonly sourceNamespaces?: true;
+  readonly sourceRegion?: true;
+  readonly recordIds?: true;
+  readonly matchFields?: true;
+  readonly filterFields?: true;
+  readonly sortFields?: true;
+  readonly rankFields?: true;
+  readonly projection?: true;
+}
+
+export interface PolicySearchRequest {
+  readonly policy: SearchPolicy;
+  readonly query: string;
+  readonly limit: number;
+  readonly limitPerResource?: number;
+  readonly prefix?: boolean;
+  readonly fuzzy?: boolean | number;
+  readonly fieldBoosts?: Readonly<Record<string, number>>;
+  readonly filters?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly sort?: readonly SortTerm[];
+  readonly signal?: AbortSignal;
+}
+
+export interface PolicySearchCandidate {
+  readonly resource: string;
+  readonly namespace: string;
+  readonly id: string;
+  readonly score: number;
+}
+
+export interface SearchProviderPolicy {
+  readonly policyCapabilities?: SearchPolicyCapabilities;
+  /**
+   * Apply source and row restrictions before matching, scoring and limiting.
+   * Match and rank only on their respective fields, including query syntax,
+   * boosts and derived index statistics. Reject filters or sorts that cannot
+   * be evaluated on the listed fields without traversing relations.
+   * Return the actual source namespace so the server can hydrate with the same policy.
+   */
+  searchWithPolicy?(request: PolicySearchRequest): Promise<readonly PolicySearchCandidate[]>;
+}
 
 /**
  * SearchProvider interface for server-side search integration.
  * Defined locally to avoid TS2709 when emitting declarations.
  * Shape must stay compatible with @datafn/core SearchProvider.
  */
-export interface SearchProvider {
+export interface SearchProvider extends SearchProviderPolicy {
   readonly name: string;
   search(params: {
     resource: string;
