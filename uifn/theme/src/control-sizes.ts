@@ -9,6 +9,8 @@ type ControlSource = { layer: ControlLayer } | { original: Declaration | undefin
 type ControlLayer = {
   base?: Declaration;
   coarse?: { pointer: MediaQueryList; declaration: Declaration; fallback?: ControlSource };
+  applied?: Declaration;
+  override?: Declaration;
   restored?: ControlSource;
 };
 
@@ -45,11 +47,18 @@ function controlValue(source: ControlSource): Declaration | undefined {
   for (;;) {
     const current = activeControl(source);
     if ('original' in current) return current.original;
-    const { base, coarse } = current.layer;
+    const { base, coarse, override } = current.layer;
+    if (override) return override;
     if (coarse?.pointer.matches) return coarse.declaration;
     if (!coarse?.fallback) return base;
     source = coarse.fallback;
   }
+}
+
+function writeControl(style: StyleTarget, name: ThemeVariable, source: ControlSource) {
+  const declaration = controlValue(source);
+  writeDeclaration(style, name, declaration);
+  if ('layer' in source) source.layer.applied = readDeclaration(style, name) ?? declaration;
 }
 
 function listenForPointerChanges(pointer: MediaQueryList | undefined, refresh: () => void): () => void {
@@ -100,9 +109,11 @@ export function mountInlineThemeVars(
   let mounted = true;
   const stop = listenForPointerChanges(pointer, () => {
     if (!mounted) return;
-    for (const name of controls.keys()) {
-      const layer = active.get(name);
-      if (layer && overrides[name] !== undefined) writeDeclaration(style, name, controlValue({ layer }));
+    for (const [name, { layer }] of controls) {
+      if (overrides[name] === undefined) continue;
+      layer.override = undefined;
+      const current = active.get(name);
+      if (current) writeControl(style, name, { layer: current });
     }
   });
 
@@ -119,7 +130,7 @@ export function mountInlineThemeVars(
         const source = activeControl({ layer: current });
         if ('layer' in source) active.set(name, source.layer);
         else active.delete(name);
-        writeDeclaration(style, name, controlValue(source));
+        writeControl(style, name, source);
       }
       for (const [name, declaration] of previousDeclarations) writeDeclaration(style, name, declaration);
       if (active.size === 0 && mountedControls.get(style) === active) mountedControls.delete(style);
@@ -138,6 +149,13 @@ export function mountInlineThemeVars(
         continue;
       }
       const prior = active.get(name);
+      if (prior && original && (
+        original.value !== (prior.applied?.value ?? '') ||
+        (original.priority ?? '') !== (prior.applied?.priority ?? '')
+      )) {
+        // Keep a caller's direct style edit as the underlying declaration.
+        prior.override = original;
+      }
       const previous: ControlSource = prior ? { layer: prior } : { original };
       const coarse = pointer && overrides[name] !== undefined
         ? { pointer, declaration: { value: overrides[name] }, fallback: base ? undefined : previous }
@@ -147,7 +165,7 @@ export function mountInlineThemeVars(
       controls.set(name, { layer, previous });
       active.set(name, layer);
       mountedControls.set(style, active);
-      writeDeclaration(style, name, controlValue({ layer }));
+      writeControl(style, name, { layer });
     }
   } catch (error) {
     restore();

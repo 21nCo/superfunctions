@@ -175,6 +175,27 @@ describe('coarse control sizes', () => {
     }
   });
 
+  it('restores a direct inline edit when removing a later ordinary mount', () => {
+    const key = '--uifn-control-size-md';
+    const inline = new Map([[key, { value: '1rem', priority: '' }]]);
+    const root = {
+      style: {
+        setProperty: (name: string, value: string, priority = '') => inline.set(name, { value, priority }),
+        getPropertyValue: (name: string) => inline.get(name)?.value ?? '',
+        getPropertyPriority: (name: string) => inline.get(name)?.priority ?? '',
+      },
+    };
+
+    const earlier = mountTheme('uifn-light', { root });
+    root.style.setProperty(key, '4rem', 'important');
+    const later = mountTheme('uifn-dark', { root });
+    expect(inline.get(key)).toEqual({ value: '2.5rem', priority: '' });
+    later.unmount();
+    expect(inline.get(key)).toEqual({ value: '4rem', priority: 'important' });
+    earlier.unmount();
+    expect(inline.get(key)).toEqual({ value: '1rem', priority: '' });
+  });
+
   it('restores the root and removes the pointer listener when stylesheet adoption fails', () => {
     const pointer = new EventTarget() as EventTarget & { matches: boolean };
     pointer.matches = true;
