@@ -57,10 +57,17 @@ export function parseFrontmatter(raw) {
       const escapes = { n: "\n", t: "\t", '"': '"', "\\": "\\", "/": "/" };
       value = value.slice(1, -1).replace(/\\(["\\/nt])/g, (_, char) => escapes[char]);
     } else if (value) {
-      // A plain scalar continues on more-indented lines; they fold into one line.
-      while (index + 1 < lines.length && /^\s+\S/.test(lines[index + 1])) {
+      // A plain scalar continues on more-indented lines, which fold into one line. A comment
+      // (`#` at the start of a line or after a space) ends it.
+      const comment = /(?:^|\s)#.*$/;
+      let ended = comment.test(value);
+      value = value.replace(comment, "").trim();
+      while (!ended && index + 1 < lines.length && /^\s+\S/.test(lines[index + 1])) {
+        const next = lines[index + 1].trim();
+        if (next.startsWith("#")) break;
         index += 1;
-        value += ` ${lines[index].trim()}`;
+        ended = comment.test(next);
+        value += ` ${next.replace(comment, "").trim()}`;
       }
     }
     data[field[1]] = value;
