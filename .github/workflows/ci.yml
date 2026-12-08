@@ -300,14 +300,15 @@ jobs:
           ./node_modules/.bin/turbo run build typecheck test lint --dry=json > "$RUNNER_TEMP/turbo-dry-run.json"
           node scripts/turbo-cache-merge.mjs --record prepare --baseline --steps-dir "$RUNNER_TEMP/turbo-steps"
 
+      # Build, typecheck and lint cap Turbo at one concurrent task per runner vCPU.
       - name: Build
         if: needs.plan.outputs.has_js_build == 'true'
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run build --summarize || status=$?
+            ./node_modules/.bin/turbo run build --concurrency=100% --summarize || status=$?
           else
-            ./node_modules/.bin/turbo run build --summarize ${{ needs.plan.outputs.js_build_filters }} || status=$?
+            ./node_modules/.bin/turbo run build --concurrency=100% --summarize ${{ needs.plan.outputs.js_build_filters }} || status=$?
           fi
           node scripts/turbo-cache-merge.mjs --record build --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
@@ -325,9 +326,9 @@ jobs:
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run typecheck --summarize || status=$?
+            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize || status=$?
           else
-            ./node_modules/.bin/turbo run typecheck --summarize ${{ needs.plan.outputs.js_typecheck_filters }} || status=$?
+            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize ${{ needs.plan.outputs.js_typecheck_filters }} || status=$?
           fi
           node scripts/turbo-cache-merge.mjs --record typecheck --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
@@ -371,9 +372,9 @@ jobs:
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run lint --summarize || status=$?
+            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize || status=$?
           else
-            ./node_modules/.bin/turbo run lint --summarize ${{ needs.plan.outputs.js_lint_filters }} || status=$?
+            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize ${{ needs.plan.outputs.js_lint_filters }} || status=$?
           fi
           node scripts/turbo-cache-merge.mjs --record lint --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
