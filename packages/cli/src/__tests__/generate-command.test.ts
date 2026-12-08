@@ -1180,6 +1180,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(await version(authNamespace)).toBe('9007199254740993');
           await client.query(`UPDATE ${tracker} SET version = 3 WHERE namespace = '${authNamespace}'`);
         }
+        if (!disableTransactions) {
+          await client.query(`ALTER TABLE ${tracker} ALTER COLUMN version TYPE numeric(18, 2);
+            UPDATE ${tracker} SET version = 3.01 WHERE namespace = '${authNamespace}'`);
+          await expectPostgresRefusal(/tracker version for tenant_auth.*safe integer/);
+          expect(await version(authNamespace)).toBe('3.01');
+          await client.query(`UPDATE ${tracker} SET version = 3 WHERE namespace = '${authNamespace}'`);
+        }
         const refuseUnchanged = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
           await expectPostgresRefusal(diagnostic, options);
           expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);

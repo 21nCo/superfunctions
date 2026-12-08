@@ -195,7 +195,7 @@ export function quotePostgresIdentifier(name: string): string {
 }
 
 export function postgresSchemaVersion(value: unknown, namespace: string): number {
-  const version = typeof value === 'bigint' || (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : value;
+  const version = typeof value === 'bigint' || (typeof value === 'string' && /^\d+(?:\.0+)?$/.test(value)) ? Number(value) : value;
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
     throw new Error(`Cannot verify PostgreSQL tracker version for ${namespace}: expected a nonnegative safe integer.`);
   }
