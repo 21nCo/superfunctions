@@ -795,9 +795,9 @@ function kyselyPostgresHistoryReceipt(
   const namespace = postgresString(plan.namespace);
   const digest = postgresString(createHash('sha256').update(JSON.stringify([batch, plan.namespace, down, statements])).digest('hex'));
   const batchId = postgresString(batch.id);
-  const operation = `(${batchId} || ':' || application_oid || ':' || ${digest})`;
+  const operation = `(${batchId} || ':' || application_oid || ':' || tracker_oid || ':' || ${digest})`;
   const sameBatch = `pg_catalog.split_part(operation, ':', 1) = ${batchId}`;
-  const binding = `pg_catalog.split_part(operation, ':', 2) = application_oid`;
+  const binding = `pg_catalog.split_part(operation, ':', 2) = application_oid AND pg_catalog.split_part(operation, ':', 3) = tracker_oid`;
   const signature = postgresString(postgresHistoryReceiptComment);
   const receiptError = postgresString(`Cannot verify PostgreSQL migration history receipts at ${receipts}`);
   const columns = postgresHistoryReceiptColumns.map((column) => `${column} pg_catalog.text NOT NULL`).join(', ');
@@ -814,7 +814,7 @@ function kyselyPostgresHistoryReceipt(
     IF receipt_mismatch IS NOT NULL OR NOT EXISTS (
       SELECT FROM pg_catalog.pg_class WHERE oid = ${oid} AND relkind = 'r' AND relpersistence = 'p'
         AND pg_catalog.obj_description(oid, 'pg_class') = ${signature}) THEN
-      RAISE EXCEPTION USING MESSAGE = ${receiptError} || COALESCE(': incompatible columns ' || receipt_mismatch, '');
+      RAISE EXCEPTION USING MESSAGE = ${receiptError} || COALESCE(': incompatible ' || receipt_mismatch, '');
     END IF;
   END IF;
   IF EXISTS (SELECT FROM ${receipts} WHERE ${sameBatch} AND NOT (${binding}))
@@ -839,14 +839,14 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
   const [schema, trackerName, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
   const table = `${schema}.${trackerName}`;
   const record = `${schema}.${quotePostgresIdentifier(postgresBatchTable(tracker))}`;
-  const comment = `(${postgresString(postgresBatchComment + JSON.stringify(batch) + ':')} || application_oid)`;
+  const comment = `(${postgresString(postgresBatchComment + JSON.stringify(batch) + ':')} || application_oid || ':' || tracker_oid)`;
   const schemaOid = `pg_catalog.to_regnamespace(${postgresString(quotePostgresIdentifier(batch.schema))})::pg_catalog.oid::pg_catalog.text`;
   const recordOid = `pg_catalog.to_regclass(${postgresString(record)})`;
   const current = (namespace: string) => `COALESCE((SELECT ${version} FROM ${table} WHERE ${key} = ${namespace}), 0)`;
   const anyVersion = (predicate: (before: number, after: number) => string) => '(' + batch.members.map(
     ({ namespace, fromVersion, toVersion }) => `${current(postgresString(namespace))} ${down ? predicate(toVersion, fromVersion) : predicate(fromVersion, toVersion)}`,
   ).join(' OR ') + ')';
-  const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace} in ${batch.schema}: ` +
+  const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace} in ${batch.schema} (tracker ${table}): ` +
     'the application schema, batch record or tracker versions changed. Inspect the tracker and regenerate before retrying.');
   const pending = anyVersion((_before, after) => `<> ${after}`);
   const ownVersion = current(postgresString(plan.namespace));
@@ -858,11 +858,13 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
   // One statement works both in autocommit and in a runner's existing transaction.
   const body = `DECLARE
   application_oid pg_catalog.text;
+  tracker_oid pg_catalog.text;
   ${receipt ? 'receipt_mismatch pg_catalog.text;' : ''}
 BEGIN
   LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE;
   application_oid := ${schemaOid};
-  IF application_oid IS NULL
+  tracker_oid := pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid::pg_catalog.text;
+  IF application_oid IS NULL OR tracker_oid IS NULL
      OR (${recordOid} IS NOT NULL AND pg_catalog.obj_description(${recordOid}, 'pg_class') IS DISTINCT FROM ${comment})
      OR ${anyVersion((before, after) => `NOT IN (${before}, ${after})`)} THEN
     RAISE EXCEPTION USING MESSAGE = ${error};

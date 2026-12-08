@@ -1209,10 +1209,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
           async transformResult({ result }) { return result; },
         };
         await withKyselyMigrator(client, trackingName, async (migrator) => {
-          for (const column of ['operation_renamed text', 'operation integer']) {
+          for (const [column, alteration, problem] of [
+            ['operation_renamed text', '', 'column operation'],
+            ['operation integer', '', 'column operation'],
+            ['operation text', `ALTER TABLE ${receipts} ADD CONSTRAINT test_reject_receipt CHECK (false) NOT VALID`, 'constraint test_reject_receipt'],
+            ['operation text', `CREATE UNIQUE INDEX test_single_receipt ON ${receipts} ((true))`, 'unique index test_single_receipt'],
+            ['operation text', `ALTER TABLE ${receipts} ENABLE ROW LEVEL SECURITY`, 'row-level security'],
+          ]) {
             await client.query(`CREATE TABLE ${receipts} (namespace text NOT NULL, ${column} NOT NULL, tracker_row text NOT NULL);
-              COMMENT ON TABLE ${receipts} IS '${postgresHistoryReceiptComment}'`);
-            const diagnostic = /migration history receipts at .*_superfunctions_history_.*incompatible columns .*operation/;
+              COMMENT ON TABLE ${receipts} IS '${postgresHistoryReceiptComment}'; ${alteration}`);
+            const diagnostic = new RegExp(`migration history receipts at .*_superfunctions_history_.*incompatible .*${problem}`);
             await expectPostgresRefusal(diagnostic, { dryRun: authFirst });
             expect((await migrator.migrateUp()).error).toMatchObject({ message: expect.stringMatching(diagnostic) });
             expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
@@ -1220,21 +1226,39 @@ describe('generate-migration AuthFn v4 preflight', () => {
             await client.query(`DROP TABLE ${receipts}`);
           }
           await client.query(`SET search_path TO ${sibling}, ${schema}, pg_catalog`);
-          const rejectSchemaReplacement = async (step: () => ReturnType<Migrator['migrateUp']>, active: boolean) => {
+          const rejectReplacements = async (step: () => ReturnType<Migrator['migrateUp']>, active: boolean) => {
             const backup = '"AuthFn Fixture Backup"';
+            const oldTracker = `${sibling}.test_original_tracker`;
             const snapshot = await trackerSnapshot();
             const applied = await history();
-            await client.query(`ALTER SCHEMA ${schema} RENAME TO ${backup}; CREATE SCHEMA ${schema}`);
-            try {
-              if (active) await expectPostgresRefusal(/recorded application schema AuthFn Fixture.*changed/, { dryRun: authFirst });
-              expect((await step()).error).toMatchObject({ message: expect.stringMatching(
-                /Cannot apply PostgreSQL migration batch.*in AuthFn Fixture.*application schema.*changed/,
-              ) });
+            for (const { replace, restore, refusal, apply } of [
+              {
+                replace: `ALTER SCHEMA ${schema} RENAME TO ${backup}; CREATE SCHEMA ${schema}`,
+                restore: `DROP SCHEMA ${schema} CASCADE; ALTER SCHEMA ${backup} RENAME TO ${schema}`,
+                refusal: /recorded application schema AuthFn Fixture.*changed/,
+                apply: /Cannot apply PostgreSQL migration batch.*in AuthFn Fixture.*application schema.*changed/,
+              },
+              {
+                replace: `ALTER TABLE ${tracker} RENAME TO test_original_tracker;
+                  CREATE TABLE ${tracker} (LIKE ${oldTracker} INCLUDING ALL); INSERT INTO ${tracker} SELECT * FROM ${oldTracker}`,
+                restore: `DROP TABLE ${tracker}; ALTER TABLE ${oldTracker} RENAME TO ${trackerName}`,
+                refusal: /recorded tracker AuthFn Sibling.*_superfunctions_schema_versions changed/,
+                apply: /Cannot apply PostgreSQL migration batch.*tracker .*_superfunctions_schema_versions.*changed/,
+              },
+            ]) {
+              await client.query(replace);
+              try {
+                const target = await trackerSnapshot();
+                const tables = await relations();
+                if (active) await expectPostgresRefusal(refusal, { dryRun: authFirst });
+                expect((await step()).error).toMatchObject({ message: expect.stringMatching(apply) });
+                expect(await trackerSnapshot()).toEqual(target);
+                expect(await history()).toEqual(applied);
+                expect(await relations()).toEqual(tables);
+              } finally {
+                await client.query(restore);
+              }
               expect(await trackerSnapshot()).toEqual(snapshot);
-              expect(await history()).toEqual(applied);
-              expect(await relations()).toEqual([null, null]);
-            } finally {
-              await client.query(`DROP SCHEMA ${schema} CASCADE; ALTER SCHEMA ${backup} RENAME TO ${schema}`);
             }
           };
           await client.query(`UPDATE ${tracker} SET version = version + 1 WHERE namespace IN ($1, 'plugfn')`, [authNamespace]);
@@ -1246,7 +1270,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
             const step = up ? () => migrator.migrateUp() : () => migrator.migrateDown();
             const order = up ? [0, 1] : [1, 0];
             for (const [position, index] of order.entries()) {
-              if (position || !up) await rejectSchemaReplacement(step, position > 0);
+              if (position || !up) await rejectReplacements(step, position > 0);
               const initial = await trackerSnapshot();
               const initialHistory = await history();
               const initialRelations = await relations();
@@ -1269,7 +1293,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
                 expect(interruptedRelations).toEqual(initialRelations);
               }
               interrupt = undefined;
-              if (disableTransactions) await rejectSchemaReplacement(step, position === 0);
+              if (disableTransactions) await rejectReplacements(step, position === 0);
               expect((await step()).error).toBeUndefined();
               expect(await history()).toEqual(up ? names.slice(0, position + 1) : names.slice(0, index));
               if (disableTransactions) {

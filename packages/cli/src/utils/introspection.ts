@@ -109,12 +109,12 @@ export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersi
   if (!row) return undefined;
   const invalid = new Error(`Cannot verify PostgreSQL migration batch record ${tracker.schema}.${name}. Check the reserved relation and resume with the original migration files.`);
   if (row.kind !== 'r' || !row.batch_comment?.startsWith(postgresBatchComment)) throw invalid;
-  const separator = row.batch_comment.lastIndexOf(':');
-  const schemaOid = row.batch_comment.slice(separator + 1);
-  if (!/^\d+$/.test(schemaOid)) throw invalid;
+  const identity = row.batch_comment.match(/:(\d+):(\d+)$/);
+  if (!identity) throw invalid;
+  const [suffix, schemaOid, trackerOid] = identity;
   let batch: PostgresMigrationBatch;
   try {
-    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length, separator));
+    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length, -suffix.length));
   } catch {
     throw invalid;
   }
@@ -125,20 +125,38 @@ export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersi
       !Number.isSafeInteger(member.toVersion) || member.fromVersion < 0 || member.fromVersion >= member.toVersion) ||
     new Set(batch.members.map(({ namespace }) => namespace)).size !== batch.members.length) throw invalid;
   const { rows: [current] } = await postgresQuery(db,
-    'SELECT pg_catalog.to_regnamespace(pg_catalog.quote_ident($1))::pg_catalog.oid::pg_catalog.text AS oid', [batch.schema]);
-  if (current?.oid !== schemaOid) {
+    `SELECT pg_catalog.to_regnamespace(pg_catalog.quote_ident($1))::pg_catalog.oid::pg_catalog.text AS schema_oid,
+      pg_catalog.to_regclass($2)::pg_catalog.oid::pg_catalog.text AS tracker_oid`,
+    [batch.schema, `${quotePostgresIdentifier(tracker.schema)}.${quotePostgresIdentifier(tracker.table)}`]);
+  if (current?.schema_oid !== schemaOid) {
     throw new Error(`Cannot resume PostgreSQL migration batch ${batch.id}: recorded application schema ${batch.schema} changed. Restore the original schema before retrying.`);
+  }
+  if (current.tracker_oid !== trackerOid) {
+    throw new Error(`Cannot resume PostgreSQL migration batch ${batch.id}: recorded tracker ${tracker.schema}.${tracker.table} changed. Restore the original tracker before retrying.`);
   }
   return batch;
 }
 
 export function postgresHistoryReceiptMismatch(oid: string) {
-  return `(SELECT pg_catalog.string_agg(COALESCE(expected.name, actual.name), ', ')
+  return `(SELECT pg_catalog.string_agg(problem, ', ' ORDER BY problem) FROM (
+    SELECT 'column ' || COALESCE(expected.name, actual.name) AS problem
     FROM pg_catalog.unnest(ARRAY[${postgresHistoryReceiptColumns.map((name) => `'${name}'`).join(', ')}]) expected(name)
     FULL JOIN (SELECT attname::pg_catalog.text AS name, atttypid, attnotnull, attgenerated, attidentity
       FROM pg_catalog.pg_attribute WHERE attrelid = ${oid} AND attnum > 0 AND NOT attisdropped) actual USING (name)
     WHERE expected.name IS NULL OR NOT COALESCE(actual.atttypid = 'pg_catalog.text'::pg_catalog.regtype
-      AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '', false))`;
+      AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '', false)
+    UNION ALL SELECT 'constraint ' || conname::pg_catalog.text
+      FROM pg_catalog.pg_constraint WHERE conrelid = ${oid} AND contype <> 'n'
+    UNION ALL SELECT 'unique index ' || idx.relname::pg_catalog.text
+      FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+      WHERE i.indrelid = ${oid} AND i.indisunique
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = i.indrelid AND conindid = i.indexrelid)
+    UNION ALL SELECT 'trigger ' || tgname::pg_catalog.text
+      FROM pg_catalog.pg_trigger WHERE tgrelid = ${oid} AND NOT tgisinternal
+    UNION ALL SELECT 'rule ' || rulename::pg_catalog.text
+      FROM pg_catalog.pg_rewrite WHERE ev_class = ${oid}
+    UNION ALL SELECT 'row-level security' FROM pg_catalog.pg_class WHERE oid = ${oid} AND relrowsecurity
+  ) mismatches)`;
 }
 
 export async function assertPostgresHistoryReceiptTarget(db: any, tracker: PostgresVersionTracker) {
@@ -146,7 +164,7 @@ export async function assertPostgresHistoryReceiptTarget(db: any, tracker: Postg
   const row = await readPostgresReservedRelation(db, tracker.schema, name, true);
   if (row && (row.kind !== 'r' || row.batch_comment !== postgresHistoryReceiptComment || row.mismatch)) {
     throw new Error(`Cannot verify PostgreSQL migration history receipts at ${tracker.schema}.${name}` +
-      `${row.mismatch ? `: incompatible columns ${row.mismatch}` : ''}. Check the reserved relation before retrying.`);
+      `${row.mismatch ? `: incompatible ${row.mismatch}` : ''}. Check the reserved relation before retrying.`);
   }
 }
 

@@ -204,9 +204,9 @@ establish the application schema.
 Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
 use a model schema or a resolvable datasource schema. Correct the tracker if its relation is
 unknown or its version disagrees with the adapter's read.
-Mixed AuthFn upgrades record the identity of the application schema beside the tracker until
-all files apply. If the schema is renamed or replaced during the upgrade, restore the original
-schema under its original name before resuming. The migration
+Mixed AuthFn upgrades record the identities of the application schema and the tracker until
+all files apply. If either is renamed or replaced during the upgrade, restore it under its
+original name before resuming. The migration
 role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
 keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
 If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
