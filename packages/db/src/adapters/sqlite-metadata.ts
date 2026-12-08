@@ -24,7 +24,25 @@ function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, 
   const catalogs = platform === 'd1'
     ? "json_array(json_array('main', 0), json_array('temp', 1))"
     : '(SELECT json_group_array(json_array(name, seq)) FROM pragma_database_list())';
-  const nameBounds = checkedSchemas.length > 0 ? ', CAST(? AS BLOB) AS lower_bound, CAST(? AS BLOB) AS upper_bound' : '';
+  const checksAbsence = checkedSchemas.length > 0;
+  const nameBytes = checksAbsence ? ', CAST(? AS BLOB) AS uppercase_name, CAST(? AS BLOB) AS lowercase_name' : '';
+  // Even BINARY can be redefined. Use BLOB comparisons and trust SQLite's
+  // length/substr built-ins as we do its json_* functions. Enumerating the byte
+  // positions in SQL keeps the statement size fixed for long identifiers.
+  const namePositions = checksAbsence ? `, name_positions(position) AS (
+    SELECT 1 FROM requested WHERE length(lowercase_name) > 0
+    UNION ALL
+    SELECT position + 1 FROM name_positions CROSS JOIN requested WHERE position < length(lowercase_name)
+  )` : '';
+  const matchingName = `catalog.name IS NULL OR (
+    length(CAST(catalog.name AS BLOB)) = length(r.lowercase_name)
+    AND NOT EXISTS (
+      SELECT 1 FROM name_positions AS p
+      WHERE substr(CAST(catalog.name AS BLOB), p.position, 1) NOT IN (
+        substr(r.uppercase_name, p.position, 1), substr(r.lowercase_name, p.position, 1)
+      )
+    )
+  )`;
   const details = selected ? `
     'ddl', (SELECT sql FROM ${sqliteCatalog(selected.schema)}
       WHERE CAST(name AS BLOB) = CAST(s.name AS BLOB) AND CAST(type AS BLOB) = CAST('table' AS BLOB)),
@@ -33,11 +51,11 @@ function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, 
       FROM pragma_foreign_key_list(s.name, s.schema) AS f))
   ` : `
     'checkedCatalogs', json_array(${checkedSchemas.map((schema) =>
-      `json((SELECT json_group_array(json_array(name, type)) FROM ${sqliteCatalog(schema)}
-        WHERE name IS NULL OR CAST(name AS BLOB) BETWEEN r.lower_bound AND r.upper_bound))`).join(', ')})
+      `json((SELECT json_group_array(json_array(catalog.name, catalog.type))
+        FROM ${sqliteCatalog(schema)} AS catalog WHERE ${matchingName}))`).join(', ')})
   `;
   return `
-  WITH requested AS (SELECT ? AS name${nameBounds})${selected ? ', selected AS (SELECT ? AS name, ? AS schema)' : ''}
+  WITH${checksAbsence ? ' RECURSIVE' : ''} requested AS (SELECT ? AS name${nameBytes})${namePositions}${selected ? ', selected AS (SELECT ? AS name, ? AS schema)' : ''}
   SELECT ' ' || json_object(
     'catalogs', json(${catalogs}),
     'tables', json((SELECT json_group_array(json_array(t.schema, t.name, t.type, t.ncol))
@@ -66,8 +84,6 @@ export async function readSqliteModel(
 
     // table_list can be hidden by an authorizer. Check the same search set
     // against sqlite_schema before reporting a table absent.
-    // The ASCII uppercase and lowercase spellings give the tightest single
-    // byte range covering every case variant, independent of collations.
     // Keep redacted (NULL) names so they prevent a confirmed absence.
     const uppercaseName = mapping.table.replace(/[a-z]/g, (letter) => letter.toUpperCase());
     const requestedName = foldIdentifier(mapping.table);

@@ -165,9 +165,12 @@ test('uses native SQLite lookup for case-variant table and catalog names', async
 
 test('bounds the SQLite catalog entries returned when confirming table absence', async (t) => {
   const { query } = openNodeSqlite(t, [`
-    CREATE TABLE zzz_unrelated (id INTEGER PRIMARY KEY);
+    CREATE TABLE apple (id INTEGER PRIMARY KEY);
+    CREATE TABLE MISSING_x (id INTEGER PRIMARY KEY);
+    CREATE TEMP TABLE another (id INTEGER PRIMARY KEY);
     ATTACH ':memory:' AS aux;
-    CREATE TABLE aux.zzz_unrelated (id INTEGER PRIMARY KEY);
+    CREATE TABLE aux.Other_Table (id INTEGER PRIMARY KEY);
+    CREATE TABLE aux.Mississ (id INTEGER PRIMARY KEY);
   `]);
   const checkedCatalogs = [];
   const captureAbsence = async (sql, params) => {
@@ -216,7 +219,7 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     ['table_list', table, unverifiedAbsence, [/pragma_table_list\(([^)]+)\)/g, "pragma_table_list($1 || '-hidden')"]],
     ['table_list for the mapped table', table, unverifiedAbsence, hideTableListForName],
     ['table_list and table_xinfo for the mapped table', table, unverifiedAbsence, hideTableListForName, hideTableXinfo],
-    ['table_list and table_xinfo for an attached table', 'attached_only', unverifiedAttachedAbsence,
+    ['table_list and table_xinfo for an attached table', 'ATTACHED_ONLY', unverifiedAttachedAbsence,
       hideTableListForName, hideTableXinfo],
     ['table_xinfo', table, 'SQLite returned incomplete column metadata for the table', hideTableXinfo],
     ['foreign_key_list', table, unverifiedForeignKeys, hideForeignKeys],
