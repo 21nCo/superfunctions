@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Report whether the configured storage adapter accepted the last appearance profile change.
+
 ## 0.0.10
 
 - Apply a resolved appearance and select saved profiles before first paint.

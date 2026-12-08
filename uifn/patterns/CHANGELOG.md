@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.10
+
+- Update exact UIfn package versions for the profile persistence change.
+
 ## 0.2.0-experimental.9
 
 - Update exact UIfn package versions for shape-aware styled components.

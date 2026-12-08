@@ -305,6 +305,39 @@ describe('appearance profile store', () => {
     expect(store.active?.appearance).toEqual(night);
     expect(store.remove(profile.id)).toBe(true);
     expect(store.active).toBeUndefined();
+    expect(store.lastPersistenceSucceeded).toBe(false);
+  });
+
+  it.each(['custom', 'browser'] as const)('reports failed mutations and recovery through a %s adapter', (kind) => {
+    const backing = createMemoryProfileStorage();
+    const get = (key: string) => backing.get(key) ?? null;
+    const set = vi.fn(backing.set);
+    const remove = vi.fn(backing.remove);
+    const storage = kind === 'browser'
+      ? createLocalStorageProfileStorage({ getItem: get, setItem: set, removeItem: remove })
+      : { get, set, remove };
+    const fail = () => { throw new Error('test-storage-write-blocked'); };
+    const store = createProfileStore(storage, { createId: () => 'test-profile-id' });
+    expect(store.lastPersistenceSucceeded).toBeUndefined();
+    const { id } = store.save('Night', night);
+    expect(store.lastPersistenceSucceeded).toBe(true);
+
+    set.mockImplementationOnce(fail);
+    expect(store.rename(id, 'Late Night').name).toBe('Late Night');
+    expect(store.lastPersistenceSucceeded).toBe(false);
+    expect(createProfileStore(storage).list()[0]?.name).toBe('Night');
+    expect(store.remove('test-missing-id')).toBe(false);
+    expect(store.lastPersistenceSucceeded).toBe(false);
+
+    store.select(id);
+    expect(store.lastPersistenceSucceeded).toBe(true);
+    expect(createProfileStore(storage).active?.name).toBe('Late Night');
+
+    remove.mockImplementationOnce(fail);
+    expect(store.remove(id)).toBe(true);
+    expect(store.list()).toEqual([]);
+    expect(store.lastPersistenceSucceeded).toBe(false);
+    expect(createProfileStore(storage).active?.name).toBe('Late Night');
   });
 
   it('restores the selected profile through a working browser storage adapter', () => {
