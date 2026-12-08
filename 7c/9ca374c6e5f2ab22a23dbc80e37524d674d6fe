@@ -1,0 +1,33 @@
+reviewfn/core/src/coordinator.ts
+  s_89f357bba3b89c::t_724afbad8d5af6 198,202
+reviewfn/core/src/redaction.ts
+  s_89f357bba3b89c::t_c6d4d50937d563 1-2,122-130,134-142,178,194,196-203,205,211,215,218,221,224
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_52a9180b7b5df9::t_036c1ff85cc5c7 88-90,104-105,119-120,126,133,135,137-141,166,177-180
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_89f357bba3b89c::t_d24eb7834d6635 1010-1011,1025-1037,1045-1051,1054,1058-1061,1063-1068,1071-1072
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c9ca374c6e5f2ab22a23dbc80e37524d674d6fe",
+  "prompts": {},
+  "sessions": {
+    "s_52a9180b7b5df9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d2405ac-d720-46a1-a632-e6626a44fdbe",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_89f357bba3b89c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d859e52-ff34-4f9b-8dd2-45b883e6fec9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

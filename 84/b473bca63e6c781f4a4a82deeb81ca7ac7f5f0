@@ -1,0 +1,14 @@
+package-lock.json
+  h_2d4740d904158b 13259-13262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "84b473bca63e6c781f4a4a82deeb81ca7ac7f5f0",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
