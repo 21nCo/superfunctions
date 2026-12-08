@@ -26,11 +26,14 @@ function renderSsr(props: Record<string, unknown>): string {
   }
 }
 
+const mounted: Array<ReturnType<typeof hydrate>> = [];
+
 /** Hydrate strictly: a mismatch throws instead of remounting, and any warning fails the test. */
 function hydrateStrict(container: HTMLElement, props: Record<string, unknown>) {
   const warn = vi.spyOn(console, 'warn');
   const error = vi.spyOn(console, 'error');
   const app = hydrate(AriaReferencesHarness, { target: container, props, recover: false });
+  mounted.push(app);
   return {
     app,
     assertQuiet() {
@@ -40,7 +43,10 @@ function hydrateStrict(container: HTMLElement, props: Record<string, unknown>) {
   };
 }
 
+// Runs after a failed hydration or assertion too, so one test cannot leak into the next.
 afterEach(() => {
+  for (const app of mounted.splice(0)) unmount(app);
+  document.body.replaceChildren();
   vi.restoreAllMocks();
 });
 
@@ -92,7 +98,7 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
 
     const serverControl = byTestId(container, 'field-control');
     const serverToast = byTestId(container, 'toast-root');
-    const { app, assertQuiet } = hydrateStrict(container, props);
+    const { assertQuiet } = hydrateStrict(container, props);
     await settle();
     assertQuiet();
     // Hydration adopted the server nodes rather than mounting fresh ones.
@@ -101,9 +107,6 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
     expect(byTestId(container, 'field-control').hasAttribute('aria-describedby')).toBe(false);
     expect(byTestId(container, 'toast-root').hasAttribute('aria-describedby')).toBe(false);
     expect(byTestId(container, 'segment-root').hasAttribute('aria-labelledby')).toBe(false);
-    unmount(app);
-    container.remove();
-    document.body.replaceChildren();
   });
 
   it('keeps references whose targets the server rendered', async () => {
@@ -114,7 +117,7 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
 
     const serverControl = byTestId(container, 'field-control');
     const serverId = serverControl.id;
-    const { app, assertQuiet } = hydrateStrict(container, props);
+    const { assertQuiet } = hydrateStrict(container, props);
     await settle();
     assertQuiet();
     expect(byTestId(container, 'field-control')).toBe(serverControl);
@@ -123,8 +126,5 @@ describe('Svelte ARIA id references across SSR and hydration', () => {
       .toContain(byTestId(container, 'field-description').id);
     expect(byTestId(container, 'segment-root').getAttribute('aria-labelledby'))
       .toBe(byTestId(container, 'segment-label').id);
-    unmount(app);
-    container.remove();
-    document.body.replaceChildren();
   });
 });
