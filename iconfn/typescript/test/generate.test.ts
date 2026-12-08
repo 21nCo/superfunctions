@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,7 +10,8 @@ import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, readdirSync: vi.fn(fs.readdirSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, accessSync: vi.fn(fs.accessSync), readdirSync: vi.fn(fs.readdirSync), openSync: vi.fn(fs.openSync),
+    readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -42,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(accessSync).mockReset();
   vi.mocked(readdirSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
@@ -213,6 +215,17 @@ describe("iconfn generate", () => {
     expect(JSON.parse(pendingContents).pendingOutputs).toEqual(["iconfn.config.json"]);
     expect(await run("--check")).toBe(1);
     expect(readFileSync(lockPath, "utf8")).toBe(pendingContents);
+    const { accessSync: realAccess } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(accessSync).mockImplementation((path, mode) => {
+      if (String(path).endsWith("iconfn.lock.json") && mode === constants.W_OK) {
+        throw Object.assign(new Error("test lock file is read-only"), { code: "EACCES" });
+      }
+      realAccess(path, mode);
+    });
+    config();
+    expect(await run()).toBe(2);
+    expect(readFileSync(lockPath, "utf8")).toBe(pendingContents);
+    config(["plain:mark"]);
     expect(await run()).toBe(0);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
   });

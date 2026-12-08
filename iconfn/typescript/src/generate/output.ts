@@ -122,7 +122,9 @@ function assertLockContents(path: string, expected?: string): void {
 
 function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
   const { directory, previous, pending, complete, rollback } = lock;
-  if (previous !== undefined) accessSync(lockPath, constants.W_OK);
+  // A group member can finish an already-approved update by replacing the
+  // lock in its writable parent, even when the lock itself is read-only.
+  if (previous !== undefined && previous !== pending) accessSync(lockPath, constants.W_OK);
 
   withStagedWrite(directory, complete, (finished) => {
     withStagedWrite(directory, rollback, (before) => {
