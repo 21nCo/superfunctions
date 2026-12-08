@@ -260,6 +260,15 @@ describe('semantic token validation', () => {
     expect(() => validateContrastPair('oklch(0.5 1e200 240)', '#fff')).toThrowError(UIFnTokenError);
   });
 
+  it('compares text contrast with its minimum before rounding', () => {
+    const foreground = 'oklch(0.568246372676221 0 0)';
+    expect(contrastRatio(foreground, '#fff')).toBe(4.5);
+    expect(() => validateContrastPair(foreground, '#fff')).toThrow(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: { contrastRatio: expect.closeTo(4.497, 3), minimum: 4.5 },
+    }));
+  });
+
   it('TV-STYLE-001 resolves typed references with explicit fallbacks', () => {
     const theme = cloneTheme(completeTheme());
     const surface = (theme.tokens.color as Record<string, Record<string, Record<string, unknown>>>).surface;

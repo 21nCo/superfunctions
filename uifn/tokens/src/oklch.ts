@@ -238,7 +238,7 @@ export function validateContrastPair(
   background: string,
   minimum = CONTRAST_MINIMUM
 ): { ok: true; contrastRatio: number; minimum: number } {
-  const ratio = contrastRatio(foreground, background);
+  const ratio = measureContrastRatio(foreground, background);
 
   if (ratio < minimum) {
     throw new UIFnTokenError('UIFN_CONTRAST_BUDGET', 'Token contrast is below the required minimum.', {
@@ -249,7 +249,7 @@ export function validateContrastPair(
 
   return {
     ok: true,
-    contrastRatio: ratio,
+    contrastRatio: Math.round(ratio * 100) / 100,
     minimum,
   };
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.5
+
+- Update the exact patterns dependency for token and registry hardening.
+
 ## 0.1.0-experimental.4
 
 - Update the exact patterns dependency for brand palette support.
