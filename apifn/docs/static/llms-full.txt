@@ -325,7 +325,8 @@ Exit codes: `0` all passed · `1` failures/errors · `2` load/run error.
 
 The one command a developer or CI runs: it regenerates the spec from the router in memory (the
 `generate` code path), fails when the committed spec is stale, validates it, diffs it against a
-base and fails a breaking change unless the contract version (`info.version`) was bumped. The
+base and fails a breaking change unless the contract version (`info.version`) was bumped as the
+version rule below requires (a new major, or a new minor while the major is `0`). The
 comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
@@ -808,7 +809,7 @@ const jar = createCookieJar();
 const client = createFetchHttpClient({ cookieJar: jar, followRedirects: true, maxRedirects: 10 });
 ```
 
-The built-in fetch client handles redirects manually, strips sensitive headers on cross-origin redirects, downgrades 303 to GET, and injects/stores cookies via the jar.
+The built-in fetch client handles redirects manually, strips the `authorization`, `cookie`, `proxy-authorization`, `x-api-key` and `x-auth-token` headers on cross-origin redirects (other headers, including those listed in `redactHeaders`, are forwarded, so turn off `followRedirects` for requests that carry credentials in other headers), downgrades 303 to GET, and injects/stores cookies via the jar.
 
 ## License
 
@@ -1544,7 +1545,7 @@ Use the generators directly when you need a mock payload without a server.
 
 ### generateResponse
 
-Pick the first 2xx response for an operation (or, with none, the first response) and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and a `default`-only response has no usable status, so neither can be served.
+Sort the operation's response keys as strings and pick the first that starts with `2` (or, with none, the first sorted key), so `200` is chosen over a `201` declared before it and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and a `default`-only response has no usable status, so neither can be served.
 
 ```typescript
 import { generateResponse } from "@apifn/mock";
@@ -2310,7 +2311,7 @@ npm install @apifn/svelte
 | `baseUrl` | `string` | `spec.servers[0].url`, else `https://api.example.com` | Base URL for Try-It requests |
 | `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Color theme |
 | `showHistory` | `boolean` | `true` | Show the request history tab |
-| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics) |
+| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics). Polling starts only if it is set when the explorer mounts |
 | `watchfnInterval` | `number` | `10000` | Metrics polling interval in ms |
 | `rateLimits` | `Record<string, RateLimitInfo>` | — | Rate-limit badges, keyed `"METHOD /path"` |
 

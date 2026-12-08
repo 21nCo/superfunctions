@@ -48,7 +48,7 @@ npm install @apifn/svelte
 | `baseUrl` | `string` | `spec.servers[0].url`, else `https://api.example.com` | Base URL for Try-It requests |
 | `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Color theme |
 | `showHistory` | `boolean` | `true` | Show the request history tab |
-| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics) |
+| `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics). Polling starts only if it is set when the explorer mounts |
 | `watchfnInterval` | `number` | `10000` | Metrics polling interval in ms |
 | `rateLimits` | `Record<string, RateLimitInfo>` | — | Rate-limit badges, keyed `"METHOD /path"` |
 

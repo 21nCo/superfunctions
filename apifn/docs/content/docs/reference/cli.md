@@ -116,7 +116,8 @@ Exit codes: `0` all passed · `1` failures/errors · `2` load/run error.
 
 The one command a developer or CI runs: it regenerates the spec from the router in memory (the
 `generate` code path), fails when the committed spec is stale, validates it, diffs it against a
-base and fails a breaking change unless the contract version (`info.version`) was bumped. The
+base and fails a breaking change unless the contract version (`info.version`) was bumped as the
+version rule below requires (a new major, or a new minor while the major is `0`). The
 comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
