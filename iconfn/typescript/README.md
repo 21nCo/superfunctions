@@ -23,10 +23,10 @@ The license manifest records each icon set's published metadata, and the attribu
 ## Pick icons from installed sets
 
 ```sh
-iconfn search arrow --set lucide --limit 10
-iconfn add lucide:arrow-left lucide:arrow-right
-iconfn add lucide:arrow-up --name ScrollToTop --generate
-iconfn list --json
+npx iconfn search arrow --set lucide --limit 10
+npx iconfn add lucide:arrow-left lucide:arrow-right
+npx iconfn add lucide:arrow-up --name ScrollToTop --generate
+npx iconfn list --json
 ```
 
 Search looks at icon and alias names, categories and tags in local Iconify
@@ -60,9 +60,9 @@ still track changes to the artwork.
 After upgrading an installed set, preview the changes and regenerate:
 
 ```sh
-iconfn diff
-iconfn diff --json
-iconfn generate --update-lock
+npx iconfn diff
+npx iconfn diff --json
+npx iconfn generate --update-lock
 ```
 
 Diff reports added, removed and changed configured icons. Remove or replace a
