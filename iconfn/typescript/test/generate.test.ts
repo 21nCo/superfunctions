@@ -151,7 +151,48 @@ describe("iconfn generate", () => {
     expect(readFileSync(lockPath, "utf8")).toBe(beforeLock);
     expect(readdirSync(out).sort()).toEqual(outputs);
     expect(outputs.map(read)).toEqual(before);
-    expect(readdirSync(project).filter((entry) => entry.startsWith(".iconfn-"))).toEqual([]);
+    expect(readdirSync(project).filter((entry) => entry.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.each(["after lock replacement", "after the first output"] as const)("recovers a pending update interrupted %s", async (phase) => {
+    const iconData = (size: number) => ({
+      icons: { mark: { body: `<circle r="${size}"/>` }, second: { body: `<rect width="${size}"/>` } },
+    });
+    fixtureSet(project, "plain", "MIT", iconData(2));
+    config(["plain:mark", "plain:second"]);
+    expect(await run()).toBe(0);
+    const lockPath = join(project, "iconfn.lock.json");
+    const before = readFileSync(lockPath, "utf8");
+    fixtureSet(project, "plain", "MIT", iconData(4), "2.0.0");
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const accepted = phase === "after lock replacement";
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (!accepted && String(destination).endsWith("PlainSecond.svg")) throw new Error("test output failure");
+      realRename(source, destination);
+      if (accepted && String(destination).endsWith("iconfn.lock.json")) throw new Error("test interruption");
+    });
+    expect(await run("--update-lock")).toBe(2);
+    vi.mocked(renameSync).mockReset();
+    const pending = readdirSync(project).filter((entry) => entry.endsWith(".pending"));
+    expect(pending).toHaveLength(1);
+    const pendingPath = join(project, pending[0]);
+    const pendingContents = readFileSync(pendingPath, "utf8");
+    const storedLock = readFileSync(lockPath, "utf8");
+    if (accepted) expect(storedLock).toContain('"version": "2.0.0"');
+    else expect(storedLock).toBe(before);
+    expect(read("PlainMark.svg")).toContain(accepted ? '<circle r="2"/>' : '<circle r="4"/>');
+    expect(read("PlainSecond.svg")).toContain('<rect width="2"/>');
+    expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("pending output update"));
+    expect(JSON.parse(io.log.mock.lastCall![0]).changed).toEqual(accepted ? [] : ["plain:mark", "plain:second"]);
+    expect(await run("--check")).toBe(accepted ? 1 : 2);
+    expect(readFileSync(pendingPath, "utf8")).toBe(pendingContents);
+    expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
+    expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
+    expect(existsSync(pendingPath)).toBe(false);
+    expect(read("PlainMark.svg")).toContain('<circle r="4"/>');
+    expect(read("PlainSecond.svg")).toContain('<rect width="4"/>');
+    expect(await run("--check")).toBe(0);
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {
@@ -276,6 +317,27 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(await run("--check")).toBe(0);
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses an existing reserved directory without changing targets", async () => {
+    const reserved = join(project, "Con");
+    mkdirSync(reserved);
+    const existing = join(reserved, "existing.txt");
+    writeFileSync(existing, "hand-written file");
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["plain:mark"],
+      targets: [
+        { framework: "svg", outDir: "output" },
+        { framework: "svg", outDir: "Con/second" },
+      ],
+    }));
+    for (const flags of [[], ["--check"]]) {
+      expect(await run(...flags)).toBe(2);
+      expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/\$\/targets\/1\/outDir.*"Con".*not portable/));
+      expect(readdirSync(reserved)).toEqual(["existing.txt"]);
+      expect(readFileSync(existing, "utf8")).toBe("hand-written file");
+      expect(existsSync(out)).toBe(false);
+    }
   });
 
   it("does not list a write-only parent for a single new output target", async () => {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+import { accessSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
+import { clearPendingUpdate, type pendingUpdate } from "../lock.js";
 import { isPortableOutputName } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
@@ -16,6 +17,7 @@ interface LockOutput {
   directory: string;
   file: GeneratedFile;
   previous?: string;
+  pending: ReturnType<typeof pendingUpdate>;
 }
 
 type OutputWrite = GeneratedFile & { previousName?: string };
@@ -112,17 +114,35 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
 }
 
 function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
+  const { pending } = lock;
   if (lock.previous !== undefined) accessSync(lockPath, constants.W_OK);
-  const apply = (restore: () => void) => {
-    // A failed lock replacement should leave every output untouched.
-    atomicWrite(lock.directory, lock.file);
+  const apply = (restore: () => void) => withStagedWrite(lock.directory, lock.file.contents, (staged) => {
+    if (!pending.exists) {
+      // Publish a complete record without replacing a pre-existing entry.
+      withStagedWrite(lock.directory, pending.contents, (marker) => linkSync(marker, pending.path));
+    }
+    try {
+      // A failed lock replacement should leave every target untouched.
+      renameSync(staged, lockPath);
+    } catch (error) {
+      if (!pending.exists) {
+        try {
+          const entry = lookup(lockPath);
+          const unchanged = lock.previous === undefined ? !entry : entry?.isFile() && readFileSync(lockPath, "utf8") === lock.previous;
+          if (unchanged) clearPendingUpdate(pending);
+        } catch {
+          // Preserve the recovery record if the previous lock cannot be verified.
+        }
+      }
+      throw error;
+    }
     try {
       applyTargets();
     } catch (error) {
       restore();
       throw error;
     }
-  };
+  });
   if (lock.previous === undefined) {
     apply(() => rmSync(lockPath));
   } else {
@@ -152,8 +172,10 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
     }
   }
   const lockPath = join(lock.directory, lock.file.path);
-  if (destinations.some((output) => mayContainPath(lockPath.split(sep).map(portableName), output))) {
-    throw new Error(`IconFn lock file ${lockPath} overlaps an output directory`);
+  for (const [label, path] of [["lock file", lockPath], ["pending update", lock.pending.path]]) {
+    if (destinations.some((output) => mayContainPath(path.split(sep).map(portableName), output))) {
+      throw new Error(`IconFn ${label} ${path} overlaps an output directory`);
+    }
   }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
@@ -171,7 +193,9 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
   };
   const lockChanged = lock.previous !== lock.file.contents;
   if (lockChanged) changed.push(lockPath);
+  if (check && lock.pending.exists) changed.push(lock.pending.path);
   if (check || !lockChanged) applyTargets();
   else applyWithLock(lock, lockPath, applyTargets);
+  if (!check && (lock.pending.exists || lockChanged)) clearPendingUpdate(lock.pending);
   return changed.sort();
 }

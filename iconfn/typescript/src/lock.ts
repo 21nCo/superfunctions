@@ -1,11 +1,33 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Ajv from "ajv";
+import { errorLocation } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
+import { generatedBy } from "./generate/headers.js";
 import { iconNamePattern, referencePattern, type ResolvedIcon } from "./resolve.js";
 
 export const lockName = "iconfn.lock.json";
+
+function isOwnedUpdate(path: string, contents: string): boolean {
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file) return false;
+  if (!file.isFile() || readFileSync(path, "utf8") !== contents) {
+    throw new Error(`IconFn cannot use the pending-update path ${path}: an unrelated entry already exists.`);
+  }
+  return true;
+}
+
+export function pendingUpdate(configDir: string, configName: string) {
+  const digest = createHash("sha256").update(configName).digest("hex");
+  const path = join(configDir, `.iconfn-${digest}.pending`);
+  const contents = `# ${generatedBy}\n${JSON.stringify(configName)}\n`;
+  return { path, contents, exists: isOwnedUpdate(path, contents) };
+}
+
+export function clearPendingUpdate({ path, contents }: ReturnType<typeof pendingUpdate>): void {
+  if (isOwnedUpdate(path, contents)) rmSync(path);
+}
 
 type SetPin = Pick<ResolvedIcon["set"], "package" | "version">;
 type LockedIcon = Pick<ResolvedIcon, "width" | "height"> & { bodySha256: string };
@@ -81,9 +103,13 @@ export function readLock(configDir: string, configName: string) {
     if (!stat.isFile()) throw new Error("expected a regular file");
     const contents = readFileSync(path, "utf8");
     const lock: unknown = JSON.parse(contents);
-    if (!validLock(lock) || Object.values(lock.configs).some(({ icons, sets }) =>
-      Object.keys(icons).some((ref) => !Object.hasOwn(sets, ref.split(":")[0])))) {
-      throw new Error("invalid lock format");
+    if (!validLock(lock)) {
+      const issue = validLock.errors?.[0];
+      throw new Error(issue ? `invalid lock format at ${errorLocation(issue)}: ${issue.message}` : "invalid lock format");
+    }
+    for (const [name, { icons, sets }] of Object.entries(lock.configs)) {
+      const unpinned = Object.keys(icons).find((ref) => !Object.hasOwn(sets, ref.split(":")[0]));
+      if (unpinned) throw new Error(`invalid lock format: ${JSON.stringify(name)} has no set pin for ${JSON.stringify(unpinned)}`);
     }
     const current = Object.hasOwn(lock.configs, configName) ? lock.configs[configName] : undefined;
     return { lock, current, contents };
@@ -97,16 +123,24 @@ export function checkSetPins(
 ): void {
   const prefixes = [...new Set(refs.map((ref) => ref.split(":")[0]))].sort();
   const mismatches: string[] = [];
+  let missing = false;
+  let upgraded = false;
   for (const prefix of prefixes) {
     if (!Object.hasOwn(lock.sets, prefix)) continue;
     const old = lock.sets[prefix];
     const current = pin(prefix);
-    if (!current || current.package !== old.package || current.version !== old.version) {
-      mismatches.push(`${prefix}: ${old.package}@${old.version} → ${current ? `${current.package}@${current.version}` : "missing set"}`);
+    if (!current) {
+      missing = true;
+      mismatches.push(`${prefix}: ${old.package}@${old.version} → missing set`);
+    } else if (current.package !== old.package || current.version !== old.version) {
+      upgraded = true;
+      mismatches.push(`${prefix}: ${old.package}@${old.version} → ${current.package}@${current.version}`);
     }
   }
   if (mismatches.length) {
-    throw new Error(`Icon sets differ from ${lockName}:\n${mismatches.join("\n")}\nRun iconfn diff, then iconfn generate --update-lock to accept upgraded sets.`);
+    if (missing) mismatches.push("Install the missing sets or remove their references from the configuration.");
+    if (upgraded) mismatches.push("Run iconfn diff, then iconfn generate --update-lock to accept upgraded sets.");
+    throw new Error(`Icon sets differ from ${lockName}:\n${mismatches.join("\n")}`);
   }
 }
 

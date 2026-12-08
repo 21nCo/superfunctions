@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
-import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
+import { checkSetPins, lockName, pendingUpdate, readLock, renderLock } from "../lock.js";
 import { emitters, type PreparedIcon } from "../targets/index.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
@@ -28,7 +28,7 @@ export async function generate(
   });
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
-  const resolver = createProjectIconResolver(configDir, custom);
+  const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
   if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.map(iconReference), resolver.pin);
   const resolved = config.icons.map((item) => ({
     name: componentName(item),
@@ -66,5 +66,6 @@ export async function generate(
     directory: configDir,
     file: { path: lockName, contents },
     previous: previous?.contents,
+    pending: pendingUpdate(configDir, configName),
   });
 }
