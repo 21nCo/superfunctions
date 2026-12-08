@@ -84,8 +84,14 @@ export function railsHomeCards(manifest: DocsManifest, sidebarId = "docs", home 
   return cards;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end--;
+  return value.slice(0, end);
+}
+
 function origin(site: RailsSite, source: Pick<DocsSiteSource, "canonicalUrl">): string {
-  return docsSiteIndexable() ? site.liveOrigin : (source.canonicalUrl?.replace(/\/+$/, "") || site.liveOrigin);
+  return docsSiteIndexable() ? site.liveOrigin : (trimTrailingSlashes(source.canonicalUrl ?? "") || site.liveOrigin);
 }
 
 /** The canonical URL of a docs path: the live product origin on live builds. */
@@ -102,7 +108,7 @@ export function docsPaths(manifest: DocsManifest): string[] {
   const paths = new Set<string>();
   for (const page of Object.values(manifest.pages)) paths.add(page.path);
   for (const api of Object.values(manifest.apis)) paths.add(api.path);
-  return [...paths].filter((path) => path === "/docs" || path.startsWith("/docs/")).sort();
+  return [...paths].filter((path) => path === "/docs" || path.startsWith("/docs/")).sort((a, b) => a.localeCompare(b));
 }
 
 /** Whether the site has an API reference at /docs/api, for the header's "API reference" link. */
@@ -186,15 +192,20 @@ export function absoluteLinks(markdown: string, base: string): string {
       if (fence) return line;
       // A definition may put its destination on the next line: `[id]:` then `  ./page`.
       if (pendingLabel) {
-        const next = /^(\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
-        if (next) return `${next[1]}${destination(next[2])}${next[3]}`;
+        const indent = line.length - line.trimStart().length;
+        const next = splitDestination(line.slice(indent));
+        if (next) return `${line.slice(0, indent)}${destination(next[0])}${next[1]}`;
       }
-      if (/^ {0,3}\[(?!\^)[^\]]+\]:\s*$/.test(line)) {
-        labelOnly = true;
-        return line;
+      const definition = definitionPrefix(line);
+      if (definition !== undefined) {
+        const rest = line.slice(definition.length);
+        if (rest === "") {
+          labelOnly = true;
+          return line;
+        }
+        const target = splitDestination(rest);
+        if (target) return `${definition}${destination(target[0])}${target[1]}`;
       }
-      const definition = /^( {0,3}\[(?!\^)[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
-      if (definition) return `${definition[1]}${destination(definition[2])}${definition[3]}`;
       return line
         .split(/(`[^`]*`)/)
         .map((part) => (part.startsWith("`") ? part : part.replace(
@@ -204,6 +215,29 @@ export function absoluteLinks(markdown: string, base: string): string {
         .join("");
     })
     .join("\n");
+}
+
+/** `   [id]:  ` -> that prefix (up to the destination), for a reference definition; not footnotes. */
+function definitionPrefix(line: string): string | undefined {
+  let indent = 0;
+  while (indent < line.length && line[indent] === " ") indent++;
+  if (indent > 3 || line[indent] !== "[" || line[indent + 1] === "^") return undefined;
+  const close = line.indexOf("]", indent + 1);
+  if (close <= indent + 1 || line[close + 1] !== ":") return undefined;
+  let end = close + 2;
+  while (end < line.length && /\s/.test(line[end])) end++;
+  return line.slice(0, end);
+}
+
+/** Split a link destination (`<...>` or a run of non-space) from the rest of the text. */
+function splitDestination(text: string): [string, string] | undefined {
+  if (text === "") return undefined;
+  if (text.startsWith("<")) {
+    const end = text.indexOf(">");
+    return end === -1 || text.slice(0, end).includes("\n") ? undefined : [text.slice(0, end + 1), text.slice(end + 1)];
+  }
+  const end = text.search(/\s/);
+  return end === -1 ? [text, ""] : [text.slice(0, end), text.slice(end)];
 }
 
 export const markdownHeaders = { "content-type": "text/markdown; charset=utf-8" } as const;
