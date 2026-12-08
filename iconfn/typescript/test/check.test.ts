@@ -438,17 +438,23 @@ ${source}
     expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
   });
 
-  it("keeps the outer component binding when a nested namespace only declares types", async () => {
+  it.each([
+    "export type Slot = string;",
+    "import Slot = Types.Slot; export interface Props { slot: Slot }",
+  ])("keeps the outer component when a nested namespace is erased: %s", async (declaration) => {
     const path = "src/erased.tsx";
     file(path, [
-      "function render() {",
-      "  namespace Tile { export type Slot = string; }",
-      "  return <Tile {...props}/>;",
-      "}",
+      "namespace Types { export type Slot = string; }",
+      "declare function Tile(props: { icon: string }): unknown;",
       "const usage = <Tile icon='test:house'/>;",
+      "namespace Preview {",
+      `  namespace Tile { ${declaration} }`,
+      "  const props = { icon: 'test:arrow' };",
+      "  export const view = <Tile {...props}/>;",
+      "}",
     ].join("\n"));
-    expect(await run("--json")).toBe(0);
-    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 3, kind: "prop" }] });
+    expect(await run("--json", "--unused-fail")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 7, kind: "prop" }] });
   });
 
   it("recognizes optional CommonJS loads of the configured specifier", async () => {

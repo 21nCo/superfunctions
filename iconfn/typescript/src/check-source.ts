@@ -204,7 +204,10 @@ function isRuntimeDeclaration(node: SyntaxNode): boolean {
   if (node.type === "TSModuleBlock") {
     return items(node.body).some((item) => {
       const declaration = syntax(item);
-      return declaration !== undefined && isRuntimeDeclaration(declaration);
+      // A private alias can be erased along with a type-only namespace.
+      // Any statement that uses it at runtime still gives the namespace a value.
+      return declaration !== undefined && (declaration.type !== "TSImportEqualsDeclaration" || declaration.isExport === true) &&
+        isRuntimeDeclaration(declaration);
     });
   }
   if (node.type === "ExportNamedDeclaration" && node.declaration) {
