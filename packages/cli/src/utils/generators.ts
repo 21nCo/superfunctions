@@ -839,7 +839,7 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
   const [schema, trackerName, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
   const table = `${schema}.${trackerName}`;
   const record = `${schema}.${quotePostgresIdentifier(postgresBatchTable(tracker))}`;
-  const comment = `(${postgresString(postgresBatchComment + JSON.stringify(batch) + ':')} || application_oid || ':' || tracker_oid)`;
+  const comment = `(${postgresString(postgresBatchComment(tracker) + JSON.stringify(batch) + ':')} || application_oid || ':' || tracker_oid)`;
   const schemaOid = `pg_catalog.to_regnamespace(${postgresString(quotePostgresIdentifier(batch.schema))})::pg_catalog.oid::pg_catalog.text`;
   const recordOid = `pg_catalog.to_regclass(${postgresString(record)})`;
   const current = (namespace: string) => `COALESCE((SELECT ${version} FROM ${table} WHERE ${key} = ${namespace}), 0)`;

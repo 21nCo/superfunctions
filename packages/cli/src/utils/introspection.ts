@@ -89,7 +89,9 @@ export interface PostgresMigrationBatch {
   members: Array<{ namespace: string; fromVersion: number; toVersion: number; schemaDigest: string }>;
 }
 
-export const postgresBatchComment = 'superfunctions-authfn-v4-batch:';
+export function postgresBatchComment({ schema, table }: PostgresVersionTracker) {
+  return `superfunctions-authfn-v4-batch:${JSON.stringify([schema, table])}:`;
+}
 export const postgresHistoryReceiptComment = 'superfunctions-authfn-v4-kysely-history:v2';
 export const postgresHistoryReceiptColumns = ['namespace', 'operation', 'tracker_row'];
 
@@ -105,16 +107,20 @@ export function postgresHistoryReceiptTable(tracker: Pick<PostgresVersionTracker
 // The reserved relation's catalog comment holds the manifest without changing the version tracker schema.
 export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersionTracker): Promise<PostgresMigrationBatch | undefined> {
   const name = postgresBatchTable(tracker);
-  const row = await readPostgresReservedRelation(db, tracker.schema, name);
+  const prefix = postgresBatchComment(tracker);
+  const row = await readPostgresReservedRelation(db, tracker.schema, name, false, prefix);
   if (!row) return undefined;
+  if (row.schema !== tracker.schema) {
+    throw new Error(`Cannot resume PostgreSQL migration batch: tracker ${tracker.schema}.${tracker.table} moved or changed. Restore the original tracker and batch record from schema ${row.schema}.`);
+  }
   const invalid = new Error(`Cannot verify PostgreSQL migration batch record ${tracker.schema}.${name}. Check the reserved relation and resume with the original migration files.`);
-  if (row.kind !== 'r' || !row.batch_comment?.startsWith(postgresBatchComment)) throw invalid;
+  if (row.kind !== 'r' || !row.batch_comment?.startsWith(prefix)) throw invalid;
   const identity = row.batch_comment.match(/:(\d+):(\d+)$/);
   if (!identity) throw invalid;
   const [suffix, schemaOid, trackerOid] = identity;
   let batch: PostgresMigrationBatch;
   try {
-    batch = JSON.parse(row.batch_comment.slice(postgresBatchComment.length, -suffix.length));
+    batch = JSON.parse(row.batch_comment.slice(prefix.length, -suffix.length));
   } catch {
     throw invalid;
   }
@@ -147,9 +153,9 @@ export function postgresHistoryReceiptMismatch(oid: string) {
       AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '', false)
     UNION ALL SELECT 'constraint ' || conname::pg_catalog.text
       FROM pg_catalog.pg_constraint WHERE conrelid = ${oid} AND contype <> 'n'
-    UNION ALL SELECT 'unique index ' || idx.relname::pg_catalog.text
+    UNION ALL SELECT 'index ' || idx.relname::pg_catalog.text
       FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
-      WHERE i.indrelid = ${oid} AND i.indisunique
+      WHERE i.indrelid = ${oid} AND (i.indisunique OR i.indexprs IS NOT NULL OR i.indpred IS NOT NULL)
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = i.indrelid AND conindid = i.indexrelid)
     UNION ALL SELECT 'trigger ' || tgname::pg_catalog.text
       FROM pg_catalog.pg_trigger WHERE tgrelid = ${oid} AND NOT tgisinternal
@@ -168,17 +174,19 @@ export async function assertPostgresHistoryReceiptTarget(db: any, tracker: Postg
   }
 }
 
-async function readPostgresReservedRelation(db: any, schema: string, name: string, receipt = false) {
+async function readPostgresReservedRelation(db: any, schema: string, name: string, receipt = false, batchPrefix?: string) {
   const { rows: [row] } = await postgresQuery(db, `
-    SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind
+    SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind,
+      n.nspname::pg_catalog.text AS schema
       ${receipt ? `, ${postgresHistoryReceiptMismatch('c.oid')} AS mismatch` : ''}
     FROM pg_catalog.pg_namespace n
     LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $2 AND c.relpersistence = 'p'
-    WHERE n.nspname = $1 AND EXISTS (
+    WHERE (n.nspname = $1 OR pg_catalog.starts_with(pg_catalog.obj_description(c.oid, 'pg_class'), $3)) AND EXISTS (
       SELECT FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = $2
       UNION ALL SELECT FROM pg_catalog.pg_class r WHERE r.relnamespace = n.oid AND r.relname = $2
     )
-  `, [schema, name]);
+    ORDER BY (n.nspname = $1), n.nspname LIMIT 1
+  `, [schema, name, batchPrefix ?? null]);
   return row;
 }
 
@@ -186,10 +194,18 @@ export function quotePostgresIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
 
+export function postgresSchemaVersion(value: unknown, namespace: string): number {
+  const version = typeof value === 'bigint' || (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : value;
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
+    throw new Error(`Cannot verify PostgreSQL tracker version for ${namespace}: expected a nonnegative safe integer.`);
+  }
+  return version;
+}
+
 export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string): Promise<number> {
   const [schema, table, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
   const { rows: [row] } = await postgresQuery(db, `SELECT ${version} AS version FROM ${schema}.${table} WHERE ${key} = $1`, [namespace]);
-  return row?.version ?? 0;
+  return row ? postgresSchemaVersion(row.version, namespace) : 0;
 }
 
 function prismaPostgresDatasourceSchema(client: any): string | undefined {

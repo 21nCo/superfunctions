@@ -34,6 +34,7 @@ import {
   resolvePostgresVersionTracker,
   postgresBatchTable,
   postgresHistoryReceiptTable,
+  postgresSchemaVersion,
   assertPostgresHistoryReceiptTarget,
   readPostgresMigrationBatch,
   readPostgresTrackedVersion,
@@ -519,7 +520,7 @@ export async function generateMigrations(
       if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
 
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-        const version = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        const version = postgresSchemaVersion(await connection.adapter.getSchemaVersion(lib.namespace), lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         preflightVersions.set(lib, version);
         if (version < 4 && lib.unresolvedPlugins?.length) {
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
@@ -539,20 +540,21 @@ export async function generateMigrations(
     let postgresTarget: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>> | undefined;
     const markerTables = new Set<string>();
     const plannedTables: PostgresMigrationTable[] = [];
-    const appliedTables: PostgresMigrationTable[] = [];
+    let appliedTables: PostgresMigrationTable[] = [];
     let tracker: PostgresVersionTracker | undefined;
     let batch: PostgresMigrationBatch | undefined;
     if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
       const tokenTargets = [];
       for (const lib of plannableLibraries) {
-        const version = preflightVersions.get(lib) ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read the adapter's versions in order.
+        const version = preflightVersions.get(lib) ?? postgresSchemaVersion(
+          await connection.adapter.getSchemaVersion(lib.namespace), lib.namespace, // NOSONAR S9382: Read the adapter's versions in order.
+        );
         preflightVersions.set(lib, version);
         const tables: PostgresMigrationTable[] = Array.from(indexPhysicalTables(lib.namespace, lib.tables, version < lib.version),
           ([name, table]) => ({ name, model: table.modelName, namespace: lib.namespace }));
         if (version >= lib.version) {
           if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
             const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
-            markerTables.add(name);
             tables.push({ name, model: OAUTH_TOKEN_MODEL, namespace: lib.namespace, token: true });
           }
           appliedTables.push(...tables);
@@ -572,9 +574,10 @@ export async function generateMigrations(
         const markerUpgrade = tokenTargets.length > 0;
         const freshMixedUpgrade = !batch && markerUpgrade && pendingCount > 1;
         // Current libraries still supply mapping checks when resuming a recorded batch.
-        if (freshMixedUpgrade) appliedTables.length = 0;
+        if (batch) appliedTables = appliedTables.filter((table) => batch?.members.some(({ namespace }) => namespace === table.namespace));
+        else if (freshMixedUpgrade) appliedTables = [];
+        for (const { name, token } of appliedTables) if (token) markerTables.add(name);
         postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name),
-          ...(freshMixedUpgrade ? [] : markerTables),
           ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, freshMixedUpgrade);
         const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
