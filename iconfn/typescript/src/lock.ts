@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv from "ajv";
+import { errorLocation } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
 import { iconNamePattern, referencePattern, type ResolvedIcon } from "./resolve.js";
 
@@ -18,6 +19,7 @@ interface ConfigLock {
 interface IconLock {
   schemaVersion: 1;
   configs: Record<string, ConfigLock>;
+  pendingOutputs?: string[];
 }
 
 const pinnedSet = {
@@ -70,6 +72,7 @@ const validLock = new Ajv({ ownProperties: true }).compile<IconLock>({
       propertyNames: { minLength: 1 },
       additionalProperties: configLock,
     },
+    pendingOutputs: { type: "array", uniqueItems: true, items: { type: "string", minLength: 1 } },
   },
 });
 
@@ -81,12 +84,16 @@ export function readLock(configDir: string, configName: string) {
     if (!stat.isFile()) throw new Error("expected a regular file");
     const contents = readFileSync(path, "utf8");
     const lock: unknown = JSON.parse(contents);
-    if (!validLock(lock) || Object.values(lock.configs).some(({ icons, sets }) =>
-      Object.keys(icons).some((ref) => !Object.hasOwn(sets, ref.split(":")[0])))) {
-      throw new Error("invalid lock format");
+    if (!validLock(lock)) {
+      const issue = validLock.errors?.[0];
+      throw new Error(issue ? `invalid lock format at ${errorLocation(issue)}: ${issue.message}` : "invalid lock format");
+    }
+    for (const [name, { icons, sets }] of Object.entries(lock.configs)) {
+      const unpinned = Object.keys(icons).find((ref) => !Object.hasOwn(sets, ref.split(":")[0]));
+      if (unpinned) throw new Error(`invalid lock format: ${JSON.stringify(name)} has no set pin for ${JSON.stringify(unpinned)}`);
     }
     const current = Object.hasOwn(lock.configs, configName) ? lock.configs[configName] : undefined;
-    return { lock, current, contents };
+    return { lock, current, contents, pending: lock.pendingOutputs?.includes(configName) ?? false };
   } catch (error) {
     throw new Error(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
@@ -97,16 +104,24 @@ export function checkSetPins(
 ): void {
   const prefixes = [...new Set(refs.map((ref) => ref.split(":")[0]))].sort();
   const mismatches: string[] = [];
+  let missing = false;
+  let upgraded = false;
   for (const prefix of prefixes) {
     if (!Object.hasOwn(lock.sets, prefix)) continue;
     const old = lock.sets[prefix];
     const current = pin(prefix);
-    if (!current || current.package !== old.package || current.version !== old.version) {
-      mismatches.push(`${prefix}: ${old.package}@${old.version} → ${current ? `${current.package}@${current.version}` : "missing set"}`);
+    if (!current) {
+      missing = true;
+      mismatches.push(`${prefix}: ${old.package}@${old.version} → missing set`);
+    } else if (current.package !== old.package || current.version !== old.version) {
+      upgraded = true;
+      mismatches.push(`${prefix}: ${old.package}@${old.version} → ${current.package}@${current.version}`);
     }
   }
   if (mismatches.length) {
-    throw new Error(`Icon sets differ from ${lockName}:\n${mismatches.join("\n")}\nRun iconfn diff, then iconfn generate --update-lock to accept upgraded sets.`);
+    if (missing) mismatches.push("Install the missing sets or remove their references from the configuration.");
+    if (upgraded) mismatches.push("Run iconfn diff, then iconfn generate --update-lock to accept upgraded sets.");
+    throw new Error(`Icon sets differ from ${lockName}:\n${mismatches.join("\n")}`);
   }
 }
 
@@ -118,7 +133,7 @@ export function snapshotIcon(icon: ResolvedIcon): LockedIcon {
   return { bodySha256, width, height };
 }
 
-export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock): string {
+export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock) {
   const sets = new Map<string, SetPin>();
   const snapshots = new Map<string, LockedIcon>();
   for (const icon of icons) {
@@ -136,5 +151,12 @@ export function renderLock(icons: ResolvedIcon[], configName: string, old?: Icon
     schemaVersion: 1,
     configs: Object.fromEntries([...configs.keys()].sort().map((name) => [name, configs.get(name)!])),
   };
-  return `${JSON.stringify(lock, null, 2)}\n`;
+  const otherPending = (old?.pendingOutputs ?? []).filter((name) => name !== configName);
+  const pendingOutputs = [...otherPending, configName].sort();
+  const serialize = (snapshot: IconLock) => `${JSON.stringify(snapshot, null, 2)}\n`;
+  return {
+    complete: serialize({ ...lock, ...(otherPending.length ? { pendingOutputs: otherPending.sort() } : {}) }),
+    pending: serialize({ ...lock, pendingOutputs }),
+    rollback: serialize({ schemaVersion: 1, configs: old?.configs ?? {}, pendingOutputs }),
+  };
 }

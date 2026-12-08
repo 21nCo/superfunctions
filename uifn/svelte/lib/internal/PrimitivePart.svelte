@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, untrack } from 'svelte';
+  import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
   import {
     type AnyRecord,
@@ -49,6 +49,11 @@
     throw new TypeError(`${initialDefinition.name}.${initialPart} MUST be rendered inside ${initialDefinition.name}.Root.`);
   }
 
+  // Identifies this part instance's tracked ARIA reference targets across
+  // node replacements and value changes; released when the part is destroyed.
+  const referenceSource = {};
+  onDestroy(() => bridge.releaseIdReferenceSource(referenceSource));
+
   let epoch = $state(0);
   const userProps = $derived(toSvelteUserPartProps(props));
   const partProps = $derived.by(() => {
@@ -56,7 +61,7 @@
     if (many && value === undefined) {
       throw new TypeError(`${initialDefinition.name}.${initialPart} requires a value prop.`);
     }
-    const projected = bridge.getPartProps(part, many ? value : undefined, userProps);
+    const projected = bridge.getPartProps(part, many ? value : undefined, userProps, referenceSource);
     if (!forceMount || projected.hidden === undefined) return projected;
     const forced = { ...projected };
     delete forced.hidden;

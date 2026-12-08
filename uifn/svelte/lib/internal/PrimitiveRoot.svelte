@@ -46,12 +46,14 @@
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
 
+  const referenceSource = {};
+
   let epoch = $state(0);
   const split = $derived(splitSvelteRootProps(runtimeProps, inputNames));
   const userProps = $derived(toSvelteUserPartProps(split.dom));
   const partProps = $derived.by(() => {
     epoch;
-    return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps);
+    return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
   const spreadProps = $derived(toSvelteSpreadProps(partProps));
   // Textareas carry their value through the native value property. Rendering

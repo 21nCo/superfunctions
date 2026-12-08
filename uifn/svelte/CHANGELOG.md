@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.12
+
+- Generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and `aria-controls` references point only at rendered parts after mount. A part that mounts later is referenced again, and SSR output keeps the references until hydration. Parts portalled into a container that is not attached yet count as rendered.
+- An app's own non-blank `aria-label` removes the generated `aria-labelledby` unless the part requires it, an app's own reference the part accepts is never removed, and ids the app passes through `descriptionId` or `errorId` are kept.
+- Update exact UIfn package versions.
+
 ## 0.0.11
 
 - Update exact UIfn package versions for brand palette support.
