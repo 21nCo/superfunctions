@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 
@@ -23,9 +23,17 @@ function loadBaselineManifest() {
   return baselineManifest;
 }
 
-function writeBaselineManifest(manifest) {
-  mkdirSync(path.dirname(baselinePath), { recursive: true });
-  writeFileSync(baselinePath, `${JSON.stringify(manifest, null, 2)}\n`);
+function replaceBaselineFile(filePath, contents) {
+  const directory = path.dirname(filePath);
+  mkdirSync(directory, { recursive: true });
+  const temporary = mkdtempSync(path.join(directory, ".visual-baseline-"));
+  try {
+    const staged = path.join(temporary, path.basename(filePath));
+    writeFileSync(staged, contents);
+    renameSync(staged, filePath);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 function reportedBaselinePath() {
@@ -57,9 +65,14 @@ function createRobustHashes(image) {
   });
 }
 
-function readShapeReference(key, actual, expectedHash) {
+function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
-  const imagePath = path.join(path.dirname(baselinePath), "svelte-shapes", `${key.theme}-${key.shape}.png`);
+  return path.join(path.dirname(baselinePath), "svelte-shapes", `${key.theme}-${key.shape}.png`);
+}
+
+function readShapeReference(key, actual, expectedHash) {
+  const imagePath = shapeReferencePath(key);
+  if (!imagePath) return;
   if (!existsSync(imagePath)) return;
   const buffer = readFileSync(imagePath);
   if (createHash("sha256").update(buffer).digest("hex") !== expectedHash) return;
@@ -86,7 +99,28 @@ function matchesShapePixels(actual, expected) {
   return true;
 }
 
-function resolveBaseline(key, hash, robustHashes, screenshot, requireBaseline) {
+function recordBaseline(manifest, key, baselineKey, hash, robustHashes, buffer) {
+  const next = {
+    ...manifest,
+    schemaVersion: 2,
+    hashes: { ...manifest.hashes, [baselineKey]: hash },
+    robustHashes: { ...manifest.robustHashes, [baselineKey]: robustHashes },
+  };
+  const referencePath = shapeReferencePath(key);
+  if (key.shape && !referencePath) throw new Error(`Unsupported shape baseline ${baselineKey}`);
+  const previous = referencePath && existsSync(referencePath) ? readFileSync(referencePath) : undefined;
+  if (referencePath) replaceBaselineFile(referencePath, buffer);
+  try {
+    replaceBaselineFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
+  } catch (error) {
+    if (previous) replaceBaselineFile(referencePath, previous);
+    else if (referencePath) rmSync(referencePath);
+    throw error;
+  }
+  baselineManifest = next;
+}
+
+function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
   const manifest = loadBaselineManifest();
   const baselineKey = visualBaselineKey(key);
   const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
@@ -96,10 +130,7 @@ function resolveBaseline(key, hash, robustHashes, screenshot, requireBaseline) {
     expectedRobustHashes.some((expected, index) => expected === robustHashes[index]);
 
   if (updateAllowed) {
-    manifest.schemaVersion = 2;
-    manifest.hashes[baselineKey] = hash;
-    manifest.robustHashes[baselineKey] = robustHashes;
-    writeBaselineManifest(manifest);
+    recordBaseline(manifest, key, baselineKey, hash, robustHashes, buffer);
     return {
       ok: true,
       mode: "threshold-hash-manifest",
@@ -302,16 +333,11 @@ async function inspectVisualDom(page) {
 
 export async function assertVisual(page, key = {}) {
   const buffer = await page.screenshot({ animations: "disabled" });
-  const screenshotDir = process.env.UIFN_SHAPE_SCREENSHOTS;
-  if (key.shape && screenshotDir) {
-    mkdirSync(screenshotDir, { recursive: true });
-    writeFileSync(path.join(screenshotDir, `${key.theme}-${key.shape}.png`), buffer);
-  }
   const dom = await inspectVisualDom(page);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);
-  const baseline = resolveBaseline(key, hash, robustHashes, screenshot, key.requireBaseline === true);
+  const baseline = resolveBaseline(key, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
   return {
     key: {
       framework: key.framework,
