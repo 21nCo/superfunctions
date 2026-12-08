@@ -140,7 +140,6 @@ CSS variables:
 - `--uifn-control-gap` (shared)
 - `--uifn-dialog-content-padding` (shared)
 - `--uifn-nested-panel-radius` (shared)
-- `--uifn-panel-effective-radius` (shared)
 - `--uifn-shape-panel-radius` (shared)
 
 ## Package install

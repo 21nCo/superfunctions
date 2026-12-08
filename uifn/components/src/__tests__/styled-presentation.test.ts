@@ -76,7 +76,7 @@ describe('styled presentation contract', () => {
   });
 
   it.each([
-    ['[data-uifn-component][data-uifn-part])', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component][data-uifn-part="trigger"]', 'control', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
     ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
     ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
@@ -100,9 +100,18 @@ describe('styled presentation contract', () => {
   });
 
   it('insets child panel corners by the padding of the enclosing surface', () => {
-    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]')).toContain('--uifn-panel-effective-radius: var(--uifn-shape-panel-radius);');
+    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]')).toContain('--uifn-panel-effective-radius: var(--uifn-component-panel-radius);');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="content"]')).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-fieldset-padding)))');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="root"]')).not.toContain('--uifn-nested-panel-radius:');
     expect(sourceStyles).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-card-padding)))');
     expect(sourceStyles).toContain('max(0px, calc(var(--uifn-shape-panel-radius) - var(--uifn-dialog-content-padding)))');
-    expect(sourceStyles).toContain('--uifn-panel-effective-radius: var(--uifn-nested-panel-radius);');
+    expect(sourceStyles).toContain('--uifn-component-panel-radius: var(--uifn-nested-panel-radius, var(--uifn-shape-panel-radius));');
+    expect(declarationsFor('[data-uifn-component="accordion"][data-uifn-part="root"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
+  });
+
+  it('preserves the QR image and the geometry of the crop region', () => {
+    expect(declarationsFor('[data-uifn-component][data-uifn-part])')).toContain('border-radius: var(--uifn-component-radius-md);');
+    expect(declarationsFor('[data-uifn-component="qr-code"][data-uifn-part="image"]')).not.toContain('border-radius:');
+    expect(declarationsFor('[data-uifn-component="image-cropper"][data-uifn-part="cropArea"]')).toContain('border-radius: .25rem;');
   });
 });

@@ -73,24 +73,59 @@
     () => catalogSidebarHtml(basePath, "svelte", initialPath()),
   );
   let path = $state(initialPath());
+  let search = $state(window.location.search);
   let buttonToastOpen = $state(false);
   let shellElement: HTMLElement;
   const route = $derived(parseWorkbenchPath(path));
-  const theme = $derived(new URLSearchParams(window.location.search).get("theme") || "light");
-  const shapeParam = new URLSearchParams(window.location.search).get("shape");
-  const shape = ["square", "soft", "round"].find((preset) => preset === shapeParam);
+  const query = $derived(new URLSearchParams(search));
+  const theme = $derived(query.get("theme") || "light");
+  const shape = $derived(["square", "soft", "round"].find((preset) => preset === query.get("shape")));
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
   const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
   const pageDescription = $derived(catalogPageDescription(path, route, "svelte"));
   const pageKind = $derived(catalogPageKind(path, route));
 
   function navigate(next: string) {
-    window.history.pushState(null, "", withCatalogBasePath(basePath, next));
+    const url = new URL(withCatalogBasePath(basePath, next), window.location.origin);
+    if (shape) url.searchParams.set("shape", shape);
+    if (query.has("theme")) url.searchParams.set("theme", theme);
+    window.history.pushState(null, "", url);
     path = next;
+    search = url.search;
   }
 
-  window.addEventListener("popstate", () => {
-    path = stripCatalogBasePath(window.location.pathname, basePath);
+  $effect(() => {
+    const syncLocation = () => {
+      path = stripCatalogBasePath(window.location.pathname, basePath);
+      search = window.location.search;
+    };
+    window.addEventListener("popstate", syncLocation);
+    return () => window.removeEventListener("popstate", syncLocation);
+  });
+
+  $effect(() => {
+    if (!shape) return;
+    // Overlays portal to body, outside the themed workbench shell.
+    const body = document.body;
+    const previousShape = body.getAttribute("data-uifn-shape");
+    const previousVars = Object.entries(catalogThemeStyle(theme)).map(([property, value]) => {
+      const previous = {
+        property,
+        value: body.style.getPropertyValue(property),
+        priority: body.style.getPropertyPriority(property),
+      };
+      body.style.setProperty(property, value);
+      return previous;
+    });
+    body.setAttribute("data-uifn-shape", shape);
+    return () => {
+      if (previousShape === null) body.removeAttribute("data-uifn-shape");
+      else body.setAttribute("data-uifn-shape", previousShape);
+      for (const { property, value, priority } of previousVars) {
+        if (value) body.style.setProperty(property, value, priority);
+        else body.style.removeProperty(property);
+      }
+    };
   });
 
   $effect(() => {

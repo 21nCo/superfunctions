@@ -125,7 +125,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -364,10 +364,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-nested-panel-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-panel-effective-radius",
         "scope": "shared"
       },
       {
@@ -1414,6 +1410,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
@@ -2152,7 +2152,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -3990,10 +3990,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-panel-effective-radius",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
@@ -4257,10 +4253,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-nested-panel-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-panel-effective-radius",
         "scope": "shared"
       },
       {
@@ -4900,6 +4892,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-fieldset-padding",
         "scope": "component"
       },
@@ -4913,10 +4909,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-shape-control-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -6018,11 +6010,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-shape-control-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
@@ -7591,6 +7583,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },
@@ -9144,6 +9140,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-color-qr-foreground",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -9817,7 +9817,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -10744,7 +10744,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -11280,7 +11280,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -12417,7 +12417,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -12675,7 +12675,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -13133,11 +13133,11 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-control-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
@@ -13928,7 +13928,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -14331,15 +14331,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-nested-panel-radius",
         "scope": "shared"
       },
       {
         "name": "--uifn-panel-effective-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       },
       {
@@ -14673,19 +14673,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
-        "name": "--uifn-nested-panel-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-panel-effective-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
       {
         "name": "--uifn-shape-control-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -15178,15 +15170,7 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-nested-panel-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-panel-effective-radius",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],

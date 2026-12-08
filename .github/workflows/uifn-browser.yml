@@ -114,7 +114,7 @@ jobs:
 
   shape:
     name: uifn Svelte shape baselines
-    if: github.repository == '21nCo/superfunctions' && github.event_name == 'pull_request'
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Pin the fonts and Chromium renderer used to record the screenshot hashes.

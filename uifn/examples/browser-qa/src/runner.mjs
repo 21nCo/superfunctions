@@ -244,10 +244,6 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
-  const shapeCells = filters.scope === "visual" && frameworks.includes("svelte") &&
-    (!filters.viewport || filters.viewport === "desktop") && routes.some((route) => route.path === shapeBaselineRoute)
-    ? shapePresets.length * shapeThemes.filter((theme) => !filters.theme || filters.theme === theme).length
-    : 0;
   const themes = filters.theme ? [filters.theme] :
     filters.shapeOnly ? shapeThemes : filters.scope === "visual" ? shared.workbenchThemes : ["light"];
   const viewportIds = filters.viewport ? [filters.viewport] :
@@ -273,7 +269,8 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      executedCells: (filters.shapeOnly ? 0 : frameworks.length * routes.length * themes.length * viewportIds.length) + shapeCells,
+      executedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
+        (filters.shapeOnly ? shapePresets.length : 1),
     },
     shard,
   };
@@ -1308,8 +1305,6 @@ async function runVisualMatrix(page, baseUrl, framework, route, themes, viewport
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
       const shapes = shapeOnly ? shapePresets : [undefined];
-      if (!shapeOnly && framework === "svelte" && route.path === shapeBaselineRoute &&
-        viewportId === "desktop" && shapeThemes.includes(theme)) shapes.push(...shapePresets);
       for (const shape of shapes) {
         const evidence = await withRouteTimeout(
           assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape),

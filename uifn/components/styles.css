@@ -53,8 +53,9 @@
   }
 
   :where([data-uifn-component][data-uifn-part]) {
+    --uifn-component-panel-radius: var(--uifn-nested-panel-radius, var(--uifn-shape-panel-radius));
     border-color: var(--uifn-component-border);
-    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    border-radius: var(--uifn-component-radius-md);
   }
 
   :where(
@@ -72,6 +73,7 @@
     align-items: center;
     min-block-size: var(--uifn-control-block-size);
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
+    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg);
     color: var(--uifn-component-fg);
     cursor: pointer;
@@ -183,7 +185,7 @@
     display: grid;
     inline-size: min(100%, 36rem);
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-md));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg);
     box-shadow: 0 1px 2px rgb(15 23 42 / 6%);
     overflow: clip;
@@ -877,7 +879,7 @@
   :where([data-uifn-component="toast"][data-uifn-part="root"]) {
     inline-size: min(100%, 24rem);
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-md));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg);
     box-shadow: var(--uifn-component-shadow);
     padding: 1rem;
@@ -1547,6 +1549,7 @@
     min-inline-size: 14rem;
     min-block-size: 10rem;
     border: 1px solid var(--uifn-component-border);
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg-muted);
   }
 
@@ -1564,7 +1567,7 @@
     inline-size: 13rem;
     block-size: 13rem;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-control-radius, 999px);
+    border-radius: 999px;
     background:
       radial-gradient(circle, var(--uifn-component-bg) 0 55%, transparent 56%),
       conic-gradient(
@@ -1645,7 +1648,7 @@
     aspect-ratio: 8 / 5;
     overflow: hidden;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(
       --uifn-color-image-cropper-surface,
       color-mix(in srgb, CanvasText 88%, Canvas)
@@ -1664,7 +1667,7 @@
   :where([data-uifn-component="image-cropper"][data-uifn-part="cropArea"]) {
     position: absolute;
     border: 2px solid white;
-    border-radius: var(--uifn-shape-control-radius, .25rem);
+    border-radius: .25rem;
     box-shadow: 0 0 0 999px rgb(8 15 32 / 56%), 0 0 0 1px rgb(15 23 42 / 45%);
     cursor: move;
   }
@@ -1750,6 +1753,7 @@
     min-inline-size: 100%;
     scroll-snap-align: start;
     border: 1px solid var(--uifn-component-border);
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg-muted);
     padding: 2rem;
   }
@@ -1835,7 +1839,7 @@
     inline-size: min(100%, 28rem);
     block-size: 12rem;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-md));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     overflow: hidden;
   }
 
@@ -1859,6 +1863,7 @@
     justify-items: center;
     gap: .5rem;
     border: 1px solid var(--uifn-component-border);
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-color-qr-background, white);
     color: var(--uifn-color-qr-foreground, #111827);
     padding: 1rem;
@@ -1874,7 +1879,7 @@
     inline-size: min(100%, 36rem);
     min-block-size: 12rem;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     box-shadow: 0 8px 24px rgb(15 23 42 / 8%);
     overflow: hidden;
@@ -2011,7 +2016,7 @@
     inline-size: min(100%, 24rem);
     gap: .25rem;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     box-shadow: 0 6px 18px rgb(15 23 42 / 8%);
     padding: .5rem;
@@ -2103,7 +2108,7 @@
     inline-size: fit-content;
     margin: 0;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     gap: .125rem;
     padding: .25rem;
@@ -2195,7 +2200,7 @@
 
   :where([data-uifn-component="fieldset"][data-uifn-part="root"]) {
     --uifn-fieldset-padding: 1rem;
-    --uifn-panel-effective-radius: var(--uifn-shape-panel-radius);
+    --uifn-panel-effective-radius: var(--uifn-component-panel-radius);
     display: grid;
     inline-size: min(100%, 28rem);
     margin: 0;
@@ -2213,6 +2218,7 @@
   }
 
   :where([data-uifn-component="fieldset"][data-uifn-part="content"]) {
+    --uifn-nested-panel-radius: max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-fieldset-padding)));
     display: grid;
     gap: .5rem;
   }
@@ -2300,7 +2306,7 @@
   :where([data-uifn-component="signature-pad"][data-uifn-part="root"]) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     padding: 1rem;
     box-shadow: 0 1px 2px rgb(15 23 42 / 6%);
@@ -2339,7 +2345,7 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     inline-size: min(100%, 22rem);
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     padding: 1.25rem;
     box-shadow: 0 8px 24px rgb(15 23 42 / 10%);
@@ -2382,7 +2388,7 @@
 
   :where([data-uifn-component="toolbar"][data-uifn-part="root"]) {
     flex-wrap: wrap;
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     gap: .25rem;
   }
 
@@ -2574,7 +2580,7 @@
 
   :where([data-uifn-component="card"][data-uifn-part="root"]) {
     --uifn-card-padding: var(--uifn-space-card, 1.5rem);
-    --uifn-panel-effective-radius: var(--uifn-shape-panel-radius);
+    --uifn-panel-effective-radius: var(--uifn-component-panel-radius);
     display: grid;
     inline-size: min(100%, 28rem);
     overflow: clip;
@@ -2644,7 +2650,7 @@
     inline-size: min(100%, 32rem);
     overflow: hidden;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
     box-shadow: var(--uifn-component-shadow);
   }
@@ -2847,7 +2853,7 @@
     inline-size: 100%;
     overflow: auto;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
   }
 
@@ -2859,24 +2865,6 @@
 
   :where(:is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"])[data-uifn-part="content"]) {
     --uifn-nested-panel-radius: max(0px, calc(var(--uifn-shape-panel-radius) - var(--uifn-dialog-content-padding)));
-  }
-
-  :where([data-uifn-component="fieldset"][data-uifn-part="root"]) {
-    --uifn-nested-panel-radius: max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-fieldset-padding)));
-  }
-
-  :where(
-    [data-uifn-component="card"]:is([data-uifn-part="header"], [data-uifn-part="content"], [data-uifn-part="footer"]),
-    [data-uifn-component="fieldset"][data-uifn-part="root"],
-    :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"])[data-uifn-part="content"]
-  ) :where(
-    [data-uifn-component="card"][data-uifn-part="root"],
-    [data-uifn-component="fieldset"][data-uifn-part="root"],
-    [data-uifn-component="command"][data-uifn-part="root"],
-    [data-uifn-component="table"][data-uifn-part="root"]
-  ) {
-    --uifn-panel-effective-radius: var(--uifn-nested-panel-radius);
-    border-radius: var(--uifn-panel-effective-radius, var(--uifn-component-radius-lg));
   }
 
   :where([data-uifn-component="table"][data-uifn-part="table"]) {
