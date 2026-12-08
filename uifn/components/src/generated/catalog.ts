@@ -1202,6 +1202,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
@@ -3363,7 +3367,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the date-color profile specifically to DateInput; implementation vectors own exact behavior."
@@ -3678,6 +3687,10 @@ const STYLED_COMPONENT_SEEDS = [
       }
     ],
     "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
       {
         "name": "--uifn-shape-panel-radius",
         "scope": "shared"
@@ -5167,7 +5180,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "File names may be announced to the user but file contents never enter traces or serialization."
@@ -7130,6 +7148,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },
@@ -7912,7 +7934,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the forms-input profile specifically to NumberInput; implementation vectors own exact behavior."
@@ -8147,7 +8174,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Pagination; implementation vectors own exact behavior."
@@ -8378,7 +8410,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Password content is always redacted from traces, warnings, and announcements."
@@ -8612,7 +8649,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the forms-input profile specifically to PinInput; implementation vectors own exact behavior."
@@ -10750,6 +10792,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-component-panel-radius",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -12423,6 +12469,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-component-panel-radius",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -12834,7 +12884,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Toggle; implementation vectors own exact behavior."
@@ -14942,6 +14997,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -15379,7 +15438,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "Textarea intentionally delegates input and change events, selection behavior, and form submission to the native element.",
       0,

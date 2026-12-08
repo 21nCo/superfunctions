@@ -78,6 +78,8 @@ describe('styled presentation contract', () => {
   it.each([
     ['[data-uifn-component][data-uifn-part="trigger"]', 'control', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component][data-uifn-part="input"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="number-input"][data-uifn-part="increment"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"]', 'control', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
     ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
     ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
@@ -116,5 +118,10 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="qr-code"][data-uifn-part="image"]')).not.toContain('border-radius:');
     expect(declarationsFor('[data-uifn-component="image-cropper"][data-uifn-part="cropArea"]')).toContain('border-radius: .25rem;');
     expect(declarationsFor('[data-uifn-component="color-picker"][data-uifn-part="area"]')).not.toContain('border-radius:');
+  });
+
+  it('bounds multiline control corners by the panel radius', () => {
+    const declarations = declarationsFor('[data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)');
+    expect(declarations).toMatch(/border-radius: min\(\s*var\(--uifn-shape-control-radius, var\(--uifn-component-radius-md\)\),\s*var\(--uifn-shape-panel-radius, var\(--uifn-component-radius-md\)\)/);
   });
 });
