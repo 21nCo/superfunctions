@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, validateContrastPair } from '../oklch';
-import { flattenTokens, UIFnTokenError, type DesignToken, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
+import { flattenTokens, PUBLIC_TOKEN_GROUPS, UIFnTokenError, type DesignToken, type DesignTokenTheme, type DesignTokenThemeInput } from '../schema';
 import { assertSemanticStylesUseTokens, resolveTokenReferences, validateTokenTheme } from '../validate';
 
 import { completeTheme } from './helpers';
@@ -92,6 +92,11 @@ describe('semantic token validation', () => {
       code: 'UIFN_TOKEN_TYPE_INVALID',
       details: expect.objectContaining({ path: 'control.coarseSize.md', expected: 'dimension' }),
     }));
+  });
+
+  it('keeps the public color role list of each tone independent', () => {
+    const { accent, danger, warning, success, info, custom } = PUBLIC_TOKEN_GROUPS.color;
+    expect(new Set([accent, danger, warning, success, info, custom]).size).toBe(6);
   });
 
   it.each(['accent', 'danger', 'warning', 'success', 'info', 'custom'])(
