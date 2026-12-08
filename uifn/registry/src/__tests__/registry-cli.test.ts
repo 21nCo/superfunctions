@@ -237,7 +237,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
 
   it.for([
     'root', 'ancestor-fallback', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
-    'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default', 'null-workspaces',
+    'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default', 'null-workspaces', 'literal-wildcard', 'referenced-wildcard',
   ] as const)('uses npm workspace override precedence (%s)', (shape, { skip }) => {
     const useEsmDefault = shape === 'esm-default';
     skip(useEsmDefault && !process.allowedNodeEnvironmentFlags.has('--experimental-default-type'), 'Node does not support --experimental-default-type');
@@ -251,7 +251,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       writeFileSync(packagePath, JSON.stringify({ name: shape === 'unnamed-member' ? undefined : member, version: '0.0.0' }));
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
       const { current, previous } = previousPin(rootDir, name);
-      const allowsUpgrade = shape === 'member-only' || shape === 'excluded-member' || shape === 'esm-default' || shape === 'null-workspaces';
+      const allowsUpgrade = ['member-only', 'excluded-member', 'esm-default', 'null-workspaces', 'literal-wildcard'].includes(shape);
       const workspaces: Partial<Record<typeof shape, string[]>> = {
         'excluded-member': ['apps/*', '!apps/ui'],
         'reintroduced-sibling': ['apps/**', '!apps/legacy/**', 'apps/legacy/ui'],
@@ -259,13 +259,21 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
         'trailing-slash': ['apps/*/'],
         'backslash': ['apps\\*'],
       };
+      const rootOverrides: Partial<Record<typeof shape, Record<string, unknown>>> = {
+        'workspace-scoped': { [name]: current, [member]: { [name]: previous } },
+        'unnamed-member': { [name]: current, ui: { [name]: previous } },
+        'member-only': {},
+        'overlapping-exclusions': {},
+        'esm-default': {},
+        'literal-wildcard': { [name]: '*' },
+        'referenced-wildcard': { [name]: '$react' },
+      };
       const rootManifest = {
         name: 'test-workspace-root',
         private: true,
         workspaces: shape === 'null-workspaces' ? null : workspaces[shape] ?? ['apps/*'],
-        overrides: shape === 'workspace-scoped' || shape === 'unnamed-member'
-          ? { [name]: current, [shape === 'unnamed-member' ? 'ui' : member]: { [name]: previous } }
-          : shape === 'member-only' || shape === 'overlapping-exclusions' || shape === 'esm-default' ? {} : { [name]: previous },
+        dependencies: shape === 'referenced-wildcard' ? { react: '*' } : undefined,
+        overrides: rootOverrides[shape] ?? { [name]: previous },
       };
       const rootPackagePath = path.join(workspaceRoot, 'package.json');
       const rootSource = JSON.stringify(rootManifest);

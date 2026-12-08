@@ -45,6 +45,8 @@ function npmOverrideSpec(rule: [string, unknown] | undefined, rootPins: Record<s
   const range = selector.slice(name.length + 1) || '*';
   const definition = value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
   const direct = (definition ? definition['.'] ?? range : value) || '*';
+  // A literal wildcard leaves the original npm edge alone. A reference can still replace it with a wildcard range.
+  if (direct === '*') return undefined;
   return typeof direct === 'string' && direct.startsWith('$') ? rootPins[direct.slice(1)] ?? null : direct;
 }
 
@@ -52,7 +54,7 @@ function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknow
   const spec = pins[name];
   if (typeof spec !== 'string') return false;
   const override = npmOverrideSpec(npmOverrideRule(overrides, name, spec), pins, name);
-  return override !== undefined && override !== '*' && override !== spec;
+  return override !== undefined && override !== spec;
 }
 
 function newNpmOverrideConflict(overrides: unknown, before: Record<string, unknown>, after: Record<string, unknown>): string | undefined {
@@ -74,7 +76,7 @@ function workspaceOverrideConflict(
     const spec = String(pins[name]);
     const rule = (scoped && typeof scoped === 'object' ? npmOverrideRule(scoped, name, spec) : undefined) ?? npmOverrideRule(overrides, name, spec);
     const override = npmOverrideSpec(rule, rootPins, name);
-    return override !== undefined && override !== '*' && !effectiveRangeRequiresVersion(override, resolvedVersion);
+    return override !== undefined && !effectiveRangeRequiresVersion(override, resolvedVersion);
   });
 }
 
