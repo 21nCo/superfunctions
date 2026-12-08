@@ -13,7 +13,9 @@ const npmWorkspaceProbe = `
       const relative = path.relative(project.directory, input.member).split(path.sep).join('/');
       const members = input.plannedMember
         ? mapWorkspaces.virtual({ cwd: project.directory, lockfile: { packages: {
-            '': { workspaces: project.workspaces }, [relative + '/']: {},
+            // The virtual matcher indexes by name, so the two synthetic entries need distinct names.
+            '': { name: 'uifn-workspace-root', workspaces: project.workspaces },
+            [relative + '/']: { name: 'uifn-workspace-member' },
           } } })
         : await mapWorkspaces({ cwd: project.directory, pkg: { workspaces: project.workspaces } });
       const member = [...members].find(([, directory]) => path.resolve(directory) === input.member);

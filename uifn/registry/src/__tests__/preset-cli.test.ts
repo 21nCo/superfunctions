@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -509,9 +509,12 @@ it('ignores stale ancestor package records after workspace removal', async () =>
 
 it.each([
   { kind: 'planned workspace member', workspaces: ['packages/*/'], refresh: true },
+  { kind: 'planned workspace member with the same directory name as its root', workspaces: ['packages/*', '**'], refresh: true },
   { kind: 'standalone under a null workspace field', workspaces: null, refresh: false },
 ])('initializes a $kind with the correct lockfile guidance', async ({ workspaces, refresh }) => {
-  await withProject(async parent => {
+  await withProject(async directory => {
+    const parent = path.join(directory, 'app');
+    mkdirSync(parent);
     const rootDir = path.join(parent, 'packages', 'app');
     const lockPath = path.join(parent, 'package-lock.json');
     const lockSource = JSON.stringify({ lockfileVersion: 3, packages: {} });
