@@ -1,0 +1,43 @@
+uifn/examples/svelte-workbench/src/App.svelte
+  s_0b69746b0c6e0a::t_a89fd411809c90 97-105,150
+uifn/examples/browser-qa/src/runner.mjs
+  s_0b69746b0c6e0a::t_039e99e542dd54 1368
+uifn/examples/shared/src/catalog-presentation.ts
+  s_0b69746b0c6e0a::t_e5a37894515869 1490,1595-1598,1602,1606
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_0b69746b0c6e0a::t_be222bc2072174 80,92,109,111,118
+uifn/components/src/styles.css
+  s_0b69746b0c6e0a::t_bf987da2d97df7 56-59,173,1269,2966
+uifn/components/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_41233f613f2b0d 6203-6206,6416,6420
+uifn/components/styles.css
+  s_0b69746b0c6e0a::t_d525f4b9687414 56-59,173,1269,2966
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_15babbffb238be 21058-21059,21934-21935
+uifn/docs/generated/primitives/input.md
+  s_0b69746b0c6e0a::t_c2cdd16c243d98 134
+uifn/docs/generated/primitives/listbox.md
+  s_0b69746b0c6e0a::t_1cb4da1b86244f 138
+uifn/docs/generated/site/primitives/input.html
+  s_0b69746b0c6e0a::t_dbeb64128ad334 71-72
+uifn/docs/generated/site/primitives/listbox.html
+  s_0b69746b0c6e0a::t_c7b3a8bdc08c87 76,83
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_578c665a2594aa 3388-3389,3393-3394
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9c1938d266a0934672a4af21ca2e38dca875895",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
