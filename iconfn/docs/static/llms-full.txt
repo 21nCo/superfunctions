@@ -3,7 +3,7 @@
 > Generate typed icon components from installed Iconify sets.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/static/llms.txt.
 
 # Documentation
 
@@ -34,7 +34,7 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports and re-exports, direct named CommonJS accesses and destructuring,
+named index imports and named re-exports, direct named CommonJS accesses and destructuring,
 and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
@@ -70,10 +70,11 @@ entries include the project-relative file, one-based line and usage kind.
 > Run the command-line interface for the IconFn build-time icon pipeline.
 
 
-Run the command-line interface for the IconFn build-time icon pipeline.
+Run the command-line interface for the IconFn build-time icon pipeline. The examples use
+the Lucide set, so install its `@iconify-json/lucide` package too.
 
 ```sh
-npm install --save-dev @iconfn/cli
+npm install --save-dev @iconfn/cli @iconify-json/lucide
 npx @iconfn/cli --help
 ```
 
@@ -140,7 +141,7 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
-| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
+| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the [license policy](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/license-policy.md). |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
 Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
@@ -271,8 +272,8 @@ full published value in `allowLicenses`.
 > Install @iconify/tools 5.0.14 or later in the 5.x series to generate icons from a local folder.
 
 
-Install `@iconify/tools` 5.0.14 or later in the 5.x series to generate icons from a
-local folder. IconFn loads it when the configuration defines a custom set.
+Install `@iconify/tools` 5.0.14 or later in the 5.x series, in the project that
+contains the IconFn config, to generate icons from a local folder. IconFn loads it when the configuration defines a custom set.
 
 ```json
 {
@@ -331,7 +332,8 @@ npx @iconfn/cli list --json
 
 Search looks at icon and alias names, categories and tags in local Iconify
 packages. It ranks exact names first, followed by prefixes, substrings and
-category or tag matches. Within each rank, names sort alphabetically. The
+category or tag matches. A query that matches a set's own tags or category returns
+all of that set's icons at the category rank. Within each rank, names sort alphabetically. The
 default limit is 20.
 
 Add checks the icon and its license, sorts the configured icons by reference
@@ -342,10 +344,11 @@ When the config path is a symlink, `add` updates the file it points to.
 
 The [CLI output schema](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/schema/cli-output.schema.json) describes the JSON
 contract for `search --json` and `list --json`. Search returns `results` with
-each icon's reference, set name and license category. List returns `sets`
-with each installed set's version, count of primary icons and license, and
-`configuredIcons` with each configured reference and component name. Missing
-license metadata is represented by `null`.
+each icon's reference, set name and license category; a set without license
+metadata reports `refused`. List returns `sets` with each installed set's version,
+count of primary icons and license, and `configuredIcons` with each configured
+reference and component name. In list output, a set without license metadata has
+`license: null`, and a missing SPDX identifier or URL is `null`.
 
 ---
 
@@ -371,8 +374,9 @@ npx @iconfn/cli diff --json
 npx @iconfn/cli generate --update-lock
 ```
 
-Diff reports added, removed and changed configured icons. Remove or replace a
-configured icon if its new set version no longer contains it. A version-only
+Diff reports added, removed and changed configured icons. An icon counts as removed
+when you delete it from the configuration or when its new set version no longer
+contains it; in the second case, remove or replace it in the configuration. A version-only
 change with identical bodies and dimensions reports no icon changes. Diff leaves files
 untouched and accepts `--config path`. The JSON output uses the CLI schema
 and returns the sorted `added`, `removed` and `changed` reference lists.

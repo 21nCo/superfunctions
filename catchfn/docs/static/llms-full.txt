@@ -3,7 +3,7 @@
 > Collect console, network and error evidence in the browser and Node, with redaction.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/static/llms.txt.
 
 # Documentation
 
@@ -79,14 +79,14 @@ Source: [catchfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/cat
 <!-- page:docs:install.md path:/docs/install -->
 # Install
 
-> catchfn has no runtime dependencies and runs in browsers and Node.js.
+> Install catchfn: no runtime dependencies, for browsers and Node.js 18.17 or later.
 
 
 ```bash
 npm install catchfn
 ```
 
-`catchfn` has no runtime dependencies and runs in browsers and Node.js.
+`catchfn` has no runtime dependencies and runs in browsers and Node.js 18.17 or later.
 
 ---
 
@@ -136,11 +136,10 @@ patch the page makes to those later never runs on them. Two exceptions:
 - An `XMLHttpRequest` defined or replaced after catchfn loads has its getters
   captured when `start()` installs the wrappers.
 - Redacting the captured URL string after the call uses the live `URL` and
-  `URLSearchParams` API (see Redaction), so a page that patches it can run
+  `URLSearchParams` API (see [Redaction](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/redaction.md)), so a page that patches it can run
   code at that point.
 
-Known limit, deferred to SFNS-60 (SFNS-56 owner scope amendment of
-2026-11-13): no script can tell a Proxy apart, so a stateful Proxy `init` or
+Known limit: no script can tell a Proxy apart, so a stateful Proxy `init` or
 headers object can observe the reads made after the call. Attribution can be
 wrong after the input is consumed through a `fetch` installed before `start()`
 that defers the native call, or through a reused `init` or `Request`,
@@ -149,8 +148,8 @@ including values an earlier wrapper changed.
 When the page's `fetch` returns a plain platform `Promise` (not a subclass,
 with no own properties, while `Promise.prototype.constructor` and
 `Promise[Symbol.species]` are still the platform's), `fetch` returns a
-promise derived from it through the `Promise.prototype.then` captured at load
-(SFNS-56 owner amendment of 2026-11-14). It settles with the same value or
+promise derived from it through the `Promise.prototype.then` captured at load.
+It settles with the same value or
 reason one microtask later and carries the application's rejection handling:
 a rejection the application leaves unhandled is reported once, with the
 original reason, and a handled one is not reported. Observation records
@@ -317,8 +316,7 @@ constructs through the page's own class and is not observed.
   Loading never throws: with no `Date.now` to capture then (a throwing
   accessor, or none), every observation is dropped.
 
-Known limit, deferred to SFNS-60 (SFNS-57 owner decision of 2026-11-19):
-against hostile same-realm page code (patched intrinsics such as `Set`
+Known limit: against hostile same-realm page code (patched intrinsics such as `Set`
 methods, accessor-backed sockets or payloads, Proxies, forwarding
 library `send` methods), WebSocket send evidence is best-effort. Such code
 can make a `send` the platform discarded be recorded as sent, run while a
@@ -333,11 +331,11 @@ instance holds one subscription.
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> Quick start in CatchFn.
+> Create CatchFn's collectors, start them and collect the evidence they captured.
 
 
 ```ts
-import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector, validateEvidenceEvent } from "catchfn";
+import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector } from "catchfn";
 
 const consoleCollector = new ConsoleCollector(100); // keeps the newest 100 events
 const network = new NetworkCollector(20, { blockUrls: ["/health"] });
@@ -368,18 +366,21 @@ sockets.stop();
 <!-- page:docs:redaction.md path:/docs/redaction -->
 # Redaction
 
-> Redaction in CatchFn.
+> The helpers that redact URLs, headers, objects and strings before evidence leaves the page.
 
 
-- `redactUrl(url)` removes authority credentials, replaces sensitive query
+- `redactUrl(url, sensitiveParams?)` removes authority credentials, replaces sensitive query
   values (`token`, `key`, `secret`, `password`, `api_key`, `access_token`,
-  `auth`, case-insensitive) with `[REDACTED]`, redacts a fragment that names a
+  `auth`, case-insensitive, plus any names in `sensitiveParams`) with `[REDACTED]`, redacts a fragment that names a
   token, secret, password or API key, keeps relative URLs relative and returns
   `[REDACTED_URL]` for a URL it cannot parse.
 - `redactHeaders(headers)` redacts `authorization`, `cookie`, `set-cookie`,
   `x-api-key`, `x-auth-token` and `x-access-token`, case-insensitive.
-- `redactObject(value)` snapshots a value and redacts keys that name secrets,
-  plus URLs under `url`/`href` keys; the redacted result keeps the 10 KB bound.
+- `redactObject(value, customPatterns?)` snapshots a value and redacts the values of keys
+  that match a secret pattern (`password`, `passwd`, `pwd`, `secret`, `token`,
+  `api_key`, `access_key`, `auth`, `credit_card`, `card_number`, `cvv`, `ssn`,
+  `social_security`, case-insensitive, plus any `customPatterns` regular
+  expressions), plus URLs under `url`/`href` keys; the redacted result keeps the 10 KB bound.
 - `redactString(text)` masks card numbers.
 
 ---
@@ -387,7 +388,7 @@ sockets.stop();
 <!-- page:docs:serialization.md path:/docs/serialization -->
 # Serialization
 
-> Captured values are snapshotted under a closed set of forms:
+> How CatchFn snapshots captured values: the forms it keeps, its size bounds and what it drops.
 
 
 Captured values are snapshotted under a closed set of forms:
@@ -415,7 +416,7 @@ together, or `value`), and a websocket event's `url`, are entries.
 <!-- page:docs:time-window-queries.md path:/docs/time-window-queries -->
 # Time-window queries
 
-> Each collector keeps its events in a fixed-size ring buffer (the constructor's maxSize; 0 keeps nothing) and collect({ since, until }) returns the buffered events whose timestamp lies in the…
+> Each collector keeps its newest events in a fixed-size buffer, and collect({ since, until }) returns those in a time window.
 
 
 Each collector keeps its events in a fixed-size ring buffer (the constructor's

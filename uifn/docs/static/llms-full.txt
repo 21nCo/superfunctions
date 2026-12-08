@@ -3,7 +3,7 @@
 > Headless and styled UI primitives for React, Svelte, and Solid.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/static/llms.txt.
 
 # Documentation
 
@@ -27,8 +27,20 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 
 ## Install
 
+Headless packages, one per framework:
+
 ```sh
 npm install @uifn/react
+npm install @uifn/svelte
+npm install @uifn/solid
+```
+
+Styled components, one per framework:
+
+```sh
+npm install @uifn/components-react
+npm install @uifn/components-svelte
+npm install @uifn/components-solid
 ```
 
 ## Pages
@@ -45,27 +57,27 @@ Source: [uifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/uifn).
 <!-- page:docs:stable-package-graph.md path:/docs/stable-package-graph -->
 # Stable package graph
 
-> The authoritative machine-readable DAG is uifn/package-graph.json.
+> The stable UIFn packages, their layers and roles, as recorded in uifn/package-graph.json.
 
 
 | Package | Layer | Current role |
 | --- | --- | --- |
-| `@uifn/core` | core | Framework-agnostic controllers and pure logic |
-| `@uifn/dom` | DOM | Owned browser-service boundary |
-| `@uifn/adapter-kit` | adapters | Shared binding and conformance contract |
-| `@uifn/react` | adapters | React headless package |
-| `@uifn/svelte` | adapters | Svelte headless package |
-| `@uifn/solid` | adapters | Solid headless package |
-| `@uifn/tokens` | styling | Semantic token contracts |
-| `@uifn/theme` | styling | Theme contracts and mounting |
-| `@uifn/recipes` | styling | Framework-neutral part recipes |
-| `@uifn/theme-tailwind` | styling | Generated Tailwind integration |
-| `@uifn/components` | styled-neutral | Framework-neutral contracts, CSS, recipes, and metadata |
-| `@uifn/components-react` | styled adapter | React styled-package boundary |
-| `@uifn/components-svelte` | styled adapter | Svelte styled-package boundary |
-| `@uifn/components-solid` | styled adapter | Solid styled-package boundary |
-| `@uifn/registry` | delivery | Source installation, locks, diff, update, versioned presets, and Create CLI |
-| `@uifn/storybook` | workshop | Storybook integration and documentation tooling |
+| `@uifn/core` | `core` | Framework-agnostic controllers and pure logic |
+| `@uifn/dom` | `dom` | Owned browser-service boundary |
+| `@uifn/adapter-kit` | `adapter-kit` | Shared binding and conformance contract |
+| `@uifn/react` | `adapter` | React headless package |
+| `@uifn/svelte` | `adapter` | Svelte headless package |
+| `@uifn/solid` | `adapter` | Solid headless package |
+| `@uifn/tokens` | `styling` | Semantic token contracts |
+| `@uifn/theme` | `styling` | Theme contracts and mounting |
+| `@uifn/recipes` | `styling` | Framework-neutral part recipes |
+| `@uifn/theme-tailwind` | `styling` | Generated Tailwind integration |
+| `@uifn/components` | `components-neutral` | Framework-neutral contracts, CSS, recipes, and metadata |
+| `@uifn/components-react` | `components-framework` | React styled-package boundary |
+| `@uifn/components-svelte` | `components-framework` | Svelte styled-package boundary |
+| `@uifn/components-solid` | `components-framework` | Solid styled-package boundary |
+| `@uifn/registry` | `registry` | Source installation, locks, diff, update, versioned presets, and Create CLI |
+| `@uifn/storybook` | `storybook` | Storybook integration and documentation tooling |
 
 The authoritative machine-readable DAG is `uifn/package-graph.json`. React, Svelte, and Solid are equal stable targets. Stable packages cannot depend on examples, product demos, or experimental products.
 
@@ -76,7 +88,7 @@ The private `@uifn/create` editor is a client of the same preset contract. Run `
 <!-- page:docs:verification.md path:/docs/verification -->
 # Verification
 
-> Run package-surface checks from the repository root:
+> The package-surface checks and the version-bump rule for stable UIFn packages.
 
 
 Run package-surface checks from the repository root:

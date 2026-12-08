@@ -3,21 +3,21 @@
 > Ingest, store and query development telemetry events.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/static/llms.txt.
 
 # Documentation
 
 <!-- page:docs:behaviour.md path:/docs/behaviour -->
 # Behaviour
 
-> An event has these fields:
+> How WatchFn validates and stores events, answers queries, runs its lifecycle and serves its HTTP routes.
 
 
 ## Ingestion
 
 - `ingest(event)` returns `{ ok: true, event, storage, durable }` only after the storage adapter confirmed the write.
-- Every failure comes back as an `ok: false` receipt with a `code`. `ingest` and `ingestBatch` never throw, whatever value a getter, hook or storage adapter throws (including values that cannot be converted to a string). A receipt's `message` includes at most 500 characters of the underlying error:
-  - `invalid_event`: the event failed validation, with one entry in `issues` per problem (bounded as described below). Nothing was written.
+- Every failure comes back as an `ok: false` receipt whose `error` has a `code`. `ingest` and `ingestBatch` never throw, whatever value a getter, hook or storage adapter throws (including values that cannot be converted to a string). `receipt.error.message` includes at most 500 characters of the underlying error:
+  - `invalid_event`: the event failed validation, with one entry in `receipt.error.issues` per problem (bounded as described below). Nothing was written.
   - `not_started`: the runtime is stopped or stopping.
   - `storage_failed`: the adapter rejected the write. Treat the event as not stored.
   - `ingest_failed`: reading the input threw (for example a getter or a proxy), or a `now` or `generateId` hook threw or returned an invalid value. Nothing was written.
@@ -158,7 +158,7 @@ The package version stays at `0.0.3`, the `next` version, because `@memoryfn/cor
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> createSqliteStorage writes through the rawSql executor of a @superfunctions/db SQL adapter on SQLite.
+> Ingest and query events with in-memory storage, then switch to durable SQLite storage.
 
 
 ```ts
@@ -183,6 +183,9 @@ await watch.stop();
 ```
 
 ## Durable SQLite storage
+
+`@watchfn/core/sqlite` is on the `dev` branch and not yet in an npm release; see
+the install steps on the [docs home](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md).
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 
