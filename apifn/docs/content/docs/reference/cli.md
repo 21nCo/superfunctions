@@ -135,7 +135,7 @@ apifn check --write   # rewrite a stale spec instead of failing
   - Exit `2`: any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file, a file followed by `/` or `/.` in a link target, or a spec outside the repository.
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
-- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts (after removing a leading byte-order mark) is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
 - `--format <type>` — `text` (default), `json` or `markdown`
 - `--report <path>` — also write the report to a file
 

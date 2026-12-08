@@ -344,7 +344,7 @@ apifn check --write   # rewrite a stale spec instead of failing
   - Exit `2`: any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file, a file followed by `/` or `/.` in a link target, or a spec outside the repository.
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
-- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts (after removing a leading byte-order mark) is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
 - `--format <type>` — `text` (default), `json` or `markdown`
 - `--report <path>` — also write the report to a file
 
@@ -700,7 +700,7 @@ console.log(report.summary);
 
 A request passes when its status matches the expected status (default `< 400`, or `settings.expectedStatus`) and no assertion fails.
 
-**Redaction:** `authorization`, `cookie`, `set-cookie`, `x-api-key`, and `x-auth-token` headers are redacted by default (plus any `redactHeaders`), and these body keys are recursively masked: `apiKey`, `api_key`, `authorization`, `bearer`, `code`, `handoffCode`, `otp`, `password`, `refreshToken`, `sessionToken` and `token`. In a JSON body, keys match the list ignoring case, so other keys (such as `access_token` or `refresh_token`) are not masked. A body that isn't valid JSON (form-encoded or text) masks every `<key>=value` pair whose name ends in a listed key, so `access_token=…` is masked there. A response body over 10 MiB is truncated before redaction; truncated JSON no longer parses and gets only the `<key>=value` masking, so its JSON values (such as `"token": "…"`) are kept in the report. Treat reports from endpoints that can return more than 10 MiB as containing secrets, and don't publish them.
+**Redaction:** `authorization`, `cookie`, `set-cookie`, `x-api-key`, and `x-auth-token` headers are redacted by default (plus any `redactHeaders`), and these body keys are recursively masked: `apiKey`, `api_key`, `authorization`, `bearer`, `code`, `handoffCode`, `otp`, `password`, `refreshToken`, `sessionToken` and `token`. In a JSON body, keys match the list ignoring case, so other keys (such as `access_token` or `refresh_token`) are not masked. A body that isn't valid JSON (form-encoded or text) masks the value of every `<key>=value` pair whose name ends in a listed key, so `access_token=…` is masked there. The mask stops at the first whitespace or `&`, so `password=test phrase` is recorded as `password=[REDACTED] phrase`; review text reports before sharing them. A response body over 10 MiB is truncated before redaction; truncated JSON no longer parses and gets only the `<key>=value` masking, so its JSON values (such as `"token": "…"`) are kept in the report. Treat reports from endpoints that can return more than 10 MiB as containing secrets, and don't publish them.
 
 ---
 
@@ -1578,7 +1578,7 @@ const value = generateRandom(schema);
 
 ## Request Validation
 
-Self-contained JSON Schema validation with no external dependencies. It checks `type`, `enum`, `required`, `properties`, `items`, `minimum`, `maximum`, `minLength` and `maxLength`. It does not resolve `$ref` or check `format`, `pattern`, composition keywords or other constraints, so use a full validator when you need those.
+Self-contained JSON Schema validation with no external dependencies. It checks `type`, `enum` (objects and arrays compare by identity, so separately parsed equal values don't match), `required`, `properties`, `items`, `minimum`, `maximum`, `minLength` and `maxLength`. It does not resolve `$ref` or check `format`, `pattern`, composition keywords or other constraints, so use a full validator when you need those.
 
 ### validateRequestBody
 

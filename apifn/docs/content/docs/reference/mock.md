@@ -113,7 +113,7 @@ const value = generateRandom(schema);
 
 ## Request Validation
 
-Self-contained JSON Schema validation with no external dependencies. It checks `type`, `enum`, `required`, `properties`, `items`, `minimum`, `maximum`, `minLength` and `maxLength`. It does not resolve `$ref` or check `format`, `pattern`, composition keywords or other constraints, so use a full validator when you need those.
+Self-contained JSON Schema validation with no external dependencies. It checks `type`, `enum` (objects and arrays compare by identity, so separately parsed equal values don't match), `required`, `properties`, `items`, `minimum`, `maximum`, `minLength` and `maxLength`. It does not resolve `$ref` or check `format`, `pattern`, composition keywords or other constraints, so use a full validator when you need those.
 
 ### validateRequestBody
 
