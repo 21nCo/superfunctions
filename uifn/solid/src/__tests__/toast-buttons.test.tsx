@@ -1,0 +1,50 @@
+import { render } from 'solid-js/web';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Toast } from '../index.js';
+
+const disposers: Array<() => void> = [];
+
+function mount(component: () => unknown): HTMLElement {
+  const host = document.createElement('div');
+  document.body.append(host);
+  disposers.push(render(component as never, host));
+  return host;
+}
+
+afterEach(() => {
+  disposers.splice(0).forEach((dispose) => dispose());
+  document.body.replaceChildren();
+});
+
+const toasts = [{ id: 'a', title: 'Saved', duration: null }];
+
+describe('Solid Toast.Action and Toast.Close', () => {
+  it('render plain buttons with type="button" and no role', () => {
+    const host = mount(() => (
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a">Undo</Toast.Action>
+          <Toast.Close value="a">Close</Toast.Close>
+        </Toast.Root>
+      </Toast>
+    ));
+    for (const button of host.querySelectorAll('button')) {
+      expect(button.getAttribute('type')).toBe('button');
+      expect(button.hasAttribute('role')).toBe(false);
+    }
+    expect(host.querySelectorAll('button')).toHaveLength(2);
+  });
+
+  it('give an element without a type attribute the button role instead', () => {
+    const host = mount(() => (
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" as="span" tabIndex={0}>Undo</Toast.Action>
+        </Toast.Root>
+      </Toast>
+    ));
+    const action = host.querySelector('span[data-toast-id="a"]');
+    expect(action?.getAttribute('role')).toBe('button');
+    expect(action?.hasAttribute('type')).toBe(false);
+  });
+});

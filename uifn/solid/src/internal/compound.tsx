@@ -534,6 +534,16 @@ interface SolidPrimitiveElementRuntimeProps {
   readonly source: Accessor<AnyRecord>;
 }
 
+// A button-like part rendered `as` an element with no `type` attribute (a
+// `<span>`) takes the button role in place of a dead `type="button"`.
+function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIFnPartProps {
+  if (typeof component !== 'string' || component === 'button' || component === 'input') return partProps;
+  if (partProps.attributes?.type !== 'button') return partProps;
+  const { type: _type, ...attributes } = partProps.attributes;
+  const nativeRole = component === 'a' && typeof attributes.href === 'string';
+  return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };
+}
+
 function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.Element {
   const initial = untrack(runtime.source);
   const render = initial.render as SolidPrimitiveCompositionProps['render'];
@@ -551,7 +561,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     if (runtime.many && value() === undefined) {
       throw new TypeError(`${runtime.bridge.definition.name}.${runtime.part} requires a value prop.`);
     }
-    const next = runtime.bridge.getPartProps(runtime.part, value(), userProps());
+    const next = withElementSemantics(component, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
     if (runtime.source().forceMount && next.hidden !== undefined) {
       const forced = { ...next };
       delete forced.hidden;

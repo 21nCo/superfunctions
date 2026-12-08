@@ -80,10 +80,20 @@ function supportsNativeDisabled(type: string): boolean {
   return ['button', 'fieldset', 'input', 'optgroup', 'option', 'select', 'textarea'].includes(type);
 }
 
+const TYPED_ELEMENTS = new Set(['button', 'input']);
+
 function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: AnyProps): AnyProps {
   if (typeof child.type !== 'string') return props;
   const merged = { ...props };
   if (child.props.role === undefined && intrinsicRole(child.type, child.props)) delete merged.role;
+  // The element decides what a button-like part means: a child's own `type`
+  // (an `<input type="checkbox">`) is kept, and an element with no `type`
+  // attribute (a `<span>`) is given the button role instead of a dead `type`.
+  if (child.props.type !== undefined) merged.type = child.props.type;
+  else if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type)) {
+    delete merged.type;
+    if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
+  }
   if (merged.disabled === true && !supportsNativeDisabled(child.type)) {
     delete merged.disabled;
     merged['aria-disabled'] = true;

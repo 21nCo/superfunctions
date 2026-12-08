@@ -39,4 +39,22 @@ describe('React Toast.Action and Toast.Close', () => {
     );
     expect(screen.getByText('Undo').getAttribute('role')).toBe('button');
   });
+
+  it('keeps the native type of an asChild input and gives a plain element the button role', () => {
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" asChild><input type="checkbox" aria-label="Do not show again" /></Toast.Action>
+          <Toast.Close value="a" asChild><span tabIndex={0}>Close</span></Toast.Close>
+        </Toast.Root>
+      </Toast>,
+    );
+    const checkbox = screen.getByLabelText('Do not show again') as HTMLInputElement;
+    expect(checkbox.type).toBe('checkbox');
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    const close = screen.getByText('Close');
+    expect(close.getAttribute('role')).toBe('button');
+    expect(close.hasAttribute('type')).toBe(false);
+  });
 });
