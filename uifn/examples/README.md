@@ -48,7 +48,7 @@ Visual QA records exact screenshot hashes plus full-resolution threshold hashes,
 UIFN_UPDATE_VISUAL_BASELINES=1 npm run verify:uifn-browser -- --scope visual
 ```
 
-`npm run verify:uifn-browser -- --shape-only` checks the square, soft, and round presets on the Svelte tabs workbench at the desktop viewport in light and dark. Run it in the Playwright Ubuntu container pinned in `.github/workflows/uifn-browser.yml` for matching fonts and Chromium. Set `UIFN_SHAPE_SCREENSHOTS` to save the six PNGs to a directory.
+`npm run verify:uifn-browser -- --shape-only` checks the square, soft, and round presets on the Svelte tabs workbench at the desktop viewport in light and dark. Run it in the Playwright Ubuntu container pinned in `.github/workflows/uifn-browser.yml` for matching fonts and Chromium. The shape check also compares against the checked-in PNGs and tolerates up to 64 changed pixels, each with a channel difference of at most 4. Set `UIFN_SHAPE_SCREENSHOTS` to save the six PNGs to a directory.
 
 Long browser gates emit structured progress to stderr while keeping JSON on stdout. Use deterministic sharding for CI or local diagnosis:
 
