@@ -1617,6 +1617,24 @@ describe("memory session store", () => {
 const TOKEN_URL = "https://login.example.com/token";
 const OTHER_ISSUER = "https://other-login.example.com/";
 
+/**
+ * `init` with its options behind counting getters: `method` an own enumerable
+ * one, `headers` an own non-enumerable one and `body` an inherited one.
+ */
+function countingInit(source: RequestInit) {
+  const reads: Record<string, number> = {};
+  const counted = (name: keyof RequestInit, enumerable: boolean): PropertyDescriptor => ({
+    enumerable,
+    get: () => {
+      reads[name] = (reads[name] ?? 0) + 1;
+      return source[name];
+    },
+  });
+  const inherited = Object.create(null, { body: counted("body", true) });
+  const init = Object.create(inherited, { method: counted("method", true), headers: counted("headers", false) });
+  return { init: init as RequestInit, reads };
+}
+
 function refreshRequest(refreshToken: string): RequestInit {
   return {
     method: "POST",
@@ -2476,6 +2494,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["an error code outside OAuth's characters", 400, { error: "invalid_grant\n" }],
     ["an error description with a control character", 400, { error: "invalid_grant", error_description: "test\nline" }],
     ["an error URI with a space", 401, { error: "invalid_client", error_uri: "https://example.test/a b" }],
+    ["an error URI with a quote", 400, { error: "invalid_grant", error_uri: 'https://example.test/"a"' }],
+    ["an error URI with a backslash", 400, { error: "invalid_grant", error_uri: "https://example.test/a\\b" }],
+    ["an error URI with a non-ASCII character", 400, { error: "invalid_grant", error_uri: "https://example.test/\u00e9" }],
+    ["an error URI with a lone percent", 400, { error: "invalid_grant", error_uri: "https://example.test/100%" }],
   ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2490,6 +2512,14 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(first.status).toBe(status);
     await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("INVALID_GRANT");
     expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("reads an invalid_grant whose error URI is percent-encoded as the server's refusal", async () => {
+    const session = await authorized();
+    const refused: FetchLike = async () =>
+      json(400, { error: "invalid_grant", error_description: "test \"expired\"", error_uri: "https://example.test/errors/invalid%20grant" });
+    await expect(sdkRefresh(worker(session()), refused)).resolves.toBe("INVALID_GRANT");
+    await expect(worker(session()).tokens()).resolves.toBeUndefined();
   });
 
   it.each([
@@ -2590,6 +2620,18 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const response = await provider.coordinateFetch(capture)(TOKEN_URL, new GetterInit() as unknown as RequestInit);
     expect(response.status).toBe(200);
     expect(seen).toEqual(["manual"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("reads each refresh option a getter provides exactly once, own or inherited", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const provider = worker(session());
+    await provider.tokens();
+    const { init, reads } = countingInit(refreshRequest("test-refresh-one"));
+    const response = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, init);
+    expect(response.status).toBe(200);
+    expect(reads).toEqual({ body: 1, method: 1, headers: 1 });
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
@@ -3786,6 +3828,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         basic?: boolean | string;
         beforeExchange?: () => Promise<void>;
         duringExchange?: () => Promise<void>;
+        /** The init the exchange is given, in place of the SDK's plain one. */
+        wrapInit?: (init: RequestInit) => RequestInit;
       } = {},
     ) => {
       await callback.validateAuthorizationState(state);
@@ -3806,7 +3850,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
           : (init!.body as URLSearchParams).get("client_id") ?? undefined;
         await options.duringExchange?.();
         return json(200, tokenSet(options.name ?? "unsaved"));
-      })(TOKEN_URL, { method: "POST", headers, body });
+      })(TOKEN_URL, (options.wrapInit ?? ((init) => init))({ method: "POST", headers, body }));
       if (options.name) await view.saveTokens(await response.json() as OAuthTokens);
       return presented;
     };
@@ -4015,14 +4059,16 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       ["form-encoded by an authentication hook, for the flow's own client", true, "own", true],
       ["unencoded, as the SDK sends it, for the flow's own client", false, "raw", true],
       ["unencoded, as the SDK sends it, for another client whose id decodes to the flow's", false, "alias", false],
-      ["unencoded by an authentication hook, for the flow's own client", true, "raw", true],
+      ["unencoded by an authentication hook, which must form-encode it", true, "raw", false],
       ["form-encoded by an authentication hook, for another client", true, "other", false],
       ["that an authentication hook sent undecodable", true, "undecodable", false],
       ["in a header that is not Base64", false, "not-base64", false],
-    ] as const)("reads an HTTP Basic client_id %s", async (_label, hooked, presents, accepted) => {
+      ["form-encoded by an authentication hook, for a client whose decoded id is the flow's", true, "own", true, "test-client b"],
+      ["form-encoded by an authentication hook, for another client the flow's literal id reads as", true, "spaced", false, "test-client+b"],
+    ] as const)("reads an HTTP Basic client_id %s", async (_label, hooked, presents, accepted, flowId?: string) => {
       const session = sharedSession(kind);
       const provider = worker(session());
-      const flowClient = "test-client a+b/c%";
+      const flowClient = flowId ?? "test-client a+b/c%";
       const secret = [flowClient, "secret"].join("-");
       const formEncoded = (value: string) => new URLSearchParams({ v: value }).toString().slice("v=".length);
       await provider.saveClientInformation({ ...client(flowClient), client_secret: secret });
@@ -4032,6 +4078,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         raw: flowClient,
         alias: formEncoded(flowClient),
         other: formEncoded("test-client-b"),
+        spaced: formEncoded("test-client b"),
         undecodable: "test-client%zz",
         "not-base64": "",
       }[presents];
@@ -4045,6 +4092,21 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       if (accepted) await expect(callback).resolves.toBe(credentials);
       else await expect(callback).rejects.toMatchObject({ code: "MCPFN_OAUTH_FLOW_CLIENT_MISMATCH" });
       expect(sent).toBe(accepted);
+    });
+
+    it("reads each code exchange option a getter provides exactly once, own or inherited", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      let reads: Record<string, number> = {};
+      const wrapInit = (init: RequestInit) => {
+        const counting = countingInit(init);
+        reads = counting.reads;
+        return counting.init;
+      };
+      await expect(sdkCallback(worker(session()), state, { name: "a", wrapInit })).resolves.toBe("test-client-a");
+      expect(reads).toEqual({ body: 1, method: 1, headers: 1 });
     });
 
     it("reads the session's registration on the callback's provider while its exchange is paused", async () => {

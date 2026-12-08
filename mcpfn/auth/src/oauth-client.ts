@@ -378,15 +378,15 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            const named = presentedClientIds(init!, this.addClientAuthentication !== undefined);
+            const named = presentedClientId(init!, this.addClientAuthentication !== undefined);
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
             // authorizationProvider(state) fails instead. (A request that
             // names no client, authenticated by an addClientAuthentication
             // hook, is the flow's own.)
-            if (bound && named !== undefined && !named?.includes(bound.client_id)) {
-              throw flowClientMismatch(named && named[named.length - 1], bound.client_id);
+            if (bound && named !== undefined && named !== bound.client_id) {
+              throw flowClientMismatch(named, bound.client_id);
             }
             // A response that arrives after the abort is cancelled unread.
             return snapshotOf(await untilAborted(cancelLate(send(target, init), signal), signal), signal);
@@ -1678,31 +1678,25 @@ function positiveInteger(value: number, name: string): number {
  * pre-registered confidential clients with their `issuer`.
  */
 /**
- * The client_id a token request authenticates as (HTTP Basic or the body),
- * if any. An HTTP Basic user is read in the convention of what built the
- * header: the SDK's own sends it as is; an `addClientAuthentication` hook
- * may send it as is or form-url-encoded (RFC 6749 section 2.3.1), so it
- * names the client either way. A header that cannot be decoded names no
- * registration (`null`), which never matches.
+ * The one client_id a token request authenticates as (HTTP Basic or the
+ * body), if any. An HTTP Basic user is read in the single convention of what
+ * built the header: the SDK's own sends it as is; an
+ * `addClientAuthentication` hook must form-url-encode it (RFC 6749 section
+ * 2.3.1), so it is form-url-decoded. A header that cannot be decoded names
+ * no registration (`null`), which never matches.
  */
-function presentedClientIds(init: RequestInit, hooked: boolean): string[] | null | undefined {
+function presentedClientId(init: RequestInit, hooked: boolean): string | null | undefined {
   const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
   if (basic) {
-    let user: string;
     try {
-      user = atob(basic).split(":")[0]!;
+      const user = atob(basic).split(":")[0]!;
+      return hooked ? decodeURIComponent(user.replace(/\+/g, " ")) : user;
     } catch {
       return null;
     }
-    if (!hooked) return [user];
-    try {
-      return [user, decodeURIComponent(user.replace(/\+/g, " "))];
-    } catch {
-      return [user];
-    }
   }
   const named = init.body instanceof URLSearchParams ? init.body.get("client_id") : null;
-  return named === null ? undefined : [named];
+  return named ?? undefined;
 }
 
 function usableClientInformation(
@@ -1776,16 +1770,18 @@ const REQUEST_INIT_OPTIONS = [
  * them (streams) are kept as they are, as are other fetch options.
  */
 function frozenInit(init: RequestInit): RequestInit {
-  // Each option is read once, into a plain object: own and inherited ones,
-  // and the fetch options (with a Node dispatcher and Cloudflare's cf) a
-  // getter provides, so later changes to the caller's objects never reach it.
+  // Each option is read exactly once, into a plain object: own and inherited
+  // ones, and the fetch options (with a Node dispatcher and Cloudflare's cf)
+  // a getter provides, so later changes to the caller's objects never reach
+  // it. The names are collected first, then each is read in one pass.
+  const listed = new Set<PropertyKey>(Reflect.ownKeys(init));
+  for (const key in init) listed.add(key);
+  const names = new Set<PropertyKey>([...listed, ...REQUEST_INIT_OPTIONS]);
   const copy: Record<PropertyKey, unknown> = {};
   const source = init as Record<PropertyKey, unknown>;
-  for (const key in init) copy[key] = source[key];
-  for (const key of Reflect.ownKeys(init)) copy[key] = source[key];
-  for (const option of REQUEST_INIT_OPTIONS) {
-    const value = (init as Record<string, unknown>)[option];
-    if (value !== undefined) copy[option] = value;
+  for (const name of names) {
+    const value = source[name];
+    if (value !== undefined || listed.has(name)) copy[name] = value;
   }
   const { headers, body } = copy as RequestInit;
   if (headers instanceof Headers) copy.headers = new Headers(headers);
@@ -2011,11 +2007,14 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
 const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
 /**
  * Servers do send quotes, backslashes and other languages in a description,
- * so only what cannot be in one is refused: control characters, and in a URI
- * also whitespace.
+ * so only what cannot be in one is refused: control characters.
  */
 const OAUTH_ERROR_DESCRIPTION = /^[^\x00-\x1F\x7F]*$/;
-const OAUTH_ERROR_URI = /^[^\x00-\x20\x7F]*$/;
+/**
+ * RFC 6749 section 5.2: an error URI is a URI reference of the characters
+ * %x21 / %x23-5B / %x5D-7E, each `%` starting a percent-encoded octet.
+ */
+const OAUTH_ERROR_URI = /^(?:[\x21\x23\x24\x26-\x5B\x5D-\x7E]|%[0-9A-Fa-f]{2})*$/;
 
 /**
  * A well-formed OAuth error response from the token endpoint (RFC 6749

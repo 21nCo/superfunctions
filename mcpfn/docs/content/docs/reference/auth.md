@@ -152,7 +152,8 @@ rotation may still replace; that worker answers with the stored tokens
 instead. Only a well-formed OAuth error from the token endpoint (status 400,
 or 401 with `invalid_client`, with a non-empty `error` code of RFC 6749's
 characters, an `error_description` without control characters and an
-`error_uri` without whitespace; a 400 `invalid_grant` included) releases a sent request's claim, so
+`error_uri` of RFC 6749 section 5.2's characters, each `%` starting a
+percent-encoded octet; a 400 `invalid_grant` included) releases a sent request's claim, so
 another worker may present that refresh token again. On a compare-and-set
 store a token endpoint redirect is never followed: a refresh is sent with
 `redirect: "manual"`, and one answered with any 3xx, or with an answer
