@@ -83,11 +83,7 @@ function supportsNativeDisabled(type: string): boolean {
 const TYPED_ELEMENTS = new Set(['button', 'input']);
 
 function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: AnyProps): AnyProps {
-  if (typeof child.type !== 'string') {
-    // A component may render any element, so a button-like part keeps its
-    // role on it (redundant, but harmless, when it renders a real button).
-    return props.type === 'button' && props.role === undefined ? { ...props, role: 'button' } : props;
-  }
+  if (typeof child.type !== 'string') return props;
   const merged = { ...props };
   if (child.props.role === undefined && intrinsicRole(child.type, child.props)) delete merged.role;
   // A button-like part composed onto an element with no `type` attribute (a

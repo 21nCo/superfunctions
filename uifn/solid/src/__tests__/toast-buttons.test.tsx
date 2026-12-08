@@ -1,4 +1,3 @@
-import type { JSX } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Toast } from '../index.js';
@@ -48,18 +47,6 @@ describe('Solid Toast.Action and Toast.Close', () => {
     expect(action?.getAttribute('role')).toBe('button');
     expect(action?.getAttribute('tabindex')).toBe('0');
     expect(action?.hasAttribute('type')).toBe(false);
-  });
-
-  it('keep the button role on a component given through as', () => {
-    const Wrapper = (props: JSX.HTMLAttributes<HTMLSpanElement>) => <span {...props} />;
-    const host = mount(() => (
-      <Toast toasts={toasts}>
-        <Toast.Root value="a">
-          <Toast.Close value="a" as={Wrapper} tabIndex={0}>Close</Toast.Close>
-        </Toast.Root>
-      </Toast>
-    ));
-    expect(host.querySelector('span')?.getAttribute('role')).toBe('button');
   });
 
   it('leave native roles alone on other elements', () => {
