@@ -235,10 +235,12 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it.each([
+  it.for([
     'root', 'ancestor-fallback', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
     'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default', 'null-workspaces',
-  ] as const)('uses npm workspace override precedence (%s)', (shape) => {
+  ] as const)('uses npm workspace override precedence (%s)', (shape, { skip }) => {
+    const useEsmDefault = shape === 'esm-default';
+    skip(useEsmDefault && !process.allowedNodeEnvironmentFlags.has('--experimental-default-type'), 'Node does not support --experimental-default-type');
     withProject((workspaceRoot) => {
       const member = 'test-workspace-ui';
       const name = '@uifn/recipes';
@@ -278,7 +280,6 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
         writeFileSync(packagePath, JSON.stringify({ ...manifest, overrides: { [name]: previous } }));
       }
       const before = snapshot(workspaceRoot);
-      const useEsmDefault = shape === 'esm-default' && process.allowedNodeEnvironmentFlags.has('--experimental-default-type');
       if (useEsmDefault) {
         vi.stubEnv('NODE_OPTIONS', [process.env.NODE_OPTIONS, '--experimental-default-type=module'].filter(Boolean).join(' '));
       }
