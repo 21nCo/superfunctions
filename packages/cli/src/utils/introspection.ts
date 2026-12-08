@@ -444,7 +444,8 @@ export async function resolvePostgresMigrationTarget(
   const existingTables = new Set<string>(rows.filter((row) => recordedSchema ? row.recorded_table_exists : row.kind === 'table').map((row) => row.name));
   const ambiguousTables = new Map<string, string[]>(rows.filter((row) => row.candidate_schemas?.length > 1)
     .map((row) => [row.name, row.candidate_schemas]));
-  const creationCandidates: string[] = requireBatchAnchor && !recordedSchema && !firstTable ? rows[0].creation_schemas ?? [] : [];
+  // An existing sibling table can be a shadow even when its name is unique on search_path.
+  const creationCandidates: string[] = requireBatchAnchor && !recordedSchema ? rows[0].creation_schemas ?? [] : [];
   return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables, creationCandidates };
 }
 

@@ -198,8 +198,8 @@ libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue
 ### AuthFn v4 token-table upgrades on PostgreSQL
 
 Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
-If a mixed upgrade names matching relations in multiple schemas, restrict `search_path`
-to the application schema or verify the adapter's qualified model mappings and retry.
+If a mixed upgrade could target multiple schemas, restrict `search_path` to the application
+schema or configure qualified model mappings that establish the application schema.
 Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
 use a model schema or a resolvable datasource schema. Correct the tracker if its relation is
 unknown or its version disagrees with the adapter's read.

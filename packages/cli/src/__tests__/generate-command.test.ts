@@ -974,6 +974,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         useAdapter('kysely');
         await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker/);
         postgresAdapter = drizzleConfig;
+        postgresAdapter!.drizzle!.schema = { [authAnchor]: pgSchema(schemaName).table(authAnchor, {}) };
         await expectPostgresRefusal(/idx_authfn_api_keys_user_id_created_at.*occupied by sequence/, { dryRun: true });
         expect(await version(authNamespace)).toBe(3);
         await client.query('DROP SEQUENCE idx_authfn_api_keys_user_id_created_at');
@@ -1147,8 +1148,18 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
         plugFnCliTables.push(siblingSchema);
         await client.query(`
+          CREATE TABLE ${sibling}.${plugTable} (id text PRIMARY KEY);
+        `);
+        for (const schemas of [`${sibling}, ${schema}`, `${schema}, ${sibling}`]) {
+          await client.query(`SET search_path TO ${schemas}, pg_catalog`);
+          await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*(?:Fixture.*Sibling|Sibling.*Fixture).*possible creation schemas/, { dryRun: authFirst });
+          expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
+          const otherTracker = await client.query(`SELECT version FROM ${schema}.${trackerName}
+            WHERE namespace IN ($1, 'plugfn') ORDER BY namespace`, [authNamespace]);
+          expect(otherTracker.rows.map(({ version }) => version)).toEqual(before);
+        }
+        await client.query(`
           CREATE TABLE ${schema}.${plugTable} (id text PRIMARY KEY);
-          CREATE TABLE ${sibling}.${plugTable} (LIKE ${schema}.${plugTable} INCLUDING ALL);
           SET search_path TO ${sibling}, ${schema}, pg_catalog;
         `);
         await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*AuthFn Fixture.*AuthFn Sibling.*match/);
@@ -1231,9 +1242,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
         plugFnCliTables = [{ modelName: table, fields: { ...siblingSchema.fields, [column]: { type: 'string', unique: true }, payload: { type: 'json' } } }];
         await client.query(`
           CREATE TABLE ${tokenTable} (id pg_catalog.text PRIMARY KEY, grant_id pg_catalog.text, legacy_id pg_catalog.text${existingMarker});
+          CREATE DOMAIN ${schema}.text AS pg_catalog.text CHECK (VALUE <> '${schemaName}');
           CREATE DOMAIN ${sibling}.text AS pg_catalog.text CHECK (VALUE <> '${schemaName}');
           CREATE DOMAIN ${sibling}.jsonb AS pg_catalog.jsonb CHECK (false);
-          SET LOCAL search_path TO ${schema}, ${sibling}, pg_catalog;
+          SET LOCAL search_path TO ${schema}, pg_catalog;
           CREATE SEQUENCE "${boundedKey}";
         `);
         await expectPostgresRefusal(new RegExp(`${boundedKey}.*occupied by sequence`), { dryRun: true });
