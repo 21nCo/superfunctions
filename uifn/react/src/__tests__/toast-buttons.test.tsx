@@ -67,6 +67,19 @@ describe('React Toast.Action and Toast.Close', () => {
     expect(action.hasAttribute('role')).toBe(false);
   });
 
+  it('keeps the button type on an asChild customized built-in', () => {
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" asChild>{React.createElement('div', { is: 'form-action' }, 'Undo')}</Toast.Action>
+        </Toast.Root>
+      </Toast>,
+    );
+    const action = screen.getByText('Undo');
+    expect(action.getAttribute('type')).toBe('button');
+    expect(action.hasAttribute('role')).toBe(false);
+  });
+
   it('gives composed buttons and inputs the part\'s button type', () => {
     render(
       <Toast toasts={toasts}>

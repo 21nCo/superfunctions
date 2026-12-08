@@ -89,9 +89,10 @@ function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: 
   // A button-like part composed onto an element with no `type` attribute (a
   // `<span>`) gives it the button role instead of a dead `type="button"`.
   // Buttons and inputs take the part's type, so a trigger never submits. A
-  // custom element (a tag with a hyphen) may forward `type` to a button it
-  // renders, so it keeps the part's type too.
-  if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type) && !child.type.includes('-')) {
+  // custom element (a tag with a hyphen, or a customized built-in with `is`)
+  // may forward `type` to a button it renders, so it keeps the part's type too.
+  const customElement = child.type.includes('-') || typeof child.props.is === 'string';
+  if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type) && !customElement) {
     delete merged.type;
     if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
   }

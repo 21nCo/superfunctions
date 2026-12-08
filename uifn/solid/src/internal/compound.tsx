@@ -548,11 +548,12 @@ interface SolidPrimitiveElementRuntimeProps {
 // A button-like part rendered `as` an element with no `type` attribute (a
 // `<span>`) takes the button role in place of a dead `type="button"`. A
 // `render` callback picks its own element, so its props stay as the part
-// gives them, and so does a custom element (a tag with a hyphen), which may
-// forward `type` to a button it renders.
+// gives them, and so does a custom element (a tag with a hyphen, or a
+// customized built-in with `is`), which may forward `type` to a button it
+// renders.
 function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIFnPartProps {
   if (typeof component !== 'string' || component === 'button' || component === 'input' || component.includes('-')) return partProps;
-  if (partProps.attributes?.type !== 'button') return partProps;
+  if (partProps.attributes?.type !== 'button' || typeof partProps.attributes.is === 'string') return partProps;
   const { type: _type, ...attributes } = partProps.attributes;
   const nativeRole = component === 'select' || component === 'textarea' || (component === 'a' && typeof attributes.href === 'string');
   return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };

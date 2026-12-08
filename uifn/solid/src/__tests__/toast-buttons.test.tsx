@@ -80,6 +80,19 @@ describe('Solid Toast.Action and Toast.Close', () => {
     expect(action?.hasAttribute('role')).toBe(false);
   });
 
+  it('keep the button type on a customized built-in', () => {
+    const host = mount(() => (
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" as="div" {...{ is: 'form-action' }}>Undo</Toast.Action>
+        </Toast.Root>
+      </Toast>
+    ));
+    const action = host.querySelector('div[data-toast-id="a"]');
+    expect(action?.getAttribute('type')).toBe('button');
+    expect(action?.hasAttribute('role')).toBe(false);
+  });
+
   it('leave native roles alone on other elements', () => {
     const host = mount(() => (
       <Toast toasts={toasts}>
