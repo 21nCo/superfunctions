@@ -528,7 +528,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   claimFieldControl(owner: object, name: string): void {
     if (this.fieldClaimants.some((claimant) => claimant.owner === owner)) return;
     this.fieldClaimants.push({ owner, name });
-    if (this.fieldClaimants.length > 1) this.scheduleFieldDuplicateCheck();
+    if (this.fieldClaimants.length < 2) return;
+    // A server render never replaces a control, and tears down before a microtask runs: report now.
+    if (typeof globalThis.document === 'undefined') this.reportFieldDuplicates();
+    else this.scheduleFieldDuplicateCheck();
   }
 
   isFieldControlOwner(owner: object): boolean {
@@ -558,13 +561,17 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.fieldDuplicateCheckQueued = true;
     globalThis.queueMicrotask(() => {
       this.fieldDuplicateCheckQueued = false;
-      const [control, ...refused] = this.fieldClaimants;
-      for (const claimant of refused) {
-        if (this.fieldClaimantsWarned.has(claimant.owner)) continue;
-        this.fieldClaimantsWarned.add(claimant.owner);
-        this.warnFieldControlDuplicate(control!.name, claimant.name);
-      }
+      this.reportFieldDuplicates();
     });
+  }
+
+  private reportFieldDuplicates(): void {
+    const [control, ...refused] = this.fieldClaimants;
+    for (const claimant of refused) {
+      if (this.fieldClaimantsWarned.has(claimant.owner)) continue;
+      this.fieldClaimantsWarned.add(claimant.owner);
+      this.warnFieldControlDuplicate(control!.name, claimant.name);
+    }
   }
 
   private warnFieldControlDuplicate(control: string, refused: string): void {

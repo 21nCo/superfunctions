@@ -14,6 +14,7 @@
     readOnly?: boolean;
     controlReadonly?: boolean;
     remountKey?: number;
+    withHiddenInput?: boolean;
   }
 
   let {
@@ -28,6 +29,7 @@
     readOnly = false,
     controlReadonly,
     remountKey = 0,
+    withHiddenInput = false,
   }: Props = $props();
 </script>
 
@@ -35,6 +37,9 @@
   <Field.Label data-testid="label">Name</Field.Label>
   {#if fieldControl === 'before'}
     <Field.Control data-testid="field-control" />
+  {/if}
+  {#if withHiddenInput}
+    <Input.Root type="hidden" name="token" value="abc" data-testid="hidden" />
   {/if}
   {#key remountKey}
     {#if control === 'input'}

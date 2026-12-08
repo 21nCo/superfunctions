@@ -146,6 +146,24 @@ describe('Field labels the Input or Textarea inside it', () => {
     expect(byTestId('control').hasAttribute('readonly')).toBe(true);
   });
 
+  it('leaves the field to the visible control when a hidden input comes first', async () => {
+    const warn = vi.fn();
+    render(FieldControlHarness, { props: { withHiddenInput: true, environment: { warn } } });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+    expect(byTestId('hidden').id).not.toBe(byTestId('control').id);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('reports a second control during a server render', () => {
+    const warn = vi.fn();
+    renderSsr({ fieldControl: 'after', environment: { warn } });
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      details: { control: 'Input.Root', refused: 'Field.Control' },
+    }));
+  });
+
   it.each(['input', 'textarea'] as const)('labels the %s in server output and keeps it through hydration', async (control) => {
     const props = { control, withDescription: true };
     const container = serverContainer(renderSsr(props));

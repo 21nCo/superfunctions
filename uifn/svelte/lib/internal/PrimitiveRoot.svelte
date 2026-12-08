@@ -41,7 +41,8 @@
 
   // A control rendered inside a field claims it and adopts the field's
   // control binding (id, name, state, describing ids) as its `field` input.
-  const field = initialDefinition.fieldRole === 'control'
+  // A hidden input carries a value, not the field's visible control, so it never claims the field.
+  const field = initialDefinition.fieldRole === 'control' && untrack(() => runtimeProps.type) !== 'hidden'
     ? getContext<SveltePrimitiveBridge<any> | undefined>(SVELTE_FIELD_CONTEXT)
     : undefined;
   const fieldOwner = {};
