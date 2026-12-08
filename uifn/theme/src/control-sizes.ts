@@ -5,12 +5,16 @@ export const COARSE_POINTER_QUERY = '(pointer: coarse)';
 type ThemeVariable = `--uifn-${string}`;
 type ThemeVariables = Readonly<Record<ThemeVariable, string>>;
 type Declaration = { value: string; priority?: string };
-type MountedControl = () => Declaration | undefined;
-type ControlStack = { original: Declaration | undefined; mounts: MountedControl[] };
+type ControlSource = { layer: ControlLayer } | { original: Declaration | undefined };
+type ControlLayer = {
+  base?: Declaration;
+  coarse?: { pointer: MediaQueryList; declaration: Declaration; fallback?: ControlSource };
+  restored?: ControlSource;
+};
 
 const controlSizeVariables = new Set(PUBLIC_TOKEN_GROUPS.control.size.map(size => cssVariableName(['control', 'size', size])));
-// An ordinary control size can be underneath a later pointer-dependent size.
-const mountedControls = new WeakMap<StyleTarget, Map<ThemeVariable, ControlStack>>();
+// Keep only the visible layer here. Its cleanup owns the prior value.
+const mountedControls = new WeakMap<StyleTarget, Map<ThemeVariable, ControlLayer>>();
 
 export function controlSizeOverrides(vars: ThemeVariables): Record<ThemeVariable, string> {
   const overrides: Record<ThemeVariable, string> = {};
@@ -32,15 +36,20 @@ function writeDeclaration(style: StyleTarget, name: ThemeVariable, declaration: 
   else style.setProperty(name, declaration.value, declaration.priority);
 }
 
-function renderControl(style: StyleTarget, name: ThemeVariable, stack: ControlStack) {
-  for (let index = stack.mounts.length - 1; index >= 0; index--) {
-    const declaration = stack.mounts[index]();
-    if (declaration) {
-      writeDeclaration(style, name, declaration);
-      return;
-    }
+function activeControl(source: ControlSource): ControlSource {
+  while ('layer' in source && source.layer.restored) source = source.layer.restored;
+  return source;
+}
+
+function controlValue(source: ControlSource): Declaration | undefined {
+  for (;;) {
+    const current = activeControl(source);
+    if ('original' in current) return current.original;
+    const { base, coarse } = current.layer;
+    if (coarse?.pointer.matches) return coarse.declaration;
+    if (!coarse?.fallback) return base;
+    source = coarse.fallback;
   }
-  writeDeclaration(style, name, stack.original);
 }
 
 function listenForPointerChanges(pointer: MediaQueryList | undefined, refresh: () => void): () => void {
@@ -85,14 +94,15 @@ export function mountInlineThemeVars(
   const pointer = Object.keys(overrides).length ? environment.matchMedia?.(COARSE_POINTER_QUERY) : undefined;
   const names = Object.keys({ ...overrides, ...vars }) as ThemeVariable[];
   const originals = names.map(name => [name, readDeclaration(style, name)] as const);
-  const stacks = mountedControls.get(style) ?? new Map<ThemeVariable, ControlStack>();
-  const controls = new Map<ThemeVariable, MountedControl>();
-  const previous = new Map<ThemeVariable, Declaration | undefined>();
+  const active = mountedControls.get(style) ?? new Map<ThemeVariable, ControlLayer>();
+  const controls = new Map<ThemeVariable, { layer: ControlLayer; previous: ControlSource }>();
+  const previousDeclarations = new Map<ThemeVariable, Declaration | undefined>();
   let mounted = true;
   const stop = listenForPointerChanges(pointer, () => {
     if (!mounted) return;
     for (const name of controls.keys()) {
-      if (overrides[name] !== undefined) renderControl(style, name, stacks.get(name)!);
+      const layer = active.get(name);
+      if (layer && overrides[name] !== undefined) writeDeclaration(style, name, controlValue({ layer }));
     }
   });
 
@@ -102,40 +112,42 @@ export function mountInlineThemeVars(
     try {
       stop();
     } finally {
-      for (const [name, layer] of controls) {
-        const stack = stacks.get(name)!;
-        stack.mounts.splice(stack.mounts.indexOf(layer), 1);
-        renderControl(style, name, stack);
-        if (stack.mounts.length === 0) stacks.delete(name);
+      for (const [name, { layer, previous }] of controls) {
+        layer.restored = previous;
+        const current = active.get(name);
+        if (!current) continue;
+        const source = activeControl({ layer: current });
+        if ('layer' in source) active.set(name, source.layer);
+        else active.delete(name);
+        writeDeclaration(style, name, controlValue(source));
       }
-      for (const [name, declaration] of previous) writeDeclaration(style, name, declaration);
-      if (stacks.size === 0 && mountedControls.get(style) === stacks) mountedControls.delete(style);
+      for (const [name, declaration] of previousDeclarations) writeDeclaration(style, name, declaration);
+      if (active.size === 0 && mountedControls.get(style) === active) mountedControls.delete(style);
     }
   }
 
   try {
     applyAttributes();
     for (const [name, original] of originals) {
-      let stack = stacks.get(name);
       const base = vars[name] === undefined ? undefined : { value: vars[name] };
-      const coarse = pointer && overrides[name] !== undefined ? { value: overrides[name] } : undefined;
       if (!controlSizeVariables.has(name)) {
         if (base) {
-          previous.set(name, original);
+          previousDeclarations.set(name, original);
           style.setProperty(name, base.value);
         }
         continue;
       }
+      const prior = active.get(name);
+      const previous: ControlSource = prior ? { layer: prior } : { original };
+      const coarse = pointer && overrides[name] !== undefined
+        ? { pointer, declaration: { value: overrides[name] }, fallback: base ? undefined : previous }
+        : undefined;
       if (!base && !coarse) continue;
-      if (!stack) {
-        stack = { original, mounts: [] };
-        stacks.set(name, stack);
-        mountedControls.set(style, stacks);
-      }
-      const layer = () => pointer?.matches && coarse ? coarse : base;
-      controls.set(name, layer);
-      stack.mounts.push(layer);
-      renderControl(style, name, stack);
+      const layer = { base, coarse };
+      controls.set(name, { layer, previous });
+      active.set(name, layer);
+      mountedControls.set(style, active);
+      writeDeclaration(style, name, controlValue({ layer }));
     }
   } catch (error) {
     restore();

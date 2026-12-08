@@ -70,17 +70,10 @@
     if (safeHref) void goto(scopedConsoleHref(safeHref, page.url.searchParams));
   }
 
-  let unmountTheme: (() => void) | undefined;
-
-  function applyTheme() {
-    unmountTheme?.();
-    unmountTheme = mountTheme(theme, { root: document.documentElement }).unmount;
-  }
-
   function toggleTheme() {
     theme = theme === 'uifn-dark' ? 'uifn-light' : 'uifn-dark';
     localStorage.setItem('superconsole-theme', theme);
-    applyTheme();
+    mountTheme(theme, { root: document.documentElement });
   }
 
   async function signOut() {
@@ -103,8 +96,8 @@
       ? 'uifn-dark'
       : 'uifn-light';
     theme = stored === 'uifn-dark' || stored === 'uifn-light' ? stored : preferred;
-    applyTheme();
-    return () => unmountTheme?.();
+    const mounted = mountTheme(theme, { root: document.documentElement });
+    return () => mounted.unmount();
   });
 </script>
 
