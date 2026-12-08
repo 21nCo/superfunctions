@@ -560,12 +560,14 @@ export async function generateMigrations(
         if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });
         plannedTables.push(...tables);
       }
-      if (plannableLibraries.some((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version)) {
+      const pendingCount = plannableLibraries.filter((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version).length;
+      if (pendingCount > 0) {
         tracker = await resolvePostgresVersionTracker(db, config.adapter);
         batch = await readPostgresMigrationBatch(db, tracker);
         if (batch) verifyPostgresBatch(batch, preflightVersions);
+        const markerUpgrade = tokenTargets.length > 0;
         postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
-          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, tokenTargets.length > 0);
+          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, markerUpgrade && pendingCount > 1);
         const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.

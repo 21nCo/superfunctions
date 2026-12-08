@@ -1017,6 +1017,18 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect((await runCli({ mixed: true, args: ['plugfn'] })).stderr).toMatch(/Cannot verify PostgreSQL schema version tracker/);
         expect(await versions()).toEqual(afterFirst);
         process.exitCode = undefined;
+        await client.query(`
+          SAVEPOINT tracker_shadow;
+          DROP TABLE ${sibling}.${trackerName};
+          CREATE VIEW ${sibling}.${trackerName} AS SELECT namespace, version FROM ${schema}.${trackerName};
+        `);
+        const shadowed = await runCli({ mixed: true, args: ['plugfn'] });
+        expect(shadowed.stderr).toMatch(/Cannot verify PostgreSQL schema version tracker.*view AuthFn Sibling.*other tracker candidates: AuthFn Fixture/);
+        expect(shadowed.stdout).not.toMatch(/Generated:|File:|Writing migration/);
+        expect(fs.readdirSync(migrationsDir)).toEqual(files);
+        expect(await versions()).toEqual(afterFirst);
+        process.exitCode = undefined;
+        await client.query('ROLLBACK TO tracker_shadow; RELEASE tracker_shadow');
         postgresAdapter = drizzleConfig;
         if (authFirst) {
           plugFnCliTables = [];
@@ -1124,7 +1136,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
           `SELECT version FROM ${tracker} WHERE namespace = $1`, [namespace],
         )).rows[0]?.version ?? 0);
         authFnCliTables = [authFnApiKeyTable];
-        plugFnCliTables = [siblingSchema, { ...siblingSchema, modelName: newPlugTable }];
+        plugFnCliTables = [{ ...siblingSchema, modelName: newPlugTable }];
+        for (const schemas of [`public, ${schema}`, `${schema}, public`]) {
+          await client.query(`SET search_path TO ${schemas}, pg_catalog`);
+          await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*(?:public.*AuthFn Fixture|AuthFn Fixture.*public).*possible creation schemas/);
+          expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
+        }
+        await client.query(`SET search_path TO pg_catalog, ${schema}`);
+        await expectPostgresRefusal(/PostgreSQL system schema pg_catalog/);
+        expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
+        plugFnCliTables.push(siblingSchema);
         await client.query(`
           CREATE TABLE ${schema}.${plugTable} (id text PRIMARY KEY);
           CREATE TABLE ${sibling}.${plugTable} (LIKE ${schema}.${plugTable} INCLUDING ALL);
@@ -1172,10 +1193,14 @@ describe('generate-migration AuthFn v4 preflight', () => {
               const interrupted = await trackerSnapshot();
               const interruptedRelations = await relations();
               const table = namespaces[index] === authNamespace ? 0 : 1;
+              let afterRewrite = interrupted;
               if (disableTransactions) {
                 expect(interrupted[table].version).toBe((up ? after : before)[table]);
                 expect(interruptedRelations[table]).toEqual(up ? expect.any(Number) : null);
                 expect(await activeBatch()).toBe(position === 0 ? 1 : 0);
+                await client.query(`VACUUM (FULL, FREEZE) ${tracker}`);
+                afterRewrite = await trackerSnapshot();
+                expect(afterRewrite[table].tuple).not.toBe(interrupted[table].tuple);
               } else {
                 expect(interrupted).toEqual(initial);
                 expect(interruptedRelations).toEqual(initialRelations);
@@ -1184,7 +1209,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
               expect((await step()).error).toBeUndefined();
               expect(await history()).toEqual(up ? names.slice(0, position + 1) : names.slice(0, index));
               if (disableTransactions) {
-                expect(await trackerSnapshot()).toEqual(interrupted);
+                expect(await trackerSnapshot()).toEqual(afterRewrite);
                 expect(await relations()).toEqual(interruptedRelations);
               }
             }
@@ -1202,9 +1227,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const table = `plugfn_${character.repeat(character === 'x' ? 53 : 27)}`;
         const column = `test_${character.repeat(character === 'x' ? 53 : 27)}`;
         const boundedKey = `${table.slice(0, character === 'x' ? 58 : 32)}_pkey`;
+        const existingMarker = character === 'é' ? `, ${markerColumn} pg_catalog.text` : '';
         plugFnCliTables = [{ modelName: table, fields: { ...siblingSchema.fields, [column]: { type: 'string', unique: true }, payload: { type: 'json' } } }];
         await client.query(`
-          CREATE TABLE ${tokenTable} (id pg_catalog.text PRIMARY KEY, grant_id pg_catalog.text, legacy_id pg_catalog.text);
+          CREATE TABLE ${tokenTable} (id pg_catalog.text PRIMARY KEY, grant_id pg_catalog.text, legacy_id pg_catalog.text${existingMarker});
           CREATE DOMAIN ${sibling}.text AS pg_catalog.text CHECK (VALUE <> '${schemaName}');
           CREATE DOMAIN ${sibling}.jsonb AS pg_catalog.jsonb CHECK (false);
           SET LOCAL search_path TO ${schema}, ${sibling}, pg_catalog;
@@ -1218,6 +1244,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`);
         const sql = fs.readdirSync(migrationsDir).map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8')).join('\n');
         expect(sql).toContain('"payload" pg_catalog.jsonb');
+        expect(sql.includes(`ADD COLUMN "${markerColumn}"`)).toBe(!existingMarker);
         await client.query(sql);
         await client.query(`INSERT INTO ${schema}."${table}" (id, payload) VALUES ('test-id', '{}')`);
         const { rows } = await client.query(`

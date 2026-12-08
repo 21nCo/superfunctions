@@ -243,19 +243,26 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns,
-      ($1::pg_catalog.text IS NULL AND EXISTS (
-        SELECT FROM pg_catalog.pg_class shadow WHERE shadow.relname = c.relname
-          AND shadow.oid <> c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
+      (c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')) AS persistent_tracker,
+      ${postgresRelationKind} AS kind,
+      ARRAY(SELECT sn.nspname::pg_catalog.text
+        FROM pg_catalog.pg_class shadow JOIN pg_catalog.pg_namespace sn ON sn.oid = shadow.relnamespace
+        WHERE $1::pg_catalog.text IS NULL AND shadow.relname = $2
+          AND shadow.oid IS DISTINCT FROM c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
           AND ($3::pg_catalog.bool OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
             AND batch.relnamespace IN (c.relnamespace, shadow.relnamespace)))
-      )) AS ambiguous_tracker
-    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.oid = pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
-      THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END)
-      AND c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')
+      ) AS other_schemas
+    FROM (SELECT pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
+      THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END) AS oid) visible
+    LEFT JOIN pg_catalog.pg_class c ON c.oid = visible.oid
+    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   `, [schema ?? null, table, required, postgresBatchTable({ table })]);
-  if (resolved?.ambiguous_tracker) throw new Error(unresolved);
-  if (!resolved || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
+  if (resolved?.other_schemas?.length) {
+    const visible = resolved.schema ? `${resolved.kind} ${resolved.schema}.${table}` : 'no visible relation';
+    const other = resolved.other_schemas.map((name: string) => `${name}.${table}`).join(', ');
+    throw new Error(`${unresolved} Found ${visible}; other tracker candidates: ${other}.`);
+  }
+  if (!resolved?.schema || !resolved.persistent_tracker || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
     if (!required) return undefined;
     throw new Error(unresolved);
   }
@@ -299,7 +306,7 @@ export async function introspectPostgres(
     const columnsQuery = `
       SELECT
         c.column_name::pg_catalog.text,
-        c.data_type,
+        pg_catalog.regexp_replace(c.data_type::pg_catalog.text, '^pg_catalog[.]', '') AS data_type,
         c.character_maximum_length,
         c.is_nullable,
         c.column_default,
@@ -391,10 +398,14 @@ export interface PostgresMigrationTable {
   token?: boolean;
 }
 
-export async function resolvePostgresMigrationTarget(db: any, names: string[], recordedSchema?: string, verifyCandidates = false) {
+export async function resolvePostgresMigrationTarget(
+  db: any, names: string[], recordedSchema?: string, verifyCandidates = false, requireBatchAnchor = false,
+) {
   const { rows } = await postgresQuery(db, `
     SELECT target.name, n.nspname::pg_catalog.text AS schema, ${postgresRelationKind} AS kind,
       pg_catalog.current_schema()::pg_catalog.text AS creation_schema,
+      ARRAY(SELECT path.schema::pg_catalog.text FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) AS path(schema)
+        WHERE path.schema NOT IN ('pg_catalog', 'information_schema')) AS creation_schemas,
       pg_catalog.to_regnamespace(pg_catalog.quote_ident($2::pg_catalog.text)) IS NOT NULL AS recorded_schema_exists,
       EXISTS (SELECT FROM pg_catalog.pg_class recorded JOIN pg_catalog.pg_namespace rn ON rn.oid = recorded.relnamespace
         WHERE rn.nspname = $2 AND recorded.relname = target.name AND recorded.relkind = 'r') AS recorded_table_exists,
@@ -419,6 +430,9 @@ export async function resolvePostgresMigrationTarget(db: any, names: string[], r
   if (schema.startsWith('pg_temp_')) {
     throw new Error(`Cannot plan the AuthFn upgrade in temporary PostgreSQL schema ${schema} (${names.join(', ')}). Set search_path to a persistent application schema and retry.`);
   }
+  if (schema === 'pg_catalog' || schema === 'information_schema') {
+    throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL system schema ${schema}. Set search_path to the application schema and retry.`);
+  }
   for (const relation of rows) {
     if (!recordedSchema && relation.schema && relation.schema !== schema) {
       throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
@@ -430,17 +444,24 @@ export async function resolvePostgresMigrationTarget(db: any, names: string[], r
   const existingTables = new Set<string>(rows.filter((row) => recordedSchema ? row.recorded_table_exists : row.kind === 'table').map((row) => row.name));
   const ambiguousTables = new Map<string, string[]>(rows.filter((row) => row.candidate_schemas?.length > 1)
     .map((row) => [row.name, row.candidate_schemas]));
-  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables };
+  const creationCandidates: string[] = requireBatchAnchor && !recordedSchema && !firstTable ? rows[0].creation_schemas ?? [] : [];
+  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables, creationCandidates };
 }
 
 export async function introspectPostgresMigrationTables(
   db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
   appliedTables: PostgresMigrationTable[], resolution: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>>,
 ): Promise<DatabaseTable[]> {
+  let mappedSchema = false;
   for (const target of [...appliedTables, ...targets]) {
     const token = target.token ? { required: false, visibleSchema: resolution.visibleSchemas.get(target.name),
       missing: !resolution.existingTables.has(target.name) } : undefined;
-    await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    const mapped = await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    mappedSchema ||= mapped;
+  }
+  if (!mappedSchema && resolution.creationCandidates.length > 1) {
+    throw new Error(`Cannot verify the PostgreSQL application schema for the mixed migration: ` +
+      `${resolution.creationCandidates.join(', ')} are possible creation schemas. Set search_path to one application schema or supply a qualified model mapping.`);
   }
   return targets.length ? introspectPostgres(db, schema) : [];
 }
@@ -509,6 +530,7 @@ async function assertPostgresModelTarget(
     throw new Error(`Cannot verify the PostgreSQL application schema for ${namespace}.${model}: ` +
       `${candidates.map((candidate) => `${candidate}.${name}`).join(', ')} match. Set search_path to one application schema or supply a qualified model mapping.`);
   }
+  return Boolean(mapping?.schema);
 }
 
 /** Resolve the same relation the application would use, including search_path shadowing. */

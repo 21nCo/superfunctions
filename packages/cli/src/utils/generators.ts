@@ -784,19 +784,19 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
 
 function kyselyPostgresHistoryReceipt(
   plan: MigrationPlan, statements: string[], down: boolean,
-  target: { table: string; key: string; schema: string; record: string; comment: string; error: string; complete: string },
+  target: { table: string; key: string; schema: string; record: string; comment: string; error: string; pending: string; atDestination: string },
 ) {
   const { postgresTracker: tracker, postgresBatch: batch } = plan;
   if (!tracker || !batch) throw new Error('A Kysely migration receipt requires a PostgreSQL batch and tracker.');
-  const { table, key, schema, record, comment, error, complete } = target;
+  const { table, key, schema, record, comment, error, pending, atDestination } = target;
   const receipts = `${schema}.${quotePostgresIdentifier(postgresHistoryReceiptTable(tracker))}`;
   const oid = `pg_catalog.to_regclass(${postgresString(receipts)})`;
   const namespace = postgresString(plan.namespace);
   const digest = postgresString(createHash('sha256').update(JSON.stringify([batch, plan.namespace, down, statements])).digest('hex'));
   const signature = postgresString(postgresHistoryReceiptComment);
-  // Tie the receipt to the exact tracker tuple written with the DDL. A version
-  // entered by another operation, even with the same number, cannot satisfy it.
-  const tuple = `(SELECT pg_catalog.format('%s/%s/%s', tableoid, xmin, ctid) FROM ${table} WHERE ${key} = ${namespace})`;
+  // The writing transaction survives physical row relocation. A later write
+  // of the same version has a different xmin.
+  const writer = `(SELECT pg_catalog.format('%s/%s', tableoid, xmin) FROM ${table} WHERE ${key} = ${namespace})`;
   return {
     check: `
   IF ${oid} IS NULL THEN
@@ -806,14 +806,15 @@ function kyselyPostgresHistoryReceipt(
     AND pg_catalog.obj_description(oid, 'pg_class') = ${signature}) THEN
     RAISE EXCEPTION USING MESSAGE = ${error};
   END IF;
-  IF EXISTS (SELECT FROM ${receipts} WHERE namespace = ${namespace} AND operation = ${digest} AND tracker_row = ${tuple})
-     AND ((pg_catalog.to_regclass(${postgresString(record)}) IS NULL AND NOT ${complete})
+  IF ${atDestination}
+     AND EXISTS (SELECT FROM ${receipts} WHERE namespace = ${namespace} AND operation = ${digest} AND tracker_row = ${writer})
+     AND ((pg_catalog.to_regclass(${postgresString(record)}) IS NULL AND NOT ${pending})
        OR pg_catalog.obj_description(pg_catalog.to_regclass(${postgresString(record)}), 'pg_class') = ${comment}) THEN
     RETURN;
   END IF;`,
     write: `
   DELETE FROM ${receipts} WHERE namespace = ${namespace};
-  INSERT INTO ${receipts} (namespace, operation, tracker_row) VALUES (${namespace}, ${digest}, ${tuple});`,
+  INSERT INTO ${receipts} (namespace, operation, tracker_row) VALUES (${namespace}, ${digest}, ${writer});`,
   };
 }
 
@@ -830,12 +831,12 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
   ).join(' OR ') + ')';
   const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace}: ` +
     'the application schema, batch record or tracker versions changed. Inspect the tracker and regenerate before retrying.');
-  const complete = anyVersion((_before, after) => `<> ${after}`);
+  const pending = anyVersion((_before, after) => `<> ${after}`);
   const ownVersion = current(postgresString(plan.namespace));
   const before = down ? plan.toVersion : plan.fromVersion;
   const after = down ? plan.fromVersion : plan.toVersion;
   const receipt = recoverKyselyHistory
-    ? kyselyPostgresHistoryReceipt(plan, statements, down, { table, key, schema, record, comment, error, complete })
+    ? kyselyPostgresHistoryReceipt(plan, statements, down, { table, key, schema, record, comment, error, pending, atDestination: `${ownVersion} = ${after}` })
     : undefined;
   // One statement works both in autocommit and in a runner's existing transaction.
   const body = `BEGIN
@@ -860,7 +861,7 @@ ${statements.join('\n')}
   IF ${ownVersion} <> ${after} THEN
     RAISE EXCEPTION USING MESSAGE = ${error};
   END IF;
-  IF NOT ${complete} THEN
+  IF NOT ${pending} THEN
     DROP TABLE ${record};
   END IF;${receipt?.write ?? ''}
 END;`;
