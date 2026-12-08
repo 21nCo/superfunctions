@@ -71,9 +71,10 @@ const collection = openAPIToCollection(openApiDoc, {
   baseUrl: "https://api.example.com",
   environmentName: "development",
   groupBy: "tag", // or "path"
-  includeExamples: true,
 });
 ```
+
+The options type also accepts `includeExamples`, but the generator doesn't read it yet: a JSON request-body example is always copied into the generated request.
 
 ### routerToCollection
 

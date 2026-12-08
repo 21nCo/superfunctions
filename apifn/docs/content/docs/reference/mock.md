@@ -124,7 +124,7 @@ const result = validateRequestBody(body, operation);
 // { valid: boolean, errors: ValidationError[] }  where ValidationError = { path, message }
 ```
 
-Reads `operation.requestBody.content["application/json"].schema`; if the body is required but missing, returns an error.
+Reads `operation.requestBody.content["application/json"].schema`; if the body is required but missing, returns an error. A decoded JSON `null` counts as missing: it fails a required body even when the schema allows `null`, and passes an optional body without being checked against the schema.
 
 ### validateParameters
 

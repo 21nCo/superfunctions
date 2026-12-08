@@ -55,6 +55,8 @@ npx @apifn/cli diff .apifn/base-openapi.yml .apifn/openapi.yml --format json
 npx @apifn/cli test .apifn/imported --env development --reporter json
 ```
 
+Standalone `diff` compares the two specs as written and doesn't resolve `$ref`, so a change inside a referenced component (such as a new required property) behind an unchanged `$ref` isn't reported. Dereference both specs before diffing them. The reusable workflow without `router_path` runs the same `diff`, so the same applies there; `apifn check` dereferences both sides.
+
 The reusable GitHub Actions workflow at `.github/workflows/apifn-api-check.yml` installs the pinned published CLI and checks the caller repository. With `router_path` it runs `apifn check`; without it, it validates a committed spec and diffs it against the base branch. It can also run collections and post a PR summary. With `router_path`, the verdict fails on a breaking change the contract version does not cover unless the `allow_breaking: true` input is set; `diff.failOnBreaking: false` in the caller's config does not change that. Without it, the `fail_on_breaking` input decides. `enforce_gates: false` reports a failed verdict without failing the job. The calling job needs `contents: read` and `pull-requests: write`. Pin a full-length commit SHA for an immutable workflow revision. The workflow's `cli_version` input asserts its lockfile pin; it does not select an arbitrary package version. See the [overview's CI/CD section](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md) for complete caller examples and non-GitHub CI, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md#check) for every `check` option and exit code.
 
 ---
@@ -629,9 +631,10 @@ const collection = openAPIToCollection(openApiDoc, {
   baseUrl: "https://api.example.com",
   environmentName: "development",
   groupBy: "tag", // or "path"
-  includeExamples: true,
 });
 ```
+
+The options type also accepts `includeExamples`, but the generator doesn't read it yet: a JSON request-body example is always copied into the generated request.
 
 ### routerToCollection
 
@@ -1368,7 +1371,7 @@ const entries = await provider(); // RawContentEntry[]
 | `splitByTag` | `boolean` | `true` | One entry per tag, or a single full-spec entry |
 | `baseUrl` | `string` | — | Base URL embedded in entries (for Try-It) |
 
-With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint. Path-level parameters are merged into each operation.
+With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint the provider collects. It collects `get`, `post`, `put`, `patch`, `delete`, `head` and `options` operations; `trace` operations and paths that reference a Path Item through `$ref` are skipped. Path-level parameters are merged into each operation.
 
 ---
 
@@ -1585,7 +1588,7 @@ const result = validateRequestBody(body, operation);
 // { valid: boolean, errors: ValidationError[] }  where ValidationError = { path, message }
 ```
 
-Reads `operation.requestBody.content["application/json"].schema`; if the body is required but missing, returns an error.
+Reads `operation.requestBody.content["application/json"].schema`; if the body is required but missing, returns an error. A decoded JSON `null` counts as missing: it fails a required body even when the schema allows `null`, and passes an optional body without being checked against the schema.
 
 ### validateParameters
 

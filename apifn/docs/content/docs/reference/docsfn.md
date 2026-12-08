@@ -48,7 +48,7 @@ const entries = await provider(); // RawContentEntry[]
 | `splitByTag` | `boolean` | `true` | One entry per tag, or a single full-spec entry |
 | `baseUrl` | `string` | — | Base URL embedded in entries (for Try-It) |
 
-With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint. Path-level parameters are merged into each operation.
+With `splitByTag: true`, operations are grouped by their first tag (`tags[0]`), or `default` when untagged, and each group becomes a `RawContentEntry`. Other tags don't get entries. The tag is lowercased and each run of non-alphanumeric characters becomes `-`, so `My Tag Group` produces `${basePath}/my-tag-group`. Sidebar links use the lowercased method followed by the path with each non-alphanumeric character replaced by `-`; for example, `GET /users/{id}` links to `${slug}#get--users--id-`. With `splitByTag: false`, a single entry contains every endpoint the provider collects. It collects `get`, `post`, `put`, `patch`, `delete`, `head` and `options` operations; `trace` operations and paths that reference a Path Item through `$ref` are skipped. Path-level parameters are merged into each operation.
 
 ---
 
