@@ -74,7 +74,7 @@ const collection = openAPIToCollection(openApiDoc, {
 });
 ```
 
-The options type also accepts `includeExamples`, but the generator doesn't read it, so it has no effect: an inline JSON request-body example (`example`, or the first entry of `examples`) is always copied into the generated request. An example given as a `$ref` to `components.examples` isn't resolved, and the request body is built from the schema instead.
+The options type also accepts `includeExamples`, but the generator doesn't read it, so it has no effect. The JSON request body comes from the media type's `example` when it is set and not `null`, otherwise from the `value` of the first entry in `examples`, otherwise from the schema. An entry given as a `$ref` to `components.examples` isn't resolved, so the schema is used.
 
 ### routerToCollection
 
