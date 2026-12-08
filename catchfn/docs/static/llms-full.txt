@@ -333,7 +333,7 @@ instance holds one subscription.
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> const consoleCollector = new ConsoleCollector(100); // keeps the newest 100 events const network = new NetworkCollector(20, { blockUrls: ["/health"] }); const breadcrumbs = new BreadcrumbCollector(50)
+> Quick start in CatchFn.
 
 
 ```ts
@@ -415,7 +415,7 @@ together, or `value`), and a websocket event's `url`, are entries.
 <!-- page:docs:time-window-queries.md path:/docs/time-window-queries -->
 # Time-window queries
 
-> Each collector keeps its events in a fixed-size ring buffer (the constructor's maxSize; 0 keeps nothing) and collect({ since, until }) returns the buffered events whose timestamp lies in the inclusive
+> Each collector keeps its events in a fixed-size ring buffer (the constructor's maxSize; 0 keeps nothing) and collect({ since, until }) returns the buffered events whose timestamp lies in the…
 
 
 Each collector keeps its events in a fixed-size ring buffer (the constructor's

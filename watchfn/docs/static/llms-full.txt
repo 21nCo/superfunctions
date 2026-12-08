@@ -114,6 +114,8 @@ A small event runtime for development telemetry. You ingest events explicitly, t
 
 This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics or alerting.
 
+> These pages describe `@watchfn/core` on the `dev` branch. The version on npm (0.0.4) has a different API and no `./sqlite` or `./http` entry points. Use the source until the next release.
+
 ## Install
 
 ```sh
@@ -148,7 +150,7 @@ The package version stays at `0.0.3`, the `next` version, because `@memoryfn/cor
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> const watch = createWatch({ storage: createMemoryStorage() }); await watch.start();
+> createSqliteStorage writes through the rawSql executor of a @superfunctions/db SQL adapter on SQLite.
 
 
 ```ts
@@ -175,6 +177,10 @@ await watch.stop();
 ## Durable SQLite storage
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
+
+```sh
+npm install @superfunctions/db drizzle-orm better-sqlite3
+```
 
 ```ts
 import Database from "better-sqlite3";

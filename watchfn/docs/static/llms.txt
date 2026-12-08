@@ -8,4 +8,4 @@
 - [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md) — The main entry imports no HTTP framework, database driver or ORM.
 - [WatchFn](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md) — Ingest, store and query development telemetry events.
 - [Provenance and versions](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/provenance-and-versions.md) — Ported from watchfn/typescript in 21nCo/super-functions.next at 523c66ae8cf981ff8331d56386cec1f81c704182.
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md) — const watch = createWatch({ storage: createMemoryStorage() }); await watch.start();
+- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md) — createSqliteStorage writes through the rawSql executor of a @superfunctions/db SQL adapter on SQLite.

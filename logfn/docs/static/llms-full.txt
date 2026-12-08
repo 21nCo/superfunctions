@@ -10,7 +10,7 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 <!-- page:docs:development.md path:/docs/development -->
 # Development
 
-> npm test runs the unit and conformance tests and then scripts/verify-packed.mjs, which packs the package, installs the tarball offline into a clean project outside the repository and runs ESM, CommonJ
+> npm test runs the unit and conformance tests and then scripts/verify-packed.mjs, which packs the package, installs the tarball offline into a clean project outside the repository and runs ESM…
 
 
 ```bash
@@ -58,6 +58,8 @@ This is the reusable LogFn event pipeline on `dev`, ported from
 (`logfn/typescript`). The HTTP framework middleware (`http/express`,
 `http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
 part of this package.
+
+> These pages describe `@logfn/core` on the `dev` branch. The version on npm (0.1.1) predates it: it has no `./browser` or `./server` entry points. Use the source until the next release.
 
 ## Install
 
@@ -143,7 +145,7 @@ Source: [logfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> // Without sinks a logger writes to the local console only.
+> devLogger(name) logs pretty, colored output at debug.
 
 
 ```typescript
@@ -152,7 +154,8 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 // Without sinks a logger writes to the local console only.
 const local = createLogger({ name: "my-app" });
 
-// Remote delivery is always explicit.
+// Remote delivery is always explicit. The token is optional; here it comes from the environment.
+const token = process.env.LOGFN_TOKEN;
 const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token } });
 const logger = createLogger({
   name: "my-service",
@@ -174,7 +177,7 @@ when `url` is given.
 <!-- page:docs:redaction.md path:/docs/redaction -->
 # Redaction
 
-> redactSecFn(options) (stage) and redactEvent(event, options) redact the message, context (recursively, including error name, message, stack and cause) and every other event field, object keys and top-
+> redactSecFn(options) (stage) and redactEvent(event, options) redact the message, context (recursively, including error name, message, stack and cause) and every other event field, object keys and…
 
 
 `redactSecFn(options)` (stage) and `redactEvent(event, options)` redact the
