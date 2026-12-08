@@ -1,0 +1,27 @@
+catchfn/docs/content/docs/install.md
+  s_baff4645bebecd::t_1abeee627452aa 3
+logfn/docs/content/docs/entry-points.md
+  s_baff4645bebecd::t_5045d19d173966 3
+logfn/docs/content/docs/logger.md
+  s_baff4645bebecd::t_936ef424ed83b8 3
+logfn/docs/content/docs/other-stages.md
+  s_baff4645bebecd::t_81cd12b87b4abc 3
+logfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_9b4157b6390b8e 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed722f1721f17333e2fb1fcfda7c9865d2934409",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
