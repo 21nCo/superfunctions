@@ -60,6 +60,7 @@
   { "slug": "superfunctions-errors", "path": "packages/errors", "name": "@superfunctions/errors" },
   { "slug": "superfunctions-delivery", "path": "packages/delivery", "name": "@superfunctions/delivery" },
   { "slug": "superfunctions-evidence", "path": "packages/evidence", "name": "@superfunctions/evidence" },
+  { "slug": "superfunctions-feature-map", "path": "packages/feature-map", "name": "@superfunctions/feature-map" },
   { "slug": "extfn-core", "path": "extfn/core", "name": "@extfn/core" },
   { "slug": "extfn-cli", "path": "extfn/cli", "name": "@extfn/cli" },
   { "slug": "extfn-svelte", "path": "extfn/svelte", "name": "@extfn/svelte" },
@@ -211,5 +212,8 @@
   { "slug": "uifn-patterns", "path": "uifn/patterns", "name": "@uifn/patterns" },
   { "slug": "uifn-sf", "path": "uifn/sf", "name": "@uifn/sf" },
   { "slug": "langfn", "path": "langfn/typescript", "name": "langfn" },
-  { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" }
+  { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
+  { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
+  { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
+  { "slug": "iconfn", "path": "iconfn/bare", "name": "iconfn", "kind": "bare", "core": "iconfn-core", "cli": "iconfn-cli" }
 ]

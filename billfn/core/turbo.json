@@ -3,6 +3,7 @@
   "extends": ["//"],
   "tasks": {
     "build": {
+      "dependsOn": ["^build", "@superfunctions/db#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/billfn/provider-apple/src/**"

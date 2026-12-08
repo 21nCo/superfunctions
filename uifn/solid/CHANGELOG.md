@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.0.12
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.11
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.10
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.9
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/core` to 0.0.9, `@uifn/dom` to 0.0.8, `@uifn/adapter-kit` to 0.0.8.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.6
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.
+
+## 0.0.4
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. Declares `@types/node` as a development dependency, which the test that uses Node APIs references, so the release build can type-check it with only this package's dependencies installed. No other changes.

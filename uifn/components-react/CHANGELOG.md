@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.0.12
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.11
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.10
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.9
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/recipes` to 0.0.6, `@uifn/components` to 0.0.6 and `@uifn/react` to 0.0.10.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.6
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/components 0.0.3, @uifn/react 0.0.7, @uifn/recipes 0.0.3.
+
+## 0.0.4
+
+- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2 and `@uifn/react` 0.0.6.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/react` 0.0.5. No other changes.

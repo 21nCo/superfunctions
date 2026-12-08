@@ -1,0 +1,43 @@
+{
+  "name": "@iconfn/cli",
+  "version": "0.1.0",
+  "description": "Generate and check icons from locally installed Iconify sets",
+  "type": "module",
+  "bin": { "iconfn": "./dist/cli.js" },
+  "frontDoorCli": { "checksExpectedVersion": true },
+  "files": ["dist/cli.js", "README.md"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "node ../typescript/scripts/packed-consumer.mjs"
+  },
+  "engines": { "node": ">=18.18.0" },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "iconfn/cli"
+  },
+  "publishConfig": { "access": "public" },
+  "dependencies": {
+    "@iconify/utils": "3.1.7",
+    "ajv": "8.20.0",
+    "saxes": "6.0.0"
+  },
+  "peerDependencies": {
+    "@iconify/tools": "^5.0.14",
+    "svelte": ">=5.20.0"
+  },
+  "peerDependenciesMeta": {
+    "@iconify/tools": { "optional": true },
+    "svelte": { "optional": true }
+  },
+  "devDependencies": {
+    "@babel/parser": "7.29.8",
+    "@iconfn/core": "0.1.0",
+    "@types/node": "^20.0.0",
+    "tinyglobby": "0.2.17",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
+  }
+}

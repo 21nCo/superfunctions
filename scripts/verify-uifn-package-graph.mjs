@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -58,6 +58,77 @@ function sourceFiles(repoRoot, packagePath) {
 
 function normalizeGraphForHash(graph) {
   return JSON.stringify(graph);
+}
+
+function canonicalWorkspacePath(workspacePath) {
+  return typeof workspacePath === 'string'
+    ? path.posix.normalize(workspacePath.replaceAll('\\', '/')).replace(/\/$/, '')
+    : null;
+}
+
+function resolveWorkspaceDirectory(directory) {
+  try {
+    const resolved = realpathSync.native(directory);
+    return statSync(resolved).isDirectory() ? resolved : null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') return null;
+  }
+  // A dangling symlink still occupies the path.
+  try {
+    lstatSync(directory);
+    return null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') return null;
+  }
+  // An absent workspace can still be beneath a symlinked directory.
+  const parent = path.dirname(directory);
+  if (parent === directory) return null;
+  const resolvedParent = resolveWorkspaceDirectory(parent);
+  return resolvedParent === null ? null : path.join(resolvedParent, path.basename(directory));
+}
+
+function isWithinWorkspace(workspace, target) {
+  const relative = path.relative(workspace, target);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
+  const stableNodes = graph.stable ?? [];
+  const publicPaths = new Map(
+    [...stableNodes, ...(graph.experimental ?? [])].map(({ name, path }) => [name, path])
+  );
+  const privateNodes = graph.private ?? [];
+  const privateNames = new Set(privateNodes.map(({ name }) => name));
+  const privateRoots = new Set();
+  for (const node of privateNodes) {
+    const workspacePath = canonicalWorkspacePath(node.path);
+    if (workspacePath === null) continue;
+    privateRoots.add(path.resolve(repoRoot, workspacePath));
+    const identity = resolveWorkspaceDirectory(path.resolve(repoRoot, workspacePath));
+    if (identity !== null) privateRoots.add(identity);
+  }
+  const privateFolders = [...privateRoots];
+  const releaseRows = rows.filter(({ name }) => name?.startsWith('@uifn/'));
+  const releaseNames = new Set(releaseRows.map(({ name }) => name));
+  const failures = [];
+  for (const { name } of stableNodes) {
+    if (!releaseNames.has(name)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', { package: name }));
+  }
+  // Experimental targets are optional here. Full graph validation separately
+  // checks their manifest's dist-tag and release lane.
+  for (const { name, path: workspacePath } of releaseRows) {
+    const canonical = canonicalWorkspacePath(workspacePath);
+    const declared = canonical !== null && canonical === workspacePath
+      && publicPaths.get(name) === workspacePath && !privateNames.has(name);
+    const absolute = declared ? path.resolve(repoRoot, canonical) : null;
+    const identity = absolute === null ? null : resolveWorkspaceDirectory(absolute);
+    if (identity === null || privateFolders.some((folder) =>
+      isWithinWorkspace(folder, identity) || isWithinWorkspace(folder, absolute)
+    )) {
+      failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path: workspacePath }));
+    }
+  }
+  return failures;
 }
 
 function graphHash(graph) {
@@ -319,14 +390,7 @@ export function runPackageGraphVerification(options = {}) {
     for (const workspace of ['uifn/*', 'uifn/catalogs/*', 'uifn/examples/*']) {
       if (!rootPackage.workspaces?.includes(workspace)) failures.push(issue('UIFN_PACKAGE_GRAPH_WORKSPACE_PATTERN_MISSING', { workspace }));
     }
-    const releaseRows = readJson(repoRoot, 'release-packages.json').filter((entry) => entry.name?.startsWith('@uifn/'));
-    const releaseNames = new Set(releaseRows.map((entry) => entry.name));
-    for (const packageName of stableNames) {
-      if (!releaseNames.has(packageName)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', { package: packageName }));
-    }
-    for (const row of releaseRows) {
-      if (!stableNames.has(row.name)) failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: row.name, path: row.path }));
-    }
+    failures.push(...validateReleaseRows(graph, readJson(repoRoot, 'release-packages.json'), repoRoot));
   } else {
     for (const node of nodes) manifests.set(node.name, { dependencies: Object.fromEntries((node.fixtureDependencies ?? node.allowedDependencies ?? []).map((dependency) => [dependency, '*'])) });
   }

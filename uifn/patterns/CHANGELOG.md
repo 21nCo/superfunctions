@@ -1,11 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-experimental.6
 
-- Make package-local release packing run typecheck, model/story tests, and build.
-- Declare Node test types and resolve story fixtures relative to the package.
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.2.0-experimental.5
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.2.0-experimental.4
+
+- Update `@uifn/components` to 0.0.6.
+
+## 0.2.0-experimental.3
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.2.0-experimental.2
+
+- Update exact UIfn package versions for the token import.
+
+## 0.2.0-experimental.1
+
+- Update the runtime pin to `@uifn/components` 0.0.3.
+- Update the package repository URL to `21nCo/superfunctions`.
 
 ## 0.2.0-experimental.0
 
 - Moved the package to the independently versioned experimental release lane.
 - Declared that failures are reported separately and do not affect stable release status.
+- Make package-local release packing run typecheck, model/story tests, and build.
+- Declare Node test types and resolve story fixtures relative to the package.

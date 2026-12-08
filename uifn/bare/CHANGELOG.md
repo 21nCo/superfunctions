@@ -1,0 +1,37 @@
+# Changelog
+
+## 0.0.13
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
+## 0.0.11
+
+- Update `@uifn/registry`.
+
+## 0.0.10
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.9
+
+- Keep the front-door package aligned with UIfn core and the registry CLI.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Keep the front-door package aligned with UIfn core and the registry CLI.
+
+## 0.0.5
+
+- Align the front door with the updated core and registry CLI.

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.0.13
+
+- Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
+## 0.0.11
+
+- Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.
+
+## 0.0.10
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.9
+
+- Update the generated catalog and preset pins to `@uifn/theme` 0.0.6, `@uifn/recipes` 0.0.6, `@uifn/components` 0.0.6 and the 0.0.8 framework component packages.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Update the signed registry catalog to match its UIfn dependency pins.
+
+## 0.0.5
+
+- Align preset and source-install dependencies with the packages carrying the token group metadata fix.
+- The source catalog pins components and recipes at 0.0.2, React and Svelte adapters at 0.0.6, and the Solid adapter at 0.0.4. Update any older pins for these dependencies in `package.json` before running `uifn update`.
+
 ## 0.0.4
 
 - `uifn --version` (also `-v` and `uifn version`) prints the package version.

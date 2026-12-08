@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0-experimental.5
+
+- Update the exact patterns dependency for token and registry hardening.
+
+## 0.1.0-experimental.4
+
+- Update the exact patterns dependency for brand palette support.
+
+## 0.1.0-experimental.3
+
+- Update the `@uifn/patterns` pin to 0.2.0-experimental.4.
+
+## 0.1.0-experimental.2
+
+- Update the `@uifn/patterns` pin to 0.2.0-experimental.3 for the public color roles.
+
+## 0.1.0-experimental.1
+
+- Update the `@uifn/patterns` pin to 0.2.0-experimental.2 for the token import.
+
 ## Unreleased
 
 - Resolve the experimental patterns prerequisite through its installed package exports and declarations, not sibling source aliases.

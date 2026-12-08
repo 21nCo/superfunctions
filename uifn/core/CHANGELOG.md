@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.0.13
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.12
+
+- `Input` and `Textarea` accept a `field` input, a `FieldControlBinding` read from a field's control part with `getFieldControlBinding`. The control then takes the field's control id, its name unless it has its own, its disabled, read-only, required and invalid state, and its `aria-describedby` and `aria-errormessage`. `@uifn/core/primitives/field` exports `getFieldControlBinding` and `resolveFieldControlInputs`.
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.11
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.10
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.9
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry` 0.0.9.
+
+## 0.0.8
+
+- Align the core version with `@uifn/registry` and the `uifn` front-door package.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Keep the core version aligned with the UIfn CLI and front-door package.
+
+## 0.0.5
+
+- Align the core version with the bare package and registry CLI.
+
 ## 0.0.4 - 2026-11-30
 
 - Version-only release, in step with `@uifn/registry` 0.0.4 and the new `uifn` front-door package. No code changes.

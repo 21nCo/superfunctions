@@ -110,9 +110,37 @@ export interface OAuthClientRegistrationRateLimit {
 }
 
 /**
+ * Redirect URI forms that RFC 7591 dynamic registration accepts beyond its
+ * default of `https` and `http://127.0.0.1[:port]`. Each is off unless set,
+ * applies only to clients registered at `{basePath}/oauth/register` (never to
+ * configured clients or Client ID Metadata Documents), and is read on every
+ * authorization: turning a form off stops registered clients from using it.
+ * A redirect URI admitted this way matches only byte for byte.
+ */
+export interface OAuthDynamicRedirectPolicy {
+  /**
+   * Accept `http://localhost[:port]` followed by a path or query, written
+   * exactly so: lowercase, no trailing dot, userinfo or backslash. Its port
+   * does not vary at authorization, unlike `http://127.0.0.1`.
+   */
+  allowLocalhostLoopback?: boolean;
+  /**
+   * Native app schemes to accept, each a lowercase RFC 3986 scheme name
+   * without `:`, such as `com.example.app` or `exampleapp`. Browser, web and
+   * other handler schemes (`http`, `https`, `javascript`, `data`, `file`,
+   * `blob`, `chrome-extension`, `mailto`, ...) are refused at startup. A
+   * redirect URI must then be `<scheme>:/path` or `<scheme>://host[/path]`
+   * with a plain host name (no userinfo, port or IP literal), optionally
+   * followed by a query.
+   */
+  allowedNativeSchemes?: string[];
+}
+
+/**
  * Self-registration for public clients such as MCP hosts. Every client
  * registered this way is public (`token_endpoint_auth_method: none`), never
- * trusted, and may only use `https` or `http://127.0.0.1[:port]` redirect URIs.
+ * trusted, and may only use `https` or `http://127.0.0.1[:port]` redirect URIs
+ * unless `redirectPolicy` allows more for dynamic registration.
  */
 export interface OAuthClientRegistrationConfig {
   /** Accept RFC 7591 dynamic client registration at `{basePath}/oauth/register`. */
@@ -123,6 +151,8 @@ export interface OAuthClientRegistrationConfig {
    * and a 64 KB cap.
    */
   metadataDocuments?: boolean;
+  /** Extra redirect URI forms for dynamic registration; none unless set. */
+  redirectPolicy?: OAuthDynamicRedirectPolicy;
   rateLimit?: OAuthClientRegistrationRateLimit;
   /**
    * The caller's IP for the per-IP limit. Defaults to AuthFn's

@@ -19,6 +19,7 @@
     "extfn": "public",
     "filefn": "public",
     "hostfn": "public",
+    "iconfn": "public",
     "langfn": "public",
     "logfn": "public",
     "mailfn": "public",
@@ -39,6 +40,7 @@
   "rootFiles": {
     "public": [
       ".gitignore",
+      ".jscpd.json",
       ".sonarcloud.properties",
       "AGENTS.md",
       "LICENSE",
@@ -125,6 +127,9 @@
     "filefn-viewer": "public",
     "hostfn": "public",
     "hostfn-admin": "public",
+    "iconfn": "public",
+    "iconfn-cli": "public",
+    "iconfn-core": "public",
     "langfn": "public",
     "mailfn": "public",
     "mailfn-admin": "public",
@@ -223,6 +228,7 @@
     "superfunctions-envelope": "public",
     "superfunctions-errors": "public",
     "superfunctions-evidence": "public",
+    "superfunctions-feature-map": "public",
     "superfunctions-files": "public",
     "superfunctions-http": "public",
     "superfunctions-http-express": "public",

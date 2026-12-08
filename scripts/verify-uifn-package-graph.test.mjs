@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { runPackageGraphVerification, sourceImportSpecifiers } from './verify-uifn-package-graph.mjs';
+import { runPackageGraphVerification, sourceImportSpecifiers, validateReleaseRows } from './verify-uifn-package-graph.mjs';
 
 const graph = JSON.parse(readFileSync('uifn/package-graph.json', 'utf8'));
 
@@ -43,6 +45,99 @@ test('stable-only graph does not require experimental workspaces', () => {
   const result = runPackageGraphVerification({ graph, inspectWorktree: false, stableOnly: true });
   assert.equal(result.ok, true, JSON.stringify(result.failures, null, 2));
   assert.equal(result.mode, 'stable-only');
+});
+
+test('only stable release rows are required', () => {
+  const stableRows = graph.stable.map(({ name, path }) => ({ name, path }));
+  assert.deepEqual(validateReleaseRows(graph, stableRows), []);
+  assert.deepEqual(validateReleaseRows(graph, stableRows.slice(1)), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', package: stableRows[0].name },
+  ]);
+});
+
+test('rejects release rows for private workspaces or with mismatched graph paths', () => {
+  const { name: privateName, path: privatePath } = graph.private[0];
+  const [experimental, otherExperimental] = graph.experimental;
+  const fixture = clone(graph);
+  fixture.private.push(otherExperimental);
+  const rows = [
+    ...graph.stable,
+    { name: privateName, path: privatePath },
+    { name: experimental.name, path: privatePath },
+    otherExperimental,
+  ];
+  assert.deepEqual(validateReleaseRows(fixture, rows), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: privateName, path: privatePath },
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: privatePath },
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: otherExperimental.name, path: otherExperimental.path },
+  ]);
+});
+
+test('a public release row cannot target a declared private workspace path', () => {
+  const fixture = clone(graph);
+  const experimental = fixture.experimental[0];
+  const privatePath = fixture.private[0].path;
+  const [parent, leaf] = privatePath.split('/');
+  const aliases = [privatePath, `${privatePath}/`, `${parent}/./${leaf}`, `${privatePath}/../${leaf}`, privatePath.replaceAll('/', '\\')];
+  for (const alias of aliases) {
+    experimental.path = alias;
+    assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental]), [
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: alias },
+    ]);
+  }
+});
+
+test('an experimental target cannot resolve to a private workspace or any descendant', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = clone(graph);
+  const [privateAlias, childAlias] = fixture.experimental;
+  const privatePath = fixture.private[0].path;
+  const childPath = `${privatePath}/nested`;
+  mkdirSync(path.join(root, childPath), { recursive: true });
+  symlinkSync(path.join(root, privatePath), path.join(root, privateAlias.path), 'junction');
+  symlinkSync(path.join(root, childPath), path.join(root, childAlias.path), 'junction');
+  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, privateAlias, childAlias], root),
+    [privateAlias, childAlias].map(({ name, path }) => (
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
+    )));
+
+  for (const target of [childPath, `${privateAlias.path}/missing/child`]) {
+    childAlias.path = target;
+    assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, childAlias], root), [
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: childAlias.name, path: target },
+    ]);
+  }
+});
+
+test('broken release target paths produce graph failures while absent targets are allowed', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [loop, dangling] = graph.experimental;
+  const rows = [...graph.stable, loop, dangling];
+  const privatePath = graph.private[0].path;
+  mkdirSync(path.join(root, privatePath), { recursive: true });
+  assert.deepEqual(validateReleaseRows(graph, rows, root), []);
+
+  for (const [row, destination] of [[loop, loop.path], [dangling, `${privatePath}/missing`]]) {
+    const target = path.join(root, row.path);
+    mkdirSync(path.dirname(target), { recursive: true });
+    symlinkSync(path.join(root, destination), target, 'junction');
+  }
+  assert.deepEqual(validateReleaseRows(graph, rows, root), [loop, dangling].map(({ name, path }) => (
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
+  )));
+
+  const filePath = 'uifn/file';
+  writeFileSync(path.join(root, filePath), 'not a directory');
+  const fixture = clone(graph);
+  const experimental = fixture.experimental[0];
+  for (const target of [filePath, `${filePath}/child`, `${dangling.path}/child`]) {
+    experimental.path = target;
+    assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental], root), [
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: target },
+    ]);
+  }
 });
 
 test('Svelte import filtering accepts whitespace before a script end tag', () => {

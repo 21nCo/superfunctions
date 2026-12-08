@@ -1,3 +1,5 @@
+import type { SearchIndexUpdate } from "@datafn/core";
+
 /**
  * SearchProvider interface for server-side search integration.
  * Defined locally to avoid TS2709 when emitting declarations.
@@ -31,11 +33,7 @@ export interface SearchProvider {
     regionFilter?: string[];
     signal?: AbortSignal;
   }): Promise<Array<{ resource: string; id: string; score: number }>>;
-  updateIndices(params: {
-    resource: string;
-    records: Record<string, unknown>[];
-    operation: "upsert" | "delete";
-  }): Promise<void>;
+  updateIndices(params: SearchIndexUpdate): Promise<void>;
   initialize?(config: {
     resources: Array<{ name: string; searchFields: string[] }>;
   }): Promise<void>;

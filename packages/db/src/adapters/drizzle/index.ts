@@ -30,6 +30,7 @@ import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.
 import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
+import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -61,6 +62,19 @@ function escapeLikeWildcards(value: string): string {
 
 function loadDrizzleOps(): typeof import('drizzle-orm') {
   return drizzleOrm;
+}
+
+function unwrapQueryError(error: unknown): unknown {
+  // DrizzleQueryError can come from a different or minified copy of Drizzle.
+  if (typeof error === 'object' && error !== null
+    && 'query' in error && typeof error.query === 'string'
+    && 'params' in error && Array.isArray(error.params)
+    && 'message' in error && typeof error.message === 'string'
+    && error.message.startsWith(`Failed query: ${error.query}\nparams: `)
+    && 'cause' in error) {
+    return error.cause;
+  }
+  return error;
 }
 
 function buildWhere(
@@ -372,7 +386,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           );
         }
 
-        return await db.transaction(async (trx: any) => {
+        const execute = (): Promise<R> => db.transaction(async (trx: any) => {
           const child = drizzleAdapter({ ...config, db: trx });
           const txAdapter: any = {
             ...child,
@@ -384,7 +398,10 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
             rollback: async () => { },
           };
           return await fn(inheritAdapterCodecs(child, txAdapter));
-        }, options ? { isolationLevel: options.isolationLevel.replaceAll("_", " ") } : undefined);
+        }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
+        return dialect === 'postgres'
+          ? runPostgresTransaction(execute, unwrapQueryError)
+          : execute();
       },
 
       async initialize(): Promise<void> { return; },
@@ -448,7 +465,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
         operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
-        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? ['read_uncommitted', 'read_committed', 'repeatable_read', 'serializable'] : undefined },
+        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
         advanced: { customIdGeneration: false, numericIds: true, schemaNamespaces: true, customTypes: true },

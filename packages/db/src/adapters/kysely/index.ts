@@ -26,6 +26,7 @@ import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
+import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -371,11 +372,15 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         return Number((result as any)?.count ?? 0);
       },
 
-      async transaction<R>(fn: (trx: any) => Promise<R>): Promise<R> {
-        return await db.transaction().execute(async (trx: any) => {
-          const child = kyselyAdapter({ ...config, db: trx });
-          return await fn(child);
-        });
+      async transaction<R>(fn: (trx: any) => Promise<R>, options?: Parameters<Adapter['transaction']>[1]): Promise<R> {
+        const transaction = db.transaction();
+        const builder = options
+          ? transaction.setIsolationLevel(options.isolationLevel.replaceAll('_', ' '))
+          : transaction;
+        const execute = (): Promise<R> => builder.execute((trx: any) =>
+          fn(kyselyAdapter({ ...config, db: trx })),
+        );
+        return dialect === 'postgres' ? runPostgresTransaction(execute) : execute();
       },
 
       async initialize(): Promise<void> {
@@ -443,7 +448,12 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       capabilities: {
         types: { json: true, dates: true, booleans: config.dialect !== 'sqlite', bigint: true, uuid: true, enum: true },
         operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
-        transactions: { supported: true, nested: false, isolation: undefined },
+        transactions: {
+          supported: true,
+          nested: false,
+          configurableIsolation: config.dialect === 'postgres',
+          isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined,
+        },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
         advanced: { customIdGeneration: false, numericIds: true, schemaNamespaces: true, customTypes: true },

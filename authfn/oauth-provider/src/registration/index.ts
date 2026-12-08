@@ -12,7 +12,13 @@ import {
   readCappedJson,
   type MetadataDocumentFetch
 } from './document.js';
-import { isPlainObject, readPublicClientMetadata, SUPPORTED_GRANT_TYPES } from './metadata.js';
+import {
+  allowsStoredRedirectUri,
+  isNativeSchemeName,
+  isPlainObject,
+  readPublicClientMetadata,
+  SUPPORTED_GRANT_TYPES
+} from './metadata.js';
 import {
   admitRegistrationEvent,
   applyDocumentRefetch,
@@ -68,10 +74,36 @@ export function validateRegistrationConfig(registration: unknown): void {
   if (registration.metadataDocuments === true && fetchImpl === undefined) {
     throw invalid('metadataDocuments requires fetch, one that cannot reach private or internal addresses');
   }
+  validateRedirectPolicy(registration.redirectPolicy, invalid);
   if (rateLimit !== undefined && (!isPlainObject(rateLimit) || !Object.entries(rateLimit).every(([name, value]) =>
     ['perIp', 'global', 'windowSeconds'].includes(name) &&
     (value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0))))) {
     throw invalid('rateLimit takes positive integers perIp, global and windowSeconds');
+  }
+}
+
+/**
+ * `redirectPolicy` takes only a boolean `allowLocalhostLoopback` and a list
+ * of native scheme names, none of them a browser or web scheme.
+ */
+function validateRedirectPolicy(policy: unknown, invalid: (message: string) => AuthFnConfigError): void {
+  if (policy === undefined) {
+    return;
+  }
+  if (!isPlainObject(policy) ||
+    !Object.keys(policy).every((name) => ['allowLocalhostLoopback', 'allowedNativeSchemes'].includes(name))) {
+    throw invalid('redirectPolicy takes only allowLocalhostLoopback and allowedNativeSchemes');
+  }
+  const { allowLocalhostLoopback, allowedNativeSchemes } = policy;
+  if (allowLocalhostLoopback !== undefined && typeof allowLocalhostLoopback !== 'boolean') {
+    throw invalid('redirectPolicy.allowLocalhostLoopback must be a boolean');
+  }
+  if (allowedNativeSchemes !== undefined &&
+    (!Array.isArray(allowedNativeSchemes) || !allowedNativeSchemes.every(isNativeSchemeName))) {
+    throw invalid(
+      'redirectPolicy.allowedNativeSchemes must list lowercase URI scheme names without ":" that are not ' +
+      'browser or web schemes such as http, https, javascript, data, file or blob'
+    );
   }
 }
 
@@ -120,10 +152,11 @@ function publicClient(clientId: string, name: string | null | undefined, redirec
  * Extends `resolveClient` with self-registered clients. A configured client
  * always wins. A `client_id` with the registration prefix is looked up in
  * storage (also after `dynamic` is turned off, which only stops new
- * registrations). With `metadataDocuments`, an `https` URL `client_id` is
- * resolved from the document it serves: the document must name that exact
- * URL as its `client_id` and pass the same public client rules as a
- * registration.
+ * registrations); of its redirect URIs, an `http://localhost` or native
+ * scheme one is kept only while `redirectPolicy` still allows it. With
+ * `metadataDocuments`, an `https` URL `client_id` is resolved from the
+ * document it serves: the document must name that exact URL as its
+ * `client_id` and pass the same public client rules as a registration.
  *
  * The first fetch of an unknown `client_id` counts toward the registration
  * rate limit, and its usable document is stored. A known client is refetched
@@ -235,7 +268,13 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
       }
       if (clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)) {
         const record = await findRegisteredClient(runtime.store, clientId);
-        return record ? publicClient(record.id, record.name, record.redirectUris) : undefined;
+        if (!record) {
+          return undefined;
+        }
+        // The opt-in forms work only while the current policy allows them.
+        const policy = runtime.config.registration?.redirectPolicy;
+        const redirectUris = record.redirectUris.filter((uri) => allowsStoredRedirectUri(uri, policy));
+        return publicClient(record.id, record.name, redirectUris);
       }
       if (runtime.config.registration?.metadataDocuments && fetchImpl && isMetadataDocumentClientId(clientId)) {
         return resolveDocumentClient(clientId, request);
@@ -289,7 +328,10 @@ export function createRegistrationRoutes(runtime: OAuthProviderRuntime): Route[]
     path: OAUTH_REGISTRATION_PATH,
     meta: createAuthFnRouteMeta('oauthRegister', 'OAuth 2.0 dynamic client registration', { mode: 'none' }),
     handler: (request) => handleOAuth(async () => {
-      const metadata = readPublicClientMetadata(await readRegistrationRequest(request));
+      const metadata = readPublicClientMetadata(
+        await readRegistrationRequest(request),
+        runtime.config.registration?.redirectPolicy
+      );
       await admit(runtime, request, 'register');
       const now = runtime.now();
       const record = await insertRegisteredClient(runtime.store, { ...metadata, now });

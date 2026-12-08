@@ -12,6 +12,7 @@ import type {
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
   BillFnRefundChargeInput,
+  BillFnRefundDispatchPhase,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
   BillFnSyncSubscriptionInput,
@@ -601,16 +602,25 @@ async function requestAdvancedCommerce(
   operation: 'cancel' | 'revoke',
   init: RequestInit
 ) {
+  // A revoke refunds: its errors say how far the refund got (`details.refundDispatch`), so BillFn fails the refund
+  // only when the revoke was not sent or Apple refused it.
+  const phased = (phase: BillFnRefundDispatchPhase) => (error: unknown) =>
+    operation === 'revoke' ? withRefundDispatchPhase(error, phase) : error;
   const transactionPath = encodeStoreKitPathSegment(transactionId);
   const advancedCommerce = config.advancedCommerce ?? {};
-  const bundleId = config.bundleIds.length > 1
-    ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${transactionPath}`))
-        .bundleId
-    : config.bundleIds[0];
-  const hostTokenProvider = advancedCommerce.tokenProvider;
-  const token = hostTokenProvider
-    ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
-    : await config.tokenFor(bundleId);
+  let token: string;
+  try {
+    const bundleId = config.bundleIds.length > 1
+      ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${transactionPath}`))
+          .bundleId
+      : config.bundleIds[0];
+    const hostTokenProvider = advancedCommerce.tokenProvider;
+    token = hostTokenProvider
+      ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
+      : await config.tokenFor(bundleId);
+  } catch (error) {
+    throw phased('not_sent')(error);
+  }
   const baseUrl = (advancedCommerce.baseUrl ?? 'https://api.storekit.itunes.apple.com/advancedCommerce/v1').replace(/\/$/, '');
   const { response, raw, bodyTimedOut } = await fetchProviderText(
     fetchImpl,
@@ -624,18 +634,36 @@ async function requestAdvancedCommerce(
       }
     },
     operation
-  );
+  ).catch((error: unknown) => {
+    throw phased('unknown')(error);
+  });
   if (!response.ok) {
-    throw createBillFnError({
-      code: 'BILLFN_PROVIDER_ERROR',
-      message: `Apple Advanced Commerce request failed with status ${response.status}`,
-      details: {
-        status: response.status,
-        body: raw
-      }
-    });
+    // A 4xx answer is Apple refusing the request; a 5xx answer does not say whether Apple applied it.
+    throw phased(response.status >= 500 ? 'unknown' : 'refused')(
+      createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: `Apple Advanced Commerce request failed with status ${response.status}`,
+        details: {
+          status: response.status,
+          body: raw
+        }
+      })
+    );
   }
   return { data: raw ? (JSON.parse(raw) as Record<string, unknown>) : {}, bodyTimedOut };
+}
+
+/** The error a revoke throws with how far the refund got as `details.refundDispatch`. */
+function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase): Error {
+  const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
+  const code = typeof record.code === 'string' && record.code.startsWith('BILLFN_') ? record.code : 'BILLFN_PROVIDER_ERROR';
+  const details = typeof record.details === 'object' && record.details !== null ? (record.details as Record<string, unknown>) : {};
+  return createBillFnError({
+    code: code as Parameters<typeof createBillFnError>[0]['code'],
+    message: error instanceof Error ? error.message : String(error),
+    details: { ...details, refundDispatch: phase },
+    ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
+  });
 }
 
 async function requestJson(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
@@ -1099,17 +1127,125 @@ function mapAppleNotificationEvent(
   const transaction = ignored ? null : decodedTransaction;
   const state = ignored ? undefined : fullState;
 
+  const signedAt = millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined;
   return {
     providerEventId: readString(notification, ['notificationUUID']) ?? readString(notification, ['notificationId']) ?? signedPayload,
     type: subtype ? `${notificationType}.${subtype}` : notificationType,
     signatureVerified: decoded.signatureVerified,
-    occurredAt: millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined,
+    occurredAt: signedAt,
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
     priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
     billingState: state,
+    // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
+    // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
+    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, notification.subtype)
+      ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
+      : {}),
     raw: notification
   };
+}
+
+/** Apple's `revocationPercentage` (milliunits) for a whole-transaction refund. */
+const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
+
+/**
+ * Whether Apple's signed data proves that a REFUND covers the whole transaction. This is an allowlist that fails
+ * closed: each coverage field Apple signs must, when present, have the one shape that proves full coverage, and any
+ * other value, shape (an array or null where a record is expected) or unknown key means the refund is not shown whole.
+ * - subtype (as signed, before it is read as a string): absent, or SEATS with proof that every seat was revoked (any
+ *   other value, including null, an empty string or an array, is not whole);
+ * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`, or,
+ *   without a subtype, a record with no `revokedSeatQuantity` when `revocationType` is REFUND_FULL or
+ *   `revocationPercentage` is 100000 (Apple reports revoking every seat by the transaction's revocation fields);
+ * - `revocationType`: REFUND_FULL; `revocationPercentage`: exactly 100000;
+ * - `advancedCommerceInfo`: a record whose `items` are records, each with refund records carrying only the keys of
+ *   Apple's AdvancedCommerceRefund (App Store Server API: refundAmount, refundDate, refundReason, refundType) and no
+ *   seat revocation (`revokedSeatQuantity`), of a known type, and either one FULL with no amount below the item's
+ *   price or amounts adding up to at least it.
+ * Only a transaction that carries none of these fields counts as whole by default (an ordinary REFUND).
+ */
+function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: unknown): boolean {
+  if (subtype !== undefined && subtype !== 'SEATS') {
+    return false;
+  }
+  if (subtype === 'SEATS' || transaction.multiSeatInfo !== undefined) {
+    const seats = asPlainRecord(transaction.multiSeatInfo);
+    const revoked = seats?.revokedSeatQuantity;
+    // Revoking every seat without the SEATS subtype is reported by the transaction's own revocation fields instead.
+    const revokedByTransaction =
+      subtype === undefined &&
+      revoked === undefined &&
+      (transaction.revocationType === 'REFUND_FULL' || transaction.revocationPercentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE);
+    if (!seats || (!revokedByTransaction && (!isPositiveInteger(revoked) || revoked !== transaction.quantity))) {
+      return false;
+    }
+  }
+  if (transaction.revocationType !== undefined && transaction.revocationType !== 'REFUND_FULL') {
+    return false;
+  }
+  if (transaction.revocationPercentage !== undefined && transaction.revocationPercentage !== WHOLE_TRANSACTION_REVOCATION_PERCENTAGE) {
+    return false;
+  }
+  return transaction.advancedCommerceInfo === undefined || refundsEveryAdvancedCommerceItem(transaction.advancedCommerceInfo);
+}
+
+/** The keys of Apple's AdvancedCommerceRefund that say nothing about seats; a refund entry with any other is not whole. */
+const ADVANCED_COMMERCE_REFUND_KEYS: ReadonlySet<string> = new Set(['refundAmount', 'refundDate', 'refundReason', 'refundType']);
+
+/** Whether an Advanced Commerce transaction's refunds cover each of its items. */
+function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
+  const items = asPlainRecord(value)?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return false;
+  }
+  return items.every((item) => {
+    const record = asPlainRecord(item);
+    const refunds = record?.refunds;
+    if (!record || !Array.isArray(refunds) || refunds.length === 0) {
+      return false;
+    }
+    const entries = refunds.map(asPlainRecord);
+    // Every entry's fields are checked before either path below counts the item covered.
+    if (
+      entries.some(
+        (entry) =>
+          !entry ||
+          Object.keys(entry).some((key) => !ADVANCED_COMMERCE_REFUND_KEYS.has(key)) ||
+          !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType) ||
+          (entry.refundAmount !== undefined && !isPositiveInteger(entry.refundAmount))
+      )
+    ) {
+      return false;
+    }
+    const refundRecords = entries as Record<string, unknown>[];
+    const price = record.price;
+    const coversPrice = (amount: unknown) => isPositiveInteger(amount) && isPositiveInteger(price) && amount >= price;
+    if (
+      refundRecords.some((entry) => entry.refundType === 'FULL' && (entry.refundAmount === undefined || coversPrice(entry.refundAmount)))
+    ) {
+      return true;
+    }
+    let refunded = 0;
+    for (const entry of refundRecords) {
+      if (!isPositiveInteger(entry.refundAmount)) {
+        return false;
+      }
+      refunded += entry.refundAmount;
+    }
+    return coversPrice(refunded);
+  });
+}
+
+/** A JSON object: not null and not an array. */
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+const ADVANCED_COMMERCE_REFUND_TYPES: ReadonlySet<unknown> = new Set(['FULL', 'PRORATED', 'CUSTOM']);
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 /** Whether sandbox purchases and notifications count for this adapter. */

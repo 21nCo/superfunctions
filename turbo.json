@@ -21,6 +21,7 @@
     "!scripts/notify-next-sync-workflow.*",
     "!scripts/turbo-cache-merge.*",
     "!scripts/workflow-pins.test.mjs",
+    "!scripts/architecture/*",
     "package.json",
     "tsconfig*.json",
     "vitest.config.*",
@@ -277,14 +278,18 @@
       "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/react/src/fixture.ts"
+        "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/react/src/fixture.ts",
+        "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
     },
     "@uifn/registry#typecheck": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/react/src/fixture.ts"
+        "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/react/src/fixture.ts",
+        "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
     },
     "@uifn/registry#test": {
@@ -292,14 +297,18 @@
       "outputs": ["coverage/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/react/src/fixture.ts"
+        "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/react/src/fixture.ts",
+        "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
     },
     "@uifn/registry#lint": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/react/src/fixture.ts"
+        "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/react/src/fixture.ts",
+        "$TURBO_ROOT$/uifn/recipes/package.json"
       ]
     },
     "@uifn/tokens#build": {

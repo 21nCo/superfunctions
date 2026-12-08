@@ -474,3 +474,45 @@ it("never acquires a lock or runs the action for a caller cancelled before or wh
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["release", "abort"] as const)("handles %s during the waiter's final sleep", async (event) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "devfn-lock-final-poll-"));
+  const lockPath = path.join(dir, "routing.lock");
+  const controller = new AbortController();
+  const reason = new Error("waiter cancelled");
+  const action = vi.fn(async () => "acquired");
+  const timerStarted = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const start = Date.now();
+  const timeoutMs = 10;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const schedule = globalThis.setTimeout;
+  let timer: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    await legacyAcquire(lockPath, "holder");
+    timer = vi.spyOn(globalThis, "setTimeout").mockImplementationOnce((callback, ms) => {
+      timerStarted.resolve();
+      return schedule(() => { void resume.promise.then(() => callback()); }, ms);
+    });
+    const waiter = withFileLock(lockPath, action, { signal: controller.signal, timeoutMs });
+    await timerStarted.promise;
+    if (event === "release") await legacyRelease(lockPath, "holder");
+    else controller.abort(reason);
+    clock.mockReturnValue(start + timeoutMs);
+    resume.resolve();
+    if (event === "release") {
+      await expect(waiter).resolves.toBe("acquired");
+      expect(action).toHaveBeenCalledOnce();
+      expect(await readdir(dir)).toEqual([]);
+    } else {
+      await expect(waiter).rejects.toBe(reason);
+      expect(action).not.toHaveBeenCalled();
+      expect(await readdir(dir)).toEqual(["routing.lock"]);
+    }
+  } finally {
+    resume.resolve();
+    timer?.mockRestore();
+    clock.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
