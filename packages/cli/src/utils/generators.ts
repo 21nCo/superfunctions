@@ -2,8 +2,11 @@
  * Migration file generators for different ORMs
  */
 
+import { createHash } from 'node:crypto';
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import { postgresBatchComment, postgresBatchTable, quotePostgresIdentifier } from './introspection.js';
+import {
+  postgresBatchComment, postgresBatchTable, postgresHistoryReceiptComment, postgresHistoryReceiptTable, quotePostgresIdentifier,
+} from './introspection.js';
 import {
   resolvePhysicalTableName,
   type MigrationPlan,
@@ -27,7 +30,7 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect, scoped = false): s
   const baseType = field.type;
 
   if (isDateField(field)) {
-    return dateFieldToSQL(field, dialect);
+    return dateFieldToSQL(field, dialect, scoped);
   }
 
   switch (dialect) {
@@ -40,7 +43,7 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect, scoped = false): s
         case 'boolean':
           return 'BOOLEAN';
         case 'json':
-          return 'JSONB';
+          return scoped ? 'pg_catalog.jsonb' : 'JSONB';
         default:
           return scoped ? 'pg_catalog.text' : 'TEXT';
       }
@@ -82,14 +85,15 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect, scoped = false): s
   }
 }
 
-function dateFieldToSQL(field: FieldSchema, dialect: Dialect): string {
+function dateFieldToSQL(field: FieldSchema, dialect: Dialect, scoped: boolean): string {
   switch (resolveDateStorageType(field)) {
     case 'timestamp':
       return dialect === 'mysql' ? 'DATETIME' : dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
     case 'timestamptz':
-      return dialect === 'postgres' ? 'TIMESTAMPTZ' : dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
+      if (dialect === 'postgres') return scoped ? 'pg_catalog.timestamptz' : 'TIMESTAMPTZ';
+      return dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
     case 'iso-text':
-      return 'TEXT';
+      return scoped && dialect === 'postgres' ? 'pg_catalog.text' : 'TEXT';
     case 'epoch-ms-integer':
       return dialect === 'sqlite' ? 'INTEGER' : 'BIGINT';
     case 'epoch-ms-bigint':
@@ -366,13 +370,32 @@ function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | unde
   );
 }
 
-export function postgresConstraintIndexName(table: string, column?: string): string {
-  return column === undefined ? `${table}_pkey` : `${table}_${column}_key`;
+export function postgresConstraintIndexName(table: string, column?: string, limit = 63): string {
+  const suffix = column === undefined ? '_pkey' : '_key';
+  let tableBytes = Buffer.byteLength(table);
+  let columnBytes = column === undefined ? 0 : Buffer.byteLength(column);
+  const budget = limit - suffix.length - (column === undefined ? 0 : 1);
+  // PostgreSQL shortens the longer name component first, keeping the suffix.
+  while (tableBytes + columnBytes > budget) {
+    if (tableBytes > columnBytes) tableBytes--;
+    else columnBytes--;
+  }
+  const prefix = (name: string, bytes: number) => {
+    let result = '';
+    for (const character of name) {
+      bytes -= Buffer.byteLength(character);
+      if (bytes < 0) break;
+      result += character;
+    }
+    return result;
+  };
+  const tablePrefix = prefix(table, tableBytes);
+  return column === undefined ? tablePrefix + suffix : `${tablePrefix}_${prefix(column, columnBytes)}${suffix}`;
 }
 
 function postgresConstraintPrefix(diff: TableDiff, column?: string): string {
   return diff.tableSchema === undefined ? '' :
-    `CONSTRAINT ${quotePostgresIdentifier(postgresConstraintIndexName(diff.tableName, column))} `;
+    `CONSTRAINT ${quotePostgresIdentifier(postgresConstraintIndexName(diff.tableName, column, diff.postgresIdentifierLimit))} `;
 }
 
 /**
@@ -759,7 +782,42 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   };
 }
 
-function postgresBatchStatement(plan: MigrationPlan, statements: string[], down = false): string[] {
+function kyselyPostgresHistoryReceipt(
+  plan: MigrationPlan, statements: string[], down: boolean,
+  target: { table: string; key: string; schema: string; record: string; comment: string; error: string; complete: string },
+) {
+  const { postgresTracker: tracker, postgresBatch: batch } = plan;
+  if (!tracker || !batch) throw new Error('A Kysely migration receipt requires a PostgreSQL batch and tracker.');
+  const { table, key, schema, record, comment, error, complete } = target;
+  const receipts = `${schema}.${quotePostgresIdentifier(postgresHistoryReceiptTable(tracker))}`;
+  const oid = `pg_catalog.to_regclass(${postgresString(receipts)})`;
+  const namespace = postgresString(plan.namespace);
+  const digest = postgresString(createHash('sha256').update(JSON.stringify([batch, plan.namespace, down, statements])).digest('hex'));
+  const signature = postgresString(postgresHistoryReceiptComment);
+  // Tie the receipt to the exact tracker tuple written with the DDL. A version
+  // entered by another operation, even with the same number, cannot satisfy it.
+  const tuple = `(SELECT pg_catalog.format('%s/%s/%s', tableoid, xmin, ctid) FROM ${table} WHERE ${key} = ${namespace})`;
+  return {
+    check: `
+  IF ${oid} IS NULL THEN
+    CREATE TABLE ${receipts} (namespace pg_catalog.text NOT NULL, operation pg_catalog.text NOT NULL, tracker_row pg_catalog.text NOT NULL);
+    COMMENT ON TABLE ${receipts} IS ${signature};
+  ELSIF NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = ${oid} AND relkind = 'r' AND relpersistence = 'p'
+    AND pg_catalog.obj_description(oid, 'pg_class') = ${signature}) THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF EXISTS (SELECT FROM ${receipts} WHERE namespace = ${namespace} AND operation = ${digest} AND tracker_row = ${tuple})
+     AND ((pg_catalog.to_regclass(${postgresString(record)}) IS NULL AND NOT ${complete})
+       OR pg_catalog.obj_description(pg_catalog.to_regclass(${postgresString(record)}), 'pg_class') = ${comment}) THEN
+    RETURN;
+  END IF;`,
+    write: `
+  DELETE FROM ${receipts} WHERE namespace = ${namespace};
+  INSERT INTO ${receipts} (namespace, operation, tracker_row) VALUES (${namespace}, ${digest}, ${tuple});`,
+  };
+}
+
+function postgresBatchStatement(plan: MigrationPlan, statements: string[], down = false, recoverKyselyHistory = false): string[] {
   const { postgresBatch: batch, postgresTracker: tracker } = plan;
   if (!batch || !tracker) return statements;
   const [schema, trackerName, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
@@ -772,12 +830,21 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
   ).join(' OR ') + ')';
   const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace}: ` +
     'the application schema, batch record or tracker versions changed. Inspect the tracker and regenerate before retrying.');
+  const complete = anyVersion((_before, after) => `<> ${after}`);
+  const ownVersion = current(postgresString(plan.namespace));
+  const before = down ? plan.toVersion : plan.fromVersion;
+  const after = down ? plan.fromVersion : plan.toVersion;
+  const receipt = recoverKyselyHistory
+    ? kyselyPostgresHistoryReceipt(plan, statements, down, { table, key, schema, record, comment, error, complete })
+    : undefined;
   // One statement works both in autocommit and in a runner's existing transaction.
   const body = `BEGIN
   LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE;
   IF pg_catalog.to_regnamespace(${postgresString(quotePostgresIdentifier(batch.schema))}) IS NULL
-     OR ${current(postgresString(plan.namespace))} <> ${down ? plan.toVersion : plan.fromVersion}
      OR ${anyVersion((before, after) => `NOT IN (${before}, ${after})`)} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;${receipt?.check ?? ''}
+  IF ${ownVersion} <> ${before} THEN
     RAISE EXCEPTION USING MESSAGE = ${error};
   END IF;
   IF pg_catalog.to_regclass(${postgresString(record)}) IS NULL THEN
@@ -790,12 +857,12 @@ function postgresBatchStatement(plan: MigrationPlan, statements: string[], down 
     RAISE EXCEPTION USING MESSAGE = ${error};
   END IF;
 ${statements.join('\n')}
-  IF ${current(postgresString(plan.namespace))} <> ${down ? plan.fromVersion : plan.toVersion} THEN
+  IF ${ownVersion} <> ${after} THEN
     RAISE EXCEPTION USING MESSAGE = ${error};
   END IF;
-  IF NOT ${anyVersion((_before, after) => `<> ${after}`)} THEN
+  IF NOT ${complete} THEN
     DROP TABLE ${record};
-  END IF;
+  END IF;${receipt?.write ?? ''}
 END;`;
   let delimiter = '$migration$';
   while (body.includes(delimiter)) delimiter = delimiter.replace(/\$$/, '_$');
@@ -1092,8 +1159,8 @@ export function generateKyselyMigration(
     const { up, down } = versionStatements(plan);
     const render = (sql: string) => `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
     if (plan.postgresBatch) {
-      upStatements.push(...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...up]).map(render));
-      downStatements.push(...postgresBatchStatement(plan, [...batchDown, down], true).map(render));
+      upStatements.push(...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...up], false, true).map(render));
+      downStatements.push(...postgresBatchStatement(plan, [...batchDown, down], true, true).map(render));
     } else {
       upStatements.push('', '  // Update schema version', ...up.map(render));
       downStatements.push('', '  // Revert schema version', render(down));

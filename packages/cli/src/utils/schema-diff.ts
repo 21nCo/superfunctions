@@ -141,6 +141,7 @@ export interface LibrarySchemaRequirement {
 export interface TableDiff {
   tableName: string;
   tableSchema?: string;
+  postgresIdentifierLimit?: number;
   requiredTable?: TableSchema;
   action: 'create' | 'alter' | 'drop';
   missingColumns?: string[];

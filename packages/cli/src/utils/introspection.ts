@@ -90,24 +90,21 @@ export interface PostgresMigrationBatch {
 }
 
 export const postgresBatchComment = 'superfunctions-authfn-v4-batch:';
+export const postgresHistoryReceiptComment = 'superfunctions-authfn-v4-kysely-history:v1';
 
 export function postgresBatchTable(tracker: Pick<PostgresVersionTracker, 'table'>) {
   const hash = createHash('sha256').update(tracker.table).digest('hex').slice(0, 20);
   return `_superfunctions_migration_${hash}`;
 }
 
+export function postgresHistoryReceiptTable(tracker: Pick<PostgresVersionTracker, 'table'>) {
+  return postgresBatchTable(tracker).replace('_migration_', '_history_');
+}
+
 // The reserved relation's catalog comment holds the manifest without changing the version tracker schema.
 export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersionTracker): Promise<PostgresMigrationBatch | undefined> {
   const name = postgresBatchTable(tracker);
-  const { rows: [row] } = await postgresQuery(db, `
-    SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind
-    FROM pg_catalog.pg_namespace n
-    LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $2 AND c.relpersistence = 'p'
-    WHERE n.nspname = $1 AND EXISTS (
-      SELECT FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = $2
-      UNION ALL SELECT FROM pg_catalog.pg_class r WHERE r.relnamespace = n.oid AND r.relname = $2
-    )
-  `, [tracker.schema, name]);
+  const row = await readPostgresReservedRelation(db, tracker.schema, name);
   if (!row) return undefined;
   const invalid = new Error(`Cannot verify PostgreSQL migration batch record ${tracker.schema}.${name}. Check the reserved relation and resume with the original migration files.`);
   if (row.kind !== 'r' || !row.batch_comment?.startsWith(postgresBatchComment)) throw invalid;
@@ -124,6 +121,27 @@ export async function readPostgresMigrationBatch(db: any, tracker: PostgresVersi
       !Number.isSafeInteger(member.toVersion) || member.fromVersion < 0 || member.fromVersion >= member.toVersion) ||
     new Set(batch.members.map(({ namespace }) => namespace)).size !== batch.members.length) throw invalid;
   return batch;
+}
+
+export async function assertPostgresHistoryReceiptTarget(db: any, tracker: PostgresVersionTracker) {
+  const name = postgresHistoryReceiptTable(tracker);
+  const row = await readPostgresReservedRelation(db, tracker.schema, name);
+  if (row && (row.kind !== 'r' || row.batch_comment !== postgresHistoryReceiptComment)) {
+    throw new Error(`Cannot verify PostgreSQL migration history receipts at ${tracker.schema}.${name}. Check the reserved relation before retrying.`);
+  }
+}
+
+async function readPostgresReservedRelation(db: any, schema: string, name: string) {
+  const { rows: [row] } = await postgresQuery(db, `
+    SELECT pg_catalog.obj_description(c.oid, 'pg_class') AS batch_comment, c.relkind::pg_catalog.text AS kind
+    FROM pg_catalog.pg_namespace n
+    LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $2 AND c.relpersistence = 'p'
+    WHERE n.nspname = $1 AND EXISTS (
+      SELECT FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid AND t.typname = $2
+      UNION ALL SELECT FROM pg_catalog.pg_class r WHERE r.relnamespace = n.oid AND r.relname = $2
+    )
+  `, [schema, name]);
+  return row;
 }
 
 export function quotePostgresIdentifier(name: string): string {
@@ -228,7 +246,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
       ($1::pg_catalog.text IS NULL AND EXISTS (
         SELECT FROM pg_catalog.pg_class shadow WHERE shadow.relname = c.relname
           AND shadow.oid <> c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
-          AND ($3::boolean OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
+          AND ($3::pg_catalog.bool OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
             AND batch.relnamespace IN (c.relnamespace, shadow.relnamespace)))
       )) AS ambiguous_tracker
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -373,20 +391,25 @@ export interface PostgresMigrationTable {
   token?: boolean;
 }
 
-export async function resolvePostgresMigrationTarget(db: any, names: string[], recordedSchema?: string) {
+export async function resolvePostgresMigrationTarget(db: any, names: string[], recordedSchema?: string, verifyCandidates = false) {
   const { rows } = await postgresQuery(db, `
     SELECT target.name, n.nspname::pg_catalog.text AS schema, ${postgresRelationKind} AS kind,
       pg_catalog.current_schema()::pg_catalog.text AS creation_schema,
       pg_catalog.to_regnamespace(pg_catalog.quote_ident($2::pg_catalog.text)) IS NOT NULL AS recorded_schema_exists,
       EXISTS (SELECT FROM pg_catalog.pg_class recorded JOIN pg_catalog.pg_namespace rn ON rn.oid = recorded.relnamespace
         WHERE rn.nspname = $2 AND recorded.relname = target.name AND recorded.relkind = 'r') AS recorded_table_exists,
+      ARRAY(SELECT candidate.nspname::pg_catalog.text
+        FROM pg_catalog.pg_class relation JOIN pg_catalog.pg_namespace candidate ON candidate.oid = relation.relnamespace
+        WHERE $3 AND relation.relname = target.name AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND candidate.nspname = ANY(pg_catalog.current_schemas(true))
+        ORDER BY candidate.nspname) AS candidate_schemas,
       pg_catalog.current_setting('max_identifier_length')::pg_catalog.int4 AS identifier_limit
     FROM (SELECT 1) settings
     LEFT JOIN pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS target(name, position) ON true
     LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     ORDER BY target.position
-  `, [[...new Set(names)], recordedSchema ?? null]);
+  `, [[...new Set(names)], recordedSchema ?? null, verifyCandidates && !recordedSchema]);
   const firstTable = rows.find(({ kind }) => kind === 'table' || kind === 'partitioned table');
   const schema: string | undefined = recordedSchema ?? firstTable?.schema ?? rows[0]?.creation_schema;
   if (recordedSchema && !rows[0]?.recorded_schema_exists) {
@@ -405,17 +428,19 @@ export async function resolvePostgresMigrationTarget(db: any, names: string[], r
   }
   const visibleSchemas = new Map<string, string>(rows.filter((row) => row.schema).map((row) => [row.name, row.schema]));
   const existingTables = new Set<string>(rows.filter((row) => recordedSchema ? row.recorded_table_exists : row.kind === 'table').map((row) => row.name));
-  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables };
+  const ambiguousTables = new Map<string, string[]>(rows.filter((row) => row.candidate_schemas?.length > 1)
+    .map((row) => [row.name, row.candidate_schemas]));
+  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables };
 }
 
 export async function introspectPostgresMigrationTables(
   db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
-  appliedTables: PostgresMigrationTable[], resolution: { visibleSchemas: Map<string, string>; existingTables: Set<string> },
+  appliedTables: PostgresMigrationTable[], resolution: Awaited<ReturnType<typeof resolvePostgresMigrationTarget>>,
 ): Promise<DatabaseTable[]> {
   for (const target of [...appliedTables, ...targets]) {
     const token = target.token ? { required: false, visibleSchema: resolution.visibleSchemas.get(target.name),
       missing: !resolution.existingTables.has(target.name) } : undefined;
-    await assertPostgresModelTarget(adapter, target, schema, token); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
   }
   return targets.length ? introspectPostgres(db, schema) : [];
 }
@@ -456,6 +481,7 @@ async function drizzlePostgresModel(
 async function assertPostgresModelTarget(
   adapter: AdapterConfig, target: PostgresMigrationTable, schema: string,
   token?: { required: boolean; visibleSchema?: string; missing?: boolean },
+  candidates?: string[],
 ) {
   const { model, name, namespace } = target;
   const label = token ? 'AuthFn token table' : `table for ${namespace}.${model}`;
@@ -468,27 +494,35 @@ async function assertPostgresModelTarget(
     const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
     throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${visible}.${name}. Expected ${schema}.${name}. Verify the mapping and search_path before retrying.`);
   };
+  let mapping: { schema?: string; table: string } | undefined;
   if (adapter.type === 'prisma' && adapter.prisma) {
     const delegate = adapter.prisma.modelMap?.[model];
-    if (token?.required || delegate) return verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
+    if (token?.required || delegate) {
+      mapping = prismaPostgresModel(adapter.prisma, delegate);
+      verify('Prisma', mapping);
+    }
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
-    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
+    mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
     if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
+  }
+  if (candidates && !mapping?.schema) {
+    throw new Error(`Cannot verify the PostgreSQL application schema for ${namespace}.${model}: ` +
+      `${candidates.map((candidate) => `${candidate}.${name}`).join(', ')} match. Set search_path to one application schema or supply a qualified model mapping.`);
   }
 }
 
 /** Resolve the same relation the application would use, including search_path shadowing. */
 export async function introspectPostgresMarker(
   db: any, name: string, marker: string, indexNames: string[],
-  options?: { adapter: AdapterConfig; namespace: string; required: boolean; creationSchema?: string; recordedSchema?: string; visibleSchema?: string },
+  options?: { adapter: AdapterConfig; namespace: string; required: boolean; creationSchema?: string; recordedSchema?: string; visibleSchema?: string; candidates?: string[] },
 ): Promise<PostgresMarkerCatalog> {
   const { rows: [relation] } = await postgresQuery(db, `
-    SELECT c.oid::text, n.nspname::text AS schema, c.relkind::text, c.relpersistence::text,
+    SELECT c.oid::pg_catalog.text, n.nspname::pg_catalog.text AS schema, c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text,
       c.relrowsecurity OR c.relforcerowsecurity AS row_security,
       EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid = c.oid OR inhparent = c.oid) AS inherits,
-      a.attnum, pg_catalog.current_schema()::text AS creation_schema,
+      a.attnum, pg_catalog.current_schema()::pg_catalog.text AS creation_schema,
       pg_catalog.current_setting('server_encoding') AS encoding,
-      pg_catalog.current_setting('max_identifier_length')::integer AS identifier_limit
+      pg_catalog.current_setting('max_identifier_length')::pg_catalog.int4 AS identifier_limit
     FROM (SELECT pg_catalog.to_regclass(CASE WHEN $3::pg_catalog.text IS NULL THEN pg_catalog.quote_ident($1)
       ELSE pg_catalog.format('%I.%I', $3, $1) END) AS oid) target
     LEFT JOIN pg_catalog.pg_class c ON c.oid = target.oid
@@ -501,7 +535,7 @@ export async function introspectPostgresMarker(
   const { oid, attnum, encoding, identifier_limit } = relation;
   if (options) {
     await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
-      schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema });
+      schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema }, options.candidates);
   }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
@@ -516,34 +550,34 @@ export async function introspectPostgresMarker(
   // PostgreSQL 14 can omit generated-expression column references from pg_depend.
   // Read the serialized Var's attribute number as well, including whole-row Vars (0).
   const dependencies = oid ? (await postgresQuery(db, `
-    WITH marker_ref AS (SELECT ':varattno (0' || COALESCE('|' || $2::smallint::text, '') || ') ' AS pattern)
-    SELECT 'index' AS kind, c.relname::text AS name
+    WITH marker_ref AS (SELECT ':varattno (0' || COALESCE('|' || $2::pg_catalog.int2::pg_catalog.text, '') || ') ' AS pattern)
+    SELECT 'index' AS kind, c.relname::pg_catalog.text AS name
     FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    WHERE i.indrelid = $1::oid AND (
-      i.indexprs IS NOT NULL OR NOT i.indisvalid OR $2::smallint = ANY(i.indkey)
-      OR i.indpred::text ~ (SELECT pattern FROM marker_ref)
-      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass
-        AND d.objid = i.indexrelid AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.refobjid = i.indrelid AND d.refobjsubid = $2::smallint))
+    WHERE i.indrelid = $1::pg_catalog.oid AND (
+      i.indexprs IS NOT NULL OR NOT i.indisvalid OR $2::pg_catalog.int2 = ANY(i.indkey)
+      OR i.indpred::pg_catalog.text ~ (SELECT pattern FROM marker_ref)
+      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND d.objid = i.indexrelid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND d.refobjid = i.indrelid AND d.refobjsubid = $2::pg_catalog.int2))
     UNION ALL
-    SELECT 'generated column', a.attname::text
+    SELECT 'generated column', a.attname::pg_catalog.text
     FROM pg_catalog.pg_attrdef f JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
-    WHERE f.adrelid = $1::oid AND a.attgenerated <> '' AND (f.adbin::text ~ (SELECT pattern FROM marker_ref)
-      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass
-        AND d.objid = f.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass
-        AND d.refobjid = f.adrelid AND d.refobjsubid = $2::smallint))
+    WHERE f.adrelid = $1::pg_catalog.oid AND a.attgenerated <> '' AND (f.adbin::pg_catalog.text ~ (SELECT pattern FROM marker_ref)
+      OR EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass
+        AND d.objid = f.oid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND d.refobjid = f.adrelid AND d.refobjsubid = $2::pg_catalog.int2))
     UNION ALL
-    SELECT 'constraint', conname::text FROM pg_catalog.pg_constraint
-    WHERE (conrelid = $1::oid AND (NOT convalidated OR $2::smallint = ANY(conkey) OR conbin::text ~ (SELECT pattern FROM marker_ref)))
-      OR (contype = 'f' AND confrelid = $1::oid AND $2::smallint = ANY(confkey))
+    SELECT 'constraint', conname::pg_catalog.text FROM pg_catalog.pg_constraint
+    WHERE (conrelid = $1::pg_catalog.oid AND (NOT convalidated OR $2::pg_catalog.int2 = ANY(conkey) OR conbin::pg_catalog.text ~ (SELECT pattern FROM marker_ref)))
+      OR (contype = 'f' AND confrelid = $1::pg_catalog.oid AND $2::pg_catalog.int2 = ANY(confkey))
     UNION ALL
-    SELECT 'policy', polname::text FROM pg_catalog.pg_policy WHERE polrelid = $1::oid
+    SELECT 'policy', polname::pg_catalog.text FROM pg_catalog.pg_policy WHERE polrelid = $1::pg_catalog.oid
     UNION ALL
-    SELECT 'write rule', rulename::text FROM pg_catalog.pg_rewrite
-    WHERE ev_class = $1::oid AND ev_type <> '1' AND ev_enabled <> 'D'
+    SELECT 'write rule', rulename::pg_catalog.text FROM pg_catalog.pg_rewrite
+    WHERE ev_class = $1::pg_catalog.oid AND ev_type <> '1' AND ev_enabled <> 'D'
     UNION ALL
-    SELECT 'trigger', tgname::text FROM pg_catalog.pg_trigger
-    WHERE tgrelid = $1::oid AND NOT tgisinternal AND tgenabled <> 'D'
+    SELECT 'trigger', tgname::pg_catalog.text FROM pg_catalog.pg_trigger
+    WHERE tgrelid = $1::pg_catalog.oid AND NOT tgisinternal AND tgenabled <> 'D'
   `, [oid, attnum ?? null])).rows : [];
   if (relation.row_security) dependencies.push({ kind: 'row-level security on', name: target });
 
@@ -565,7 +599,7 @@ export async function introspectPostgresSchemaObjects(db: any, schema: string, n
         LEFT JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[k]
         WHERE i.indoption[k] <> 0 OR a.attcollation IS DISTINCT FROM i.indcollation[k] OR NOT op.opcdefault
       ) AS complex_index, i.indisreplident AS replica_identity,
-      COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct,
+      COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::pg_catalog.bool, false) AS nulls_not_distinct,
       CASE WHEN parent.oid IS NOT NULL
         THEN pg_catalog.format('%I.%I', parent_ns.nspname, parent.relname) END AS parent_index,
       false AS type_only

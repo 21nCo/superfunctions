@@ -33,6 +33,8 @@ import {
   resolvePostgresMigrationTarget,
   resolvePostgresVersionTracker,
   postgresBatchTable,
+  postgresHistoryReceiptTable,
+  assertPostgresHistoryReceiptTarget,
   readPostgresMigrationBatch,
   readPostgresTrackedVersion,
   introspectMySQL,
@@ -172,7 +174,7 @@ function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof dif
     const table = diff.requiredTable;
     const constraintIndex = (column: string, primary = false): PostgresPlanClaim => ({
       ...claim, kind: 'index', constraint: true, columns: [column],
-      name: postgresConstraintIndexName(diff.tableName, primary ? undefined : column),
+      name: postgresConstraintIndexName(diff.tableName, primary ? undefined : column, diff.postgresIdentifierLimit),
     });
     const constraints = Object.entries(table?.fields ?? {}).flatMap(([key, field]) => {
       const column = field.fieldName ?? key;
@@ -208,6 +210,7 @@ interface PendingMigrationInput {
   currentVersion: number;
   currentTables: DatabaseTable[];
   postgresSchema?: string;
+  postgresIdentifierLimit?: number;
   postgresMarker?: PostgresMarkerCatalog;
 }
 
@@ -228,7 +231,10 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
       : undefined,
   });
-  if (postgresSchema) tableDiffs.forEach((diff) => { diff.tableSchema = postgresSchema; });
+  if (postgresSchema) tableDiffs.forEach((diff) => {
+    diff.tableSchema = postgresSchema;
+    diff.postgresIdentifierLimit = input.postgresIdentifierLimit;
+  });
   if (needsPostgresAuthFnMarker(dialect, library, currentVersion)) {
     const { name, required } = oauthTokenTable(library);
     if (required || input.postgresMarker?.table || currentTables.some((table) => table.name === name)) {
@@ -559,13 +565,14 @@ export async function generateMigrations(
         batch = await readPostgresMigrationBatch(db, tracker);
         if (batch) verifyPostgresBatch(batch, preflightVersions);
         postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
-          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema);
-        const { schema, visibleSchemas } = postgresTarget;
+          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, tokenTargets.length > 0);
+        const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
             required?.indexes?.map((index) => index.name) ?? [], {
               adapter: config.adapter, namespace: lib.namespace, required: Boolean(required),
               creationSchema: required ? undefined : schema, recordedSchema: batch?.schema, visibleSchema: visibleSchemas.get(name),
+              candidates: ambiguousTables.get(name),
             });
           if (marker.schema !== schema) {
             const tables = plannedTables.map(({ name }) => `${schema}.${name}`).join(', ');
@@ -623,6 +630,7 @@ export async function generateMigrations(
         currentVersion,
         currentTables,
         postgresSchema,
+        postgresIdentifierLimit: postgresTarget?.identifierLimit,
         postgresMarker: markers.get(lib),
       });
       if (plan === null) {
@@ -670,9 +678,14 @@ export async function generateMigrations(
         ({ namespace, fromVersion, toVersion, schemaDigest: postgresLibrarySchemaDigest(library) }));
       batch ??= { id: randomUUID(), schema: postgresSchema, trackerColumns: [tracker.namespace, tracker.version], members };
       const name = postgresBatchTable(tracker);
+      const reserved = new Set([name]);
+      if (adapterType === 'kysely') {
+        reserved.add(postgresHistoryReceiptTable(tracker));
+        await assertPostgresHistoryReceiptTarget(db, tracker);
+      }
       if (new Set(members.map(({ namespace }) => namespace)).size !== members.length ||
-        (tracker.schema === postgresSchema && claims.some((claim) => claim.kind !== 'column' && claim.name === name))) {
-        throw new Error(`Cannot plan PostgreSQL migration batch ${tracker.schema}.${name}: conflicting namespaces or relation claims.`);
+        (tracker.schema === postgresSchema && claims.some((claim) => claim.kind !== 'column' && reserved.has(claim.name)))) {
+        throw new Error(`Cannot plan PostgreSQL migration batch in ${tracker.schema}: conflicting namespaces or reserved relation claims (${[...reserved].join(', ')}).`);
       }
       for (const { plan } of pendingMigrations) plan.postgresBatch = batch;
     }

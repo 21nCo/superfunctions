@@ -198,11 +198,16 @@ libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue
 ### AuthFn v4 token-table upgrades on PostgreSQL
 
 Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
+If a mixed upgrade names matching relations in multiple schemas, restrict `search_path`
+to the application schema or verify the adapter's qualified model mappings and retry.
 Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
 use a model schema or a resolvable datasource schema. Correct the tracker if its relation is
 unknown or its version disagrees with the adapter's read.
 Mixed AuthFn upgrades create a record beside the tracker until all files apply. The migration
-role needs permission to create tables in the tracker schema.
+role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
+keep the history receipt table beside the tracker. It stores the last operation per namespace.
+If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
+in the same direction with its original files. Kysely retries the history write using the receipt.
 Resume with the same configuration and libraries or apply the remaining original files. Correct
 any token mapping or `search_path` disagreement before generating again.
 
