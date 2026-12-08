@@ -1,4 +1,4 @@
-import docsConfig from "../../../docsfn.config";
+import docsConfig from "../../../docsfn.config.mjs";
 import { createDocsSiteRuntime } from "../../../../../scripts/docs-site/runtime";
 
 const content = import.meta.glob("../../../content/**/*.{md,mdx,json,yaml,yml}", {
