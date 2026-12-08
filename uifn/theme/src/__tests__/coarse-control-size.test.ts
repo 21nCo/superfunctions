@@ -196,6 +196,39 @@ describe('coarse control sizes', () => {
     expect(inline.get(key)).toEqual({ value: '1rem', priority: '' });
   });
 
+  it.each(['pointer change', 'unmount'])('preserves an inline edit after a hidden mount %s', action => {
+    const pointer = new EventTarget() as EventTarget & { matches: boolean };
+    pointer.matches = true;
+    vi.stubGlobal('matchMedia', () => pointer);
+    const original = touchTheme();
+    const theme = { ...original, tokens: { ...original.tokens, control: { coarseSize: original.tokens.control.coarseSize } } };
+    const key = '--uifn-control-size-md';
+    const inline = new Map<string, { value: string; priority: string }>();
+    const root = {
+      style: {
+        setProperty: (name: string, value: string, priority = '') => inline.set(name, { value, priority }),
+        getPropertyValue: (name: string) => inline.get(name)?.value ?? '',
+        getPropertyPriority: (name: string) => inline.get(name)?.priority ?? '',
+      },
+    };
+    const hidden = mountTheme(theme, { root });
+    const visible = mountTheme('uifn-dark', { root });
+    try {
+      root.style.setProperty(key, '4rem', 'important');
+      if (action === 'pointer change') {
+        pointer.matches = false;
+        pointer.dispatchEvent(new Event('change'));
+      } else {
+        hidden.unmount();
+      }
+      expect(inline.get(key)).toEqual({ value: '4rem', priority: 'important' });
+    } finally {
+      visible.unmount();
+      hidden.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores the root and removes the pointer listener when stylesheet adoption fails', () => {
     const pointer = new EventTarget() as EventTarget & { matches: boolean };
     pointer.matches = true;

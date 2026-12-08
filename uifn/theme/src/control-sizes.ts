@@ -43,20 +43,22 @@ function activeControl(source: ControlSource): ControlSource {
   return source;
 }
 
-function controlValue(source: ControlSource): Declaration | undefined {
+function resolveControl(source: ControlSource, changedLayer?: ControlLayer) {
+  let dependsOnLayer = false;
   for (;;) {
     const current = activeControl(source);
-    if ('original' in current) return current.original;
-    const { base, coarse, override } = current.layer;
-    if (override) return override;
-    if (coarse?.pointer.matches) return coarse.declaration;
-    if (!coarse?.fallback) return base;
+    if ('original' in current) return { declaration: current.original, dependsOnLayer };
+    const { layer } = current;
+    dependsOnLayer ||= layer === changedLayer;
+    const { base, coarse, override } = layer;
+    const declaration = override ?? (coarse?.pointer.matches ? coarse.declaration : base);
+    if (declaration || !coarse?.fallback) return { declaration, dependsOnLayer };
     source = coarse.fallback;
   }
 }
 
 function writeControl(style: StyleTarget, name: ThemeVariable, source: ControlSource) {
-  const declaration = controlValue(source);
+  const { declaration } = resolveControl(source);
   writeDeclaration(style, name, declaration);
   if ('layer' in source) source.layer.applied = readDeclaration(style, name) ?? declaration;
 }
@@ -111,9 +113,12 @@ export function mountInlineThemeVars(
     if (!mounted) return;
     for (const [name, { layer }] of controls) {
       if (overrides[name] === undefined) continue;
-      layer.override = undefined;
       const current = active.get(name);
-      if (current) writeControl(style, name, { layer: current });
+      if (!current) continue;
+      const source = { layer: current };
+      if (!resolveControl(source, layer).dependsOnLayer) continue;
+      layer.override = undefined;
+      writeControl(style, name, source);
     }
   });
 
@@ -124,9 +129,10 @@ export function mountInlineThemeVars(
       stop();
     } finally {
       for (const [name, { layer, previous }] of controls) {
-        layer.restored = previous;
         const current = active.get(name);
-        if (!current) continue;
+        const dependsOnLayer = current && resolveControl({ layer: current }, layer).dependsOnLayer;
+        layer.restored = previous;
+        if (!current || !dependsOnLayer) continue;
         const source = activeControl({ layer: current });
         if ('layer' in source) active.set(name, source.layer);
         else active.delete(name);
