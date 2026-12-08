@@ -105,15 +105,36 @@ describe("CLI OAuth authentication", () => {
     expect(provider.state.refreshRequests).toBe(1);
   }
 
+  async function expectRenewalClearsSession(auth: CliAuth) {
+    const renewal = auth.getAccessToken({ rejectedToken: initialAccessToken });
+    await expect(renewal).rejects.toMatchObject({ code: "login_required" });
+    expect(credentials().listProfiles()).toEqual([]);
+  }
+
   function expectPrivateFile(path: string) {
     if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
   }
 
-  async function expectUninstalledGrant(result: Promise<unknown>, code: string) {
+  async function expectUninstalledGrant(
+    result: Promise<unknown>,
+    code: string,
+    revocations: readonly string[] = [initialRefreshToken, initialAccessToken],
+  ) {
     await expect(result).rejects.toMatchObject({ code });
     expect(credentials().listProfiles()).toEqual([]);
-    expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
+    expect(provider.state.revocations).toEqual(revocations);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+  }
+
+  function failKeychainDelete(keychain: ReturnType<typeof memoryKeychain>["keychain"]) {
+    keychain.delete.mockRejectedValueOnce(new Error(initialAccessToken));
+  }
+
+  function expectKeychainCleanupWarning(onRevocationWarning: ReturnType<typeof vi.fn>) {
+    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      code: "keychain_cleanup_incomplete",
+      message: `The native keychain entry under clifn:${clientId} may still hold OAuth credentials.`,
+    }));
   }
 
   function holdRefreshResponse() {
@@ -265,6 +286,17 @@ describe("CLI OAuth authentication", () => {
     },
   );
 
+  it.each([
+    ["missing expires_in", { expires_in: undefined }],
+    ["string expires_in", { expires_in: "60" }],
+    ["non-Bearer type", { token_type: "Other" }],
+    ["malformed access token", { access_token: "test invalid bearer" }, [initialRefreshToken]],
+    ["malformed refresh token", { refresh_token: "" }, [initialAccessToken]],
+  ] as const)("revokes recognizable credentials after a login with %s", async (_case, overrides, revocations) => {
+    provider.state.loginResponseOverrides = overrides;
+    await expectUninstalledGrant(createCliAuth(options).login(login), "invalid_response", revocations);
+  });
+
   it("falls back to the existing private credentials file when a keychain cannot store the session", async () => {
     const file = credentials();
     file.setProfile("existing", { backend: "https://example.test", key: "test-existing-profile" });
@@ -322,7 +354,7 @@ describe("CLI OAuth authentication", () => {
 
   it.each([true, false])("reports a failed keychain delete and clears the profile on logout with revoke=%s", async (revoke) => {
     const { auth, entries, keychain } = await loggedInWithKeychain();
-    keychain.delete.mockRejectedValueOnce(new Error(initialAccessToken));
+    failKeychainDelete(keychain);
 
     const logout = revoke ? auth.logout() : auth.logout({ revoke: false });
     await expect(logout).rejects.toMatchObject({
@@ -343,19 +375,33 @@ describe("CLI OAuth authentication", () => {
     const file = credentials();
     const previous = file.getProfile("clifn-oauth");
     const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    keychain.delete.mockRejectedValueOnce(new Error("test-keychain-delete-failure"));
+    failKeychainDelete(keychain);
 
     await expectReplacementLogin(auth);
-    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      code: "keychain_cleanup_incomplete",
-      message: expect.stringContaining(`clifn:${clientId}`),
-    }));
+    expectKeychainCleanupWarning(onRevocationWarning);
     expect(stdout).not.toHaveBeenCalled();
     expect(file.getProfile("clifn-oauth").key).not.toBe(previous.key);
     expect(entries.size).toBe(2);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     await auth.logout();
     expect(file.listProfiles()).toEqual([]);
+  });
+
+  it("warns when re-login falls back to the file and cannot delete the attempted keychain write", async () => {
+    const onRevocationWarning = vi.fn();
+    const { auth, entries, keychain } = await loggedInWithKeychain({ onRevocationWarning });
+    // Some backends can report a failure after writing the credential.
+    keychain.set.mockImplementationOnce(async (service, account, value) => {
+      entries.set(`${service}/${account}`, value);
+      throw new Error("test-keychain-write-failure");
+    });
+    failKeychainDelete(keychain);
+
+    await expectReplacementLogin(auth, createCliAuth(options));
+    expectKeychainCleanupWarning(onRevocationWarning);
+    expectPrivateFile(credentials().path);
+    expect(entries.size).toBe(1);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, replacementAccessToken);
   });
 
   describe.each(["disabled", "locked", "missing"] as const)("with a %s keychain session", (failure) => {
@@ -404,18 +450,31 @@ describe("CLI OAuth authentication", () => {
     });
   });
 
-  it.each(["before", "after"] as const)("keeps a rotation when keychain writes start failing %s the provider refreshes", async (stage) => {
-    const { auth, entries, keychain } = await loggedInWithKeychain();
+  it.each([
+    ["before", false],
+    ["after", false],
+    ["after", true],
+  ] as const)("keeps a rotation when keychain writes fail %s the provider refreshes (delete fails: %s)", async (stage, deleteFails) => {
+    const onRevocationWarning = vi.fn();
+    const { auth, entries, keychain } = await loggedInWithKeychain({ onRevocationWarning });
     const fail = () => keychain.set.mockRejectedValue(new Error("test-keychain-write-failure"));
     if (stage === "before") fail();
     else provider.state.beforeRefreshResponse = async () => { fail(); };
+    if (deleteFails) failKeychainDelete(keychain);
 
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe("test-access-token-1");
-    expect(entries.size).toBe(0);
+    expect(entries.size).toBe(deleteFails ? 1 : 0);
     expect(provider.state.refreshRequests).toBe(1);
     expectPrivateFile(credentials().path);
     await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-access-token-1");
-    await expectLoggedOutAndRevoked(auth, "test-access-token-1");
+    if (deleteFails) {
+      expectKeychainCleanupWarning(onRevocationWarning);
+      await auth.logout({ revoke: false });
+      expect(credentials().listProfiles()).toEqual([]);
+    } else {
+      expect(onRevocationWarning).not.toHaveBeenCalled();
+      await expectLoggedOutAndRevoked(auth, "test-access-token-1");
+    }
   });
 
   it("refreshes before expiry and persists the rotated token for the next invocation", async () => {
@@ -452,10 +511,52 @@ describe("CLI OAuth authentication", () => {
 
   it.each(["expired", "revoked"] as const)("clears a session whose refresh grant is %s", async (failure) => {
     const auth = await loggedInAuth();
-    provider.state.refreshError = failure;
-    await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "login_required" });
+    if (failure === "expired") provider.state.refreshError = failure;
+    else provider.revokeGrant(initialAccessToken);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(failure === "expired" ? 204 : 401);
+    await expectRenewalClearsSession(auth);
     await expectRefreshRequiresLogin();
-    expect(credentials().listProfiles()).toEqual([]);
+    expect(provider.state.revocations).toEqual([initialAccessToken]);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+  });
+
+  it("warns if clearing an invalid refresh grant leaves a native credential behind", async () => {
+    const { auth, entries, keychain } = await loggedInWithKeychain();
+    provider.state.refreshError = "expired";
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    failKeychainDelete(keychain);
+
+    await expectRenewalClearsSession(auth);
+    expect(stderr).toHaveBeenCalledWith(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.\n`);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(entries.size).toBe(1);
+  });
+
+  it("attempts revocation before clearing an access-only session that needs renewal", async () => {
+    provider.state.accessOnly = true;
+    const auth = await loggedInAuth();
+    await expectRenewalClearsSession(auth);
+    expect(provider.state.refreshRequests).toBe(0);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+  });
+
+  it.each([
+    ["temporarily_unavailable", "temporarily_unavailable"],
+    ["unknown", "http_error"],
+  ] as const)("handles a 503 refresh response with %s", async (issuerError, code) => {
+    const auth = await loggedInAuth();
+    const request = { rejectedToken: initialAccessToken };
+    provider.state.refreshError = issuerError;
+    await expect(auth.getAccessToken(request)).rejects.toMatchObject({ code });
+    provider.state.refreshError = undefined;
+    if (code === "http_error") {
+      await expectRefreshRequiresLogin();
+    } else {
+      await expect(createCliAuth(options).getAccessToken(request)).resolves.toBe("test-access-token-2");
+      expect(provider.state.refreshRequests).toBe(2);
+      expect(provider.state.codeExchanges).toBe(1);
+    }
   });
 
   it("preserves revocation data without replaying a refresh whose response was lost", async () => {

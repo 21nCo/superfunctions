@@ -20,6 +20,8 @@ export interface Session extends OAuthClient, OAuthTokens {
   refreshPending?: true;
 }
 
+export type ReportCleanup = (warning?: CliAuthError) => void;
+
 function fileProfile(value: string): CredentialProfile {
   return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
 }
@@ -146,7 +148,7 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async replace(session: Session, { forceFile = false } = {}) {
+    async replace(session: Session, reportCleanup: ReportCleanup, { forceFile = false } = {}) {
       const previous = readProfile();
       const value = JSON.stringify(session);
       const backend = forceFile ? undefined : await resolveKeychain();
@@ -158,18 +160,18 @@ export function createSessionStore(
           await backend.set(service, key, value);
           profile = pointer;
         } catch {
-          await deleteKeychainEntry(pointer);
+          reportCleanup(await deleteKeychainEntry(pointer));
         }
       }
       try {
         await write(profile);
       } catch (error) {
-        await deleteKeychainEntry(profile);
+        reportCleanup(await deleteKeychainEntry(profile));
         throw error;
       }
-      return deleteKeychainEntry(previous);
+      reportCleanup(await deleteKeychainEntry(previous));
     },
-    async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
+    async update(profile: CredentialProfile, session: Session, reportCleanup: ReportCleanup): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       if (profile.backend === keychainBackend) {
         try {
@@ -182,9 +184,7 @@ export function createSessionStore(
       }
       const fallback = fileProfile(value);
       await write(fallback);
-      // The leftover entry holds superseded credentials or shares the file
-      // session's refresh token, which logout can revoke using that session.
-      await deleteKeychainEntry(profile);
+      reportCleanup(await deleteKeychainEntry(profile));
       return fallback;
     },
     async clear() {

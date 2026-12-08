@@ -191,7 +191,7 @@ export async function tokenResponse(
   scopes: string[],
   { previousRefreshToken, revokeInvalidGrant }: {
     previousRefreshToken?: string;
-    revokeInvalidGrant?: (credentials: OAuthCredentials) => Promise<unknown>;
+    revokeInvalidGrant?: (credentials: Partial<OAuthCredentials>) => Promise<unknown>;
   } = {},
 ): Promise<OAuthTokens> {
   const { access_token, refresh_token, token_type, expires_in, scope } = data;
@@ -201,6 +201,10 @@ export async function tokenResponse(
       typeof expires_in !== "number" || !Number.isSafeInteger(expires_in) || expires_in <= 0 ||
       expires_in > (Number.MAX_SAFE_INTEGER - requestedAt) / 1000 ||
       (scope !== undefined && typeof scope !== "string") || !isScopes(grantedScopes)) {
+    await revokeInvalidGrant?.({
+      accessToken: isBearer(access_token) ? access_token : undefined,
+      refreshToken: isOpaqueCredential(refresh_token) ? refresh_token : undefined,
+    });
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }
   const credentials = { accessToken: access_token, refreshToken: refresh_token ?? previousRefreshToken };
