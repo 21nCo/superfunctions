@@ -122,8 +122,7 @@ export function parseAppearance(serialized: string, registry: AppearanceProfileR
   let value = parsed;
   const hasLegacyFields = envelope && APPEARANCE_FIELDS.some(field => Object.hasOwn(envelope, field));
   const explicitlyVersioned = envelope && Object.hasOwn(envelope, 'schemaVersion');
-  if (envelope && (Object.hasOwn(envelope, 'appearance') || Object.hasOwn(envelope, 'schemaVersion')) &&
-      (!hasLegacyFields || (explicitlyVersioned && record(envelope.appearance)))) {
+  if (envelope && (explicitlyVersioned || (!hasLegacyFields && Object.hasOwn(envelope, 'appearance')))) {
     if (envelope.schemaVersion !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(envelope, ['schemaVersion', 'appearance'], '', repairs);
     value = envelope.appearance;
@@ -257,9 +256,7 @@ export function createProfileStore(
       else {
         const profiles = [...rows.values()].map(row => {
           if ('opaque' in row) return row.opaque;
-          const { original, profile } = row;
-          // Retain stored appearance choices and any fields from a newer schema.
-          return original ? { ...original, name: profile.name, updatedAt: profile.updatedAt } : profile;
+          return row.original ?? row.profile;
         });
         storage.set(key, JSON.stringify({ ...stored, schemaVersion, activeId, profiles }));
       }
@@ -292,7 +289,9 @@ export function createProfileStore(
   function writeProfile(id: string, name: string, appearance: AppearanceValue): AppearanceProfile {
     const profile = Object.freeze({ id, name, appearance, updatedAt: new Date().toISOString() });
     const previous = rows.get(id);
-    rows.set(id, { profile, original: previous && 'profile' in previous ? previous.original : undefined });
+    const original = previous && 'profile' in previous ? previous.original : undefined;
+    // Only an edit to this row updates its stored metadata. Keep its appearance and future fields.
+    rows.set(id, { profile, original: original ? { ...original, name, updatedAt: profile.updatedAt } : undefined });
     persist();
     return profile;
   }

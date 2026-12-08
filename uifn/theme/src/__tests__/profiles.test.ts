@@ -75,6 +75,14 @@ describe('versioned appearance values', () => {
       { path: 'appearance.scheme', reason: 'invalid-field' },
     ] });
   });
+
+  it('ignores top-level settings when a versioned appearance is malformed', () => {
+    const parsed = parseAppearance('{"schemaVersion":1,"appearance":null,"density":"compact"}');
+    expect(parsed).toEqual({ appearance: defaultAppearance, repairs: [
+      { path: 'density', reason: 'unknown-field' },
+      { path: 'appearance', reason: 'invalid-field' },
+    ] });
+  });
 });
 
 describe('appearance profile store', () => {
@@ -229,6 +237,20 @@ describe('appearance profile store', () => {
     });
     expect(store.select(readable.id)?.name).toBe('Renamed');
     expect(readStorage().activeId).toBe(readable.id);
+  });
+
+  it('writes only metadata the user edited in a newer profile collection', () => {
+    const storage = createMemoryProfileStorage();
+    const selected = { id: 'test-selected-id', name: 'Selected', appearance: {}, updatedAt: '2026-01-01T00:00:00.123456Z' };
+    const other = { id: 'test-other-id', name: ' Other ', appearance: {}, updatedAt: 1767225600000 };
+    const profiles = [selected, other];
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion: 2, activeId: null, profiles }));
+    const store = createProfileStore(storage);
+    const readStorage = () => JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!);
+    store.select(selected.id);
+    expect(readStorage()).toEqual({ schemaVersion: 2, activeId: selected.id, profiles });
+    const updated = store.rename(selected.id, 'Renamed');
+    expect(readStorage().profiles).toEqual([{ ...selected, name: 'Renamed', updatedAt: updated.updatedAt }, other]);
   });
 
   it.each([
