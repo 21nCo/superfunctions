@@ -103,7 +103,7 @@ describe("published documentation", () => {
 
   it("keeps guide links, the README mirror and the export reference aligned with their sources", async () => {
     const routes = new Set(pages.map(({ file }) => docsRoute(file)));
-    for (const { file, source } of pages) {
+    for (const { file, source } of [...pages, { file: "README.md", source: readme }]) {
       const route = docsRoute(file);
       const prose = source.replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, "");
       const links = prose.matchAll(/\]\(([^\s)]+)\)/g);
@@ -124,7 +124,10 @@ describe("published documentation", () => {
 
     const mirror = pages.find(({ file }) => file === mirrorPath)?.source;
     expect(mirror?.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\r?\n/, "")).toBe(
-      readme.replace(/^# cliFn\r?\n\r?\n/, "").replaceAll("](https://clifn.com/docs/", "](/docs/"),
+      readme.replace(/^# cliFn\r?\n\r?\n/, "").replace(
+        /\]\(https:\/\/github\.com\/21nCo\/superfunctions\/blob\/dev\/clifn\/docs\/content\/docs\/([^\s)]+)\.md\)/g,
+        "](/docs/$1)",
+      ),
     );
 
     const { exports } = JSON.parse(await fs.readFile(path.join(coreDir, "package.json"), "utf8")) as {
