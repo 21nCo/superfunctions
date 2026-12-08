@@ -1,0 +1,21 @@
+uifn/react/src/__tests__/toast-buttons.test.tsx
+  s_2947f123ebd9a6::t_b53f239b969bc7 66
+uifn/react/src/utils/slot.tsx
+  s_2947f123ebd9a6::t_0fb2588cd9389d 95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "65d07cb62fdbba5a128a3b959a383e25e09ed9b8",
+  "prompts": {},
+  "sessions": {
+    "s_2947f123ebd9a6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c0af8cf7-c0f4-41d3-98b6-12f019714f8b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
