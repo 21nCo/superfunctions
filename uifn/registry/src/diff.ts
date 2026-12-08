@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
 import { checksumFile, readLockFile, type UifnLockFile } from './lockfile';
 import { assertContainedPath } from './transaction';
@@ -42,24 +41,23 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
       const incomingSha256 = incomingFiles.get(file.path);
       const baseSha256 = file.installedSha256;
       const identity = { lockKey, path: file.path, installedVersion: entry.version, registryVersion: manifest?.version };
-      let absolute: string;
-      try {
-        absolute = assertContainedPath(rootDir, file.path);
-      } catch (cause) {
-        const code = cause instanceof Error && 'code' in cause ? cause.code : undefined;
-        if (code !== 'UIFN_REGISTRY_PATH_ESCAPE' && code !== 'UIFN_REGISTRY_SYMLINK_ESCAPE') throw cause;
-        return { ...identity, status: 'unsafe-path', threeWay: { baseSha256, incomingSha256 } };
-      }
       let localSha256: string | undefined;
       let status: DiffStatus;
-      if (file.installedSha256 !== file.outputSha256 || file.sourceSha256 !== file.outputSha256) status = 'checksum-mismatch';
-      else if (!existsSync(absolute)) status = 'missing-file';
-      else {
-        localSha256 = checksumFile(rootDir, file.path);
-        if (localSha256 !== file.installedSha256) status = 'locally-modified';
-        else if (!catalogMatches) status = 'catalog-mismatch';
-        else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version) status = 'registry-update-available';
-        else status = 'unchanged';
+      try {
+        assertContainedPath(rootDir, file.path);
+        if (file.installedSha256 !== file.outputSha256 || file.sourceSha256 !== file.outputSha256) status = 'checksum-mismatch';
+        else {
+          localSha256 = checksumFile(rootDir, file.path);
+          if (localSha256 !== file.installedSha256) status = 'locally-modified';
+          else if (!catalogMatches) status = 'catalog-mismatch';
+          else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version) status = 'registry-update-available';
+          else status = 'unchanged';
+        }
+      } catch (cause) {
+        const code = cause instanceof Error && 'code' in cause ? cause.code : undefined;
+        if (code === 'ENOENT' || code === 'ENOTDIR') status = 'missing-file';
+        else if (code === 'UIFN_REGISTRY_PATH_ESCAPE' || code === 'UIFN_REGISTRY_SYMLINK_ESCAPE' || code === 'EISDIR') status = 'unsafe-path';
+        else throw cause;
       }
       return { ...identity, status, threeWay: { baseSha256, localSha256, incomingSha256 } };
     });

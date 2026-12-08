@@ -386,17 +386,22 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it('reports an unsafe tracked path alongside the other source files and blocks updating it', async () => {
+  it.each(['unsafe-path', 'missing-file'] as const)('reports a tracked %s alongside the other source files and blocks updating it', async (status) => {
     await withProjectAsync(async (rootDir) => {
-      for (const artifact of ['button', 'badge']) {
-        expect(addArtifact({ rootDir, artifact, framework: 'react' }).ok).toBe(true);
-      }
+      expect(addArtifact({ rootDir, artifact: 'button', framework: 'svelte' }).ok).toBe(true);
+      expect(addArtifact({ rootDir, artifact: 'badge', framework: 'react' }).ok).toBe(true);
       const lock = readLockFile(rootDir);
-      const unsafePath = 'components/uifn/../test-unsafe-source.ts';
-      lock.items['component:button'].files[0].path = unsafePath;
-      writeFileSync(lockfilePath(rootDir), serializeLockFile(lock));
+      const tracked = lock.items['component:button'].files[0];
+      if (status === 'unsafe-path') {
+        tracked.path = 'components/uifn/../test-unsafe-source.ts';
+        writeFileSync(lockfilePath(rootDir), serializeLockFile(lock));
+      } else {
+        const parent = path.join(rootDir, path.dirname(tracked.path));
+        rmSync(parent, { recursive: true });
+        writeFileSync(parent, 'test-file-replacing-directory');
+      }
       const before = snapshot(rootDir);
-      const conflict = expect.objectContaining({ lockKey: 'component:button', path: unsafePath, status: 'unsafe-path' });
+      const conflict = expect.objectContaining({ lockKey: 'component:button', path: tracked.path, status });
       const diff = diffInstalled(rootDir);
       expect(diff).toMatchObject({
         ok: false,
