@@ -160,7 +160,7 @@ is touched; a failure to load the router, generate the spec or read and parse th
 nothing. A malformed committed spec is drift, not such a failure, so `--write` rewrites it. Validation and breaking-change
 results are diagnostics, not such failures: with `--write`, a drifted spec whose regenerated
 document parses is rewritten even when that document then fails validation (exit `1`). Publication can still fail (exit `2`) after it has
-started, and then rolls back every output it wrote. No output may land on a
+started, and then rolls back every output it wrote. If a rollback step itself fails, the error says so and the outputs it names may keep the new bytes: inspect them before retrying. No output may land on a
 file the run reads (the spec, a local `--base-spec` file, the router module, the config file) or on
 the other output; paths are compared after symlinks, by directory identity and, conservatively,
 ignoring case and Unicode normalization, so `--report router.ts` exits `2`. The report and the
@@ -294,7 +294,7 @@ apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out pac
 
 - `--sdk-config <path>` — `{ "target": "typescript" | "python", "unsupported": "fail" | "exclude", "options": { … } }` (see `@apifn/sdk`)
 - `--catalog <path>` — catalog built by `@apifn/contracts`; or `--spec <path>` with `--manifest <path>` to build it
-- `--out <dir>` — package directory; only files the generator owns are written, and the custom-code area (`src/custom/` for TypeScript, `src/<module>/custom/` for Python) is never touched
+- `--out <dir>` — package directory; only files the generator owns are written, and the custom-code area (`src/custom/` for TypeScript, `src/<module>/custom/` for Python) is never overwritten: its seed file is created only when it is missing
 - `--check` — write nothing (a read-only directory works); exit `1` if the directory is out of date, or if another run holds its lock or keeps writing it while it is checked
 - `--format <type>` — `text` (default) or `json`
 

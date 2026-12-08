@@ -130,6 +130,8 @@ jobs:
       collection_dir: .apifn/collection
 ```
 
+The workflow doesn't start your API. `collection_dir` runs the collection against the URLs it holds, so start the API (or `apifn mock`) in an earlier step of the job, or leave `collection_dir` out and the tests are reported as not run.
+
 Pin a commit or release tag instead of `@dev` when the caller requires an
 immutable workflow. Omit `cli_version` to use the workflow's static default
 (`0.1.2`), which must stay equal to that revision's lockfile pin. If you set it
@@ -176,7 +178,7 @@ Either way:
 - Runs collection tests via `apifn test --reporter json` (its report goes to `$RUNNER_TEMP`) when `collection_dir` is set; without it the summary reports the tests as **not run**. Tests that produce no report fail
 - Posts or updates one PR comment holding `<!-- apifn-ci-report -->` (optional). A fork PR gets a read-only token, so it gets no comment, but its gates still apply. A report over 60000 UTF-8 bytes is cut and links the job summary; a failed post is a warning and does not decide the job
 - Sets the outputs `verdict`, `drift` and `breaking`
-- Fails the job on drift, validation failures, uncovered breaking changes and test failures (unless `enforce_gates` is false)
+- Fails the job on drift, validation failures, uncovered breaking changes and test failures (unless `enforce_gates` is false). A contract version bump covers a breaking change only with `router_path` (`apifn check`); without it the diff fails on any breaking change unless `fail_on_breaking` is false
 
 Bundle split OpenAPI specs before passing them to `spec_path`. Validation resolves
 internal `#/` references and rejects file and remote references by default.

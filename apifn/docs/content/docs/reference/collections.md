@@ -138,7 +138,7 @@ console.log(report.summary);
 
 A request passes when its status matches the expected status (default `< 400`, or `settings.expectedStatus`) and no assertion fails.
 
-**Redaction:** `authorization`, `cookie`, `set-cookie`, `x-api-key`, and `x-auth-token` headers are redacted by default (plus any `redactHeaders`), and common secret-bearing body keys (`token`, `password`, `apiKey`, `otp`, …) are recursively masked.
+**Redaction:** `authorization`, `cookie`, `set-cookie`, `x-api-key`, and `x-auth-token` headers are redacted by default (plus any `redactHeaders`), and these body keys are recursively masked: `apiKey`, `api_key`, `authorization`, `bearer`, `code`, `handoffCode`, `otp`, `password`, `refreshToken`, `sessionToken` and `token`. Matching is by exact key name, so other keys (such as `access_token` or `refresh_token`) are not masked.
 
 ---
 

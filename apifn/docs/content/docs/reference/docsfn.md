@@ -106,7 +106,7 @@ The Try-It base URL is selected in this order: the renderer's `baseUrl` prop, th
 
 ## How it plugs into docsfn
 
-`createApifnProvider(...)` yields a `DocsContentProvider` suitable for a docsfn content pipeline. Each `RawContentEntry` carries `kind: "api"`, a `sidebar` group for navigation, and the full `spec`. Register the provider and the appropriate `ApifnApiReference` renderer in your docsfn application according to its integration API.
+`createApifnProvider(...)` yields a `DocsContentProvider` suitable for a docsfn content pipeline. Each `RawContentEntry` carries `kind: "api"`, a `sidebar` group for navigation, and the full `spec`. `DocsContentProvider` and `RawContentEntry` are this package's own minimal interfaces, not the `@docsfn/core` provider contract (`providerId`, `listEntries`, its own entry shape), so a DocsFn site registers it through an adapter that maps these entries to its entries, and renders them with `ApifnApiReference`.
 
 ## Exports
 

@@ -126,6 +126,8 @@ These version axes stay separate: `descriptorVersion`, `api.version`, `specDiges
 
 ## Client-failure events
 
+Every event carries `schemaVersion: "apifn.client-failure/v1"` (exported as `CLIENT_FAILURE_EVENT_VERSION`); the validator rejects an event without it.
+
 `validateClientFailureEvent(input)` returns `{ ok: true, event }` (canonical, round-trippable) or `{ ok: false, issues }`; it never throws, and non-plain objects (Maps, Dates, class instances, functions), cycles and nesting deeper than 256 levels are `TYPE` issues. Its cost is bounded by the event size limit, not by the input: reading stops as soon as the event exceeds 8192 bytes (`TOO_LARGE`, before any key or value is scanned), after 1,000,000 values (an array's length is checked before it is read) or after 32 problems. It reads the input once into a plain-data snapshot and validates and returns exactly that snapshot, so a getter cannot change a value after it was checked. Events (`apifn.client-failure/v1`) carry `eventId`, `occurredAt`, `api`, `operation {id, name?, method?, pathTemplate?}`, `release {releaseId, catalogDigest?, sdk?}`, `failure {kind, httpStatus?, errorCode?, message?, retryable?, attempt?}`, and optional `runtime`, `correlation` and `attributes`. The validator rejects, rather than trims, any of these:
 
 - unknown fields, including `Object.prototype` names such as `constructor` or `__proto__`,

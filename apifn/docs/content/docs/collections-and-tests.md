@@ -9,8 +9,10 @@ Import the generated spec into its own directory, then run it against the mock f
 
 ```sh
 npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported --base-url http://localhost:4010
-npx @apifn/cli test .apifn/imported --env development --reporter json
+npx @apifn/cli test .apifn/imported --env development --reporter json --env-var id=123
 ```
+
+Imported requests keep path parameters as variables such as `{{id}}`. Give each a value (`--env-var`, or the `development` environment file) and check the report for `Unresolved variable` warnings: a request with an unresolved variable is still sent, and a mock may answer it.
 
 Keep environment-specific base URLs and credentials out of reusable request definitions: pass them with `--env-var KEY=value`, a `--dotenv` file, or `--allow-env NAME` for a named process variable. The runner supports assertions, bounded retries, timeouts, and console, JSON, JUnit, or silent reports.
 

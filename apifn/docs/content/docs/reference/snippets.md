@@ -90,7 +90,7 @@ Each `OperationSnippet` is `{ path, method, operationId?, target, code }`.
 ```typescript
 export { generateSnippet, generateAllSnippets, SUPPORTED_TARGETS }
 export type { SnippetContext, OperationSnippet, AllSnippetsResult, SnippetTargetGenerator }
-// SnippetTarget and SnippetOptions are re-exported from @apifn/core
+// SnippetTarget and SnippetOptions are not exported here: import them from @apifn/core
 ```
 
 ## License
