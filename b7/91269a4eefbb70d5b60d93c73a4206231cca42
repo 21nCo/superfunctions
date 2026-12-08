@@ -1,0 +1,43 @@
+uifn/react/src/__tests__/select-native.test.tsx
+  s_e800a7a669d34c::t_db05e4879b507b 35-64
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_e800a7a669d34c::t_029f6db93752c0 43-65
+uifn/solid/src/internal/compound.tsx
+  s_e800a7a669d34c::t_6b01e4ae427e8b 527-534
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_e800a7a669d34c::t_513257c857b186 121-122,126-127,131-136,181,185
+uifn/svelte/tests/fixtures/SelectNativeResetHarness.svelte
+  s_e800a7a669d34c::t_a9dd9c5a7933a9 1-11
+uifn/core/src/parts.ts
+  s_e800a7a669d34c::t_65fb764011ab3f 14-18,21,391-395,397,404
+uifn/core/src/primitives/select-native.test.ts
+  s_e800a7a669d34c::t_171dfae4a3dca2 16-25,98-99,116-147
+uifn/core/src/primitives/selection-control.ts
+  s_e800a7a669d34c::t_5d5c34c60509f9 21-27,1022-1031,1048-1051,1058-1060,1062
+uifn/react/src/internal/compound.tsx
+  s_e800a7a669d34c::t_d8b8d4a785e450 490,577,579-580
+uifn/storybook/workbenches/react/harness.tsx
+  s_e800a7a669d34c::t_87f931b99b98a6 69,78
+uifn/storybook/workbenches/solid/harness.tsx
+  s_e800a7a669d34c::t_0336d47fac649a 71-72
+uifn/storybook/workbenches/svelte/StoryHarness.svelte
+  s_e800a7a669d34c::t_b42bd7ddbfd55b 40-42
+uifn/svelte/tests/select-native.test.ts
+  s_e800a7a669d34c::t_08c8def217bff3 5,84-114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b791269a4eefbb70d5b60d93c73a4206231cca42",
+  "prompts": {},
+  "sessions": {
+    "s_e800a7a669d34c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "615d85fb-c19a-4df0-bcc7-2d0686426daf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

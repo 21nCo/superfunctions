@@ -1,0 +1,51 @@
+uifn/solid/src/internal/compound.tsx
+  s_4ccc39f7257840::t_c46256a9bf272a 21,528,610-618
+uifn/core/src/parts.ts
+  s_b32400ec12b971::t_7612762c41dd83 430-486
+uifn/core/src/primitives/selection-control.ts
+  s_b32400ec12b971::t_c9c1f239736e1f 16-23,28,1039,1042-1044,1049
+uifn/react/src/__tests__/select-native.test.tsx
+  s_d675266aa64377::t_83f66b4b0ba04f 65-79
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_d675266aa64377::t_e38b2f14d2a3cf 3,119-120,122-123,126-127,169,172
+uifn/svelte/tests/fixtures/SelectNativeOwnOptionsHarness.svelte
+  s_d675266aa64377::t_e2b443690858cd 1-27
+uifn/svelte/tests/select-native.test.ts
+  s_d675266aa64377::t_4672540901d08f 6,116-136
+uifn/react/src/internal/compound.tsx
+  s_4ccc39f7257840::t_df8b94b58bd781 9,578-580,582-589,591-593
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_4ccc39f7257840::t_6925ebae8d94c6 1,67-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "926102ed42acd2a58b5ab49eac61ece7c1b9d308",
+  "prompts": {},
+  "sessions": {
+    "s_4ccc39f7257840": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cb58c266-7fe5-4f5c-8c3c-c2ab7f890261",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b32400ec12b971": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252a4-7a6b-7ed0-ba8a-7392d9ad0785",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d675266aa64377": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252a6-5b5e-7cd2-b042-6c1d66ab89b5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

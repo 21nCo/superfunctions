@@ -1,0 +1,29 @@
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_446b514cece321::t_e2b1a3f00d9c1e 132-157
+uifn/core/src/parts.ts
+  s_eb0e8a1674e1f6::t_41c94119704e03 543-548,554-556,561
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d7ff0af15db6248cae035ac181ca8af960af263e",
+  "prompts": {},
+  "sessions": {
+    "s_446b514cece321": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4bb8f6a-3455-424d-a927-d182e02f5f5e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_eb0e8a1674e1f6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252b3-b715-7fb3-811b-fe9130cb71ab",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
