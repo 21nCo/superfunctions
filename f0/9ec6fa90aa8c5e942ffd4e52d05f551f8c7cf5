@@ -1,0 +1,27 @@
+apifn/docs/content/docs/collections-and-tests.md
+  s_baff4645bebecd::t_5bbb47ef64adc0 8
+apifn/docs/content/docs/getting-started.md
+  s_baff4645bebecd::t_d594898317cc35 32-33,36,38-40
+apifn/docs/content/docs/openapi-from-router.md
+  s_baff4645bebecd::t_d87b6746e3bb50 19
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_aea8539cf70cce 16
+apifn/docs/content/docs/reference/snippets.md
+  s_baff4645bebecd::t_aab76ad0b3b810 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f09ec6fa90aa8c5e942ffd4e52d05f551f8c7cf5",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
