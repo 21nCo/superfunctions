@@ -50,6 +50,8 @@ UIFN_UPDATE_VISUAL_BASELINES=1 npm run verify:uifn-browser -- --scope visual
 
 `npm run verify:uifn-browser -- --shape-only` checks the square, soft, and round presets on the Svelte tabs workbench at the desktop viewport in light and dark. Run it in the Playwright Ubuntu container pinned in `.github/workflows/uifn-browser.yml` for matching fonts and Chromium. The check compares against the checked-in PNGs and tolerates up to 64 changed pixels, each with a channel difference of at most 4. Run with `UIFN_UPDATE_VISUAL_BASELINES=1` to update the six PNGs and their hashes together. A recorder stops if another process is writing the same manifest. Use a separate `UIFN_VISUAL_BASELINE_PATH` for parallel runs. A custom manifest such as `test-baselines.json` stores its PNGs in `test-baselines.json.svelte-shapes/` alongside it.
 
+If an interrupted recording leaves an empty `<manifest>.lock` directory, confirm that no recorder is active for that manifest before removing the directory and retrying.
+
 Long browser gates emit structured progress to stderr while keeping JSON on stdout. Use deterministic sharding for CI or local diagnosis:
 
 ```bash
