@@ -537,8 +537,10 @@ interface SolidPrimitiveElementRuntimeProps {
 // A button-like part rendered `as` an element with no `type` attribute (a
 // `<span>`) takes the button role in place of a dead `type="button"`.
 function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIFnPartProps {
-  if (typeof component !== 'string' || component === 'button' || component === 'input') return partProps;
-  if (partProps.attributes?.type !== 'button') return partProps;
+  if (partProps.attributes?.type !== 'button' || component === 'button' || component === 'input') return partProps;
+  // A component given through `as` may render any element, so it keeps the
+  // button role (redundant, but harmless, when it renders a real button).
+  if (typeof component !== 'string') return partProps.role === undefined ? { ...partProps, role: 'button' } : partProps;
   const { type: _type, ...attributes } = partProps.attributes;
   const nativeRole = component === 'select' || component === 'textarea' || (component === 'a' && typeof attributes.href === 'string');
   return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };
@@ -561,7 +563,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     if (runtime.many && value() === undefined) {
       throw new TypeError(`${runtime.bridge.definition.name}.${runtime.part} requires a value prop.`);
     }
-    const next = withElementSemantics(component, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
+    const next = withElementSemantics(initial.as ?? runtime.element, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
     if (runtime.source().forceMount && next.hidden !== undefined) {
       const forced = { ...next };
       delete forced.hidden;

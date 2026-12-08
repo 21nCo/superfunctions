@@ -3,7 +3,7 @@
 ## 0.0.10
 
 - Update exact UIfn package versions for the Toast button fix.
-- A part that asks for `type="button"`, rendered `as` an element without a `type` attribute (a `<span>`), gives it `role="button"` instead.
+- A part that asks for `type="button"`, rendered `as` an element without a `type` attribute (a `<span>`), gives it `role="button"` instead; a component given through `as` keeps `role="button"`.
 
 ## 0.0.9
 

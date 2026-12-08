@@ -85,4 +85,16 @@ describe('React Toast.Action and Toast.Close', () => {
     );
     expect(container.querySelector('input[name="newsletter"]')?.getAttribute('type')).toBe('checkbox');
   });
+
+  it('keeps the button role on a component target, which may render any element', () => {
+    const Wrapper = React.forwardRef<HTMLSpanElement, React.HTMLAttributes<HTMLSpanElement>>((props, ref) => <span ref={ref} {...props} />);
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Close value="a" asChild><Wrapper tabIndex={0}>Close</Wrapper></Toast.Close>
+        </Toast.Root>
+      </Toast>,
+    );
+    expect(screen.getByText('Close').getAttribute('role')).toBe('button');
+  });
 });
