@@ -172,6 +172,16 @@ describe('inline appearance boot script', () => {
     expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
   });
 
+  it.each([[null], [[]], ['test-invalid-appearance']])('keeps the server theme when the active appearance is %j', appearance => {
+    storeAppearance(appearance);
+    root.setAttribute('data-uifn-theme', 'uifn-light');
+    const matchMedia = vi.fn(() => ({ matches: true }));
+    vi.stubGlobal('matchMedia', matchMedia);
+    window.eval(appearanceBootScript());
+    expect(root.getAttribute('data-uifn-theme')).toBe('uifn-light');
+    expect(matchMedia).not.toHaveBeenCalled();
+  });
+
   it.each([1, 2, '1', undefined])('leaves the server theme for unusable version-%j selections', schemaVersion => {
     const first = { id: 'test-first-id', name: 'Night', appearance: { scheme: { mode: 'light' } } };
     const last = schemaVersion === 1
