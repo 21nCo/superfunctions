@@ -427,6 +427,9 @@ body {
   border: 1px solid var(--border);
   padding: 0.05em 0.35em;
   font-size: 0.88em;
+  /* A long identifier or path breaks inside the column instead of widening the page on phones.
+     break-word (not anywhere) leaves table columns' min-content widths alone, so tables scroll. */
+  overflow-wrap: break-word;
 }
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
