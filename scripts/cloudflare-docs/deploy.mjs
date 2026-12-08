@@ -44,7 +44,11 @@ for (const productId of products) {
   const docsDir = path.join(repoRoot, product.docsDir);
   const name = workerName(productId, environment);
 
-  if (!skipBuild) buildDocs(product, docsDir, environment);
+  if (!skipBuild) {
+    // A failed build must not leave an earlier build's marker behind.
+    fs.rmSync(environmentMarker(product, docsDir), { force: true });
+    buildDocs(product, docsDir, environment);
+  }
   if (product.kind === "sveltekit-cloudflare" && !dryRun) {
     // Exercise the generated SvelteKit server before uploading it, including its
     // indexing policy, also when uploading an earlier build (--skip-build).
