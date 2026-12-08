@@ -65,6 +65,8 @@ describe("fumadocs-static-seo", () => {
     assert.equal(parseFrontmatter("---\ndescription: One # note\n  two\n---\nB").data.description, "One");
     assert.equal(parseFrontmatter("---\ndescription: One\n  two # note\n  three\n---\nB").data.description, "One two");
     assert.equal(parseFrontmatter("---\ndescription: Issue #12 fixed\n---\nB").data.description, "Issue");
+    assert.equal(parseFrontmatter("---\ntitle: \"Quoted # kept\" # note\ndescription: 'it''s' # note\n---\nB").data.title, "Quoted # kept");
+    assert.equal(parseFrontmatter("---\ndescription: 'it''s' # note\n---\nB").data.description, "it's");
     assert.equal(parseFrontmatter("---\ndescription: 'it''s'\n---\nB").data.description, "it's");
     assert.equal(parseFrontmatter("---\ndescription: \"a \\\"b\\\" \\\\ c\"\n---\nB").data.description, "a \"b\" \\ c");
     assert.equal(parseFrontmatter("---\ndescription: |\n  Run:\n\n      npm test\n---\nB").data.description, "Run:\n\n    npm test");

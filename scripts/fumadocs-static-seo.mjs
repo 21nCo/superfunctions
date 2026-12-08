@@ -32,6 +32,7 @@ export function parseFrontmatter(raw) {
     const field = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(lines[index]);
     if (!field) continue;
     let value = field[2].trim();
+    let quoted;
     // A YAML block scalar header: style, optional indentation and chomping indicators, optional comment.
     const block = /^([>|])(?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?$/.exec(value);
     if (block) {
@@ -49,13 +50,13 @@ export function parseFrontmatter(raw) {
         ? parts.join("\n").trim().split(/\n{2,}/).map((paragraph) => paragraph.split("\n").join(" ")).join("\n\n")
         // Literal: keep relative indentation; drop only leading and trailing blank lines.
         : parts.join("\n").replace(/^\n+/, "").trimEnd();
-    } else if (value.length >= 2 && value[0] === "'" && value.at(-1) === "'") {
-      // Single-quoted: '' is the only escape.
-      value = value.slice(1, -1).replaceAll("''", "'");
-    } else if (value.length >= 2 && value[0] === '"' && value.at(-1) === '"') {
-      // Double-quoted: the common backslash escapes.
+    } else if ((quoted = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(value))) {
+      // Single-quoted, optionally followed by a comment: '' is the only escape.
+      value = quoted[1].replaceAll("''", "'");
+    } else if ((quoted = /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(value))) {
+      // Double-quoted, optionally followed by a comment: the common backslash escapes.
       const escapes = { n: "\n", t: "\t", '"': '"', "\\": "\\", "/": "/" };
-      value = value.slice(1, -1).replace(/\\(["\\/nt])/g, (_, char) => escapes[char]);
+      value = quoted[1].replace(/\\(["\\/nt])/g, (_, char) => escapes[char]);
     } else if (value) {
       // A plain scalar continues on more-indented lines, which fold into one line. A comment
       // (`#` at the start of a line or after a space) ends it.
