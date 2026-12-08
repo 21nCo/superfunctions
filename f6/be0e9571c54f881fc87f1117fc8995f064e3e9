@@ -1,0 +1,21 @@
+uifn/theme/src/__tests__/profiles.test.ts
+  s_0b69746b0c6e0a::t_d095b370ce8aa4 70-77
+uifn/theme/src/profiles.ts
+  s_0b69746b0c6e0a::t_e9ed4022b7c6b4 64,123,126,217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f6be0e9571c54f881fc87f1117fc8995f064e3e9",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

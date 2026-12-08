@@ -1,0 +1,39 @@
+iconfn/cli/src/cli.ts
+  s_6034d053320271::t_926ea7913d66d4 4,6-7
+iconfn/cli/README.md
+  s_6034d053320271::t_01052666909d52 7,10-11,17-24
+iconfn/typescript/README.md
+  s_6034d053320271::t_1598817fe59fcc 40-42,76-79,113-115
+iconfn/typescript/scripts/packed-consumer.mjs
+  s_6034d053320271::t_3b446e38fbb3d1 36,38,44,106,113-116,131,134-135,143-148,157,170-171,179
+.github/workflows/iconfn-node20.yml
+  s_6034d053320271::t_926ea7913d66d4 27,32,34
+release-packages.json
+  s_6034d053320271::t_926ea7913d66d4 217
+iconfn/SPEC.md
+  s_6034d053320271::t_01052666909d52 10-12
+iconfn/typescript/examples/README.md
+  s_6034d053320271::t_01052666909d52 8-10
+iconfn/README.md
+  s_6034d053320271::t_01052666909d52 9,12,16-21,24
+iconfn/typescript/turbo.json
+  s_6034d053320271::t_926ea7913d66d4 7
+iconfn/cli/turbo.json
+  s_6034d053320271::t_926ea7913d66d4 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67ff1ebbdf8cd2255f8c28789a7cae3e6543bda7",
+  "prompts": {},
+  "sessions": {
+    "s_6034d053320271": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a254e3-bf3a-7dd0-b5a8-6e99a2a1d47d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
