@@ -1,6 +1,6 @@
 ---
 title: "Quick start"
-description: "const consoleCollector = new ConsoleCollector(100); // keeps the newest 100 events const network = new NetworkCollector(20, { blockUrls: [\"/health\"] }); const breadcrumbs = new BreadcrumbCollector(50)"
+description: "Quick start in CatchFn."
 ---
 
 ```ts

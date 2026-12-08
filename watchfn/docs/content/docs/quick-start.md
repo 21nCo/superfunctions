@@ -1,6 +1,6 @@
 ---
 title: "Quick start"
-description: "const watch = createWatch({ storage: createMemoryStorage() }); await watch.start();"
+description: "createSqliteStorage writes through the rawSql executor of a @superfunctions/db SQL adapter on SQLite."
 ---
 
 ```ts
@@ -27,6 +27,10 @@ await watch.stop();
 ## Durable SQLite storage
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
+
+```sh
+npm install @superfunctions/db drizzle-orm better-sqlite3
+```
 
 ```ts
 import Database from "better-sqlite3";

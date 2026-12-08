@@ -2,6 +2,7 @@
   "title": "IconFn",
   "pages": [
     "index",
+    "core",
     "configuration-and-generation",
     "license-policy",
     "pick-icons-from-installed-sets",
@@ -11,6 +12,7 @@
     "svelte-target",
     "svg-sprites",
     "local-svg-sets",
-    "runnable-examples"
+    "runnable-examples",
+    "cli"
   ]
 }

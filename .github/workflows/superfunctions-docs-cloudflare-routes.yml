@@ -30,6 +30,11 @@ on:
           - filefn
           - searchfn
           - authfn
+          - catchfn
+          - iconfn
+          - logfn
+          - uifn
+          - watchfn
       environment:
         description: Docs route environment
         required: true

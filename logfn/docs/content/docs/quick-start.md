@@ -1,6 +1,6 @@
 ---
 title: "Quick start"
-description: "// Without sinks a logger writes to the local console only."
+description: "devLogger(name) logs pretty, colored output at debug."
 ---
 
 ```typescript
@@ -9,7 +9,8 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 // Without sinks a logger writes to the local console only.
 const local = createLogger({ name: "my-app" });
 
-// Remote delivery is always explicit.
+// Remote delivery is always explicit. The token is optional; here it comes from the environment.
+const token = process.env.LOGFN_TOKEN;
 const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token } });
 const logger = createLogger({
   name: "my-service",

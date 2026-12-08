@@ -7,6 +7,8 @@ A small event runtime for development telemetry. You ingest events explicitly, t
 
 This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics or alerting.
 
+> These pages describe `@watchfn/core` on the `dev` branch. The version on npm (0.0.4) has a different API and no `./sqlite` or `./http` entry points. Use the source until the next release.
+
 ## Install
 
 ```sh

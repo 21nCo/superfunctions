@@ -12,6 +12,8 @@ This is the reusable LogFn event pipeline on `dev`, ported from
 `http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
 part of this package.
 
+> These pages describe `@logfn/core` on the `dev` branch. The version on npm (0.1.1) predates it: it has no `./browser` or `./server` entry points. Use the source until the next release.
+
 ## Install
 
 ```sh
