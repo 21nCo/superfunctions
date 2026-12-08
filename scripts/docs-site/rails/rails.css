@@ -431,6 +431,16 @@ body {
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
 }
+/* Wide overview tables scroll inside the column instead of widening the page on phones. */
+.rails-home-body {
+  min-width: 0;
+  max-width: 100%;
+}
+.rails-home-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
 :is(.docsfn-main, .rails-home-body) th,
 :is(.docsfn-main, .rails-home-body) td {
   border-bottom: 1px solid var(--border);
