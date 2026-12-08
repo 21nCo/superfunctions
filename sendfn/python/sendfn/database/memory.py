@@ -4,9 +4,10 @@ This adapter implements the superfunctions.db.Adapter protocol for in-memory sto
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypeVar
 from uuid import uuid4
 
+from pydantic import BaseModel
 from superfunctions.db import (
     AdapterCapabilities,
     CountParams,
@@ -29,6 +30,21 @@ from superfunctions.db import (
 )
 
 from ..errors import DatabaseError
+
+TParams = TypeVar("TParams", bound=BaseModel)
+
+
+def _coerce_params(
+    param_type: type[TParams], params: Optional[TParams], kwargs: Dict[str, Any]
+) -> TParams:
+    """Resolve the adapter protocol's two parameter forms before any storage access."""
+    if params is not None:
+        if kwargs:
+            raise TypeError("Pass either a params object or keyword arguments, not both")
+        return params
+    if not kwargs:
+        raise TypeError(f"{param_type.__name__} params are required")
+    return param_type(**kwargs)
 
 
 class MemoryAdapter:
@@ -57,8 +73,9 @@ class MemoryAdapter:
         self._storage: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._start_time = datetime.utcnow()
 
-    async def create(self, params: CreateParams) -> Dict[str, Any]:
+    async def create(self, params: Optional[CreateParams] = None, **kwargs: Any) -> Dict[str, Any]:
         """Create a single record."""
+        params = _coerce_params(CreateParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         record_id = params.data.get("id", str(uuid4()))
         if record_id in storage:
@@ -72,8 +89,11 @@ class MemoryAdapter:
         storage[record_id] = record
         return record
 
-    async def find_one(self, params: FindOneParams) -> Optional[Dict[str, Any]]:
+    async def find_one(
+        self, params: Optional[FindOneParams] = None, **kwargs: Any
+    ) -> Optional[Dict[str, Any]]:
         """Find a single record."""
+        params = _coerce_params(FindOneParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
 
         for record in storage.values():
@@ -82,8 +102,11 @@ class MemoryAdapter:
 
         return None
 
-    async def find_many(self, params: FindManyParams) -> List[Dict[str, Any]]:
+    async def find_many(
+        self, params: Optional[FindManyParams] = None, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
         """Find multiple records."""
+        params = _coerce_params(FindManyParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         where = params.where or []
 
@@ -107,8 +130,9 @@ class MemoryAdapter:
 
         return results
 
-    async def update(self, params: UpdateParams) -> Dict[str, Any]:
+    async def update(self, params: Optional[UpdateParams] = None, **kwargs: Any) -> Dict[str, Any]:
         """Update a single record."""
+        params = _coerce_params(UpdateParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
 
         for record in storage.values():
@@ -118,8 +142,9 @@ class MemoryAdapter:
 
         raise ValueError("Record not found matching where clause")
 
-    async def delete(self, params: DeleteParams) -> None:
+    async def delete(self, params: Optional[DeleteParams] = None, **kwargs: Any) -> None:
         """Delete a single record."""
+        params = _coerce_params(DeleteParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
 
         for record_id, record in list(storage.items()):
@@ -129,8 +154,11 @@ class MemoryAdapter:
 
         raise ValueError("Record not found matching where clause")
 
-    async def create_many(self, params: CreateManyParams) -> List[Dict[str, Any]]:
+    async def create_many(
+        self, params: Optional[CreateManyParams] = None, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
         """Create multiple records."""
+        params = _coerce_params(CreateManyParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         results: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -152,8 +180,9 @@ class MemoryAdapter:
 
         return results
 
-    async def update_many(self, params: UpdateManyParams) -> int:
+    async def update_many(self, params: Optional[UpdateManyParams] = None, **kwargs: Any) -> int:
         """Update multiple records, returns count."""
+        params = _coerce_params(UpdateManyParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         count = 0
 
@@ -164,8 +193,9 @@ class MemoryAdapter:
 
         return count
 
-    async def delete_many(self, params: DeleteManyParams) -> int:
+    async def delete_many(self, params: Optional[DeleteManyParams] = None, **kwargs: Any) -> int:
         """Delete multiple records, returns count."""
+        params = _coerce_params(DeleteManyParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         count = 0
 
@@ -176,8 +206,9 @@ class MemoryAdapter:
 
         return count
 
-    async def upsert(self, params: UpsertParams) -> Dict[str, Any]:
+    async def upsert(self, params: Optional[UpsertParams] = None, **kwargs: Any) -> Dict[str, Any]:
         """Upsert a record."""
+        params = _coerce_params(UpsertParams, params, kwargs)
         existing = await self.find_one(
             FindOneParams(model=params.model, where=params.where)
         )
@@ -195,8 +226,9 @@ class MemoryAdapter:
                 CreateParams(model=params.model, data=params.create)
             )
 
-    async def count(self, params: CountParams) -> int:
+    async def count(self, params: Optional[CountParams] = None, **kwargs: Any) -> int:
         """Count records."""
+        params = _coerce_params(CountParams, params, kwargs)
         storage = self._get_or_create_storage(params.model)
         where = params.where or []
 
@@ -243,8 +275,11 @@ class MemoryAdapter:
         """Validate a schema."""
         return ValidationResult(valid=True)
 
-    async def create_schema(self, params: CreateSchemaParams) -> SchemaCreation:
+    async def create_schema(
+        self, params: Optional[CreateSchemaParams] = None, **kwargs: Any
+    ) -> SchemaCreation:
         """Create database schema."""
+        _coerce_params(CreateSchemaParams, params, kwargs)
         return SchemaCreation(success=True)
 
     def _get_or_create_storage(self, model: str) -> Dict[str, Dict[str, Any]]:
