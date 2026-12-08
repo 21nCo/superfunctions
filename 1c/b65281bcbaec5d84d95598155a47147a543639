@@ -1,0 +1,98 @@
+uifn/svelte/tests/fixtures/ToastFormHarness.svelte
+  s_d6999fbe5a48d1::t_d48ac0ff2d9439 1-20
+uifn/create/package.json
+  s_d6999fbe5a48d1::t_9a10d511e4d7c1 31
+  s_d6999fbe5a48d1::t_e4a6e8e4208511 27
+uifn/evidence/generated/phase-18/normative-ledger.json
+  s_d6999fbe5a48d1::t_0fd2a66e354bb0 6
+uifn/dom/CHANGELOG.md
+  s_d6999fbe5a48d1::t_eb8e4e632ab64f 3-6
+uifn/evidence/generated/phase-14/phase-14-public-vectors.json
+  s_d6999fbe5a48d1::t_cbd6b5ff1e7617 6-7
+uifn/adapter-kit/package.json
+  s_d6999fbe5a48d1::t_c543df45824914 3
+  s_d6999fbe5a48d1::t_a51d55c6200282 24
+uifn/core/CHANGELOG.md
+  s_d6999fbe5a48d1::t_1d0bc56750290d 3-6
+uifn/svelte/package.json
+  s_d6999fbe5a48d1::t_c9cbd6a2d7adda 3
+  s_d6999fbe5a48d1::t_013b1fa2b70bf6 57
+  s_d6999fbe5a48d1::t_38c9b20aa0731c 58
+  s_d6999fbe5a48d1::t_888fe511d0ccc3 59
+uifn/solid/CHANGELOG.md
+  s_d6999fbe5a48d1::t_efa4e77c8fbc70 3-6
+uifn/dom/package.json
+  s_d6999fbe5a48d1::t_864d70cbc273a0 3
+  s_d6999fbe5a48d1::t_049fb1552fc42a 28
+uifn/svelte/tests/toast-buttons.test.ts
+  s_d6999fbe5a48d1::t_02d541e8f24cff 1-21
+uifn/bare/CHANGELOG.md
+  s_d6999fbe5a48d1::t_e7717e50165809 3-6
+uifn/components-react/package.json
+  s_d6999fbe5a48d1::t_6a8897beebe824 19
+  s_d6999fbe5a48d1::t_8ca76e69402c3b 3
+uifn/react/package.json
+  s_d6999fbe5a48d1::t_10ff1bf4703c2e 46
+  s_d6999fbe5a48d1::t_058f9dd51d1d76 45
+  s_d6999fbe5a48d1::t_3a040947671cbe 44
+  s_d6999fbe5a48d1::t_bfdc594f8ba273 3
+uifn/core/src/primitives/toast-buttons.test.ts
+  s_d6999fbe5a48d1::t_638669121be484 1-15
+uifn/bare/package.json
+  s_d6999fbe5a48d1::t_ee33aee203ee18 3,30
+uifn/evidence/generated/phase-18/automation-manifest.json
+  s_d6999fbe5a48d1::t_02a0b1e5756b4e 5
+uifn/solid/package.json
+  s_d6999fbe5a48d1::t_f3ced8b7b84456 49
+  s_d6999fbe5a48d1::t_3e7070d14c932b 3
+  s_d6999fbe5a48d1::t_811ef3eb98689b 51
+  s_d6999fbe5a48d1::t_7844975c0eb4bb 50
+uifn/react/CHANGELOG.md
+  s_d6999fbe5a48d1::t_ba8447f40b2804 3-6
+uifn/components-svelte/package.json
+  s_d6999fbe5a48d1::t_f76295b1bafcf5 21
+  s_d6999fbe5a48d1::t_042562956715a0 3
+uifn/core/package.json
+  s_d6999fbe5a48d1::t_2afc6896cee7ab 3
+uifn/core/src/primitives/status-feedback-controllers.ts
+  s_d6999fbe5a48d1::t_698b075d201af0 179-181,184,190
+uifn/components-solid/package.json
+  s_d6999fbe5a48d1::t_6b5559396ea3d9 19
+  s_d6999fbe5a48d1::t_f3b13453bff99c 3
+uifn/svelte/CHANGELOG.md
+  s_d6999fbe5a48d1::t_b55d8ad9e25dd6 3-6
+uifn/evidence/generated/phase-18/manual-handoff.json
+  s_d6999fbe5a48d1::t_78551e5fb33e98 5
+uifn/adapter-kit/CHANGELOG.md
+  s_d6999fbe5a48d1::t_6a51230bab6174 3-6
+mdfn/components-react/package.json
+  s_d6999fbe5a48d1::t_72f937f297e4b7 5
+mdfn/components-solid/package.json
+  s_d6999fbe5a48d1::t_86a92834ebf9ee 5
+mdfn/components-svelte/package.json
+  s_d6999fbe5a48d1::t_dc57f22333f5c2 5
+superconsole/package.json
+  s_d6999fbe5a48d1::t_5c435f6190fa63 31
+uifn/components-react/CHANGELOG.md
+  s_d6999fbe5a48d1::t_5a9f7d46af6d92 3-6
+uifn/components-solid/CHANGELOG.md
+  s_d6999fbe5a48d1::t_6b07d25892916d 3-6
+uifn/components-svelte/CHANGELOG.md
+  s_d6999fbe5a48d1::t_769ab6f5380f0b 3-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1cb65281bcbaec5d84d95598155a47147a543639",
+  "prompts": {},
+  "sessions": {
+    "s_d6999fbe5a48d1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a925360-fc87-4d97-8f23-6ae2d7cac41d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
