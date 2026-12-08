@@ -171,9 +171,16 @@ export function absoluteLinks(markdown: string, base: string): string {
   const destination = (raw: string): string =>
     raw.startsWith("<") ? `<${resolve(raw.slice(1, -1))}>` : resolve(raw);
   let fence: string | undefined;
+  let labelOnly = false;
   return markdown
     .split("\n")
     .map((line) => {
+      // A definition may put its destination on the next line: `[id]:` then `  ./page`.
+      if (labelOnly) {
+        labelOnly = false;
+        const next = /^(\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
+        if (next) return `${next[1]}${destination(next[2])}${next[3]}`;
+      }
       const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
       if (marker) {
         if (!fence) fence = marker;
@@ -181,7 +188,11 @@ export function absoluteLinks(markdown: string, base: string): string {
         return line;
       }
       if (fence) return line;
-      const definition = /^( {0,3}\[[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
+      if (/^ {0,3}\[(?!\^)[^\]]+\]:\s*$/.test(line)) {
+        labelOnly = true;
+        return line;
+      }
+      const definition = /^( {0,3}\[(?!\^)[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/.exec(line);
       if (definition) return `${definition[1]}${destination(definition[2])}${definition[3]}`;
       return line
         .split(/(`[^`]*`)/)

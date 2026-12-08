@@ -21,9 +21,9 @@ A port can select exact, preferred, range, ephemeral, loopback/public, or contig
 
 Before startup, DevFn generates `DEVFN_PORT_<NAME>` for each selected port (plus its configured `env` alias) and `DEVFN_URL_<NAME>` for HTTP health ports and routed targets. Profile values, node values, process `command` arguments, package scripts, and command-health arguments can refer to these and other declared keys with `{{env.NAME}}`. Missing references and cycles fail before any lease, file, process, or service mutation. Arguments are passed as literal argv without a shell. Credentials must stay out of literals and argv: URL userinfo, credential headers, credential-named flags, form fields, and JSON keys are rejected, so pass secrets through `envAllowlist` and `secretEnv`.
 
-Resources declare backends and data stores (`service`, `database`, `broker`, `cache`, `object-store`, `browser`) with local or credential-free remote targets. A profile selects each target independently of which code runs locally. DevFn validates the topology before mutation, emits `DEVFN_RESOURCE_*` endpoint and namespace values through the same templates, isolates namespaces per runtime unless sharing is explicit, and records a redacted plan with value provenance. See [resource targets and namespaces](/docs/reference/configuration#resource-targets-and-namespaces).
+Resources declare backends and data stores (`service`, `database`, `broker`, `cache`, `object-store`, `browser`) with local or credential-free remote targets. A profile selects each target independently of which code runs locally. DevFn validates the topology before mutation, emits `DEVFN_RESOURCE_*` endpoint and namespace values through the same templates, isolates namespaces per runtime unless sharing is explicit, and records a redacted plan with value provenance. See [resource targets and namespaces](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md#resource-targets-and-namespaces).
 
-Read the [complete configuration reference](/docs/reference/configuration) for field shapes, adapter values, health check examples, [endpoint templates](/docs/reference/configuration#startup-endpoint-and-template-resolution), hostname and domain routing, and policy rules. Treat examples as a starting point and verify every process command before trusting a manifest.
+Read the [complete configuration reference](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md) for field shapes, adapter values, health check examples, [endpoint templates](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md#startup-endpoint-and-template-resolution), hostname and domain routing, and policy rules. Treat examples as a starting point and verify every process command before trusting a manifest.
 
 ---
 
@@ -48,7 +48,7 @@ npx @devfn/cli down
 
 Profiles containing public processes or ports also require `--allow-public` on every start. `up --json` emits one lifecycle receipt with state, instance and invocation IDs, allocations, managed resources, and resolved URLs. Read-only commands return structured command data in JSON mode; failures use stable `DEVFN_*` codes and exit nonzero. `devfn restart` checks the profile, registered domains, and replacement ports before stopping a ready instance, then starts it again from the current working tree; if that start fails, the previous processes are not relaunched.
 
-Runtime files default to `.devfn/` with owner-only permissions. If the manifest configures `environmentOutputs`, inspect and back up any pre-existing target file before starting: DevFn overwrites configured outputs and cannot restore their former contents. See the [migration guide](/docs/migration).
+Runtime files default to `.devfn/` with owner-only permissions. If the manifest configures `environmentOutputs`, inspect and back up any pre-existing target file before starting: DevFn overwrites configured outputs and cannot restore their former contents. See the [migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/migration.md).
 
 ---
 
@@ -60,7 +60,7 @@ Runtime files default to `.devfn/` with owner-only permissions. If the manifest 
 
 DevFn coordinates native application processes, Docker Compose infrastructure, machine-local port leases, readiness, logs, diagnostics, and stable `.localhost` or machine-registered development-domain URLs through one command contract. It identifies each worktree instance so concurrent local environments do not silently share mutable resources.
 
-Start with [getting started](/docs/getting-started), then define a [manifest](/docs/configuration) and operate a [profile](/docs/lifecycle). Review [trust and exposure](/docs/security) before loading a manifest or opening a public port. Existing projects should follow the [migration guide](/docs/migration).
+Start with [getting started](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/getting-started.md), then define a [manifest](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/configuration.md) and operate a [profile](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/lifecycle.md). Review [trust and exposure](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/security.md) before loading a manifest or opening a public port. Existing projects should follow the [migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/migration.md).
 
 DevFn does not replace HostFn deployment, browser evidence, ExtFn extension semantics, Docker Compose, Wrangler, or Xcode. It coordinates local runtimes through explicit adapters. Version 0.1 uses CLI-managed state rather than a daemon.
 
@@ -76,9 +76,9 @@ DevFn does not replace HostFn deployment, browser evidence, ExtFn extension sema
 
 There is no background daemon in version 0.1. Receipts, process logs, and generated runtime outputs live under the configured runtime directory (`.devfn/` by default). Configured `environmentOutputs[].path` files can live elsewhere within the repository. Machine-wide trust records, port registry, lifecycle locks, and proxy state instead use `$XDG_STATE_HOME/devfn`, falling back to `~/.local/state/devfn`. Account for both locations when inspecting or cleaning up state. Process ownership uses a PID birth signature where the host supplies one and judges each recorded process with its whole process group, so cleanup refuses a reused PID. When a live process's identity cannot be verified, teardown reports a cleanup error, leaves the receipt `degraded`, and keeps its leases and routes until a later `down` can verify or stop it. `devfn ports gc` reconciles leases and removes the routes of instances whose recorded owners are all verified dead, such as a deleted worktree.
 
-Several named runtimes of one checkout can run side by side: `--runtime <name>` selects one, `devfn runtimes` lists them, and each has its own receipt, lock, logs, leases, routes and Compose project, so stopping, restarting or reconfiguring one never touches another. Without `--runtime`, commands act on the default runtime exactly as before. The [configuration reference](/docs/reference/configuration#named-runtimes) describes what a named runtime refuses to share.
+Several named runtimes of one checkout can run side by side: `--runtime <name>` selects one, `devfn runtimes` lists them, and each has its own receipt, lock, logs, leases, routes and Compose project, so stopping, restarting or reconfiguring one never touches another. Without `--runtime`, commands act on the default runtime exactly as before. The [configuration reference](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md#named-runtimes) describes what a named runtime refuses to share.
 
-Ordinary `down` does not delete persistent Docker volumes. It is also not a general reset command. Explicit configured environment outputs may have overwritten files that existed before adoption; inspect them before manual cleanup. The [core package](/docs/reference/core), [process supervisor](/docs/reference/processes), and [migration guide](/docs/reference/migration) describe lifecycle boundaries.
+Ordinary `down` does not delete persistent Docker volumes. It is also not a general reset command. Explicit configured environment outputs may have overwritten files that existed before adoption; inspect them before manual cleanup. The [core package](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/core.md), [process supervisor](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/processes.md), and [migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/migration.md) describe lifecycle boundaries.
 
 ---
 
@@ -92,7 +92,7 @@ Preserve existing scripts and Compose data. Run `devfn init`, inspect confirmed 
 
 Back up any pre-existing path named by `environmentOutputs[].path`; DevFn overwrites configured outputs and does not restore previous contents. Inspect the resolved Compose configuration as well: DevFn derives the Compose project name from the project prefix and worktree owner, so a project-scoped named volume can resolve to a new, empty volume. Back up existing database contents before the first start. Start with a minimal profile, compare behavior against manual startup, then add full, OAuth, test, or docs profiles. Verify that `devfn down` preserves databases and volumes before making it the daily workflow.
 
-To roll back, run `down` (and `down --runtime <name>` for each runtime `runtimes` lists), inspect the configured runtime directory and output paths, and remove only DevFn-generated files that did not replace user content. Then remove the manifest and resume the preserved scripts. The [source migration guide](/docs/reference/migration) gives the complete checklist.
+To roll back, run `down` (and `down --runtime <name>` for each runtime `runtimes` lists), inspect the configured runtime directory and output paths, and remove only DevFn-generated files that did not replace user content. Then remove the manifest and resume the preserved scripts. The [source migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/migration.md) gives the complete checklist.
 
 ---
 
@@ -113,7 +113,7 @@ To roll back, run `down` (and `down --runtime <name>` for each runtime `runtimes
 | `@devfn/proxy` | Shared Caddy route control for `.localhost` and registered development-domain names. |
 | `@devfn/testing` | Deterministic fixtures and fake listeners. |
 
-The packages expose separate public entry points. Use the CLI for the supported end-to-end workflow; lower-level packages are for integrations that preserve DevFn's identity, trust, and ownership contracts. Detailed source guides are under [reference](/docs/reference).
+The packages expose separate public entry points. Use the CLI for the supported end-to-end workflow; lower-level packages are for integrations that preserve DevFn's identity, trust, and ownership contracts. Detailed source guides are under [reference](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/index.md).
 
 ---
 
@@ -129,7 +129,7 @@ The packages expose separate public entry points. Use the CLI for the supported 
 
 Hostname templates accept `{project}` and `{instance}` and resolve to `.localhost` by default. Other development domains need explicit machine registration with `devfn domains register dev.example.test --tls internal`; the domain must already resolve only to loopback, and DevFn never edits DNS, hosts files, or trust stores. A registered route gets `<host>-<worktree>-<suffix>.<domain>` per worktree, plus `<host>.<domain>` for the primary worktree, and can match a path prefix or exact path, optionally stripping the prefix. Internal TLS uses Caddy's local CA, which clients must trust explicitly; certificate TLS uses PEM files whose DNS subject alternative names cover every generated hostname.
 
-DevFn returns HTTP URLs only for explicit hostname routes or ports named by HTTP health checks. A database or arbitrary TCP listener remains a transport allocation rather than an invented HTTP URL. The [configuration reference](/docs/reference/configuration) covers port and hostname fields, while [ports](/docs/reference/ports) and [proxy](/docs/reference/proxy) document package behavior.
+DevFn returns HTTP URLs only for explicit hostname routes or ports named by HTTP health checks. A database or arbitrary TCP listener remains a transport allocation rather than an invented HTTP URL. The [configuration reference](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md) covers port and hostname fields, while [ports](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/ports.md) and [proxy](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/proxy.md) document package behavior.
 
 ---
 
@@ -143,7 +143,7 @@ Native process adapters include `command`, `npm`, `pnpm`, `turbo`, `wrangler`, `
 
 Compose services use Docker Compose 2.24.4 or newer. DevFn names the Compose project with a digest of the project prefix and the worktree owner, generates host-port overrides with loopback mapping by default, starts only the requested service with `--no-deps`, and preserves persistent volumes during ordinary cleanup. Services with `secretEnv` disable Docker log persistence and cannot use log-pattern readiness. Sibling Compose services on a shared network receive container-context `DEVFN_URL_*` values such as `http://web:8080`, while native processes receive loopback URLs. Ready receipts fingerprint the effective Compose service and its referenced definitions, so an edited Compose source degrades status and the next start restarts the owned service.
 
-Readiness checks may use HTTP, TCP, command, or log patterns. Local-process exposure verification needs `lsof` on macOS/Linux or `netstat` on Windows. Run `doctor` to surface missing prerequisites. See [processes](/docs/reference/processes), [Compose](/docs/reference/compose), and [configuration](/docs/reference/configuration) for exact settings.
+Readiness checks may use HTTP, TCP, command, or log patterns. Local-process exposure verification needs `lsof` on macOS/Linux or `netstat` on Windows. Run `doctor` to surface missing prerequisites. See [processes](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/processes.md), [Compose](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/compose.md), and [configuration](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md) for exact settings.
 
 ---
 
@@ -345,7 +345,7 @@ Namespaces are isolated by default. An isolated namespace appends an opaque toke
 > Source package guide for @devfn/core.
 
 
-Builds dependency-ordered lifecycle plans, reserves ports before mutation, starts Compose and native resources, verifies readiness, registers shared proxy routes, emits machine-readable receipts, and rolls back only resources created by the failing invocation. The public `resolveEndpointTemplates({ config, plan, ownerId, ports, composeNetworks?, composeReferences? })` API accepts an opaque owner chosen by its caller; see the [startup endpoint contract](/docs/reference/configuration#startup-endpoint-and-template-resolution).
+Builds dependency-ordered lifecycle plans, reserves ports before mutation, starts Compose and native resources, verifies readiness, registers shared proxy routes, emits machine-readable receipts, and rolls back only resources created by the failing invocation. The public `resolveEndpointTemplates({ config, plan, ownerId, ports, composeNetworks?, composeReferences? })` API accepts an opaque owner chosen by its caller; see the [startup endpoint contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md#startup-endpoint-and-template-resolution).
 
 **Replacement and rollback.** Ready-instance replacement checks sibling leases and route ownership, resolves the selected configuration, reserves its ports and activates its Caddy routes while the old service is still available. A failure at any of those steps leaves the old lifecycle, receipt, leases and routes unchanged. Replacement then stops the old lifecycle before it starts the new one, because both normally use the same ports and Compose project. If a later step fails, such as edited source exiting or readiness timing out, DevFn does not relaunch the old processes from the working tree, which may no longer contain the old source. Their leases and routes are released, the failed receipt and the error record that the prior invocation was stopped, and status reports `failed`. If the old lifecycle cannot be stopped, nothing new starts; its receipt becomes `degraded` and keeps its leases until `devfn down`.
 
@@ -379,11 +379,11 @@ Structured argv checks inspect XML element and attribute names outside quoted at
 
 The reference pages mirror existing source guides:
 
-- [Configuration contract](/docs/reference/configuration)
-- [Security contract](/docs/reference/security)
-- [Migration guide](/docs/reference/migration)
-- [CLI](/docs/reference/cli), [core](/docs/reference/core), [config](/docs/reference/config)
-- [Ports](/docs/reference/ports), [processes](/docs/reference/processes), [Compose](/docs/reference/compose), [proxy](/docs/reference/proxy), [testing](/docs/reference/testing)
+- [Configuration contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/configuration.md)
+- [Security contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/security.md)
+- [Migration guide](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/migration.md)
+- [CLI](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/cli.md), [core](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/core.md), [config](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/config.md)
+- [Ports](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/ports.md), [processes](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/processes.md), [Compose](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/compose.md), [proxy](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/proxy.md), [testing](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/testing.md)
 
 Keep source and site copies aligned when changing a public contract.
 
@@ -532,6 +532,6 @@ Every manifest can declare lifecycle commands. DevFn requires explicit trust for
 
 Runtime children inherit a small base environment plus named `envAllowlist` entries. Sensitive-looking names must also appear in `secretEnv` so effective values are redacted before native logs persist. Credentials are also rejected in resolved literals and command argv, including URL userinfo, `Authorization` headers, credential-named flags, form fields, and JSON keys. These checks are not full secret detection; inspect all manifest literals. Compose services with `secretEnv` use Docker's `none` logging driver. Runtime directories and files default to owner-only modes.
 
-Ports and proxy targets bind to loopback unless the manifest explicitly selects public exposure; `--allow-public` is an additional confirmation on every start. DevFn does not infer a public tunnel. Development domains other than `.localhost` require machine registration that a repository manifest cannot perform, and every selected hostname must resolve only to loopback. DevFn never installs Caddy's internal CA in a trust store. `down` stops only owned instance resources and does not delete persistent volumes. Read the [full security contract](/docs/reference/security) before using DevFn with sensitive data.
+Ports and proxy targets bind to loopback unless the manifest explicitly selects public exposure; `--allow-public` is an additional confirmation on every start. DevFn does not infer a public tunnel. Development domains other than `.localhost` require machine registration that a repository manifest cannot perform, and every selected hostname must resolve only to loopback. DevFn never installs Caddy's internal CA in a trust store. `down` stops only owned instance resources and does not delete persistent volumes. Read the [full security contract](https://github.com/21nCo/super-functions/blob/dev/devfn/docs/content/docs/reference/security.md) before using DevFn with sensitive data.
 
 ---

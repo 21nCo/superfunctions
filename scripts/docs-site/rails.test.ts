@@ -93,6 +93,7 @@ describe("Rails docs helpers", () => {
     expect(absoluteLinks("[A](<./a b>) and [B][b]\n\n[b]: ../top.md \"Top\"", "/docs/guides/")).toBe(
       "[A](</docs/guides/a%20b>) and [B][b]\n\n[b]: /docs/top \"Top\"",
     );
+    expect(absoluteLinks("[go]:\n  ./nodejs\n[^1]: ./note", "/docs/quickstart/")).toBe("[go]:\n  /docs/quickstart/nodejs\n[^1]: ./note");
   });
 
   it("lists every page in the sitemap, escaped, under the build's origin", async () => {
