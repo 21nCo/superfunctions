@@ -56,7 +56,7 @@ For authenticated requests, take `auth` from a server or CI secret store. The ge
 |--------|------|---------|-------------|
 | `target` | `SnippetTarget` | — | Language/client (required) |
 | `baseUrl` | `string` | — | Base URL (required) |
-| `auth` | `{ type; token?; key?; keyName?; keyIn?; username?; password? }` | — | Inject an auth header. `bearer` sends `token`; `apikey` sends `key` in the `keyName` header (default `X-API-Key`), and `keyIn: "query"` adds nothing; `basic` encodes `username` and `password`. A missing value becomes a placeholder (`YOUR_BEARER_TOKEN`, `YOUR_API_KEY`, `user`, `pass`) |
+| `auth` | `{ type: string; token?; key? }` | — | Inject an auth header. `bearer` sends `token`; `apikey` sends `key` in the `X-API-Key` header; `basic` sends placeholder credentials. A missing value becomes a placeholder (`YOUR_BEARER_TOKEN`, `YOUR_API_KEY`). The runtime also reads `keyName` and `keyIn` for `apikey` (`keyIn: "query"` adds nothing) and `username` and `password` for `basic` (default `user` and `pass`), but the type does not declare them, so an inline object with them fails TypeScript's excess-property check |
 | `indent` | `number` | `2` | Indentation width in spaces |
 
 Path parameters are resolved from each parameter's `example`/`schema.example`, falling back to the `{name}` placeholder. Request bodies are synthesized from the `application/json` `example`, `schema.example`, or the schema's properties. An unknown `target` throws.

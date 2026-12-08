@@ -113,7 +113,7 @@ import {
 
 ## Theming
 
-All components are styled with `--apifn-*` CSS variables. Only `ApiExplorer` (and docsfn's `ApifnApiReference`, which renders it) renders the `.apifn-root` scope and injects the theme. `ApiExplorer` does not render children, so when you use a leaf component on its own, define the `--apifn-*` variables on your own wrapper. `theme="auto"` follows `prefers-color-scheme`.
+All components are styled with `--apifn-*` CSS variables. `ApiExplorer` renders a `.apifn-root` scope and injects the theme, and docsfn's `ApifnApiReference` does the same on its own; leaf components do neither. `ApiExplorer` does not render children, so when you use a leaf component on its own, define the `--apifn-*` variables on your own wrapper. `theme="auto"` follows `prefers-color-scheme`.
 
 ---
 
