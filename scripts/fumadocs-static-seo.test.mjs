@@ -61,6 +61,7 @@ describe("fumadocs-static-seo", () => {
     assert.equal(parseFrontmatter("---\ndescription: |\n  One\n  two.\n---\nB").data.description, "One\ntwo.");
     assert.equal(parseFrontmatter("---\ndescription: |2- # literal\n  One\n---\nB").data.description, "One");
     assert.equal(parseFrontmatter("---\ndescription: |\n  Run:\n\n      npm test\n---\nB").data.description, "Run:\n\n    npm test");
+    assert.equal(parseFrontmatter("---\ndescription: |2-\n      npm test\n  Then deploy.\n---\nB").data.description, "    npm test\nThen deploy.");
     assert.equal(parseFrontmatter("---\ndescription: >\n  One\n  two.\n\n  Three.\n---\nB").data.description, "One two.\n\nThree.");
     assert.equal(routeForFile("(guides)/setup.mdx"), "/docs/setup");
   });
@@ -123,6 +124,7 @@ describe("fumadocs-static-seo", () => {
     assert.equal(mdxToMarkdown("import x from 'y' // note\n\nProse.\n"), "Prose.\n");
     assert.equal(mdxToMarkdown("import {\n  A,\n  B\n} from './widget.js';\n\nProse.\n"), "Prose.\n");
     assert.equal(mdxToMarkdown("export const meta = {\n  a: 1,\n  b: '}'\n};\n\nProse.\n"), "Prose.\n");
+    assert.equal(mdxToMarkdown('export const endpoint = new URL("https://example.dev");\n\n## Heading\n\nProse.\n'), "## Heading\n\nProse.\n");
   });
 
   it("turns cards, tabs and callouts into Markdown", () => {

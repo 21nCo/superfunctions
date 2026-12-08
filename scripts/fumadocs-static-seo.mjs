@@ -47,7 +47,8 @@ export function parseFrontmatter(raw) {
       value = block[1] === ">"
         // Folded: lines join with spaces, blank lines stay paragraph breaks.
         ? parts.join("\n").trim().split(/\n{2,}/).map((paragraph) => paragraph.split("\n").join(" ")).join("\n\n")
-        : parts.join("\n").trim();
+        // Literal: keep relative indentation; drop only leading and trailing blank lines.
+        : parts.join("\n").replace(/^\n+/, "").trimEnd();
     } else if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
       value = value.slice(1, -1);
     }
@@ -138,7 +139,8 @@ export function mdxToMarkdown(body) {
   // while a line ends in an opener or a comma.
   let depth = 0;
   let inStatement = false;
-  const code = (line) => line.replace(/\/\/.*$/, "").replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
+  // Remove string literals first, so a `//` inside a string is not taken for a comment.
+  const code = (line) => line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$/, "");
   const step = (line) => {
     const text = code(line);
     depth += (text.match(/[{[(]/g) ?? []).length - (text.match(/[}\])]/g) ?? []).length;
