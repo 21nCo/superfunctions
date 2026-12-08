@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.7
+
+- Update exact UIfn package versions for saved appearance profiles.
+
 ## 0.2.0-experimental.6
 
 - Update exact UIfn package versions for token and registry hardening.

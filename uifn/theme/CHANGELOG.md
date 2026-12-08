@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Add named appearance profiles and a repairable versioned JSON format.
+
 ## 0.0.8
 
 - Update the exact tokens dependency for contrast validation.
