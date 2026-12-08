@@ -17,7 +17,7 @@
     "test": "npm run test:node && npm run test:workers",
     "test:node": "vitest run",
     "test:workers": "vitest run --config tests/workers/vitest.config.ts",
-    "typecheck": "tsc --noEmit && tsc -p tests/workers/tsconfig.json",
+    "typecheck": "tsc --emitDeclarationOnly && tsc -p tests/workers/tsconfig.json && tsc -p tests/consumer/tsconfig.json",
     "clean": "rm -rf dist"
   },
   "keywords": ["storage", "r2", "cloudflare", "workers", "superfunctions"],

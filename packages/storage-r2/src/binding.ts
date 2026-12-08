@@ -22,10 +22,21 @@ interface R2BindingMultipartUpload {
   abort(): Promise<void>;
 }
 
+// Workers and DOM stream declarations differ in the shape of a completed read.
+interface R2BindingReadableStream {
+  readonly locked: boolean;
+  cancel(reason?: unknown): Promise<void>;
+  getReader(): {
+    read(): Promise<{ done: boolean; value?: unknown }>;
+    releaseLock(): void;
+  };
+}
+
 /** The subset of the Workers R2Bucket API used by the adapter. */
 export interface R2BucketBinding {
   head(key: string): Promise<R2BindingObject | null>;
-  get(key: string, options?: { range?: { offset: number; length: number } }): Promise<{ body: ReadableStream } | null>;
+  /** The returned body is a native Workers readable stream. */
+  get(key: string, options?: { range?: { offset: number; length: number } }): Promise<{ body: R2BindingReadableStream } | null>;
   delete(key: string): Promise<void>;
   put(key: string, value: Uint8Array, options?: R2WriteOptions): Promise<R2BindingObject | null>;
   createMultipartUpload(key: string, options?: R2WriteOptions): Promise<R2BindingMultipartUpload>;
