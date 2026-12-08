@@ -1,0 +1,27 @@
+mailfn/cloudflare/package.json
+  s_53a8749ef427ce::t_ebbb017a089924 18-26
+mailfn/cloudflare/src/http.test.ts
+  s_53a8749ef427ce::t_9cace855f2d668 6-13,95,113-123,125-128
+mailfn/cloudflare/src/http.ts
+  s_53a8749ef427ce::t_d72349fccd7f89 15-16,48,52-70
+mailfn/cloudflare/src/workerd.integration.workerd.test.ts
+  s_53a8749ef427ce::t_ce8c6ad2168af2 19-28
+package-lock.json
+  s_53a8749ef427ce::t_c19cf1dc7c1d9e 17286,17288-17290,17296-17298,17304-17305,17312-17314,17770-17779,18240-18250,18523-18553,18652-18673,18689-18700,18767-18773,18825-18836,18838-18840,18846-18848,18852-18879,18902-18930,19016-19025,19054-19056,19233-19235,19246-19250,19254-19256,19290-19292,30285-30287,30317-30319,30334-30336,30351-30353,32738
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd26ef51bc10e7bb050c1461da982f99c234db73",
+  "prompts": {},
+  "sessions": {
+    "s_53a8749ef427ce": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25356-0d58-79a0-8a8c-9b173291ebaa",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
