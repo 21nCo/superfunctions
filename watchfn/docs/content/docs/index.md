@@ -11,13 +11,13 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 ## Install
 
-Until the next npm release, build `@watchfn/core` from source and install the packed tarball:
+Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then install the packed tarball:
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
 cd superfunctions
 npm ci
-npm run build --workspace @watchfn/core
+npx turbo run build --filter=@watchfn/core...
 npm pack --workspace @watchfn/core
 # then, in your project:
 npm install /path/to/superfunctions/watchfn-core-*.tgz
