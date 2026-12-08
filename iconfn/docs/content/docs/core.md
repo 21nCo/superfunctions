@@ -20,4 +20,4 @@ Resolve relative output paths against `configDir`. If the config file is a symli
 
 Install the icon sets you use, for example `npm install @iconify-json/lucide`.
 
-For the shell examples below, install the CLI using the [CLI installation guide](https://github.com/21nCo/superfunctions/blob/dev/iconfn/cli/README.md).
+To run the CLI commands in these pages, see [@iconfn/cli](/docs/cli).

@@ -16,8 +16,16 @@ part of this package.
 
 ## Install
 
+Until the next npm release, build `@logfn/core` from source and install the packed tarball:
+
 ```sh
-npm install @logfn/core
+git clone https://github.com/21nCo/superfunctions.git
+cd superfunctions
+npm ci
+npm run build --workspace @logfn/core
+npm pack --workspace @logfn/core
+# then, in your project:
+npm install /path/to/superfunctions/logfn-core-*.tgz
 ```
 
 ## Pages
