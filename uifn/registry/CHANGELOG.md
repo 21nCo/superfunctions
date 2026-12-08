@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
 ## 0.0.16
 
 - Regenerate the catalog for shape-aware styled components.

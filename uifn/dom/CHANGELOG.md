@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Update exact UIfn package versions for the profile persistence change.
+
 ## 0.0.15
 
 - Update exact UIfn package versions for shape-aware styled components.

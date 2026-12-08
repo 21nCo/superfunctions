@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+
+- Update exact UIfn package versions for the profile persistence change.
+
 ## 0.0.12
 
 - Update exact UIfn package versions for the appearance boot and apply APIs.
