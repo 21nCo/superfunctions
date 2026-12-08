@@ -6,6 +6,7 @@ import { createBaseLayoutOptions, docsRobots, isIndexableDocsBuild } from '@supe
 test('only live builds, or Vercel production without a site environment, are indexable', () => {
   assert.equal(isIndexableDocsBuild({ VITE_SITE_ENVIRONMENT: 'live' }), true);
   assert.equal(isIndexableDocsBuild({ VITE_SITE_ENVIRONMENT: 'dev', VERCEL_ENV: 'production' }), false);
+  assert.equal(isIndexableDocsBuild({ VITE_SITE_ENVIRONMENT: '', VERCEL_ENV: 'production' }), false);
   assert.equal(isIndexableDocsBuild({ VERCEL_ENV: 'production' }), true);
   assert.equal(isIndexableDocsBuild({ VERCEL_ENV: 'preview' }), false);
   assert.equal(isIndexableDocsBuild({}), false);

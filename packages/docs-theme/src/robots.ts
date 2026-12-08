@@ -13,7 +13,7 @@ export type DocsSiteEnv = Readonly<Record<string, string | undefined>>;
  */
 export function isIndexableDocsBuild(env: DocsSiteEnv): boolean {
   const siteEnvironment = env.VITE_SITE_ENVIRONMENT;
-  if (siteEnvironment) return siteEnvironment === "live";
+  if (siteEnvironment !== undefined) return siteEnvironment === "live";
   return env.VERCEL_ENV === "production";
 }
 

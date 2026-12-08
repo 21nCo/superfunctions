@@ -46,11 +46,69 @@ export function routeForFile(relPath) {
   return parts.length ? `/docs/${parts.join("/")}` : "/docs";
 }
 
+const attribute = (tag, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1] ?? "";
+
+/**
+ * Turns the fumadocs components these sites use into plain Markdown:
+ * <Cards>/<Card .../> become a link list, <Tabs>/<Tab value> become a bold
+ * label with the tab's content dedented, and <Callout> becomes a blockquote.
+ * Lines inside code fences (at any indentation) are left alone.
+ */
+export function convertComponents(body) {
+  const out = [];
+  let fence = null;
+  let tabIndent = null;
+  let inTab = false;
+  let inCallout = false;
+  for (const raw of body.split(/\r?\n/)) {
+    let line = raw;
+    if (inTab && tabIndent === null && line.trim()) tabIndent = /^\s*/.exec(line)[0].length;
+    if (inTab && tabIndent) line = line.slice(Math.min(tabIndent, /^\s*/.exec(line)[0].length));
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    } else if (!fence) {
+      const trimmed = line.trim();
+      if (/^<\/?(Cards|Tabs)(\s[^>]*)?>$/.test(trimmed)) continue;
+      if (/^<Card\s[^>]*\/>$/.test(trimmed)) {
+        const title = attribute(trimmed, "title");
+        const href = attribute(trimmed, "href");
+        const description = attribute(trimmed, "description");
+        out.push(`- ${href ? `[${title}](${href})` : title}${description ? `: ${description}` : ""}`);
+        continue;
+      }
+      if (/^<Tab\s[^>]*>$/.test(trimmed)) {
+        out.push(`**${attribute(trimmed, "value")}**`, "");
+        inTab = true;
+        tabIndent = null;
+        continue;
+      }
+      if (trimmed === "</Tab>") {
+        inTab = false;
+        tabIndent = null;
+        continue;
+      }
+      if (/^<Callout(\s[^>]*)?>$/.test(trimmed)) {
+        inCallout = true;
+        continue;
+      }
+      if (trimmed === "</Callout>") {
+        inCallout = false;
+        continue;
+      }
+    }
+    out.push(inCallout ? (line ? `> ${line}` : ">") : line);
+  }
+  return out.join("\n");
+}
+
 /** Drops MDX module lines (top-level import/export) outside code fences. */
 export function mdxToMarkdown(body) {
   const out = [];
   let fence = null;
-  for (const line of body.split(/\r?\n/)) {
+  for (const line of convertComponents(body).split(/\r?\n/)) {
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
       const marker = fenceMatch[1];
@@ -81,10 +139,12 @@ export function collectPages(contentDir) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile() && /\.mdx?$/.test(entry.name)) {
+        // Every page is listed: these sites publish every content file (no drafts).
         const { data, body } = parseFrontmatter(fs.readFileSync(full, "utf8"));
-        if (data.draft === "true") continue;
+        const relPath = path.relative(contentDir, full);
         pages.push({
-          route: routeForFile(path.relative(contentDir, full)),
+          route: routeForFile(relPath),
+          file: relPath,
           title: data.title ?? "",
           description: data.description ?? "",
           body,
@@ -93,6 +153,12 @@ export function collectPages(contentDir) {
     }
   };
   walk(contentDir);
+  const seen = new Map();
+  for (const page of pages) {
+    const other = seen.get(page.route);
+    if (other) throw new Error(`${other} and ${page.file} both map to ${page.route}`);
+    seen.set(page.route, page.file);
+  }
   return pages.sort((a, b) => {
     if (a.route === "/docs") return -1;
     if (b.route === "/docs") return 1;
@@ -103,8 +169,9 @@ export function collectPages(contentDir) {
 const xmlEscape = (value) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
-export function sitemapXml(origin, pages) {
-  const urls = pages.map((page) => `  <url><loc>${xmlEscape(origin + page.route)}</loc></url>`);
+/** With trailingSlash (the Cloudflare static export), page URLs end in "/" like the canonicals. */
+export function sitemapXml(origin, pages, { trailingSlash = false } = {}) {
+  const urls = pages.map((page) => `  <url><loc>${xmlEscape(origin + page.route + (trailingSlash ? "/" : ""))}</loc></url>`);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`;
 }
 
@@ -125,17 +192,17 @@ export function llmsFullTxt(name, pages) {
 }
 
 /**
- * @param {{ appDir: string, name: string, origin: string, llms?: "generate" | "public" }} options
+ * @param {{ appDir: string, name: string, origin: string, llms?: "generate" | "public", trailingSlash?: boolean }} options
  * @returns {number} the number of pages written
  */
-export function writeStaticSeo({ appDir, name, origin, llms }) {
+export function writeStaticSeo({ appDir, name, origin, llms, trailingSlash = false }) {
   const publicDir = path.join(appDir, "public");
   const outDir = path.join(publicDir, "docs");
   const pages = collectPages(path.join(appDir, "content", "docs"));
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.rmSync(path.join(publicDir, "docs.md"), { force: true });
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, "sitemap.xml"), sitemapXml(origin, pages));
+  fs.writeFileSync(path.join(outDir, "sitemap.xml"), sitemapXml(origin, pages, { trailingSlash }));
   for (const page of pages) {
     const file = path.join(publicDir, `${page.route.slice(1)}.md`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -160,7 +227,9 @@ export function parseArgs(argv, env) {
     return index === -1 ? undefined : argv[index + 1];
   };
   const name = value("--name");
-  const origin = (env.NEXT_PUBLIC_SITE_URL || value("--origin") || "").replace(/\/+$/, "");
+  // Like the apps' layouts, a bare host in NEXT_PUBLIC_SITE_URL means https.
+  let origin = (env.NEXT_PUBLIC_SITE_URL || value("--origin") || "").replace(/\/+$/, "");
+  if (origin && !/^https?:\/\//i.test(origin)) origin = `https://${origin}`;
   const llmsFrom = value("--llms-from");
   if (!name || !/^https?:\/\/[a-z0-9.:-]+$/i.test(origin)) {
     throw new Error("usage: fumadocs-static-seo.mjs --name <Product> --origin https://<host> [--llms | --llms-from public]");
@@ -168,7 +237,9 @@ export function parseArgs(argv, env) {
   if (llmsFrom !== undefined && llmsFrom !== "public") throw new Error("--llms-from takes only: public");
   if (llmsFrom && argv.includes("--llms")) throw new Error("use --llms or --llms-from, not both");
   const llms = llmsFrom ? "public" : argv.includes("--llms") ? "generate" : undefined;
-  return { name, origin, llms };
+  // The Cloudflare static export (CLOUDFLARE_DOCS_DEPLOY=1) uses trailingSlash: true.
+  const trailingSlash = env.CLOUDFLARE_DOCS_DEPLOY === "1";
+  return { name, origin, llms, trailingSlash };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

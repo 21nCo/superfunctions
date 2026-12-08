@@ -69,7 +69,6 @@ describe("fumadocs-static-seo", () => {
       "content/docs/b.mdx": "---\ntitle: B\n---\nB.\n",
       "content/docs/Z.mdx": "---\ntitle: Z\n---\nZ.\n",
       "content/docs/guides/setup.mdx": "---\ntitle: Setup\n---\n# Setup\n\nSteps.\n",
-      "content/docs/draft.mdx": "---\ntitle: Draft\ndraft: true\n---\nHidden.\n",
       "public/docs/stale.md": "old",
     });
     assert.equal(writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev", llms: "generate" }), 4);
@@ -83,9 +82,62 @@ describe("fumadocs-static-seo", () => {
     assert.equal(read(dir, "public/docs.md"), "# Home\n\n> Start here.\n\nWelcome.\n");
     assert.equal(read(dir, "public/docs/guides/setup.md"), "# Setup\n\nSteps.\n");
     assert.equal(fs.existsSync(path.join(dir, "public/docs/stale.md")), false);
-    assert.equal(fs.existsSync(path.join(dir, "public/docs/draft.md")), false);
     assert.match(read(dir, "public/docs/llms.txt"), /- \[Setup\]\(https:\/\/testfn\.dev\/docs\/guides\/setup\.md\)/);
     assert.match(read(dir, "public/docs/llms-full.txt"), /Steps\./);
+    writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev", trailingSlash: true });
+    assert.match(read(dir, "public/docs/sitemap.xml"), /<loc>https:\/\/testfn\.dev\/docs\/guides\/setup\/<\/loc>/);
+    assert.ok(fs.existsSync(path.join(dir, "public/docs/guides/setup.md")));
+  });
+
+  it("refuses two files that map to one route", () => {
+    const dir = app({
+      "content/docs/guide.mdx": "---\ntitle: A\n---\nA.\n",
+      "content/docs/guide/index.mdx": "---\ntitle: B\n---\nB.\n",
+    });
+    assert.throws(() => writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev" }), /both map to \/docs\/guide/);
+  });
+
+  it("turns cards, tabs and callouts into Markdown", () => {
+    const body = [
+      "<Cards>",
+      '  <Card title="Setup" href="/docs/setup" description="Install it." />',
+      "</Cards>",
+      "",
+      '<Tabs items={["TypeScript", "Python"]}>',
+      '  <Tab value="TypeScript">',
+      "    ```bash",
+      "    npm install x",
+      "    ```",
+      "  </Tab>",
+      "</Tabs>",
+      "",
+      '<Callout type="warn">',
+      "Careful.",
+      "</Callout>",
+      "",
+      "```tsx",
+      "<Card title=\"kept\" />",
+      "```",
+    ].join("\n");
+    assert.equal(
+      mdxToMarkdown(body),
+      [
+        "- [Setup](/docs/setup): Install it.",
+        "",
+        "**TypeScript**",
+        "",
+        "```bash",
+        "npm install x",
+        "```",
+        "",
+        "> Careful.",
+        "",
+        "```tsx",
+        "<Card title=\"kept\" />",
+        "```",
+        "",
+      ].join("\n"),
+    );
   });
 
   it("copies the app's own llms files with --llms-from public", () => {
@@ -106,12 +158,15 @@ describe("fumadocs-static-seo", () => {
       name: "X",
       origin: "https://x.dev",
       llms: "generate",
+      trailingSlash: false,
     });
-    assert.deepEqual(parseArgs(["--name", "X", "--origin", "https://x.dev", "--llms-from", "public"], { NEXT_PUBLIC_SITE_URL: "https://x.21n.site" }), {
+    assert.deepEqual(parseArgs(["--name", "X", "--origin", "https://x.dev", "--llms-from", "public"], { NEXT_PUBLIC_SITE_URL: "https://x.21n.site", CLOUDFLARE_DOCS_DEPLOY: "1" }), {
       name: "X",
       origin: "https://x.21n.site",
       llms: "public",
+      trailingSlash: true,
     });
+    assert.equal(parseArgs(["--name", "X", "--origin", "https://x.dev"], { NEXT_PUBLIC_SITE_URL: "hostfn.com" }).origin, "https://hostfn.com");
     assert.throws(() => parseArgs(["--name", "X"], {}), /usage/);
     assert.throws(() => parseArgs(["--name", "X", "--origin", "https://x.dev/path"], {}), /usage/);
     assert.throws(() => parseArgs(["--name", "X", "--origin", "https://x.dev", "--llms-from", "other"], {}), /only/);
