@@ -45,7 +45,7 @@ npm install @apifn/svelte
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
 | `spec` | `OpenAPIDocument` | — | The document to render (required) |
-| `baseUrl` | `string` | `spec.servers[0].url` | Base URL for Try-It requests |
+| `baseUrl` | `string` | `spec.servers[0].url`, else `https://api.example.com` | Base URL for Try-It requests |
 | `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | Color theme |
 | `showHistory` | `boolean` | `true` | Show the request history tab |
 | `watchfn` | `WatchFnClient` | — | Enables the Performance tab (polled metrics) |

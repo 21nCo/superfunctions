@@ -30,6 +30,7 @@ npm install @apifn/contracts
 ## Building a catalog
 
 ```ts
+import { writeFileSync } from "node:fs";
 import { buildOperationCatalog, canonicalJson } from "@apifn/contracts";
 
 const { catalog, digest, diagnostics } = buildOperationCatalog(openapiJsonOrYaml, manifest);

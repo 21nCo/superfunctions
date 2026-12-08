@@ -54,10 +54,10 @@ await mock.stop();
 | `spec` | `OpenAPIDocument` | — | The OpenAPI document to mock (required) |
 | `port` | `number` | `4010` | Port to bind (use `0` for a random free port) |
 | `responseMode` | `"schema" \| "examples" \| "random"` | `"schema"` | How response bodies are generated |
-| `validateRequests` | `boolean` | `false` | Validate incoming params and JSON bodies |
+| `validateRequests` | `boolean` | `false` | Validate incoming params and JSON bodies. Every non-empty POST, PUT or PATCH body is parsed as JSON whatever its `Content-Type`, so a form or text body gets `400 Invalid JSON body` |
 | `delay` | `number` | `0` | Response delay in ms (simulate latency) |
 | `maxRequestBodyBytes` | `number` | `10485760` | Body limit (10 MiB); POST, PUT and PATCH with request validation on |
-| `cors` | `boolean \| CorsOptions` | — | Enable CORS; only `origin` and `credentials` are read |
+| `cors` | `boolean \| CorsOptions` | — | Enable CORS; only `origin` (a string or an array of strings; a function origin is not supported) and `credentials` are read |
 
 ### MockServer
 

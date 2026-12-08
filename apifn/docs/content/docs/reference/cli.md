@@ -126,7 +126,12 @@ apifn check --write   # rewrite a stale spec instead of failing
 
 - `[router]` — router module (default `config.router`)
 - `--spec <path>` — committed spec, YAML or JSON (default `<config.output or .apifn>/openapi.yml`)
-- `--base <git-ref>` — base is the spec committed at that ref. Git resolves the ref once to a commit; the spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is then walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried; when the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization. The blob is read as the object the walk found (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8; a file followed by `/` or `/.` in a link target is an error, not the spec. A path proven absent means a new contract, so the diff is skipped and reported, not failed; any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file or a spec outside the repository exits `2`
+- `--base <git-ref>` — base is the spec committed at that ref:
+  - Git resolves the ref once to a commit. The blob is read as the object the path walk finds (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8.
+  - The spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried.
+  - When the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization.
+  - A path proven absent means a new contract, so the diff is skipped and reported, not failed.
+  - Exit `2`: any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file, a file followed by `/` or `/.` in a link target, or a spec outside the repository.
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
 - `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format, decided in this order: text that `JSON.parse` accepts is rewritten as JSON whatever its suffix (even one the spec parser rejects, such as JSON with duplicate keys); other text that parses stays the YAML `generate` writes (flow-style YAML such as `{openapi: 3.1.0}` is YAML); only a missing or otherwise unparseable file follows the destination's suffix (`.json` is JSON)
@@ -176,7 +181,7 @@ signal is raised again. Embedded through `runCli`, the library installs no proce
 and leaves the host's handling alone; pass `signal` (an `AbortSignal`) to cancel it the same way
 (exit `2`). A run that cannot clean up (SIGKILL, a crash) can leave an empty file at a missing
 output's own name, or a staged temp file beside it; it never leaves output bytes at a protected
-name. That empty file is the accepted residue (owner decision, 2026-11-22).
+name.
 
 Path and ref values are read literally, so `--base 0123` or `--base-spec 1.10` are not read as numbers.
 `check` accepts only this grammar: a second positional (for example a ref given without

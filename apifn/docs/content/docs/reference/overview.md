@@ -21,6 +21,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/docsfn`](/docs/reference/docsfn) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
 | [`@apifn/contracts`](/docs/reference/contracts) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
 | [`@apifn/sdk`](/docs/reference/sdk) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
+| `@apifn/admin` | Optional Super Console capability: specification registration and comparison and API environment URLs, backed by a project-scoped operator store the application injects (see Operator administration below). |
 
 ## Python SDK
 

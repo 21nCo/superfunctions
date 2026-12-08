@@ -201,9 +201,11 @@ switch (claim.outcome) {
     const response = await createOrder(claim.token, validatedBody);
     const settled = await idempotency.settle(claim.token, response);
     // "settled" or "committed": send settled.response, the full response (a committed receipt wins over the
-    // handler's own result); "conflict": a receipt for a different body holds the key; "stale": no receipt
-    // exists and a newer claim owns the key.
-    return settled;
+    // handler's own result).
+    if (settled.outcome === "settled" || settled.outcome === "committed") return settled.response;
+    // "conflict": a receipt for a different body holds the key; "stale": no receipt exists and a newer
+    // claim owns the key.
+    return conflictResponse(settled.outcome);
   }
   case "replay":        // claim.response: the stored response; check claim.response.omitted (below)
   case "conflict":      // same key, different body or recovery mode

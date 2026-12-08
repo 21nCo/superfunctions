@@ -17,7 +17,7 @@
 - [@apifn/contracts](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) — Operation catalog, release descriptor and client-failure event contracts.
 - [@apifn/core](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) — Route introspection, schema conversion, OpenAPI 3.1 generation and diff.
 - [@apifn/docsfn](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) — A DocsFn plugin that renders an OpenAPI document as an API reference.
-- [Package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/index.md) — Package guides and public API details for every ApiFn npm package.
+- [Package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/index.md) — Package guides and public API details for the ApiFn npm packages.
 - [@apifn/mock](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md) — A framework-free mock server from any OpenAPI document.
 - [Overview](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md) — What ApiFn's packages do, how they fit together, CI setup and integrations.
 - [@apifn/react](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md) — React components for an interactive API explorer.
