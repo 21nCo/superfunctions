@@ -57,4 +57,15 @@ describe('React Toast.Action and Toast.Close', () => {
     expect(close.getAttribute('role')).toBe('button');
     expect(close.hasAttribute('type')).toBe(false);
   });
+
+  it('keeps a required button type on a submit button child', () => {
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" asChild><button type="submit">Undo</button></Toast.Action>
+        </Toast.Root>
+      </Toast>,
+    );
+    expect(screen.getByText('Undo').getAttribute('type')).toBe('button');
+  });
 });

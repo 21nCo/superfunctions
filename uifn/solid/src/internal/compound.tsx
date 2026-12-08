@@ -540,7 +540,7 @@ function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIF
   if (typeof component !== 'string' || component === 'button' || component === 'input') return partProps;
   if (partProps.attributes?.type !== 'button') return partProps;
   const { type: _type, ...attributes } = partProps.attributes;
-  const nativeRole = component === 'a' && typeof attributes.href === 'string';
+  const nativeRole = component === 'select' || component === 'textarea' || (component === 'a' && typeof attributes.href === 'string');
   return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };
 }
 

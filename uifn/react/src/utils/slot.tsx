@@ -86,10 +86,11 @@ function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: 
   if (typeof child.type !== 'string') return props;
   const merged = { ...props };
   if (child.props.role === undefined && intrinsicRole(child.type, child.props)) delete merged.role;
-  // The element decides what a button-like part means: a child's own `type`
-  // (an `<input type="checkbox">`) is kept, and an element with no `type`
-  // attribute (a `<span>`) is given the button role instead of a dead `type`.
-  if (child.props.type !== undefined) merged.type = child.props.type;
+  // The element decides what a button-like part means: an `<input>` keeps its
+  // own kind (`type="checkbox"`), and an element with no `type` attribute (a
+  // `<span>`) is given the button role instead of a dead `type`. A `<button>`
+  // child still takes the part's type, so a trigger never becomes a submit.
+  if (child.type === 'input' && child.props.type !== undefined) merged.type = child.props.type;
   else if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type)) {
     delete merged.type;
     if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
