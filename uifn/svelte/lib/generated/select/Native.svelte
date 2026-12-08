@@ -2,6 +2,7 @@
   import type { SelectController } from '@uifn/core/primitives/select';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
+  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';
   import { SelectDefinition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<SelectController['parts']['native'], 'select', false>;
@@ -28,4 +29,5 @@
   {children}
   {render}
   bind:ref
+  behavior={svelteNativeSelectBehavior}
 />

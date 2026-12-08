@@ -1,10 +1,11 @@
 <script lang="ts">
   import { getContext, onDestroy, untrack } from 'svelte';
-  import { resolveUIFnDefaultPartContent, observeUIFnNativeSelectOptions, syncUIFnNativeSelectOptions } from '@uifn/core/parts';
+  import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
   import {
     type AnyRecord,
     type SvelteElementName,
     type SveltePrimitiveBridge,
+    type SveltePartBehavior,
     type SveltePrimitiveDefinition,
     type SveltePrimitiveRenderPayload,
   } from './compound.js';
@@ -26,6 +27,7 @@
     children?: import('svelte').Snippet;
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
+    behavior?: SveltePartBehavior;
   }
 
   let {
@@ -40,6 +42,7 @@
     children,
     render,
     ref = $bindable(null),
+    behavior,
   }: Props = $props();
 
   const initialDefinition = untrack(() => definition);
@@ -85,15 +88,12 @@
   // represented by Svelte child/slot hydration markers. UIFn projects their
   // value through native attributes/properties instead.
   const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
-  const nativeSelect = initialDefinition.name === 'Select' && initialPart === 'native';
+  const partBehavior = untrack(() => behavior);
   let mountedNode: HTMLElement | null = null;
-  const syncNativeOptions = (): void => {
-    if (mountedNode instanceof HTMLSelectElement) syncUIFnNativeSelectOptions(mountedNode, bridge.getSnapshot().state);
-  };
-  let stopObservingOptions: (() => void) | undefined;
+  let detachBehavior: (() => void) | undefined;
   const action = createSveltePartAction((node) => {
-    stopObservingOptions?.();
-    stopObservingOptions = undefined;
+    detachBehavior?.();
+    detachBehavior = undefined;
     mountedNode = node as HTMLElement | null;
     bridge.registerElement(
       part,
@@ -101,15 +101,12 @@
       mountedNode,
       part === 'portal' ? container : undefined,
     );
-    // Options added or removed later (the app's own) follow the selection too.
-    if (nativeSelect && mountedNode) stopObservingOptions = observeUIFnNativeSelectOptions(mountedNode, syncNativeOptions);
+    if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
-  // A native select's options (generated or the app's own) follow the
-  // selection: live selectedness and the form-reset default, matched by item.
   $effect(() => {
     epoch;
     fallbackContent;
-    if (nativeSelect) untrack(syncNativeOptions);
+    if (partBehavior && mountedNode) untrack(() => partBehavior.update(mountedNode!, bridge));
   });
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
@@ -147,18 +144,8 @@
       {@render children?.()}
       {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
         <path d={fallbackContent.d} fill="currentColor"></path>
-      {:else if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'select-options'}
-        {#each fallbackContent.options as entry (entry.kind === 'optgroup' ? `group:${entry.label}` : `option:${entry.key ?? ''}`)}
-          {#if entry.kind === 'optgroup'}
-            <optgroup label={entry.label}>
-              {#each entry.options as option (option.key)}
-                <option value={option.value} data-uifn-key={option.key} selected={option.selected} disabled={option.disabled}>{option.label}</option>
-              {/each}
-            </optgroup>
-          {:else}
-            <option value={entry.value} data-uifn-key={entry.key} selected={entry.selected} disabled={entry.disabled}>{entry.label}</option>
-          {/if}
-        {/each}
+      {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
+        <partBehavior.Content content={fallbackContent} />
       {:else}
         {fallbackContent ?? ''}
       {/if}
