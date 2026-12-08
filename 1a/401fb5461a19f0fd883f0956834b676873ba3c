@@ -1,0 +1,25 @@
+uifn/react/CHANGELOG.md
+  s_2947f123ebd9a6::t_4e0c7027b4d27e 6
+uifn/react/src/utils/slot.tsx
+  s_2947f123ebd9a6::t_b6cdbd57b5b014 86
+uifn/solid/CHANGELOG.md
+  s_2947f123ebd9a6::t_babbc692f449dc 6
+uifn/solid/src/internal/compound.tsx
+  s_2947f123ebd9a6::t_1e2faec03d008d 540-541,564
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a401fb5461a19f0fd883f0956834b676873ba3c",
+  "prompts": {},
+  "sessions": {
+    "s_2947f123ebd9a6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c0af8cf7-c0f4-41d3-98b6-12f019714f8b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

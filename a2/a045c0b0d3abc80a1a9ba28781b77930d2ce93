@@ -1,0 +1,41 @@
+uifn/core/scripts/build.mjs
+  s_91378f37dfb105::t_8b85e862c68433 35
+uifn/core/src/primitives/field-control-binding.test.ts
+  s_91378f37dfb105::t_e0e3a69ab75a01 1,47-50
+uifn/core/src/primitives/field-control.ts
+  s_91378f37dfb105::t_33687048ff9fcf 1-74
+uifn/core/src/primitives/field.ts
+  s_91378f37dfb105::t_1a366120d52b15 64-70
+uifn/core/src/primitives/foundation-extensions.ts
+  s_91378f37dfb105::t_356764b502b700 4
+uifn/core/src/primitives/index.ts
+  s_91378f37dfb105::t_0d25bb8cbe40cb 221
+uifn/core/src/primitives/input.ts
+  s_91378f37dfb105::t_940ad3a29a629b 4
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  s_91378f37dfb105::t_56c9ff52614db1 48-50,53-59,71,119,129-130
+uifn/svelte/lib/internal/compound.ts
+  s_91378f37dfb105::t_7f31e6b1568ff6 301-308,521-526,528-531,534-538,540,547-579,591-592
+uifn/svelte/tests/fixtures/FieldControlHarness.svelte
+  s_91378f37dfb105::t_2cfdf4edda124e 14-16,28-30,34,39-45
+uifn/svelte/README.md
+  s_91378f37dfb105::t_880c99de86ae09 79,82
+uifn/svelte/tests/field-control-binding.test.ts
+  s_91378f37dfb105::t_bf25c6d2951779 11,13,109-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a2a045c0b0d3abc80a1a9ba28781b77930d2ce93",
+  "prompts": {},
+  "sessions": {
+    "s_91378f37dfb105": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a787385e-ad19-4c47-bafe-2c73c9fcde08",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

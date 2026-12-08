@@ -1,0 +1,59 @@
+clifn/docs/src/lib/server/docs-site-source.ts
+  s_79ecff1a9a0c10::t_9d800efa4beda0 11-22
+clifn/docs/static/llms-full.txt
+  s_79ecff1a9a0c10::t_be2486f060a95b 30,160,164,284,288,368-370,378,396-401,413,420,431,434,436,483,569,587,615,636,705,725,740,775,799,803,807,813,841,859-861,899,942
+clifn/core/tests/readme-examples.test.ts
+  s_d7a50777de9eaa::t_60648d54883781 45,92-93,97-100,115,132
+clifn/docs/content/docs/app-directories.md
+  s_d7a50777de9eaa::t_05bb195b933d24 20
+clifn/docs/content/docs/cli-builder.md
+  s_d7a50777de9eaa::t_6d5bf8341d7052 32,36
+clifn/docs/content/docs/configuration.md
+  s_d7a50777de9eaa::t_b1c532bb1e96fc 51,55
+clifn/docs/content/docs/getting-started.md
+  s_d7a50777de9eaa::t_ae9ebefc9783fa 34-36,44
+clifn/docs/content/docs/index.md
+  s_d7a50777de9eaa::t_dc24448a36e5ba 14-19
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_d7a50777de9eaa::t_08bdd593476fd0 8,15,26,29,31
+clifn/docs/content/docs/json-output.md
+  s_d7a50777de9eaa::t_1a45213e8777f6 41
+clifn/docs/content/docs/openapi.md
+  s_d7a50777de9eaa::t_79a818e863af22 69,87
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_d7a50777de9eaa::t_96d61f9a226eee 16,37
+clifn/docs/content/docs/reference/core-readme.md
+  s_d7a50777de9eaa::t_7c28cdd64aeb65 53,73,88,123,147,151,155,161
+clifn/docs/content/docs/reference/exports.md
+  s_d7a50777de9eaa::t_81b8d2e7074dfe 24
+clifn/docs/content/docs/reference/index.md
+  s_d7a50777de9eaa::t_25d1df6e35e459 6-8
+clifn/docs/content/docs/terminal.md
+  s_d7a50777de9eaa::t_a2a342176ea7ac 32
+clifn/docs/content/docs/update-checks.md
+  s_d7a50777de9eaa::t_8879a5a3eeb672 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f6854d228a0d7195176ebec872ed20d884b515f",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d7a50777de9eaa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a253b1-4320-7b51-86ff-d858c1ecdffa",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

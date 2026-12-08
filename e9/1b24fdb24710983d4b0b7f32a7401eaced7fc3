@@ -1,0 +1,339 @@
+turbo.json
+  s_baff4645bebecd::t_0ad4a7fe642cdb 345
+scripts/docs-site/rails/site.ts
+  s_baff4645bebecd::t_0e6afc7bcadf07 108-112
+  s_baff4645bebecd::t_e1f8a16ec1ff4f 139-146,148
+  s_baff4645bebecd::t_4175e387039b80 1-31,36-107,113,115-138,147,149-152
+  s_baff4645bebecd::t_910c442a5b4a0c 32-35
+  s_baff4645bebecd::t_e71ed404ef5161 114
+authfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+extfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+scripts/docs-site/vite.ts
+  s_baff4645bebecd::t_a1b9fa475c95ec 56
+filefn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+authfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+mdfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+devfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+authfn/docs/content/docs/plugins/social-oauth/custom-providers.md
+  s_baff4645bebecd::t_d4b916b4350339 54
+filefn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_34d05238cb3e38 8271,8813,8926
+memoryfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+langfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+scripts/cloudflare-docs/deploy.mjs
+  s_baff4645bebecd::t_0ad4a7fe642cdb 75-76
+secfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+scripts/docs-site/rails/rails.css
+  s_baff4645bebecd::t_644bf648f7ad83 364-365,370-377
+  s_baff4645bebecd::t_ad1a145882c12e 367-369
+  s_baff4645bebecd::t_e71ed404ef5161 366
+  s_baff4645bebecd::t_6d581196da5706 1-91,100-230,237-363,378-518
+  s_baff4645bebecd::t_e5da159bc0fcb6 92-99
+  s_baff4645bebecd::t_6fd2ea0d77f40a 231-236
+langfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+extfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+clifn/docs/src/app.css
+  s_baff4645bebecd::t_a734dd1c05e3b2 4-5
+memoryfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+plugfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+extfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+authfn/docs/content/docs/api/index.md
+  s_baff4645bebecd::t_f815ba1bed759c 8,10
+filefn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,7,10,13-15
+sendfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+authfn/docs/content/docs/core-concepts/errors.md
+  s_baff4645bebecd::t_d4b916b4350339 139
+devfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+mcpfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+mcpfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+plugfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+filefn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+authfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+clifn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_54801ca4f7df04 4,6-7,10,13-15
+scripts/docs-site/rails/ThemeSwitcher.svelte
+  s_baff4645bebecd::t_7f169e4527a406 1-50
+authfn/docs/content/docs/plugins/social-oauth/github.md
+  s_baff4645bebecd::t_d4b916b4350339 17
+authfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_34d05238cb3e38 500,1032-1035,1037,2289,6673,6757,6849,6870,6959,7014,7206,7245,7248-7249
+  s_baff4645bebecd::t_c36912e91c975c 1477,1479
+clifn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_e87e3af9e30b41 1-8
+mdfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+langfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+sendfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+plugfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+plugfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+authfn/docs/content/docs/plugins/social-oauth/google.md
+  s_baff4645bebecd::t_d4b916b4350339 19,74
+mcpfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+memoryfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+mdfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+filefn/docs/content/docs/reference/index.md
+  s_baff4645bebecd::t_f966758fe962df 22
+extfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+secfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+sendfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+authfn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 5
+  s_baff4645bebecd::t_42d62d1e118f74 2
+devfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+clifn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_cfbe78255e4918 4
+  s_0755bea533dce0::t_9225631459fe42 1-3
+filefn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_42d62d1e118f74 2
+  s_baff4645bebecd::t_d0b338be4c71d9 5
+devfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+mailfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+sendfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+mcpfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+devfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_d8a4509a3e001a 1-132
+mdfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+mcpfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+langfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+secfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+devfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+filefn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1,8
+mailfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+mailfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+clifn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+filefn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 7-10
+mdfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+mcpfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+clifn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_1bb5b72623b0e9 2-3,6,9-11
+authfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+mdfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+langfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+memoryfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+devfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+plugfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+scripts/docs-site/rails/page.ts
+  s_baff4645bebecd::t_f9ec59a3860b99 34
+  s_baff4645bebecd::t_be2e590adf37f1 14-15
+  s_baff4645bebecd::t_07f75d2b1309b4 1-13,16-23,27-33,35-37
+  s_baff4645bebecd::t_37f549bb4e82a3 24-26
+mdfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+filefn/docs/content/docs/reference/routes.md
+  s_baff4645bebecd::t_f966758fe962df 10,123
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_baff4645bebecd::t_c939ac969e10be 202-215
+  s_baff4645bebecd::t_c86e3e5d0371d5 98-106
+  s_baff4645bebecd::t_e71ed404ef5161 30-31
+  s_baff4645bebecd::t_cd76d5d7aaa34d 1-29,32-97,107-201,216-239
+mailfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+extfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+langfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+extfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+mcpfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+mdfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+langfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+mailfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+memoryfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+extfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+mcpfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+clifn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_14866256f7b282 3,7,24
+authfn/docs/content/docs/plugins/social-oauth/apple.md
+  s_baff4645bebecd::t_d4b916b4350339 23,107
+memoryfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+secfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+secfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+plugfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+sendfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+sendfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+filefn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+scripts/docs-site/rails/RailsShell.svelte
+  s_baff4645bebecd::t_95250b068ee24b 2
+  s_baff4645bebecd::t_d92593f6341392 66-67,69
+  s_baff4645bebecd::t_524a1167fe3ca7 1,3-18,32-44,46-65,68,70
+  s_baff4645bebecd::t_0bf1c86beb8e29 45
+  s_baff4645bebecd::t_9b03c5d5c6f8e1 19-31
+plugfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+devfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+mdfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+authfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 7-10
+filefn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+clifn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_8becc64a47b3b0 2,13
+scripts/docs-site/rails/hooks.ts
+  s_baff4645bebecd::t_e71ed404ef5161 16
+  s_baff4645bebecd::t_1a5d699002191b 1-15,17-41
+mailfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+authfn/docs/content/docs/plugins/social-oauth/index.md
+  s_baff4645bebecd::t_d4b916b4350339 175,214,217-218
+langfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+plugfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+scripts/docs-site/rails/InstallBar.svelte
+  s_baff4645bebecd::t_12bd7b4fc2468c 1-24
+authfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+memoryfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+sendfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+memoryfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+plugfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-8
+sendfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+filefn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+authfn/docs/content/docs/adapters/database/memory.md
+  s_baff4645bebecd::t_d4b916b4350339 56
+mailfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-4
+extfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+extfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,7,24
+devfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+scripts/docs-site/vitest.config.ts
+  s_baff4645bebecd::t_de8917569757ef 29
+filefn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,5,7,9-13,15
+memoryfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,6-7,10,13-15
+authfn/docs/content/docs/adapters/oauth/index.md
+  s_baff4645bebecd::t_d4b916b4350339 12-15,17
+authfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 4,7,10,13-15
+secfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,13
+secfn/docs/src/app.css
+  s_baff4645bebecd::t_d0b338be4c71d9 4-5
+secfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+mailfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_d0b338be4c71d9 2-3,6,9-11
+authfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 2,5,7,9-13,15
+secfn/docs/tsconfig.json
+  s_baff4645bebecd::t_ac8bddc3dafb91 41-44
+mcpfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+langfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+mailfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+authfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 3,8
+clifn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_6c81f67c21ae29 1-5
+sendfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_d0b338be4c71d9 1-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e91b24fdb24710983d4b0b7f32a7401eaced7fc3",
+  "prompts": {},
+  "sessions": {
+    "s_0755bea533dce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c3bbc20-df09-4751-ba17-92d38115059e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

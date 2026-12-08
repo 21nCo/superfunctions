@@ -1,0 +1,39 @@
+mdfn/components-react/package.json
+  s_08314f7d0f536c::t_1d46a2a5549b49 5
+mdfn/components-solid/package.json
+  s_08314f7d0f536c::t_6f1c0c23ece17d 5
+mdfn/components-svelte/package.json
+  s_08314f7d0f536c::t_e2f682454866ec 5
+superconsole/package.json
+  s_08314f7d0f536c::t_75b73d0a86cdc1 31
+uifn/components-react/CHANGELOG.md
+  s_08314f7d0f536c::t_74b9165b4a8dd9 3-6
+uifn/components-react/package.json
+  s_08314f7d0f536c::t_ee637425a6d9d4 3
+uifn/components-solid/CHANGELOG.md
+  s_08314f7d0f536c::t_b888609b15c4db 3-6
+uifn/components-solid/package.json
+  s_08314f7d0f536c::t_c4bf47a388cf3a 3
+uifn/components-svelte/CHANGELOG.md
+  s_08314f7d0f536c::t_aa4e185811b0b9 3-6
+uifn/components-svelte/package.json
+  s_08314f7d0f536c::t_5ff73a1983e873 3
+uifn/create/package.json
+  s_08314f7d0f536c::t_571c06fc949a43 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e8034215c9c7555e95898c5e6168ba137e5e3c7",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

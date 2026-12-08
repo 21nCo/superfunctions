@@ -1,0 +1,27 @@
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_511b3daeac0e2e::t_6407446a6da345 2,52-56,64
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  s_511b3daeac0e2e::t_e226f4e9afb327 49-50,56
+uifn/svelte/lib/internal/compound.ts
+  s_511b3daeac0e2e::t_84b1fb576284e2 266,451-457,471,492,566-570
+uifn/svelte/tests/aria-references.test.ts
+  s_511b3daeac0e2e::t_87ba30a40b6960 9,192-206
+uifn/svelte/tests/fixtures/AriaReferencesSwappedTriggerHarness.svelte
+  s_511b3daeac0e2e::t_56ea678bb25b40 1-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ff94eeff866c3b5c9dbdab5f9b1705f35e7d7ea2",
+  "prompts": {},
+  "sessions": {
+    "s_511b3daeac0e2e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f9f9a6be-6338-4f85-9c77-768df01f4906",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

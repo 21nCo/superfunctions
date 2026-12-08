@@ -1,0 +1,21 @@
+uifn/core/src/primitives/field-control-binding.test.ts
+  s_677ec8e80cb561::t_3d1c9738463823 74
+uifn/core/src/primitives/field.ts
+  s_677ec8e80cb561::t_4473eadde3c926 137-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e2ae11d78e82711e19c3a65fe5ebe983ac18b08",
+  "prompts": {},
+  "sessions": {
+    "s_677ec8e80cb561": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "354c2664-df15-4daa-bbc0-dd3b8ee6471a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

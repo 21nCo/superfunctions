@@ -1,0 +1,29 @@
+devfn/test-support/README.md
+  s_65aeaf8ed8604d::t_c629e8f8f14f68 24,41-45
+devfn/test-support/leak-guard-fixture-faults.cjs
+  s_65aeaf8ed8604d::t_6cf635f3531704 1-51
+devfn/test-support/leak-guard-ownership.test.mjs
+  s_65aeaf8ed8604d::t_512f488a28218f 189-214
+devfn/test-support/leak-guard.d.mts
+  s_65aeaf8ed8604d::t_cc564cc9f00bb3 14,17,22,29-30,36,39
+devfn/test-support/leak-guard.mjs
+  s_65aeaf8ed8604d::t_053cfd80ce9c38 580,584-616,962,977,1040,1072,1076-1077,1082-1087,1089-1091,1096-1099,1356-1357,1439,1500,1587,1924,1926,1946,1956,1969
+devfn/testing/test/leak-guard.test.ts
+  s_65aeaf8ed8604d::t_5af0b205ed8680 33,158,207-211,560,563,565-566,599-601,612-633,648-649,652,657,729,731-732,735,790,811,854
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3fc6d01537f26b2fd4f4c65bce2df3c73cda69f3",
+  "prompts": {},
+  "sessions": {
+    "s_65aeaf8ed8604d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a246aa-c8a7-7eb1-9207-f092a22aa59c",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

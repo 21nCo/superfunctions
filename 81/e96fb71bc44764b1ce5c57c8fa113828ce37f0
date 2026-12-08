@@ -1,0 +1,19 @@
+datafn/server/__tests__/relation-authorization.test.ts
+  s_89dbcbe948583a::t_ecbaa33afb2a3d 24-29,52-66,78,100,119-120,123,169,171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "81e96fb71bc44764b1ce5c57c8fa113828ce37f0",
+  "prompts": {},
+  "sessions": {
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

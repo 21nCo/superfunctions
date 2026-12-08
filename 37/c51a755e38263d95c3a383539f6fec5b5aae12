@@ -1,0 +1,23 @@
+package-lock.json
+  s_c29361b8243447::t_ff73ea7355059c 47027,47566,60457,60533
+uifn/react/src/__tests__/toast-buttons.test.tsx
+  s_c29361b8243447::t_247dcbb886ad4a 1-42
+uifn/react/src/utils/slot.tsx
+  s_c29361b8243447::t_d886bab1d9d46d 29-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37c51a755e38263d95c3a383539f6fec5b5aae12",
+  "prompts": {},
+  "sessions": {
+    "s_c29361b8243447": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15a1a551-2246-49bb-9431-8f86b4bd6f92",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

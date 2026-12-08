@@ -1,0 +1,22 @@
+packages/storage-r2/package.json
+  h_2d4740d904158b 20
+packages/storage-r2/src/adapter.ts
+  h_2d4740d904158b 295-296
+packages/storage-r2/src/binding.ts
+  h_2d4740d904158b 25-34,38-39
+packages/storage-r2/tests/consumer/binding.typecheck.ts
+  h_2d4740d904158b 1-10
+packages/storage-r2/tests/consumer/tsconfig.json
+  h_2d4740d904158b 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "838604b599f55251ab5113bc59854bff5083f47a",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

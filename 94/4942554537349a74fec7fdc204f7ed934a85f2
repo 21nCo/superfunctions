@@ -1,0 +1,23 @@
+datafn/server/__tests__/helpers/relation-authorization-fixture.ts
+  s_c5bd4567b9b647::t_d1addc2d1ceb7b 31-42
+datafn/server/__tests__/relation-authorization.test.ts
+  s_c5bd4567b9b647::t_0bc692cf515767 9,113
+datafn/server/__tests__/revisions-postgres-writes.test.ts
+  s_c5bd4567b9b647::t_ea2ae33aa52375 216,232
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "944942554537349a74fec7fdc204f7ed934a85f2",
+  "prompts": {},
+  "sessions": {
+    "s_c5bd4567b9b647": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "35bdbdcc-7d36-4d8c-bb7b-1f54232766b4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

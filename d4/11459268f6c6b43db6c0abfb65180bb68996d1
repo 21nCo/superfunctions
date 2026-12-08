@@ -1,0 +1,35 @@
+iconfn/typescript/src/project-writer.ts
+  s_79ecff1a9a0c10::t_6e2f3cb6b4f6c1 1-4,14,20-21,27-53,59-61,67-69,97,113-115,124-142,144
+iconfn/typescript/src/check-source.ts
+  s_79ecff1a9a0c10::t_65650b7940edf4 95-96,169-170,180-188,208-209,223-234,267-288,295-298,365,380-383
+iconfn/bare/README.md
+  s_79ecff1a9a0c10::t_6d26d28b6de624 118,182-183
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_3dc68930d3883d 71,135-136
+iconfn/typescript/src/generate/output.ts
+  s_79ecff1a9a0c10::t_a2d13f601f4c5a 6,62,77,97,140,182-184,192,195-203,205-210,266-267,270-277,279-283,289,291,296-308
+iconfn/typescript/src/license.ts
+  s_79ecff1a9a0c10::t_ab30c54d2628df 99
+iconfn/typescript/test/check.test.ts
+  s_79ecff1a9a0c10::t_ab11513b7abf81 272-301,306,311,330,335
+iconfn/typescript/test/generate.test.ts
+  s_79ecff1a9a0c10::t_0c5384550937f6 4,16-17,521-580,722,730-734
+iconfn/typescript/test/license.test.ts
+  s_79ecff1a9a0c10::t_8ae7f95bf2b909 106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d411459268f6c6b43db6c0abfb65180bb68996d1",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

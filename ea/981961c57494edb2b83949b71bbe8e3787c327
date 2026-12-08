@@ -1,0 +1,33 @@
+datafn/server/__tests__/helpers/relation-authorization-fixture.ts
+  s_92da6350913791::t_fdd05a1e38749d 24
+datafn/server/src/execution/migration/spv2.ts
+  s_92da6350913791::t_4a24491a48b765 443
+datafn/server/src/execution/mutation/share.ts
+  s_92da6350913791::t_980c45ffba3078 15,528-534
+datafn/server/__tests__/relation-authorization.test.ts
+  s_d67df2242501f9::t_ac0a29905995fb 5,17,38,47-48,70-92,105-112,121-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea981961c57494edb2b83949b71bbe8e3787c327",
+  "prompts": {},
+  "sessions": {
+    "s_92da6350913791": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "39a65fa0-b0b0-4d37-8c4d-50f7612b1cc3",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_d67df2242501f9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2512a-a6fe-7a71-99c5-ac78bcc8a41a",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

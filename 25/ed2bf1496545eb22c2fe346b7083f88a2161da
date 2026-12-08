@@ -1,0 +1,53 @@
+uifn/adapter-kit/CHANGELOG.md
+  s_10daa52a0bc2f1::t_d2f44b31a196c4 3-6
+uifn/adapter-kit/package.json
+  s_10daa52a0bc2f1::t_2ccf24566567cd 3
+uifn/components-react/package.json
+  s_7c7456bc9ee6b4::t_e6d70b19b8858c 19
+uifn/components-solid/package.json
+  s_7c7456bc9ee6b4::t_3416e9ac76c237 19
+uifn/components-svelte/package.json
+  s_7c7456bc9ee6b4::t_75cedc2ccdf792 21
+uifn/create/package.json
+  s_7c7456bc9ee6b4::t_a838b79a616abc 31
+uifn/dom/CHANGELOG.md
+  s_10daa52a0bc2f1::t_be02d0a5d01692 3-6
+uifn/dom/package.json
+  s_10daa52a0bc2f1::t_6e5206097c6c75 3
+uifn/react/CHANGELOG.md
+  s_10daa52a0bc2f1::t_6380c214f469de 3-6
+uifn/react/package.json
+  s_10daa52a0bc2f1::t_63f3c7be0d678c 3,44,46
+uifn/solid/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_befb76a03f6d71 3-6
+uifn/solid/package.json
+  s_7c7456bc9ee6b4::t_62a871708f16f8 3,49,51
+uifn/svelte/CHANGELOG.md
+  s_7c7456bc9ee6b4::t_acff2852cf1ecb 3-6
+uifn/svelte/package.json
+  s_7c7456bc9ee6b4::t_9875169a845d40 3,57,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25ed2bf1496545eb22c2fe346b7083f88a2161da",
+  "prompts": {},
+  "sessions": {
+    "s_10daa52a0bc2f1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2503e-6e3a-7bf2-85fb-abc49a45fa6f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_7c7456bc9ee6b4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fff-e8b2-7593-b8c4-c6730e62cca4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

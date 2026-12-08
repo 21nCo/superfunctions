@@ -1,0 +1,23 @@
+datafn/docs/content/docs/documentation/direct-regional-sync.mdx
+  s_baff4645bebecd::t_b35b5b796dfae3 10
+datafn/docs/content/docs/documentation/multi-region-gateway.mdx
+  s_baff4645bebecd::t_d2c653b30ef2cd 12
+datafn/docs/content/docs/documentation/troubleshooting.mdx
+  s_baff4645bebecd::t_48b4ba1dc9a98a 65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7f84b48fa08a072cdbe6b3dfc656a8b4b0b789a",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
