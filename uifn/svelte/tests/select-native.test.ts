@@ -97,6 +97,28 @@ describe('Select.Native', () => {
     expect(submitted()).toEqual(['30']);
   });
 
+  it('submits the default selection straight after a form reset, before Select catches up', async () => {
+    render(SelectNativeResetHarness, {});
+    await settle();
+    const select = nativeSelect();
+    select.value = '15';
+    await fireEvent.change(select);
+    await settle();
+    document.querySelector<HTMLFormElement>('[data-testid="form"]')!.reset();
+    expect(submitted()).toEqual(['30']);
+  });
+
+  it('points Select.Label at the native select, so the label activates it', async () => {
+    render(SelectNativeHarness, {});
+    await settle();
+    const select = nativeSelect();
+    const label = screen.getByText('Duration').closest('label')!;
+    expect(label.htmlFor).toBe(select.id);
+    expect(Array.from(select.labels ?? [])).toContain(label);
+    cleanup();
+    expect(label.htmlFor).toBe('');
+  });
+
   it('shows the value Select holds after a form reset of a bound select', async () => {
     const onValueChange = vi.fn();
     render(SelectNativeHarness, { value: '30', onValueChange });

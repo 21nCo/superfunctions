@@ -476,12 +476,35 @@ export function resolveUIFnNativeOptionKeys(
     .filter((key): key is string => key !== undefined);
 }
 
+// The selection each native select first showed: what a form reset returns
+// it to, so a later change does not move the reset baseline.
+const nativeSelectResetKeys = new WeakMap<object, ReadonlySet<string>>();
+
+function nativeSelectedFlags(
+  options: ReadonlyArray<{ option: UIFnNativeOptionLike; key: string | undefined }>,
+  keys: ReadonlySet<string>,
+  multiple: boolean,
+): { flags: boolean[]; itemChosen: boolean; emptyChosen: boolean } {
+  const itemChosen = options.some(({ key }) => key !== undefined && keys.has(key));
+  let emptyChosen = false;
+  const flags = options.map(({ option, key }) => {
+    // Only the first empty option stands for "nothing chosen".
+    if (key === undefined && option.value === '' && !multiple && !itemChosen && !emptyChosen) {
+      emptyChosen = true;
+      return true;
+    }
+    return key !== undefined && keys.has(key);
+  });
+  return { flags, itemChosen, emptyChosen };
+}
+
 /**
  * Put a native select's options on the selection in `state`: each option's
- * live `selected` and its `defaultSelected` (what a form reset returns to).
- * Options are matched to items by key, so items that share or omit a
- * serialized value are told apart; a single select with no listed item chosen
- * shows its empty option, or no option when it has none.
+ * live `selected`, and its `defaultSelected` (what a form reset returns to)
+ * on the selection the select first showed. Options are matched to items by
+ * key, so items that share or omit a serialized value are told apart; a
+ * single select with no listed item chosen shows its empty option, or no
+ * option when it has none.
  */
 export function syncUIFnNativeSelectOptions(
   element: unknown,
@@ -495,18 +518,20 @@ export function syncUIFnNativeSelectOptions(
     ? state.selectedKeys.filter((value): value is string => typeof value === 'string')
     : []);
   const options = Array.from(list).map((option) => ({ option, key: resolveNativeOptionKey(option, lookup) }));
-  const itemChosen = options.some(({ key }) => key !== undefined && selectedKeys.has(key));
-  let emptyChosen = false;
-  for (const { option, key } of options) {
-    let selected = key !== undefined && selectedKeys.has(key);
-    // Only the first empty option stands for "nothing chosen".
-    if (key === undefined && option.value === '' && state.mode !== 'multiple' && !itemChosen && !emptyChosen) {
-      selected = true;
-      emptyChosen = true;
-    }
-    if (option.defaultSelected !== undefined) option.defaultSelected = selected;
-    option.selected = selected;
+  const multiple = state.mode === 'multiple';
+  let resetKeys = nativeSelectResetKeys.get(select);
+  if (!resetKeys) {
+    resetKeys = selectedKeys;
+    nativeSelectResetKeys.set(select, resetKeys);
   }
+  const live = nativeSelectedFlags(options, selectedKeys, multiple);
+  const reset = resetKeys === selectedKeys ? live : nativeSelectedFlags(options, resetKeys, multiple);
+  const { itemChosen, emptyChosen } = live;
+  options.forEach(({ option }, index) => {
+    // defaultSelected first: on some engines it also sets the live state.
+    if (option.defaultSelected !== undefined) option.defaultSelected = reset.flags[index]!;
+    option.selected = live.flags[index]!;
+  });
   // A single select falls back to its first option when none is selected;
   // with nothing chosen and no empty option, show no option instead.
   if (state.mode !== 'multiple' && !itemChosen && !emptyChosen && select.selectedIndex !== undefined) {
@@ -517,7 +542,10 @@ export function syncUIFnNativeSelectOptions(
 /**
  * Call `onChange` whenever a native select's options change: options added or
  * removed (for example options the app renders later), an option's `value` or
- * `data-uifn-key` edited, or its form reset. Returns a stop function.
+ * `data-uifn-key` edited, or its form reset. While it runs, the `<label>` that
+ * names the select (through `aria-labelledby`) points at it with `for`, so
+ * clicking or tapping the label focuses the select and opens the picker as it
+ * would for a plain labelled `<select>`. Returns a stop function.
  */
 export function observeUIFnNativeSelectOptions(element: unknown, onChange: () => void): () => void {
   interface OptionObserver {
@@ -530,8 +558,34 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
   }
   const Observer = (globalThis as { MutationObserver?: new (callback: () => void) => OptionObserver }).MutationObserver;
   if (!Observer || !element || typeof (element as { nodeType?: unknown }).nodeType !== 'number') return () => {};
-  const select = element as ListenerTarget & { form?: ListenerTarget | null };
+  interface LabelLike { tagName?: string; htmlFor?: string }
+  const select = element as ListenerTarget & {
+    form?: ListenerTarget | null;
+    id?: string;
+    getAttribute?(name: string): string | null;
+    getRootNode?(): { getElementById?(id: string): unknown } | null;
+  };
   let active = true;
+  // A label the app pointed elsewhere keeps its own `for`.
+  let linkedLabel: LabelLike | null = null;
+  let linkedId = '';
+  const linkLabel = (): void => {
+    const id = select.id ?? '';
+    const labelIds = (select.getAttribute?.('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
+    const root = select.getRootNode?.();
+    const label = active && id ? labelIds
+      .map((labelId) => root?.getElementById?.(labelId) as LabelLike | null | undefined)
+      .find((candidate): candidate is LabelLike => candidate?.tagName === 'LABEL') ?? null : null;
+    if (linkedLabel === label && label?.htmlFor === id) return;
+    // Clear only a `for` this set, and only while it still names the select.
+    if (linkedLabel && linkedLabel.htmlFor === linkedId) linkedLabel.htmlFor = '';
+    linkedLabel = null;
+    if (label && label.htmlFor === '') {
+      label.htmlFor = id;
+      linkedLabel = label;
+      linkedId = id;
+    }
+  };
   const run = (): void => {
     if (active) onChange();
   };
@@ -544,6 +598,7 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
     setTimeout(run, 0);
   };
   const bindForm = (): void => {
+    linkLabel();
     const next = active ? select.form ?? null : null;
     if (next === form) return;
     form?.removeEventListener('reset', onReset);
