@@ -116,13 +116,12 @@ export function createSessionStore(
     throw keychainError();
   }
 
-  async function deleteKeychainEntry(profile?: CredentialProfile): Promise<void> {
+  async function deleteKeychainEntry(profile?: CredentialProfile): Promise<CliAuthError | undefined> {
     if (profile?.backend !== keychainBackend) return;
     try {
       await useKeychain((backend) => backend.delete(service, profile.key));
     } catch {
-      // The credential file pointer is authoritative. A locked or
-      // unavailable keychain must allow the app to move on.
+      return new CliAuthError("keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`);
     }
   }
 
@@ -166,7 +165,7 @@ export function createSessionStore(
         await deleteKeychainEntry(profile);
         throw error;
       }
-      await deleteKeychainEntry(previous);
+      return deleteKeychainEntry(previous);
     },
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
@@ -181,6 +180,8 @@ export function createSessionStore(
       }
       const fallback = fileProfile(value);
       await write(fallback);
+      // The leftover entry holds superseded credentials or shares the file
+      // session's refresh token, which logout can revoke using that session.
       await deleteKeychainEntry(profile);
       return fallback;
     },
@@ -188,7 +189,7 @@ export function createSessionStore(
       const profile = readProfile();
       if (!profile) return;
       await write();
-      await deleteKeychainEntry(profile);
+      return deleteKeychainEntry(profile);
     },
   };
 }

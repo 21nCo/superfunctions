@@ -70,9 +70,14 @@ describe("CLI OAuth authentication", () => {
     return auth;
   }
 
+  async function loggedInWithKeychain(overrides?: Partial<CliAuthOptions>) {
+    const memory = memoryKeychain();
+    const auth = await loggedInAuth({ ...overrides, keychain: memory.keychain });
+    return { ...memory, auth };
+  }
+
   async function unavailableKeychainAuth(failure: "disabled" | "locked" | "missing") {
-    const { entries, keychain } = memoryKeychain();
-    const auth = await loggedInAuth({ keychain });
+    const { auth, entries, keychain } = await loggedInWithKeychain();
     if (failure === "disabled") return { auth: createCliAuth(options), keychain };
     if (failure === "locked") keychain.get.mockRejectedValue(new Error("test-keychain-locked"));
     else entries.clear();
@@ -287,8 +292,7 @@ describe("CLI OAuth authentication", () => {
   });
 
   it("keeps tokens off disk when the keychain is available and revokes both credentials before clearing them", async () => {
-    const { entries, keychain } = memoryKeychain();
-    const auth = await loggedInAuth({ keychain });
+    const { auth, entries } = await loggedInWithKeychain();
     const file = readFileSync(credentials().path, "utf8");
     expect(file).not.toContain(initialAccessToken);
     expect(file).not.toContain(initialRefreshToken);
@@ -305,6 +309,46 @@ describe("CLI OAuth authentication", () => {
     expect(credentials().listProfiles()).toEqual([]);
   });
 
+  it.each([true, false])("reports a failed keychain delete and clears the profile on logout with revoke=%s", async (revoke) => {
+    const { auth, entries, keychain } = await loggedInWithKeychain();
+    keychain.delete.mockRejectedValueOnce(new Error(initialAccessToken));
+
+    const logout = revoke ? auth.logout() : auth.logout({ revoke: false });
+    await expect(logout).rejects.toMatchObject({
+      code: "keychain_cleanup_incomplete",
+      message: expect.stringContaining(`clifn:${clientId}`),
+    });
+    await expect(logout).rejects.not.toThrow(initialAccessToken);
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(entries.size).toBe(1);
+    expect(provider.state.revocations).toEqual(revoke ? [initialRefreshToken, initialAccessToken] : []);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(revoke ? 401 : 204);
+    await auth.login(login);
+    await expect(auth.getAccessToken()).resolves.toBe("test-login-access-token-1");
+  });
+
+  it("warns when re-login leaves the superseded keychain entry behind", async () => {
+    const onRevocationWarning = vi.fn();
+    const { auth, entries, keychain } = await loggedInWithKeychain({ onRevocationWarning });
+    const file = credentials();
+    const previous = file.getProfile("clifn-oauth");
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    keychain.delete.mockRejectedValueOnce(new Error("test-keychain-delete-failure"));
+
+    await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      code: "keychain_cleanup_incomplete",
+      message: expect.stringContaining(`clifn:${clientId}`),
+    }));
+    expect(stdout).not.toHaveBeenCalled();
+    expect(file.getProfile("clifn-oauth").key).not.toBe(previous.key);
+    expect(entries.size).toBe(2);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    await expect(auth.getAccessToken()).resolves.toBe("test-login-access-token-1");
+    await auth.logout();
+    expect(file.listProfiles()).toEqual([]);
+  });
+
   describe.each(["disabled", "locked", "missing"] as const)("with a %s keychain session", (failure) => {
     it("reports the old grant and saves the replacement in the private file", async () => {
       const { auth, keychain } = await unavailableKeychainAuth(failure);
@@ -316,6 +360,9 @@ describe("CLI OAuth authentication", () => {
       expect(stderr).toHaveBeenCalledWith(
         "The previous keychain session could not be read. Its OAuth grant may remain active.\n",
       );
+      if (failure === "disabled") {
+        expect(stderr).toHaveBeenCalledWith(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.\n`);
+      }
       expect(stdout).not.toHaveBeenCalled();
       await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-login-access-token-1");
       expect(keychain.set).toHaveBeenCalledOnce();
@@ -325,7 +372,11 @@ describe("CLI OAuth authentication", () => {
 
     it("clears the local pointer and reports that it could not revoke the grant", async () => {
       const { auth } = await unavailableKeychainAuth(failure);
-      await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
+      const logout = auth.logout();
+      await expect(logout).rejects.toMatchObject({ code: "revocation_unavailable" });
+      if (failure === "disabled") {
+        await expect(logout).rejects.toThrow(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.`);
+      }
       expect(credentials().listProfiles()).toEqual([]);
       expect(provider.state.revocations).toEqual([]);
       await expect(auth.logout()).resolves.toBeUndefined();
@@ -333,8 +384,7 @@ describe("CLI OAuth authentication", () => {
   });
 
   it.each(["before", "after"] as const)("keeps a rotation when keychain writes start failing %s the provider refreshes", async (stage) => {
-    const { entries, keychain } = memoryKeychain();
-    const auth = await loggedInAuth({ keychain });
+    const { auth, entries, keychain } = await loggedInWithKeychain();
     const fail = () => keychain.set.mockRejectedValue(new Error("test-keychain-write-failure"));
     if (stage === "before") fail();
     else provider.state.beforeRefreshResponse = async () => { fail(); };

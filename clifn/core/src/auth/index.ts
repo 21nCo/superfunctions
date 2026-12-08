@@ -25,7 +25,7 @@ export interface CliAuthOptions {
   /** Defaults to writing the verification URI and user code to stderr. */
   promptDevice?: (prompt: DevicePrompt) => void;
   openBrowser?: (url: string) => void | Promise<void>;
-  /** Report incomplete revocation after replacing a session. Defaults to stderr. */
+  /** Report incomplete revocation or keychain cleanup after replacing a session. Defaults to stderr. */
   onRevocationWarning?: (warning: CliAuthError) => void;
   /** Resolve account identity with the app's authenticated account API.
    * The login result uses null when no resolver is supplied. */
@@ -53,8 +53,10 @@ export interface CliAuth {
    * A token outside the current session's latest rotation yields session_changed. */
   getAccessToken(options?: { rejectedToken?: string }): Promise<string>;
   /** Revoke the grant and clear its saved credentials. Safe to call again.
-   * Throws revocation_unavailable or revocation_unsupported after clearing an
-   * inaccessible or unsupported session. Pass revoke: false for local cleanup. */
+   * Throws revocation_unavailable or revocation_unsupported after removing the
+   * profile for an inaccessible or unsupported session. With revoke: false,
+   * only remove local credentials. Both modes report a failed native delete as
+   * keychain_cleanup_incomplete, or include it in the revocation error message. */
   logout(options?: { revoke?: boolean }): Promise<void>;
 }
 
@@ -104,8 +106,7 @@ async function revokeSession(
   }
 }
 
-function reportLoginWarning(code: RevocationWarning, report?: CliAuthOptions["onRevocationWarning"]): void {
-  const warning = new CliAuthError(code, revocationWarnings[code]);
+function reportLoginWarning(warning: CliAuthError, report?: CliAuthOptions["onRevocationWarning"]): void {
   if (report) {
     try {
       report(warning);
@@ -164,7 +165,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         revokeSession(fetcher, endpoints, { clientId, ...credentials }).catch(() => undefined);
       const tokens = await tokenResponse(exchange, grant.scopes, { revokeInvalidGrant });
       const session: Session = { ...client, ...tokens, account: null };
-      let warning: RevocationWarning | undefined;
+      let warnings: { revocation: RevocationWarning | undefined; cleanup: CliAuthError | undefined };
       try {
         if (options.resolveAccount) {
           try {
@@ -177,23 +178,27 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             throw new CliAuthError("account_lookup_failed", "Could not resolve the CLI OAuth account.");
           }
         }
-        warning = await store.lock(async () => {
+        warnings = await store.lock(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
           const previous = await loadForSessionChange();
-          let incomplete: RevocationWarning | undefined = previous === null ? "revocation_unavailable" : undefined;
+          let revocation: RevocationWarning | undefined = previous === null ? "revocation_unavailable" : undefined;
           if (previous && !sameGrant(previous.session, session)) {
             const previousEndpoints = previous.session.issuer === issuer
               ? endpoints : await discover(fetcher, previous.session.issuer, signal);
-            incomplete = await revokeSession(fetcher, previousEndpoints, previous.session);
+            revocation = await revokeSession(fetcher, previousEndpoints, previous.session);
           }
-          await store.replace(session, { forceFile: previous === null });
-          return incomplete;
+          const cleanup = await store.replace(session, { forceFile: previous === null });
+          return { revocation, cleanup };
         });
       } catch (error) {
         await revokeInvalidGrant(tokens);
         throw error;
       }
-      if (warning) reportLoginWarning(warning, options.onRevocationWarning);
+      const { revocation, cleanup } = warnings;
+      if (revocation) {
+        reportLoginWarning(new CliAuthError(revocation, revocationWarnings[revocation]), options.onRevocationWarning);
+      }
+      if (cleanup) reportLoginWarning(cleanup, options.onRevocationWarning);
       return { account: session.account, scopes: session.scopes };
     },
 
@@ -239,17 +244,24 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
 
     logout({ revoke = true } = {}) {
       return store.lock(async () => {
-        if (revoke === false) return store.clear();
-        const stored = await loadForSessionChange();
-        if (stored === undefined) return;
-        let warning: RevocationWarning | undefined = "revocation_unavailable";
-        if (stored) {
-          const { session } = stored;
-          const endpoints = await discover(fetcher, session.issuer);
-          warning = await revokeSession(fetcher, endpoints, session);
+        let warning: RevocationWarning | undefined;
+        if (revoke !== false) {
+          const stored = await loadForSessionChange();
+          if (stored === undefined) return;
+          if (stored) {
+            const { session } = stored;
+            const endpoints = await discover(fetcher, session.issuer);
+            warning = await revokeSession(fetcher, endpoints, session);
+          } else {
+            warning = "revocation_unavailable";
+          }
         }
-        await store.clear();
-        if (warning) throw new CliAuthError(warning, `Local OAuth credentials were cleared. ${revocationWarnings[warning]}`);
+        const cleanup = await store.clear();
+        if (warning) {
+          const message = `The local OAuth profile was removed. ${revocationWarnings[warning]}`;
+          throw new CliAuthError(warning, cleanup ? `${message} ${cleanup.message}` : message);
+        }
+        if (cleanup) throw cleanup;
       });
     },
   };
