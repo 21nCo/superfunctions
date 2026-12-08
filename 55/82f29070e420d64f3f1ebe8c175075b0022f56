@@ -1,0 +1,33 @@
+flowfn/python/README.md
+  s_d8beb502e9e499::t_d3d41b999c453f 217
+flowfn/python/flowfn/scheduler/__init__.py
+  s_d8beb502e9e499::t_bfc05d9e0494bf 11,175,182-189
+flowfn/python/tests/test_cron.py
+  s_de10b52f50c671::t_b12e37c323a4aa 211-214,237-241,246,248,252-260,262-267,270-272,312-313
+flowfn/python/tests/test_redis_workflow_commit.py
+  s_de10b52f50c671::t_4a947a2b0b52e9 1,6,18-19,25-29,31-38,46-47,52-59,61,65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5582f29070e420d64f3f1ebe8c175075b0022f56",
+  "prompts": {},
+  "sessions": {
+    "s_d8beb502e9e499": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2485a-b0c7-7be0-8561-bfd2a2b016e1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_de10b52f50c671": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99233181-42b6-4cb4-8e59-6bbfe1eb1591",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

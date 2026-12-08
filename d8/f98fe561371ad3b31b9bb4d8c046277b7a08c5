@@ -1,0 +1,19 @@
+scripts/architecture/import-boundaries.mjs
+  s_7bccdc008abed6::t_18edab507a9089 63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8f98fe561371ad3b31b9bb4d8c046277b7a08c5",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

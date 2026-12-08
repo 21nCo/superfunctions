@@ -1,0 +1,25 @@
+scripts/architecture/package-exports.mjs
+  s_7bccdc008abed6::t_b9e1295876467f 39
+scripts/architecture/import-boundaries.mjs
+  s_7bccdc008abed6::t_b9e1295876467f 76-79
+scripts/verify-public-boundary.mjs
+  s_7bccdc008abed6::t_b9e1295876467f 540,554,835,837,840
+scripts/architecture/public-api.mjs
+  s_7bccdc008abed6::t_b9e1295876467f 48,52-54,240-243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b400f9efb72e22442b561bf3326d85c7130afc2f",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

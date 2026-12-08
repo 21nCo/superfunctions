@@ -1,0 +1,23 @@
+packages/db/src/testing/sqlite-inspection-fixture.mjs
+  s_b4190e42c91b4c::t_3542c6811e4e17 39-40
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_b4190e42c91b4c::t_2b23f372c36b95 5-10,24,47-51,63-79,114-115,118-127,129-130,132,135
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_b4190e42c91b4c::t_bde9af6c2e3747 15-17,33,59,84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2249cf43d4a2d96ed341b2728f1849f1c7dc449c",
+  "prompts": {},
+  "sessions": {
+    "s_b4190e42c91b4c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251cb-e270-72c1-a15d-193c133a866e",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

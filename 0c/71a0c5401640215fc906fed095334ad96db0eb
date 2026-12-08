@@ -1,0 +1,19 @@
+packages/db/src/adapter/types.ts
+  s_abb3fe3704fb33::t_6928c93d1e7004 429-436
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c71a0c5401640215fc906fed095334ad96db0eb",
+  "prompts": {},
+  "sessions": {
+    "s_abb3fe3704fb33": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c96ac1a2-5afa-4d0b-a0f7-987e3021a087",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

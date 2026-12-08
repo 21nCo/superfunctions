@@ -1,0 +1,21 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_481089a15afccd::t_badc8998991492 567-579,672-696,699,701,704-705,709-710,713,814,822-823,825-826
+packages/cli/src/utils/introspection.ts
+  s_481089a15afccd::t_edb545759b9ad4 94-114,141,143-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8b736bc401048e6f3f2bd4452e7561e9026ba033",
+  "prompts": {},
+  "sessions": {
+    "s_481089a15afccd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25048-9156-7a02-8954-300bc7e8b10b",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

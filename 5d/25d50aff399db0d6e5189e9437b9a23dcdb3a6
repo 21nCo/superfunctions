@@ -1,0 +1,27 @@
+scripts/generate-uifn-phase-11.mjs
+  s_39a868e1585a27::t_1889570665d1b5 54,69-73,88
+uifn/evidence/generated/phase-11/phase-11-react-compounds.json
+  s_39a868e1585a27::t_bf8c2858c52ed4 7
+uifn/react/src/generated/select.tsx
+  s_39a868e1585a27::t_34f817debbc001 16,116
+uifn/react/src/internal/compound.tsx
+  s_39a868e1585a27::t_c1c124ff6c6594 536-553,563,589-590
+uifn/react/src/internal/native-select.tsx
+  s_39a868e1585a27::t_248f357eb76411 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d25d50aff399db0d6e5189e9437b9a23dcdb3a6",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

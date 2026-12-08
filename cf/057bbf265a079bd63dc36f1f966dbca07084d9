@@ -1,0 +1,43 @@
+uifn/solid/src/internal/compound.tsx
+  s_9bba65852c3495::t_1a4513c9440a6b 660-665,673-676,678-686
+package-lock.json
+  s_9b0585b5bdc997::t_e8ba2b784dbe77 68863
+scripts/verify-uifn-phase-16-contract.test.mjs
+  s_9b0585b5bdc997::t_e4cebe91b18412 44
+uifn/bare/CHANGELOG.md
+  s_9b0585b5bdc997::t_798877b4ed76ce 3-6
+uifn/bare/package.json
+  s_9b0585b5bdc997::t_384b6c4fae4223 3
+uifn/core/src/parts.ts
+  s_9b0585b5bdc997::t_b3e00efc236111 632-634
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_9b0585b5bdc997::t_6bcc1c07065c1e 23-44
+uifn/svelte/README.md
+  s_9b0585b5bdc997::t_e37b5aca067766 69,71
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_9b0585b5bdc997::t_75aaaea62dd69a 137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf057bbf265a079bd63dc36f1f966dbca07084d9",
+  "prompts": {},
+  "sessions": {
+    "s_9b0585b5bdc997": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_9b0585b5bdc997",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_9bba65852c3495": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a253a3-3450-7fc3-b862-c19fc21f9cf5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

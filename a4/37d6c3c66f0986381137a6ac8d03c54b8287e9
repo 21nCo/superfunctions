@@ -1,0 +1,20 @@
+uifn/core/src/primitives/field.ts
+  h_bdc5b81c173ee9 63-129
+uifn/core/src/primitives/foundation-extensions.ts
+  h_bdc5b81c173ee9 4,300-301,316-317,329-331,334,345
+uifn/core/src/primitives/index.ts
+  h_bdc5b81c173ee9 212-221
+uifn/core/src/primitives/input.ts
+  h_bdc5b81c173ee9 4,9-10,17-18,22-24,26,35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a437d6c3c66f0986381137a6ac8d03c54b8287e9",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,66 @@
+iconfn/typescript/scripts/packed-consumer.mjs
+  s_79ecff1a9a0c10::t_ade8ce1f8d23ae 2-3,9,12,14,17,23,25,28,30-43,54-61,63-65,72-77,86,90,93-94,96-107,129-164
+  s_79ecff1a9a0c10::t_545a2f1cc70917 121-125,127
+package.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 18-19
+iconfn/cli/src/cli.ts
+  s_79ecff1a9a0c10::t_545a2f1cc70917 13
+  s_79ecff1a9a0c10::t_5daa06cef655a0 3,5-12,14
+iconfn/cli/tsconfig.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1-4
+iconfn/bare/index.d.ts
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1
+iconfn/typescript/src/command.ts
+  s_79ecff1a9a0c10::t_545a2f1cc70917 122,124
+iconfn/cli/README.md
+  s_79ecff1a9a0c10::t_14f7f5ea32fb0f 1-26
+iconfn/cli/package.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1-43
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_80f1b87b90cbec 102-103,173-177
+  s_79ecff1a9a0c10::t_14f7f5ea32fb0f 3,15-16,18-20,43-44,226
+iconfn/bare/bin/cli.mjs
+  s_79ecff1a9a0c10::t_ffbb733adb1dfd 1-135
+release-packages.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 216-218
+superfunctions.owners.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 130-131
+iconfn/bare/front-door.template.md
+  s_79ecff1a9a0c10::t_14f7f5ea32fb0f 1-55
+iconfn/typescript/package.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 33
+iconfn/bare/index.js
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1
+iconfn/bare/README.md
+  s_79ecff1a9a0c10::t_c14f7c6cb1458e 1-289
+iconfn/bare/test/front-door.test.mjs
+  s_79ecff1a9a0c10::t_ffbb733adb1dfd 1-35
+iconfn/cli/turbo.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1-9
+iconfn/bare/package.json
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1-31
+iconfn/README.md
+  s_79ecff1a9a0c10::t_14f7f5ea32fb0f 3,5-7
+iconfn/typescript/tsup.config.ts
+  s_79ecff1a9a0c10::t_5daa06cef655a0 3-11
+iconfn/cli/tsup.config.ts
+  s_79ecff1a9a0c10::t_5daa06cef655a0 1-10
+package-lock.json
+  s_79ecff1a9a0c10::t_fe19e93b5b1d0b 23-24,15770-15855,29417,31435-31438,31479,31495,41044,42195,42224,42254,42268,42283,46305-46308,49928,51387,54150,55764,55790,55800,55814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b6aad2ac4b102db822bee0e8b6e1acdd5f9ac44",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

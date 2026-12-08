@@ -1,0 +1,44 @@
+uifn/registry/package.json
+  s_0b69746b0c6e0a::t_4eecc809cee874 38-39,43
+uifn/registry/src/__tests__/registry-cli.test.ts
+  s_0b69746b0c6e0a::t_91e1f06e6ace21 2-3,6,210,213-214,217-223,226-245,249-277
+uifn/registry/src/index.ts
+  s_0b69746b0c6e0a::t_9f8240ae640692 12-21
+uifn/registry/src/lockfile.ts
+  s_0b69746b0c6e0a::t_2e651f1ac6694d 72-75,77-79,83
+uifn/registry/src/plan.ts
+  s_0b69746b0c6e0a::t_8747a1b7c3274c 3,8,122-123,125-127,129-140,216,222-226,241,250,258,271-275,277,288,307,317-318,343
+uifn/registry/src/diff.ts
+  s_0b69746b0c6e0a::t_a47c097381b802 35,38
+  s_0b69746b0c6e0a::t_b1af1214c534ac 2-4,32-34,42,46-47,51
+uifn/registry/src/update.ts
+  s_0b69746b0c6e0a::t_fd438662203dfb 2-3,7,28-30,39-40,42,47-50,59-61,63-67
+  s_0b69746b0c6e0a::t_9f598a2d877960 26,62
+  s_d64a464c67eb60::t_f24f4e69b4827e 68
+package-lock.json
+  s_0b69746b0c6e0a::t_9bd436f32e9cda 71439-71440,71447
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c6df7447c864b9f3fe5b4a4afa6d398d428ad8aa",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d64a464c67eb60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2335ea11-1127-4b1d-a140-919d62f04beb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

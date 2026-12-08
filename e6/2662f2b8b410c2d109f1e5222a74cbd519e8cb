@@ -1,0 +1,22 @@
+uifn/bare/package.json
+  h_bdc5b81c173ee9 33
+uifn/create/package.json
+  h_bdc5b81c173ee9 26
+uifn/registry/CHANGELOG.md
+  h_bdc5b81c173ee9 3-6
+uifn/registry/package.json
+  h_bdc5b81c173ee9 3
+uifn/storybook/package.json
+  h_bdc5b81c173ee9 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e62662f2b8b410c2d109f1e5222a74cbd519e8cb",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

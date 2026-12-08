@@ -1,0 +1,39 @@
+iconfn/typescript/src/targets/sprite-react.ts
+  s_79ecff1a9a0c10::t_a30d222666d65e 5,19-20,26,35
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_42f6853c41ac6f 76-79,86-88
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_79ecff1a9a0c10::t_a30d222666d65e 7,17-18,25,33
+iconfn/typescript/test/fixtures/render-react.cjs
+  s_79ecff1a9a0c10::t_42f6853c41ac6f 52,55,62-63,68
+iconfn/typescript/src/config.ts
+  s_79ecff1a9a0c10::t_a30d222666d65e 116,121
+iconfn/typescript/src/targets/sprite.ts
+  s_79ecff1a9a0c10::t_a30d222666d65e 15,18,24,28
+  s_79ecff1a9a0c10::t_42f6853c41ac6f 32-34
+iconfn/typescript/src/generate/core.ts
+  s_79ecff1a9a0c10::t_a30d222666d65e 4,19,37-51
+iconfn/typescript/test/sprite.test.ts
+  s_79ecff1a9a0c10::t_eca432e5d5aee6 76
+  s_79ecff1a9a0c10::t_42f6853c41ac6f 90,92-93,101,103-105,107,121
+  s_79ecff1a9a0c10::t_a30d222666d65e 2,9-11
+  s_79ecff1a9a0c10::t_4fa2592ffa7c2d 12
+iconfn/typescript/test/svelte.test.ts
+  s_79ecff1a9a0c10::t_42f6853c41ac6f 73-74,100,106-107,114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8d097120c0da9194b581b8c2bc6374957c5488b",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

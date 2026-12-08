@@ -1,0 +1,29 @@
+flowfn/typescript/src/adapters/postgres/postgres.test.ts
+  s_2d8195cc864dd1::t_5d4c33bbea3032 28,54
+flowfn/typescript/src/adapters/redis.test.ts
+  s_2d8195cc864dd1::t_564ff5d910fe0f 19,234
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_2d8195cc864dd1::t_daf993fef4c0d5 61-79,85,89,92-97
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_2d8195cc864dd1::t_3d4757c7f8e691 1-210
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_2d8195cc864dd1::t_8f1ea8096e9423 1-118
+flowfn/typescript/src/storage/workflow-control.test.ts
+  s_2d8195cc864dd1::t_60764565fb582b 5,7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "875b9261e58136aa4c39e0537e974e4204a4f9e5",
+  "prompts": {},
+  "sessions": {
+    "s_2d8195cc864dd1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24595-9d88-7a82-b124-c5b8c849e04f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
