@@ -243,6 +243,257 @@ ${source}
     expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
   });
 
+  it("normalizes only relative sprite wrapper specifiers", async () => {
+    file("src/app.tsx", [
+      "import { Icon as Mark } from './sprite/./Icon';",
+      "import { Icon as Unrelated } from './other/./Icon';",
+      "import { Icon as Alias } from '$lib/sprite/./Icon';",
+      "const view = <><Mark name='test-house'/><Unrelated name='unknown'/><Alias name='unknown'/></>;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it("keeps TypeScript namespace bindings inside the namespace", async () => {
+    const path = "src/namespace.tsx";
+    file(path, [
+      "import { Icon as Mark } from '$lib/sprite/Icon';",
+      "namespace Preview { export const Mark = Other; const inside = <Mark name='local'/>; }",
+      "const outside = <Mark name='missing-symbol'/>;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }],
+      unused: [],
+      unknown: [{ file: path, line: 2, kind: "sprite" }],
+    });
+  });
+
+  it("preserves Unicode wrapper aliases and limits dotted namespace bindings to their namespace", async () => {
+    const path = "src/dotted.tsx";
+    file(path, [
+      "import { Icon as Píctogram } from '$lib/sprite/Icon';",
+      "namespace Preview.Píctogram { export const demo = 1; }",
+      "const outside = <Píctogram name='missing-symbol'/>;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }],
+      unused: ["test:arrow", "test:house", "test:star", "test:unused"], unknown: [],
+    });
+  });
+
+  it("shares exported namespace bindings without leaking private bindings between blocks", async () => {
+    const path = "src/merged.tsx";
+    file(path, [
+      "import { Icon as Mark, Icon as OtherMark } from '$lib/sprite/Icon';",
+      "namespace Preview { export const Mark = Card; const OtherMark = Card; }",
+      "namespace Preview { export const view = <><Mark name='local'/><OtherMark name='missing-symbol'/></>; }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }],
+      unused: [], unknown: [{ file: path, line: 3, kind: "sprite" }],
+    });
+  });
+
+  it("preserves private enclosing bindings in an exported child namespace", async () => {
+    const path = "src/enclosed.tsx";
+    file(path, [
+      "import { Icon as Mark } from '$lib/sprite/Icon';",
+      "namespace Preview { const Mark = Card; export namespace Child { export const inside = <Mark name='local'/>; } }",
+      "const outside = <Mark name='missing-symbol'/>;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }],
+      unused: [], unknown: [{ file: path, line: 2, kind: "sprite" }],
+    });
+  });
+
+  it("learns icon props across blocks that share one exported component", async () => {
+    const path = "src/merged-props.tsx";
+    file(path, [
+      "namespace Preview { export const Tile = Card; const a = <Tile icon='test:house'/>; }",
+      "namespace Preview { const b = <Tile {...props}/>; }",
+      "namespace Another { const Tile = Card; const c = <Tile {...props}/>; }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 2, kind: "prop" }] });
+  });
+
+  it("ignores a require function introduced by an import-equals alias", async () => {
+    const path = "src/require.ts";
+    file(path, ["import require = Preview.load;", "const card = require('$lib/icons').Missing;"].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it("shares an exported import-equals alias across namespace blocks", async () => {
+    const path = "src/namespace-require.ts";
+    file(path, [
+      "namespace Preview { export import require = Loader.load; }",
+      "namespace Preview { export const card = require('$lib/icons').Missing; }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it.each([["tsx", "Tile"], ["svelte", "Tile"], ["tsx", "UI.Tile"], ["svelte", "UI.Tile"]])(
+    "reports only spreads on known icon components in %s using %s", async (extension, component) => {
+    const path = `src/spread.${extension}`;
+    const jsx = extension === "tsx";
+    if (!jsx) linkFixturePackage(project, "svelte");
+    const view = (content: string) => jsx ? `const view = <>\n${content}\n</>;` : content;
+    const explicit = `<${component} icon="test:house"/>`;
+    const unrelated = '<Other {...props}/>';
+    file(path, view(`${explicit}\n${unrelated}`));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+    file(path, view(`<${component} {...props}/>\n${explicit}\n${unrelated}`));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: jsx ? 2 : 1, kind: "prop" }] });
+  });
+
+  it("does not infer a spread's props from a shadowed component with the same name", async () => {
+    file("src/app.tsx", [
+      "import Tile from 'test-design-system';",
+      "const outer = <Tile icon='test:house'/>;",
+      "function preview(Tile) { return <Tile {...props}/>; }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it("recognizes named CommonJS members, destructuring and re-exports of configured icons", async () => {
+    const path = "src/modules.ts";
+    file(path, [
+      "const { TestHouse: Home } = require('$lib/icons');",
+      "let Arrow; ({ TestArrow: Arrow } = require('$lib/icons'));",
+      "export { StarMark as Star, Missing, type TypeOnly } from '$lib/icons';",
+      "const Unrelated = require('$lib/other').Missing;",
+      "function method(require) { return require('$lib/icons').Missing; }",
+      "export { Outside } from '$lib/other';",
+      "const House = require('$lib/icons')['TestHouse'];",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "import", name: "Missing" }], unused: ["test:unused"], unknown: [],
+    });
+  });
+
+  it("reports both TypeScript import-equals CommonJS namespace forms as unknown", async () => {
+    const path = "src/import-equals.cts";
+    configure({ check: { ...definitions.check, include: ["src/*.cts"] } });
+    file(path, [
+      "import icons = require('$lib/icons');",
+      "export import exported = require('$lib/icons');",
+      "import unrelated = require('$lib/other');",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({
+      missing: [], unused: [], unknown: [1, 2].map((line) => ({ file: path, line, kind: "import" })),
+    });
+  });
+
+  it.each([
+    "[require('$lib/icons').Missing](require)",
+    "decorated(@(require('$lib/icons').Missing) require: unknown)",
+  ])("evaluates method keys and parameter decorators outside the parameter scope: %s", async (signature) => {
+    const path = "src/computed.ts";
+    file(path, `class Preview { ${signature} { return require('$lib/icons').Inner; } }`);
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"],
+    });
+  });
+
+  it("uses the each binding within a Svelte key and isolates module scope", async () => {
+    const path = "src/scopes.svelte";
+    linkFixturePackage(project, "svelte");
+    file(path, [
+      "<script module>const external = require('$lib/icons').Missing;</script>",
+      "{#each loaders as require (require('$lib/icons').Skipped)}<span/>{/each}",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [], unused: ["test:arrow", "test:house", "test:star", "test:unused"],
+    });
+    file(path, [
+      "<script module>const external = require('$lib/icons').Missing;</script>",
+      "<script>var require = lookup; const ignored = require('$lib/icons').Inner;</script>",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "Missing" }]);
+  });
+
+  it("does not infer props across unresolved this receivers", async () => {
+    file("src/receivers.tsx", [
+      "class First { render() { return <this.Tile icon='test:house'/>; } }",
+      "class Second { render() { return <this.Tile {...props}/>; } }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it.each([
+    "export type Slot = string;",
+    "import Slot = Types.Slot; export interface Props { slot: Slot }",
+  ])("keeps the outer component when a nested namespace is erased: %s", async (declaration) => {
+    const path = "src/erased.tsx";
+    file(path, [
+      "namespace Types { export type Slot = string; }",
+      "declare function Tile(props: { icon: string }): unknown;",
+      "const usage = <Tile icon='test:house'/>;",
+      "namespace Preview {",
+      `  namespace Tile { ${declaration} }`,
+      "  const props = { icon: 'test:arrow' };",
+      "  export const view = <Tile {...props}/>;",
+      "}",
+    ].join("\n"));
+    expect(await run("--json", "--unused-fail")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 7, kind: "prop" }] });
+  });
+
+  it("recognizes optional CommonJS loads of the configured specifier", async () => {
+    const path = "src/optional.cts";
+    configure({ check: { ...definitions.check, include: ["src/*.cts"] } });
+    file(path, "const card = require?.('$lib/icons').Missing;");
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 1, kind: "import", name: "Missing" }]);
+  });
+
+  it("recognizes static computed CommonJS members and keeps a consumed assignment unknown", async () => {
+    const path = "src/computed.ts";
+    file(path, [
+      'const Missing = require("$lib/icons")[`Missing`];',
+      "const { ['Test' + 'Arrow']: Arrow } = require('$lib/icons');",
+      "let TestHouse; const selected = ({ TestHouse } = require('$lib/icons'))[selection];",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 1, kind: "import", name: "Missing" }],
+      unknown: [{ file: path, line: 3, kind: "import" }], unused: [],
+    });
+  });
+
+  it("reports unresolved module access to a configured target only", async () => {
+    const path = "src/modules.ts";
+    file(path, [
+      "const selection = require('$lib/icons')[choose()];",
+      "const result = import('$lib/' + 'icons');",
+      'const template = import(`$lib/${"icons"}`);',
+      "const other = import('$lib/' + 'other');",
+      "const unknown = import(variable);",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({
+      missing: [], unused: [], unknown: [1, 2, 3].map((line) => ({ file: path, line, kind: "import" })),
+    });
+  });
+
   it.each(["tsx", "svelte"])("reports dynamic names conservatively in %s", async (extension) => {
     const path = `src/dynamic.${extension}`;
     const uses = '<Icon name={chosen}/><Tile icon={ref}/><Icon name="unknown-after-spread" {...rest}/>';

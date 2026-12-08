@@ -5,6 +5,7 @@ import { createBillFn } from '../index.js';
 import { GRANT_SWEEP_RUN_LIMIT, LIFECYCLE_CLAIM_LEASE_MS, LIFECYCLE_INLINE_DELIVERY_MS } from '../lifecycle.js';
 import type {
   BillFnCatalog,
+  BillFnEntitlementSnapshot,
   BillFnLifecycleEvent,
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
@@ -44,8 +45,8 @@ const DAY = 24 * HOUR_MS;
 type ProviderState = { status: SubscriptionStatus; periodEnd: string; autoRenew: boolean; periodStart?: string };
 
 function createProvider(state: ProviderState): BillFnProviderAdapter {
-  const billingState = (providerSubscriptionId: string) => ({
-    subscriptionStatus: state.status,
+  const billingState = (providerSubscriptionId: string, status = state.status) => ({
+    subscriptionStatus: status,
     checkoutStatus: 'succeeded' as const,
     providerSubscriptionId,
     providerChargeId: `charge_${providerSubscriptionId}`,
@@ -61,7 +62,7 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
       cancelSubscription: true,
       syncSubscription: true,
       restorePurchases: false,
-      webhookIngestion: false
+      webhookIngestion: true
     },
     async createCheckout(input) {
       return { status: 'requires_action', providerCheckoutId: `checkout_${input.checkoutSessionId}` };
@@ -75,11 +76,33 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
     async cancelSubscription(input) {
       state.autoRenew = false;
       return { operationStatus: 'applied', billingState: billingState(input.subscription.providerSubscriptionId!) };
+    },
+    async parseWebhook(input) {
+      const event = JSON.parse(input.rawBody) as {
+        id: string;
+        providerSubscriptionId: string;
+        status: SubscriptionStatus;
+        occurredAt: string;
+      };
+      return [{
+        providerEventId: event.id,
+        type: 'subscription.updated',
+        signatureVerified: true,
+        occurredAt: event.occurredAt,
+        providerSubscriptionId: event.providerSubscriptionId,
+        billingState: billingState(event.providerSubscriptionId, event.status),
+        raw: event
+      }];
     }
   };
 }
 
-function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | null; clock?: { current: Date } } = {}) {
+function setup(options: {
+  db?: Adapter;
+  onEvent?: BillFnLifecycleEventHandler | null;
+  clock?: { current: Date };
+  metrics?: Parameters<typeof createBillFn>[0]['metrics'];
+} = {}) {
   const db = options.db ?? memoryAdapter({ debug: false });
   const clock = options.clock ?? { current: new Date('2026-11-10T00:00:00.000Z') };
   const delivered: BillFnLifecycleEvent[] = [];
@@ -96,7 +119,8 @@ function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | 
     catalog,
     providers: { dodo: createProvider(providerState) },
     now: () => clock.current,
-    onEvent
+    onEvent,
+    metrics: options.metrics
   });
   const subject = { principalId: PRINCIPAL };
   return {
@@ -115,7 +139,22 @@ function setup(options: { db?: Adapter; onEvent?: BillFnLifecycleEventHandler | 
       const checkoutSessionId = created.data.checkoutSession.checkoutSessionId;
       const verified = await billfn.verifyCheckout({ subject, checkoutSessionId });
       if (!verified.ok) throw new Error('expected verification');
-      return { checkoutSessionId, subscriptionId: verified.data.subscription!.id };
+      const subscription = verified.data.subscription;
+      return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
+    },
+    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus) {
+      return billfn.handleWebhook({
+        provider: 'dodo',
+        headers: new Headers(),
+        rawBody: JSON.stringify({ id, providerSubscriptionId, status, occurredAt: clock.current.toISOString() })
+      });
+    },
+    snapshot() {
+      return db.findOne<BillFnEntitlementSnapshot>({
+        model: 'entitlementSnapshots',
+        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+        namespace: 'billfn'
+      });
     },
     trial(expiresInMs: number) {
       return billfn.services.grants.create({
@@ -164,6 +203,8 @@ function faultyLifecycleDb(base: Adapter = memoryAdapter({ debug: false }), opti
     update: false,
     settle: false,
     snapshot: false,
+    grants: false,
+    pauseGrantRead: null as Promise<void> | null,
     /** Deleting outbox rows fails (with a failed state write: the process stopped before it released them). */
     release: false,
     /** The next subscription update fails before it applies, or applies and then fails. */
@@ -182,8 +223,15 @@ function faultyLifecycleDb(base: Adapter = memoryAdapter({ debug: false }), opti
     /** Fails each create this matches. */
     failCreate: null as ((model: string, data: Record<string, any>) => boolean) | null
   };
-  const faulty = <A extends Pick<Adapter, 'create' | 'updateMany' | 'deleteMany'>>(adapter: A): A => ({
+  const faulty = <A extends Pick<Adapter, 'create' | 'updateMany' | 'deleteMany' | 'findMany'>>(adapter: A): A => ({
     ...adapter,
+    async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
+      if (params.model === 'entitlementGrants') {
+        if (faults.grants) throw new Error('grant read unavailable');
+        if (faults.pauseGrantRead) await faults.pauseGrantRead;
+      }
+      return adapter.findMany<T>(params);
+    },
     async deleteMany(params: Parameters<Adapter['deleteMany']>[0]) {
       if (faults.release && params.model === 'lifecycleEvents') throw new Error('process stopped');
       return adapter.deleteMany(params);
@@ -523,6 +571,193 @@ describe('lifecycle events report changes, not stored state', () => {
 
     expect(env.delivered).toEqual([]);
     expect(await env.rows()).toEqual([]);
+  });
+});
+
+describe('paid snapshots and grant reads', () => {
+  function setupPaidWithGrant({ transactions = true, lifecycle = true } = {}) {
+    const { db, faults } = faultyLifecycleDb(undefined, { transactions });
+    const track = vi.fn<(event: string) => void>();
+    const env = setup({ db, onEvent: lifecycle ? undefined : null, metrics: { track } });
+
+    function beginNextWrite() {
+      env.delivered.length = 0;
+      env.advance(MINUTE);
+    }
+
+    return {
+      env,
+      faults,
+      track,
+      beginNextWrite,
+      async startPaid({ withTrial = false } = {}) {
+        const monthly = await env.subscribe();
+        const trial = withTrial ? await env.trial(DAY) : null;
+        if (trial && !trial.ok) throw new Error('expected trial');
+        beginNextWrite();
+        return { monthly, grant: trial?.data.grant };
+      },
+      cancel(monthly: { providerSubscriptionId: string }) {
+        return env.providerEvent('monthly-canceled', monthly.providerSubscriptionId, 'canceled');
+      }
+    };
+  }
+
+  function paidCancellationNotice(subscriptionId: string) {
+    return expect.objectContaining({ cause: 'subscription', previousStatus: 'active', status: 'inactive', subscriptionId });
+  }
+
+  it.each([
+    { transactions: true, lifecycle: true },
+    { transactions: true, lifecycle: false },
+    { transactions: false, lifecycle: true },
+    { transactions: false, lifecycle: false }
+  ])('commits a cancellation despite a grant read fault (transactions: $transactions, lifecycle: $lifecycle)', async (mode) => {
+    const { env, faults, track, startPaid, cancel } = setupPaidWithGrant(mode);
+    const { monthly } = await startPaid({ withTrial: true });
+    const { subscriptionProvider, quotaProvider } = env.billfn;
+    const quota = { ...env.subject, requestedBytes: 1 };
+
+    faults.grants = true;
+    const canceled = await cancel(monthly);
+    expect(canceled.ok && canceled.data.processed).toBe(1);
+    const paid = await env.snapshot();
+    expect(paid).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+    expect(paid).not.toHaveProperty('grant');
+    expect(track.mock.calls.filter(([event]) => event === 'billfn.entitlement.event_grants_unavailable'))
+      .toHaveLength(mode.lifecycle ? 1 : 0);
+    await expect(subscriptionProvider.isActive(env.subject)).rejects.toThrow('grant read unavailable');
+    await expect(subscriptionProvider.hasFeature(env.subject, 'memotron')).rejects.toThrow('grant read unavailable');
+    await expect(quotaProvider.checkQuota(quota)).rejects.toThrow('grant read unavailable');
+    expect(env.ofType('entitlement.changed').map(({ data }) => data))
+      .toEqual(mode.lifecycle ? [paidCancellationNotice(monthly.subscriptionId)] : []);
+
+    faults.grants = false;
+    const recovered = await env.billfn.getEntitlements(env.subject);
+    expect(recovered.ok && recovered.data.entitlements).toMatchObject({
+      status: 'trialing',
+      grant: { kind: 'trial' }
+    });
+    env.advance(DAY);
+    expect(await subscriptionProvider.isActive(env.subject)).toBe(false);
+    expect(await subscriptionProvider.hasFeature(env.subject, 'memotron')).toBe(false);
+    expect(await quotaProvider.checkQuota(quota)).toMatchObject({ allowed: false, reason: 'subscription_inactive' });
+  });
+
+  it.each([
+    { transactions: true, lateFailure: false },
+    { transactions: false, lateFailure: true }
+  ])('commits a cancellation before a stalled grant read settles (transactions: $transactions)', async ({ transactions, lateFailure }) => {
+    const { env, faults, track, startPaid, cancel } = setupPaidWithGrant({ transactions });
+    const { monthly } = await startPaid({ withTrial: true });
+    let finishGrantRead!: () => void;
+    faults.pauseGrantRead = new Promise<void>((resolve, reject) => {
+      finishGrantRead = lateFailure ? () => reject(new Error('late grant read failure')) : resolve;
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const processed = vi.fn();
+    const cancellation = cancel(monthly).then(processed, processed);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(processed).toHaveBeenCalledWith(expect.objectContaining({ ok: true, data: expect.objectContaining({ processed: 1 }) }));
+      expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'inactive' });
+      expect(track).toHaveBeenCalledWith('billfn.entitlement.event_grants_unavailable', undefined);
+      const notices = structuredClone(env.ofType('entitlement.changed'));
+      expect(notices.map(({ data }) => data)).toEqual([paidCancellationNotice(monthly.subscriptionId)]);
+
+      finishGrantRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.ofType('entitlement.changed')).toEqual(notices);
+    } finally {
+      finishGrantRead();
+      vi.useRealTimers();
+      await cancellation;
+    }
+  });
+
+  it('reports the available grant on paid cancellation', async () => {
+    const { env, startPaid, cancel } = setupPaidWithGrant();
+    const { monthly, grant } = await startPaid({ withTrial: true });
+    if (!grant) throw new Error('expected trial');
+
+    await cancel(monthly);
+    expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
+      expect.objectContaining({
+        cause: 'projection',
+        grantId: grant.id,
+        previousPlanKey: 'nucleus',
+        previousStatus: 'active',
+        planKey: 'nucleus',
+        status: 'trialing',
+        features: catalog.plans[0]!.features,
+        limits: catalog.plans[0]!.limits
+      })
+    ]);
+  });
+
+  it('reports the trial as the previous entitlement when a checkout activates paid access', async () => {
+    const { env, beginNextWrite } = setupPaidWithGrant();
+    expect((await env.trial(DAY)).ok).toBe(true);
+    beginNextWrite();
+
+    const { subscriptionId } = await env.subscribe();
+    expect(env.ofType('entitlement.changed').map(({ data }) => data)).toEqual([
+      expect.objectContaining({
+        cause: 'subscription',
+        subscriptionId,
+        previousPlanKey: 'nucleus',
+        previousStatus: 'trialing',
+        planKey: 'nucleus',
+        status: 'active'
+      })
+    ]);
+  });
+
+  it('suppresses the notice when an inactive paid snapshot is created under the current trial', async () => {
+    const { env, beginNextWrite } = setupPaidWithGrant();
+    await env.trial(DAY);
+    env.providerState.status = 'expired';
+    beginNextWrite();
+
+    await env.subscribe();
+    expect(await env.snapshot()).toMatchObject({ status: 'inactive' });
+    expect(env.ofType('entitlement.changed')).toEqual([]);
+  });
+
+  it('suppresses the notice when a paid update under the same trial changes only inactive values', async () => {
+    const { env, startPaid, cancel } = setupPaidWithGrant();
+    env.providerState.status = 'expired';
+    const { monthly } = await startPaid({ withTrial: true });
+    // An inactive paid snapshot can still carry limits from an older catalog.
+    expect(await env.db.updateMany({
+      model: 'entitlementSnapshots',
+      where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+      data: { limits: { storage: 1000 } },
+      namespace: 'billfn'
+    })).toBe(1);
+
+    const canceled = await cancel(monthly);
+    expect(canceled.ok && canceled.data.processed).toBe(1);
+    expect(await env.snapshot()).toMatchObject({ status: 'inactive', limits: catalog.plans[0]!.limits });
+    expect(env.ofType('entitlement.changed')).toEqual([]);
+  });
+
+  it('reads a grant created during the paid compare-and-set', async () => {
+    const { env, faults, startPaid, cancel } = setupPaidWithGrant({ transactions: false });
+    const { monthly } = await startPaid();
+    faults.raceSnapshot = async () => {
+      await env.trial(DAY);
+    };
+
+    await cancel(monthly);
+    expect(await env.snapshot()).toMatchObject({ status: 'inactive' });
+    const result = await env.billfn.getEntitlements(env.subject);
+    expect(result.ok && result.data.entitlements).toMatchObject({ status: 'trialing', grant: { kind: 'trial' } });
+    const paidNotices = env.ofType('entitlement.changed').filter(({ data }) => data.cause !== 'grant.started');
+    expect(paidNotices.map(({ data }) => data)).toEqual([
+      expect.objectContaining({ cause: 'subscription', status: 'inactive' })
+    ]);
   });
 });
 

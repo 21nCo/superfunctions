@@ -1,5 +1,5 @@
 {
-  "catalogSha256": "b7c6c8b5ad0c3d7746fb04f3648794a3e7799cdd82c77eade6b06a893213da55",
+  "catalogSha256": "161d485d2ad69dd6a35574b24ce85dfd0c79451dda26f3730aa6b6715c9e59e7",
   "catalogVersion": "1.0.0",
   "deterministic": true,
   "generatorVersion": "1.0.0",
@@ -9,37 +9,37 @@
     {
       "bytes": 57938,
       "path": "adapter-coverage.json",
-      "sha256": "dc59f08a43f504014f6b058a8ec918a491b1a19810260801330ed117113201b3"
+      "sha256": "aaa99f60e94c2a9a3bb02a2e74b52a2388e88b31f79fc390bed0ea80bb2df2d1"
     },
     {
-      "bytes": 192256,
+      "bytes": 192365,
       "path": "anatomy-types.json",
-      "sha256": "3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15"
+      "sha256": "9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2"
     },
     {
-      "bytes": 554807,
+      "bytes": 554916,
       "path": "catalog.json",
-      "sha256": "f3a58bf3c424b0876860a49d99a0c05a8d3fc7c8de0116ac42c2db0d3c49cdcf"
+      "sha256": "1964e07eb0f9fc077eaf26bf31c4e06b43a57a258398dca6b0d7bac1a0b7c960"
     },
     {
       "bytes": 25118,
       "path": "core-exports.json",
-      "sha256": "c49009fce71494327661e8db4996c7f6cfc914a9a50d2a244f1899ceb9ac0f44"
+      "sha256": "8162564818c07a78e75c555a02a9720b2978019046b53f954fc366ba23a6c4ed"
     },
     {
       "bytes": 36798,
       "path": "docs-manifest.json",
-      "sha256": "d9124a148d5f4398c2422e49daea88d757b0f5d19589d976a5cc3d7dc52e49c9"
+      "sha256": "82cbc699423728e8e7cc67f45d7a9ad7f98d4596546d9ea9617b219e53a5ef1b"
     },
     {
       "bytes": 17946,
       "path": "implementation-ownership.json",
-      "sha256": "6fafcf1f3e7cde534237b0bdea403e9d2ebecb237694d9d78adbd924b7a7e8fa"
+      "sha256": "15a56bc573e21e2d0d15321b3f8cefe2aa21368ebc78a7e352527ecb2fd5363c"
     },
     {
       "bytes": 78747,
       "path": "package-exports.json",
-      "sha256": "9b10434f2316ed1fa35e100a8979ad4505b33ad3a9ff9297b2d5b20e09db5252"
+      "sha256": "e8c63d2c268437727c368ffda7b1b15389a9163519e1b851cce93b7c9ac97123"
     },
     {
       "bytes": 2355,
@@ -49,29 +49,29 @@
     {
       "bytes": 51958,
       "path": "registry-metadata.json",
-      "sha256": "db49350184d9ed7086aab78d173f702af1277659590fdcfe09cd47ebd50482b9"
+      "sha256": "2929d6f925b4b2b5f94b3a75a71217806624cfbbe9215a0ca75d8b068aaeaa85"
     },
     {
       "bytes": 24105,
       "path": "release-matrix.json",
-      "sha256": "97b01f5d2093651530cc1b300f672add9d87d0b314003742d60e6d9f7c0fbde9"
+      "sha256": "7e6ae33f1d0ecfd11b66371989f20652a540ee879b3a42d54d26ad4a5adb0ff2"
     },
     {
       "bytes": 25316,
       "path": "story-manifest.json",
-      "sha256": "be13fa03bc5e09ad9a71be72853fb6ab2b072e681d09fd3604ab8cdf71d5a5ce"
+      "sha256": "07b121f925528eaf5e41670f212eca82286e0b892398f7bce9133f173a0856e1"
     },
     {
       "bytes": 23871,
       "path": "swiftui-status.json",
-      "sha256": "bb2a74b8d66a842ecc83066e3271577f662fe3c748cad63bbf3a40e99173151c"
+      "sha256": "94960d540996ec4abb5d846970882977e2c76e5e5415529f79665a34c08e8f3c"
     },
     {
       "bytes": 18456,
       "path": "test-manifest.json",
-      "sha256": "6311a254dc31623181c8e7e72e13e3223829b713a129dcba1ec9de7c02aef6cc"
+      "sha256": "ce28ebca5347bb059209ea684017adb0af49e4f3aa4cbcc9155ce4bc4c0a7b99"
     }
   ],
   "schemaVersion": 1,
-  "sourceSha256": "667f372d5fbba3ee294e8a4ab7918d65baead04d9938a2a62400b69475987250"
+  "sourceSha256": "028148eeb55f49bea38b7b93b71993585967851c314376386c5617c9f6b5ceaa"
 }

@@ -17,3 +17,7 @@ The Email Worker preflights recipient lifecycle, sender policy, declared size, i
 Webhook targets must resolve directly to public origin IP addresses. Cloudflare-proxied targets are rejected when the webhook is created because the Workers TCP socket API cannot connect to Cloudflare IP ranges; use a non-proxied DNS record or a direct-origin endpoint for webhook delivery.
 
 The package test command includes Node unit tests and a workerd integration suite using real local D1 and R2 bindings, Email/Queue handler invocation, D1 batch atomicity, durable webhook replay, and concurrent quota enforcement. A real Cloudflare Email Routing/DNS smoke remains an approval-gated pre-runtime-release operation.
+
+## Local tests
+
+Use Node.js 22.12+ and run `npm run test --workspace=@mailfn/cloudflare` from the repository root. The workerd suite uses `@cloudflare/vitest-plugin` with Vitest 4. Storage is isolated per test file. Tests in the existing single integration file share its bindings.

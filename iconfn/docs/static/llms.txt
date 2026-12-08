@@ -1,0 +1,19 @@
+# IconFn
+
+> Generate typed icon components from installed Iconify sets.
+
+## Documentation
+
+- [Check icon usage in source files](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/check-icon-usage-in-source-files.md) — Run iconfn check in CI to find missing icons.
+- [@iconfn/cli](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/cli.md) — Run the command-line interface for the IconFn build-time icon pipeline.
+- [Component size and stroke](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/component-size-and-stroke.md) — React and Svelte icons, including the sprite Icon components, accept size="sm", size="md", or size="lg".
+- [Configuration and generation](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/configuration-and-generation.md) — Put iconfn.config.json beside the icon sources and generated directories.
+- [@iconfn/core](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/core.md) — Load an IconFn JSON configuration and resolve icon data from locally installed Iconify packages.
+- [IconFn](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/index.md) — Generate typed icon components from installed Iconify sets.
+- [License policy](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/license-policy.md) — Each output directory contains iconfn-licenses.json, with one entry per icon and its set, package, version, SPDX identifier, author, license links and attributionRequired flag.
+- [Local SVG sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/local-svg-sets.md) — Install @iconify/tools 5.0.14 or later in the 5.x series to generate icons from a local folder.
+- [Pick icons from installed sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/pick-icons-from-installed-sets.md) — Search looks at icon and alias names, categories and tags in local Iconify packages.
+- [Pin and compare installed sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/pin-and-compare-installed-sets.md) — Commit iconfn.lock.json alongside your config.
+- [Runnable examples](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/runnable-examples.md) — The examples cover named React and Svelte imports, plain SVG assets, and the sprite wrappers.
+- [Svelte target](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/svelte-target.md) — Set a target's framework to "svelte" to generate typed Svelte components.
+- [SVG sprites](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/svg-sprites.md) — Generate one SVG with a symbol for every configured icon and companions for React and Svelte 5.

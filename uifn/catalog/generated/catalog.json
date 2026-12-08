@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/catalog.schema.json",
   "catalogId": "uifn-ga-catalog",
-  "catalogSha256": "b7c6c8b5ad0c3d7746fb04f3648794a3e7799cdd82c77eade6b06a893213da55",
+  "catalogSha256": "161d485d2ad69dd6a35574b24ce85dfd0c79451dda26f3730aa6b6715c9e59e7",
   "catalogVersion": "1.0.0",
   "frameworks": [
     "react",
@@ -13666,6 +13666,11 @@
           "cardinality": "many",
           "element": "input",
           "id": "hiddenInput"
+        },
+        {
+          "cardinality": "one",
+          "element": "select",
+          "id": "native"
         }
       ],
       "behaviorFamily": "selection-collection",
@@ -20799,5 +20804,5 @@
   ],
   "schemaVersion": 1,
   "sourcePolicy": "clean-room-original-definition",
-  "sourceSha256": "667f372d5fbba3ee294e8a4ab7918d65baead04d9938a2a62400b69475987250"
+  "sourceSha256": "028148eeb55f49bea38b7b93b71993585967851c314376386c5617c9f6b5ceaa"
 }

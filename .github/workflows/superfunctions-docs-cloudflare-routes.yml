@@ -30,6 +30,11 @@ on:
           - filefn
           - searchfn
           - authfn
+          - catchfn
+          - iconfn
+          - logfn
+          - uifn
+          - watchfn
       environment:
         description: Docs route environment
         required: true
@@ -87,18 +92,23 @@ jobs:
           CLOUDFLARE_ZONE_ID_REVIEWFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_REVIEWFN_COM }}
           CLOUDFLARE_ZONE_ID_MEMORYFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_MEMORYFN_COM }}
           CLOUDFLARE_ZONE_ID_MAILFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_MAILFN_COM }}
-          CLOUDFLARE_ZONE_ID_MDFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_MDFN_COM }}
+          CLOUDFLARE_ZONE_ID_MDFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_MDFN_DEV }}
           CLOUDFLARE_ZONE_ID_MCPFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_MCPFN_COM }}
           CLOUDFLARE_ZONE_ID_CLIFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_CLIFN_COM }}
           CLOUDFLARE_ZONE_ID_PLUGFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_PLUGFN_COM }}
           CLOUDFLARE_ZONE_ID_BOTFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_BOTFN_COM }}
           CLOUDFLARE_ZONE_ID_LANGFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_LANGFN_COM }}
           CLOUDFLARE_ZONE_ID_SECFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_SECFN_COM }}
-          CLOUDFLARE_ZONE_ID_DEVFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_DEVFN_COM }}
+          CLOUDFLARE_ZONE_ID_DEVFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_DEVFN_DEV }}
           CLOUDFLARE_ZONE_ID_SENDFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_SENDFN_COM }}
           CLOUDFLARE_ZONE_ID_DATAFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_DATAFN_DEV }}
           CLOUDFLARE_ZONE_ID_FILEFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_FILEFN_COM }}
           CLOUDFLARE_ZONE_ID_SEARCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_SEARCHFN_COM }}
           CLOUDFLARE_ZONE_ID_AUTHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_AUTHFN_COM }}
+          CLOUDFLARE_ZONE_ID_CATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_CATCHFN_COM }}
+          CLOUDFLARE_ZONE_ID_ICONFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_ICONFN_COM }}
+          CLOUDFLARE_ZONE_ID_LOGFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_LOGFN_COM }}
+          CLOUDFLARE_ZONE_ID_UIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_UIFN_DEV }}
+          CLOUDFLARE_ZONE_ID_WATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_WATCHFN_COM }}
           DOCS_PRODUCTS: ${{ github.event.inputs.product }}
         run: node scripts/cloudflare-docs/sync-routes.mjs live --products="$DOCS_PRODUCTS"

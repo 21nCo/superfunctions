@@ -66,3 +66,44 @@ export default async function Page(props: {
 export function generateStaticParams() {
   return source.generateParams();
 }
+
+export async function generateMetadata(props: {
+  params: Promise<{ slug?: string[] }>;
+}) {
+  const params = await props.params;
+  const page = source.getPage(params.slug);
+  if (!page) notFound();
+
+  const data = page.data as typeof page.data & LoadedDocsPageData;
+  const docsPath = params.slug?.length ? `/docs/${params.slug.join("/")}` : "/docs";
+  const image = "/opengraph-image";
+
+  return {
+    title: data.title,
+    description: data.description,
+    alternates: {
+      canonical: docsPath,
+    },
+    openGraph: {
+      type: "website",
+      siteName: "DataFn Docs",
+      title: data.title,
+      description: data.description,
+      url: docsPath,
+      images: [
+        {
+          url: image,
+          width: 1200,
+          height: 630,
+          alt: `${data.title} | DataFn Docs`,
+        },
+      ],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: data.title,
+      description: data.description,
+      images: [image],
+    },
+  };
+}

@@ -1,8 +1,48 @@
 # Changelog
 
-## 0.0.11
+## 0.0.21
 
 - Track `@uifn/core` 0.0.11.
+
+## 0.0.20
+
+- Track `@uifn/core` and `@uifn/registry` 0.0.20.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.17
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.16
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.15
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.14
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.13
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
+## 0.0.11
+
+- Update `@uifn/registry`.
 
 ## 0.0.10
 

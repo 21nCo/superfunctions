@@ -7,9 +7,9 @@ asset served by the consuming application.
 
 ## Packages and inputs
 
-The `iconfn` package exports the configuration and resolution SDK and launches the
-matching CLI. The scoped SDK and CLI have the same version. Install the icon sets
-the project uses, such as `@iconify-json/lucide`. IconFn looks for dedicated
+The `@iconfn/core` package exports the configuration and resolution SDK. Run
+`npx @iconfn/cli` to invoke the CLI. Install the icon sets the project uses, such
+as `@iconify-json/lucide`. IconFn looks for dedicated
 `@iconify-json/<prefix>` packages and the aggregate `@iconify/json` package from
 the project. It resolves icon names and aliases from the installed data.
 

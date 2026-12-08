@@ -4,6 +4,13 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 
+function declarationsFor(selector: string): string {
+  return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+    .filter(([, selectors]) => selectors.includes(selector))
+    .map(([, , declarations]) => declarations)
+    .join('\n');
+}
+
 describe('styled presentation contract', () => {
   it('publishes the exact source stylesheet', () => {
     expect(publicStyles).toBe(sourceStyles);
@@ -66,5 +73,72 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="bottom"\][\s\S]*?align-items: flex-end/);
     expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: 1px/);
     expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: 1px/);
+  });
+
+  it.each([
+    ['[data-uifn-component][data-uifn-part="trigger"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component][data-uifn-part="input"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="number-input"][data-uifn-part="increment"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
+    ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
+    ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
+    ['[data-uifn-component="tabs"][data-uifn-part="trigger"]', 'tab', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="segment-group"][data-uifn-part="item"]', 'tab', 'var(--uifn-component-radius-md)'],
+  ])('uses the %s group shape radius with its prior fallback', (selector, group, fallback) => {
+    expect(declarationsFor(selector)).toContain(`border-radius: var(--uifn-shape-${group}-radius, ${fallback});`);
+  });
+
+  it.each([
+    ['square', '0', '0px', '0', 'var(--uifn-space-2, .5rem)'],
+    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3, .75rem)'],
+    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4, 1rem)'],
+  ])('publishes the %s shape preference tokens', (shape, control, panel, tab, gap) => {
+    const declarations = declarationsFor(`[data-uifn-shape="${shape}"]`);
+    expect(declarations).toContain(`--uifn-shape-control-radius: ${control};`);
+    expect(declarations).toContain(`--uifn-shape-panel-radius: ${panel};`);
+    expect(declarations).toContain(`--uifn-shape-tab-radius: ${tab};`);
+    expect(declarations).toContain(`--uifn-shape-shell-gap: ${gap};`);
+  });
+
+  it('insets child panel corners by the padding of the enclosing surface', () => {
+    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]')).toContain('--uifn-panel-effective-radius: var(--uifn-component-panel-radius);');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="content"]')).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-fieldset-padding)))');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="root"]')).not.toContain('--uifn-nested-panel-radius:');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-card-padding)))');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-shape-panel-radius) - var(--uifn-dialog-content-padding)))');
+    expect(sourceStyles).toMatch(/--uifn-component-panel-radius: min\(\s*var\(--uifn-shape-panel-radius\),\s*var\(--uifn-nested-panel-radius, var\(--uifn-shape-panel-radius\)\)/);
+    expect(declarationsFor('[data-uifn-component="accordion"][data-uifn-part="root"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
+    expect(declarationsFor('[data-uifn-component="listbox"][data-uifn-part="content"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));');
+  });
+
+  it.each([
+    ['popover', 'md'],
+    ['select', 'md'],
+    ['navigation-menu', 'lg'],
+    ['color-picker', 'lg'],
+    ['date-picker', 'lg'],
+    ['floating-panel', 'lg'],
+    ['tour', 'lg'],
+  ])('uses the enclosing panel radius for inline %s content', (component, fallback) => {
+    expect(declarationsFor(`[data-uifn-component="${component}"][data-uifn-part="content"]`))
+      .toContain(`border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-${fallback}));`);
+  });
+
+  it('preserves the QR image and the geometry of the crop region', () => {
+    expect(declarationsFor('[data-uifn-component][data-uifn-part])')).toContain('border-radius: var(--uifn-component-radius-md);');
+    expect(declarationsFor('[data-uifn-component="qr-code"][data-uifn-part="image"]')).not.toContain('border-radius:');
+    expect(declarationsFor('[data-uifn-component="image-cropper"][data-uifn-part="cropArea"]')).toContain('border-radius: .25rem;');
+    expect(declarationsFor('[data-uifn-component="color-picker"][data-uifn-part="area"]')).not.toContain('border-radius:');
+  });
+
+  it.each([
+    '[data-uifn-component="textarea"][data-uifn-part="root"]',
+    'textarea[data-uifn-component][data-uifn-part="control"]',
+    '[data-uifn-component="field"][data-uifn-part="control"] > textarea',
+    '[data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)',
+  ])('bounds multiline control corners by the panel radius for %s', (selector) => {
+    const declarations = declarationsFor(selector);
+    expect(declarations).toMatch(/border-radius: min\(\s*var\(--uifn-shape-control-radius, var\(--uifn-component-radius-md\)\),\s*var\(--uifn-shape-panel-radius, var\(--uifn-component-radius-md\)\)/);
   });
 });

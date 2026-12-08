@@ -1,5 +1,11 @@
 export const strokeProperty = "--iconfn-stroke-width";
 
+export function svelteStrokeStyle(token: string): string {
+  // The private property follows caller CSS, including an earlier important
+  // declaration. The referenced public UIfn token remains customizable.
+  return `style={${token} ? (rest.style ? rest.style + "; " : "") + "${strokeProperty}: " + ${token} + " !important;" : rest.style}`;
+}
+
 // Emit the lookup into each component so generated icons remain standalone.
 export const sizeLookup = `function resolveSize(size: string | number) {
   switch (size) {

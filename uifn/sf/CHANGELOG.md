@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.0-experimental.11
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.1.0-experimental.10
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.1.0-experimental.9
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.1.0-experimental.8
+
+- Update the exact patterns dependency for shape-aware styled components.
+
+## 0.1.0-experimental.7
+
+- Update the exact patterns dependency for the appearance boot and apply APIs.
+
+## 0.1.0-experimental.6
+
+- Update the exact patterns dependency for saved appearance profiles.
+
+## 0.1.0-experimental.5
+
+- Update the exact patterns dependency for token and registry hardening.
+
 ## 0.1.0-experimental.4
 
 - Update the exact patterns dependency for brand palette support.

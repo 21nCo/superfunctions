@@ -1,8 +1,49 @@
 # Changelog
 
-## 0.0.11
+## 0.0.21
 
 - `Toast.Action` and `Toast.Close` render as `type="button"` without a redundant `role`, so a toast inside a form no longer submits it.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.18
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.17
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.16
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.15
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.14
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.13
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.12
+
+- `Input` and `Textarea` accept a `field` input, a `FieldControlBinding` read from a field's control part with `getFieldControlBinding`. The control then takes the field's control id, its name unless it has its own, its disabled, read-only, required and invalid state, and its `aria-describedby` and `aria-errormessage`. `@uifn/core/primitives/field` exports `getFieldControlBinding` and `resolveFieldControlInputs`.
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.11
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
 
 ## 0.0.10
 

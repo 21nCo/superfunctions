@@ -12,7 +12,7 @@ from sendfn.database import MemoryAdapter
 from sendfn.models import AwsSesConfig, EmailConfig, SendEmailParams
 
 
-async def main():
+async def main() -> None:
     """Send a basic email."""
     # Create configuration
     config = SendfnConfig(

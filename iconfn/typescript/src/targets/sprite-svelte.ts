@@ -1,5 +1,5 @@
 import { generatedBy } from "../generate/headers.js";
-import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
+import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 
 export const svelteSpriteComponent = `<!-- ${generatedBy}
 -->
@@ -34,7 +34,7 @@ ${strokeLookup.replace(/^/gm, "  ")}
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={tokenWidth ?? rest["stroke-width"]}
-  style={tokenWidth ? "${strokeProperty}: " + tokenWidth + "; " + (rest.style ?? "") : rest.style}
+  ${svelteStrokeStyle("tokenWidth")}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}

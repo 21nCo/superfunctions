@@ -533,6 +533,24 @@ export interface ReactPrimitivePartRuntimeProps {
   readonly many: boolean;
   readonly forwardedRef: React.ForwardedRef<HTMLElement>;
   readonly props: ReactPrimitivePartProps<unknown, ElementName, boolean>;
+  /**
+   * Extra element behaviour for one part (the native select's option sync).
+   * It lives in its own module so other parts don't bundle it.
+   */
+  readonly behavior?: ReactPrimitivePartBehavior;
+}
+
+export interface ReactPrimitivePartBehaviorContext {
+  readonly bridge: ReactPrimitiveBridge<any>;
+  readonly part: string;
+  /** The props about to be rendered; the behaviour may adjust them. */
+  readonly props: AnyRecord;
+  readonly defaultContent: UIFnDefaultPartContent | undefined;
+}
+
+export interface ReactPrimitivePartBehavior {
+  /** A hook, called on every render of the part. Returns the default children. */
+  use(context: ReactPrimitivePartBehaviorContext): React.ReactNode;
 }
 
 export function ReactPrimitivePart({
@@ -542,6 +560,7 @@ export function ReactPrimitivePart({
   many,
   forwardedRef,
   props,
+  behavior,
 }: ReactPrimitivePartRuntimeProps): React.ReactElement | null {
   const bridge = React.useContext(definition.context);
   const positionerOwner = React.useContext(PositionerOwner);
@@ -564,13 +583,11 @@ export function ReactPrimitivePart({
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
-  const defaultChildren = children ?? renderReactDefaultPartContent(
-    resolveUIFnDefaultPartContent(
-      definition.name,
-      part,
-      bridge.getSnapshot().state,
-    ),
-  );
+  const defaultContent = children == null
+    ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
+    : undefined;
+  const behaviorChildren = behavior?.use({ bridge, part, props: reactProps, defaultContent });
+  const defaultChildren = children ?? behaviorChildren ?? renderReactDefaultPartContent(defaultContent);
   const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,
     actions: bridge.getActions(),

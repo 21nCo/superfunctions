@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.14
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.12
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.11
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.10
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.9
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for token and registry hardening.
+
 ## 0.0.7
 
 - Update exact UIfn package versions for brand palette support.

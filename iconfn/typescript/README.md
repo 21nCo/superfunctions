@@ -37,11 +37,15 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
-Run `npx iconfn generate` after editing the config. Commit the config, lockfile,
-generated files and attribution notices. In CI, run `npx iconfn generate --check`
-to detect stale files and `npx iconfn check` to spot missing icon references.
+Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
+generated files and attribution notices. In CI, run `npx @iconfn/cli generate --check`
+to detect stale files and `npx @iconfn/cli check` to spot missing icon references.
 Use `--config` to select a different file, `--help` for command syntax and
 `--version` for the installed CLI version.
+
+Standalone SVGs and components rewrite references to IDs inside each icon.
+Unresolved local fragments keep their names so the host document can supply the
+definitions. The sprite keeps unresolved fragments isolated within its symbols.
 
 ## License policy
 
@@ -61,13 +65,18 @@ When redistributing icons, include the license text and notices required by the
 upstream terms. IconFn reports license metadata as published by each set. It
 does not provide legal advice.
 
+IconFn can recognize some published license titles and individual terms in a
+compound SPDX value for diagnostics. Confirm a title with the set maintainer
+and use the published SPDX identifier. Approval for a compound value uses the
+full published value in `allowLicenses`.
+
 ## Pick icons from installed sets
 
 ```sh
-npx iconfn search arrow --set lucide --limit 10
-npx iconfn add lucide:arrow-left lucide:arrow-right
-npx iconfn add lucide:arrow-up --name ScrollToTop --generate
-npx iconfn list --json
+npx @iconfn/cli search arrow --set lucide --limit 10
+npx @iconfn/cli add lucide:arrow-left lucide:arrow-right
+npx @iconfn/cli add lucide:arrow-up --name ScrollToTop --generate
+npx @iconfn/cli list --json
 ```
 
 Search looks at icon and alias names, categories and tags in local Iconify
@@ -101,9 +110,9 @@ still track changes to the artwork.
 After upgrading an installed set, preview the changes and regenerate:
 
 ```sh
-npx iconfn diff
-npx iconfn diff --json
-npx iconfn generate --update-lock
+npx @iconfn/cli diff
+npx @iconfn/cli diff --json
+npx @iconfn/cli generate --update-lock
 ```
 
 Diff reports added, removed and changed configured icons. Remove or replace a
@@ -116,6 +125,14 @@ Plain generation and `iconfn generate --check` fail with exit code 2 if a
 configured set differs from its pin. In CI, `--check` also reports stale
 output or a missing or outdated lock without writing files. Pass
 `--update-lock` on its own to accept a new version after checking the diff.
+
+IconFn records an update as pending in the lock until it finishes writing the
+outputs. If generation stops, `diff` reports the pending update on stderr.
+Retry `generate` to finish it. If a write failure restored the previous pins
+and the installed sets still differ, check the diff and rerun
+`generate --update-lock`.
+
+A local SVG is validated and imported from the same file snapshot.
 
 ## Check icon usage in source files
 
@@ -140,7 +157,8 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports, sprite `Icon` names such as `name="lucide-house"`
+named index imports and re-exports, direct named CommonJS accesses and destructuring,
+and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
@@ -153,7 +171,12 @@ the directory or the index. Relative wrapper paths are matched from the
 source file to the configured output directory. The check follows the local name of these imports,
 ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
-supported usages are ignored.
+supported usages are ignored. A dynamic import of a configured specifier is
+unknown, including a specifier formed from string literals. A TypeScript
+`import icons = require(...)` is also unknown for a configured specifier.
+A spread can
+be unknown when another tag using the same component binding in the same file
+explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
 default and also fail with `--unused-fail`. When a name cannot be resolved
@@ -174,6 +197,9 @@ These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fal
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
+Stroke tokens consider artwork visible by default, including standalone references
+to host-provided shapes. A `display="none"` element does not enable a stroke token
+when host styles or animations reveal it later.
 
 ## Svelte target
 
@@ -202,7 +228,8 @@ React and Svelte 5.
 
 Serve the generated `sprite.svg` at `spriteUrl`. Use a relative path or an
 absolute HTTP(S) URL on the same origin as your app. The default `./sprite.svg`
-resolves relative to the page. The component appends the symbol fragment.
+resolves relative to the page. Omit the fragment from `spriteUrl` so the component
+can append the symbol fragment.
 
 In React, import `{ Icon }` from `./generated/sprite/Icon`. In Svelte, import the
 default component from `./generated/sprite/Icon.svelte`. Both use the names in
@@ -246,8 +273,8 @@ local folder. IconFn loads it when the configuration defines a custom set.
 Choose a prefix that is unused by your installed `@iconify-json` sets and
 `@iconify/json`. Keep regular SVG files directly in a folder inside the config
 directory. Use a separate folder for generated output. Icon names come from
-filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names
-and reports filenames that need renaming. It reports and skips symlinks,
+filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names.
+An invalid SVG filename stops generation and reports a suggested name. It skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
 If a file contains an embedded stylesheet, generation stops before writing
 output and names the file. Inline its styles directly on the SVG elements
@@ -255,7 +282,9 @@ before importing. IconFn accepts declarations that the importer can preserve
 as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
 attribute directly. CSS escapes, `all` resets and `!important` declarations
-are unsupported. Keep dimensions and metadata on the root and put presentation
+are unsupported, as are inline CSS characters that change length when lowercased.
+Use default root viewport fitting (`xMidYMid meet`). Adjust the source viewBox and
+geometry if the original uses a different fit. Keep dimensions and metadata on the root and put presentation
 attributes such as `paint-order` and `transform-origin` on the elements they
 affect. When the root has direct definitions such as a mask, put all paint
 declarations on the affected elements so they keep their colours during import.
@@ -263,7 +292,9 @@ declarations on the affected elements so they keep their colours during import.
 Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set
 `"monochrome": true` to use `currentColor` for a single opaque paint colour.
-Multi-colour icons and gradients retain their colours.
+Multi-colour icons and gradients retain their colours. A line, a local reference
+to a line, or a path made of one straight segment can have a stroke without
+painting a fill. Open paths that enclose an area still contribute their fill.
 
 ## Runnable examples
 

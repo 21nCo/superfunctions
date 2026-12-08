@@ -45,12 +45,26 @@ for (const productId of products) {
   const name = workerName(productId, environment);
 
   if (!skipBuild) {
+    // A failed build must not leave an earlier build's marker behind.
+    fs.rmSync(environmentMarker(product, docsDir), { force: true });
     buildDocs(product, docsDir, environment);
-    if (product.kind === "sveltekit-cloudflare" && !dryRun) {
-      // Exercise the generated SvelteKit server before uploading it.
-      run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], { cwd: docsDir });
+  } else {
+    // The build bakes in the indexing policy, so never upload one built for another environment.
+    const marker = environmentMarker(product, docsDir);
+    const built = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim() : "";
+    if (built !== environment) {
+      throw new Error(`${productId} docs were built for ${built || "an unknown environment"}, not ${environment}; rebuild without --skip-build.`);
     }
   }
+  if (product.kind === "sveltekit-cloudflare" && !dryRun) {
+    // Exercise the generated SvelteKit server before uploading it, including its
+    // indexing policy, also when uploading an earlier build (--skip-build).
+    run(process.execPath, [path.join(repoRoot, "scripts/docs-site/check-built-site.mjs")], {
+      cwd: docsDir,
+      env: { DOCS_SITE_ENVIRONMENT: environment },
+    });
+  }
+  if (!skipBuild) fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
 
   if (product.kind === "next-static") {
     deployNextStatic(productId, docsDir, name);
@@ -59,6 +73,22 @@ for (const productId of products) {
   } else {
     throw new Error(`Unsupported docs deployment kind: ${product.kind}`);
   }
+}
+
+function environmentMarker(product, docsDir) {
+  return path.join(docsDir, product.kind === "next-static" ? ".next" : ".svelte-kit", "docs-site-environment");
+}
+
+// Only live docs may be indexed. Static assets skip the Worker (and its
+// X-Robots-Tag), so non-live uploads add a noindex rule to the Cloudflare
+// _headers file, keeping whatever the build wrote there (SvelteKit's asset caching).
+function writeIndexingHeaders(assetsDir) {
+  if (environment === "live") return;
+  const noindexRule = "/*\n  X-Robots-Tag: noindex, nofollow\n";
+  const file = path.join(assetsDir, "_headers");
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  if (existing.includes(noindexRule)) return;
+  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${noindexRule}`);
 }
 
 function buildDocs(product, docsDir, environment) {
@@ -72,6 +102,8 @@ function buildDocs(product, docsDir, environment) {
       CLOUDFLARE_DOCS_DEPLOY: "1",
       CLOUDFLARE_DOCS_ASSETS_ORIGIN: assetsOrigin,
       CLOUDFLARE_DOCS_PUBLIC_ORIGIN: `https://${product.hosts[environment]}`,
+      // Only live builds may be indexed; every other build is noindex.
+      VITE_SITE_ENVIRONMENT: environment,
       NEXT_PUBLIC_SITE_URL: `https://${product.hosts[environment]}`,
       NODE_ENV: "production",
       NEXT_TELEMETRY_DISABLED: "1",
@@ -106,6 +138,8 @@ function deployNextStatic(productId, docsDir, name) {
     copyDir(apiAssets, path.join(stageDir, "docs", "api"));
   }
 
+  writeIndexingHeaders(stageDir);
+
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,
     assetsDirectory: ".cloudflare-docs-assets",
@@ -118,6 +152,7 @@ function deploySvelteKitCloudflare(docsDir, name) {
   const workerEntry = path.join(cloudflareOutputDir, "_worker.js");
   assertFile(workerEntry, `SvelteKit Cloudflare build did not produce ${path.relative(repoRoot, workerEntry)}`);
   fs.writeFileSync(path.join(cloudflareOutputDir, ".assetsignore"), "_worker.js\n");
+  writeIndexingHeaders(cloudflareOutputDir);
 
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,
