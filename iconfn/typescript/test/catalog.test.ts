@@ -116,11 +116,13 @@ describe("search and list", () => {
     expect(validate.mock.calls.map(([, ref]) => ref)).toEqual(["set-addon:mark"]);
   });
 
-  it("continues with the next ranked batch when the first cannot fill the limit", async () => {
-    const icons = Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`mark-${i + 1}`, { body: "<filter/>" }]));
+  it("scans the catalog only once more when many ranked matches have unsupported bodies", async () => {
+    const icons = Object.fromEntries(Array.from({ length: 128 }, (_, i) => [`mark-${i + 1}`, { body: "<filter/>" }]));
     fixtureSet(project, "bulk", "ISC", { icons: { ...icons, "mark-final": shape } });
-    expect(await run("search", "mark", "--set", "bulk", "--limit", "1", "--json")).toBe(0);
+    expect(await run("search", "mark", "--limit", "1", "--json")).toBe(0);
     expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["bulk:mark-final"]);
+    const scope = join(realpathSync.native(project), "node_modules", "@iconify-json");
+    expect(vi.mocked(readdirSync).mock.calls.filter(([path]) => path === scope)).toHaveLength(2);
   });
 
   it("ranks a narrow result through a long alias chain", async () => {

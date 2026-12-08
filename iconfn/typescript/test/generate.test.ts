@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generate } from "../src/generate/core.js";
+import { pendingUpdate } from "../src/lock.js";
 import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
@@ -196,17 +197,34 @@ describe("iconfn generate", () => {
   });
 
   it("does not replace an unrelated file created at the pending path after preflight", async () => {
+    const { path: pendingPath } = pendingUpdate(project, "iconfn.config.json");
     const { openSync: realOpen } = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(openSync).mockImplementation((path, flags, mode) => {
-      if (flags === "wx" && String(path).endsWith(".pending")) writeFileSync(String(path), "hand-written file");
+      if (flags === "wx" && dirname(String(path)) === realpathSync.native(project)) {
+        writeFileSync(pendingPath, "hand-written file");
+      }
       return realOpen(path, flags, mode);
     });
     expect(await run()).toBe(2);
-    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("EEXIST"));
-    const [name] = readdirSync(project).filter((entry) => entry.endsWith(".pending"));
-    expect(readFileSync(join(project, name), "utf8")).toBe("hand-written file");
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("appeared after preflight"));
+    expect(readFileSync(pendingPath, "utf8")).toBe("hand-written file");
     expect(existsSync(out)).toBe(false);
     expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
+  });
+
+  it("can retry when the staged pending record was interrupted before publication", async () => {
+    const { path: pendingPath } = pendingUpdate(realpathSync.native(project), "iconfn.config.json");
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (destination === pendingPath) throw new Error("test interruption before publication");
+      realRename(source, destination);
+    });
+    expect(await run()).toBe(2);
+    expect(existsSync(pendingPath)).toBe(false);
+    expect(existsSync(out)).toBe(false);
+    vi.mocked(renameSync).mockReset();
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {

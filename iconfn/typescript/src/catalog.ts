@@ -59,7 +59,7 @@ interface SearchOptions {
 
 function rankedCandidates(
   cwd: string, normalized: string, selectedPrefix: string | undefined, limit: number, after: SearchRank | undefined,
-  report: SearchOptions["report"],
+  report: SearchOptions["report"], accept = (_candidate: SearchCandidate) => true,
 ): SearchCandidate[] {
   let matches: SearchCandidate[] = [];
   for (const { prefix, data, metadata, searchLabels, keywords } of installedIconSets(cwd, { prefix: selectedPrefix, keywords: true, report })) {
@@ -95,7 +95,8 @@ function rankedCandidates(
       const parents = aliasParents(data, name);
       if (!parents) continue;
       try {
-        next.push({ rank, name, prefix, raw: internalGetIconData(data, name, parents), metadata });
+        const entry = { rank, name, prefix, raw: internalGetIconData(data, name, parents), metadata };
+        if (accept(entry)) next.push(entry);
       } catch {
         // Invalid alias data cannot produce a candidate.
         continue;
@@ -105,6 +106,20 @@ function rankedCandidates(
     matches = next;
   }
   return matches;
+}
+
+function usable({ prefix, name, raw, metadata }: SearchCandidate): boolean {
+  try {
+    const icon = toResolvedIcon(prefix, name, raw, metadata);
+    prepareIconBody(icon.body, `${prefix}:${name}`, "Icon");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function searchResult({ prefix, name, metadata }: SearchCandidate): SearchResult {
+  return { icon: `${prefix}:${name}`, set: metadata.name, licenseCategory: classifyLicense(metadata.license?.spdx) };
 }
 
 export function searchIcons(query: string, { prefix, limit, config, report }: SearchOptions): SearchResult[] {
@@ -118,25 +133,19 @@ export function searchIcons(query: string, { prefix, limit, config, report }: Se
     report(message);
   };
   const results: SearchResult[] = [];
-  let after: SearchRank | undefined;
-  while (results.length < limit) {
-    // Keep only a batch of globally ranked candidates and one parsed set in
-    // memory. The spare slots usually cover invalid icons in a single pass.
-    const batchSize = Math.max(32, limit - results.length);
-    const batch = rankedCandidates(cwd, normalized, prefix, batchSize, after, reportOnce);
-    for (const { prefix: candidateSet, name, raw, metadata } of batch) {
-      const ref = `${candidateSet}:${name}`;
-      try {
-        const icon = toResolvedIcon(candidateSet, name, raw, metadata);
-        prepareIconBody(icon.body, ref, "Icon");
-      } catch {
-        continue;
-      }
-      results.push({ icon: ref, set: metadata.name, licenseCategory: classifyLicense(metadata.license?.spdx) });
-      if (results.length === limit) return results;
-    }
-    if (batch.length < batchSize) break;
-    after = batch[batch.length - 1];
+  // Look at globally ranked candidates first. Extra slots cover invalid
+  // icons without retaining all the parsed sets in the aggregate package.
+  const batchSize = Math.max(32, limit);
+  const batch = rankedCandidates(cwd, normalized, prefix, batchSize, undefined, reportOnce);
+  for (const entry of batch) {
+    if (usable(entry)) results.push(searchResult(entry));
+    if (results.length === limit) return results;
+  }
+  if (batch.length === batchSize) {
+    // On catalogs with many unsupported bodies, make one more pass, keeping
+    // only the highest-ranked valid results behind the initial batch.
+    const rest = rankedCandidates(cwd, normalized, prefix, limit - results.length, batch[batch.length - 1], reportOnce, usable);
+    for (const entry of rest) results.push(searchResult(entry));
   }
   return results;
 }

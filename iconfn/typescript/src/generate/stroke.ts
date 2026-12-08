@@ -64,7 +64,7 @@ function usesCurrentColorStroke(
 }
 
 export function hasCurrentColorStroke(
-  roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp, allowHostReferences: boolean,
+  roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp, standalone: boolean,
 ): boolean {
   const visited = [new Set<StrokeElement>(), new Set<StrokeElement>()];
   const animated = animatedDisplayTargets(roots, elementsById);
@@ -75,14 +75,15 @@ export function hasCurrentColorStroke(
     const seen = visited[Number(inherited)];
     if (seen.has(node)) continue;
     seen.add(node);
-    if (!animated.has(node) && presentationValue(node, "display")?.toLowerCase() === "none") continue;
+    const hasHostClass = standalone && Boolean(attribute(node, "class")?.trim());
+    if (!hasHostClass && !animated.has(node) && presentationValue(node, "display")?.toLowerCase() === "none") continue;
     const stroke = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
     if (paintedElements.has(node.element) && stroke) return true;
     if (node.element === "use") {
       const href = referenceTarget(node);
       const target = href && elementsById.get(href);
       if (target) pending.push({ node: target, inherited: stroke, referenced: true });
-      else if (href && allowHostReferences && stroke) return true;
+      else if (href && standalone && stroke) return true;
     }
     for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false });
   }

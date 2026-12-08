@@ -118,6 +118,16 @@ describe("prepareIconBody", () => {
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
   });
 
+  it("keeps a standalone class hook eligible for host styles that reveal geometry", () => {
+    const body = '<path class="revealed" display="none" stroke="currentColor" stroke-width="2"/>';
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: true, body: body.replace('stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'),
+    });
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, namespaceMissingReferences: true })).toMatchObject({
+      tokenStroke: false, body,
+    });
+  });
+
   it("applies stroke tokens to host-provided geometry only in the standalone target", () => {
     const body = '<use href="#host-shape" stroke="currentColor" stroke-width="2"/>';
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({

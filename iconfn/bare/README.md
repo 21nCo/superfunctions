@@ -230,6 +230,8 @@ These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fal
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
+Standalone icons also support stroke tokens on host-provided shapes and on
+elements with a class that the host stylesheet reveals.
 
 ## Svelte target
 
