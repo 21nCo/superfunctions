@@ -41,6 +41,9 @@ function spriteImports(configDir: string, configPath: string, targets: IconFnCon
     const directory = resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`);
     if (importPath === undefined) return [{ directory, aliases: [] }];
     const alias = importPath.replace(/\/$/, "");
+    if (alias === "." || alias === ".." || alias.startsWith("./") || alias.startsWith("../")) {
+      return [{ directory, aliases: [] }];
+    }
     const aliases = [alias.replace(/\/index\.[cm]?[jt]s$/, "")];
     if (alias.endsWith("/index")) aliases.push(alias.slice(0, -"/index".length));
     return [{ directory, aliases }];

@@ -115,7 +115,7 @@ interface SourceScope {
 const runtimeFunctions = new Set([
   "ArrowFunctionExpression", "FunctionDeclaration", "FunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod",
 ]);
-const blockScopes = new Set(["BlockStatement", "CatchClause", "ForStatement", "ForInStatement", "ForOfStatement", "SwitchStatement"]);
+const blockScopes = new Set(["BlockStatement", "CatchClause", "ForStatement", "ForInStatement", "ForOfStatement", "Fragment"]);
 const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", "TSEnumDeclaration"]);
 
 function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
@@ -126,11 +126,12 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
     for (const declaration of items(node.declarations)) collectNames(syntax(declaration)?.id, owner.names);
   }
   if (runtimeFunctions.has(node.type)) {
-    const scope = { names: new Set<string>(), parent, functionScope: true };
+    const scope = { names: new Set<string>(), parent };
     if (node.type === "FunctionExpression") collectNames(node.id, scope.names);
     for (const parameter of items(node.params)) collectNames(parameter, scope.names);
     return scope;
   }
+  if (node.type === "StaticBlock") return { names: new Set(), parent, functionScope: true };
   if (node.type === "ClassExpression" || node.type === "SnippetBlock" || blockScopes.has(node.type)) {
     const scope = { names: new Set<string>(), parent };
     if (node.type === "ClassExpression") collectNames(node.id, scope.names);
@@ -145,6 +146,8 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
 }
 
 function childScope(node: SyntaxNode, key: string, parent: SourceScope): SourceScope {
+  if (key === "body" && runtimeFunctions.has(node.type)) return { names: new Set(), parent, functionScope: true };
+  if (node.type === "SwitchStatement" && key === "cases") return { names: new Set(), parent };
   if (node.type === "EachBlock" && key === "body") {
     const scope = { names: new Set<string>(), parent };
     collectNames(node.context, scope.names);
@@ -182,9 +185,9 @@ function scanAttributes(
 ): void {
   const component = node.type === "Component" && typeof node.name === "string" ? node.name
     : node.type === "JSXOpeningElement" ? identifier(node.name) : undefined;
-  const sprite = settings.sprite && component !== undefined && !/^[a-z]/.test(component) &&
-    (bindings.get(component) ?? (component === "Icon"));
-  const uncertain = sprite && hasLocalBinding(scope, component);
+  const componentTag = settings.sprite && component !== undefined && !/^[a-z]/.test(component);
+  const uncertain = componentTag && hasLocalBinding(scope, component);
+  const sprite = componentTag && (bindings.get(component) ?? (component === "Icon" && !uncertain));
   let spriteUse: SourceUse | undefined;
   const propUses = new Map<string, SourceUse>();
   let lastSpread = -1;

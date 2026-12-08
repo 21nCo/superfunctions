@@ -100,9 +100,11 @@ when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
 `<Icon>` still uses the sprite check. Import the sprite wrapper via its
 relative path, or via the configured sprite directory alias followed by
-`/Icon` or `/Icon.svelte`. When `importPath` names an explicit index filename,
+`/Icon`, `/Icon.js`, `/Icon.jsx`, `/Icon.tsx`, or `/Icon.svelte`. When
+`importPath` names an explicit index filename,
 the wrapper is its sibling. An extensionless `/index` can identify either
-the directory or the index. The check follows the local name of these imports,
+the directory or the index. Relative wrapper paths are matched from the
+source file to the configured output directory. The check follows the local name of these imports,
 ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
 supported usages are ignored.

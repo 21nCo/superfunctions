@@ -185,6 +185,54 @@ const card = <>${elements}</>;`);
     ]);
   });
 
+  it("ignores a locally defined component named Icon", async () => {
+    file("src/local.tsx", [
+      "function Icon({ name }) { return <span>{name}</span>; }",
+      'const view = <Icon name="settings"/>;',
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({
+      missing: [],
+      unused: ["test:arrow", "test:house", "test:star", "test:unused"],
+      unknown: [],
+    });
+  });
+
+  it("does not expand a relative index alias into a project-wide wrapper path", async () => {
+    configure({ targets: [{ framework: "sprite", outDir: "src/sprite", importPath: "./index.js" }] });
+    file("src/settings/card.tsx", "import { Icon } from './Icon'; const card = <Icon name='settings'/>;");
+    file("src/sprite/preview.tsx", "import { Icon } from './Icon'; const card = <Icon name='test-house'/>;");
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: ["test:arrow", "test:star", "test:unused"], unknown: [] });
+  });
+
+  it.each([
+    "function preview(view = <Mark name='missing-symbol'/>) { var Mark = Other; return view; }",
+    "switch (kindOf(<Mark name='missing-symbol'/>)) { case 'test': const Mark = Other; break; }",
+    "class Preview { static { var Mark = Other; } } const view = <Mark name='missing-symbol'/>;",
+    "class Preview { static { const Mark = Other; } } const view = <Mark name='missing-symbol'/>;",
+  ])("keeps an imported sprite visible across a nested JavaScript scope: %s", async (source) => {
+    const path = "src/source.tsx";
+    file(path, `import { Icon as Mark } from '$lib/sprite/Icon';
+${source}`);
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 2, kind: "sprite", name: "missing-symbol" }]);
+    expect(output().unknown).toEqual([]);
+  });
+
+  it.each([
+    "{#if test}{@const Mark = Other}<Mark name='local'/>{/if}",
+    "{#if test}{#snippet Mark()}<div/>{/snippet}{/if}",
+  ])("keeps a Svelte branch binding out of the template's enclosing scope: %s", async (source) => {
+    const path = "src/source.svelte";
+    linkFixturePackage(project, "svelte");
+    file(path, `<script>import Mark from '$lib/sprite/Icon.svelte';</script>
+${source}
+<Mark name="missing-symbol"/>`);
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toEqual([{ file: path, line: 3, kind: "sprite", name: "missing-symbol" }]);
+  });
+
   it("recognises a relative sprite wrapper when no index alias is configured", async () => {
     configure({ targets: [{ framework: "sprite", outDir: "src/sprite" }] });
     file("src/pages/app.tsx", [
