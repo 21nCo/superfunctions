@@ -152,11 +152,19 @@ export function postForm(
   return request(fetcher, url, readJson, body, signal);
 }
 
-export interface OAuthTokens {
+export interface OAuthCredentials {
   accessToken: string;
   refreshToken?: string;
+}
+
+export interface OAuthTokens extends OAuthCredentials {
   refreshAfter: number;
   scopes: string[];
+}
+
+export interface OAuthTokenExchange {
+  data: Record<string, unknown>;
+  requestedAt: number;
 }
 
 const bearerPattern = /^[A-Za-z0-9._~+/\-]+=*$/u;
@@ -174,12 +182,18 @@ export function isScopes(value: unknown): value is string[] {
   return Array.isArray(value) && [...value].every((scope) => typeof scope === "string" && scopePattern.test(scope));
 }
 
-export function tokenResponse(
-  data: Record<string, unknown>,
+export function includesCredential(value: string, { accessToken, refreshToken }: OAuthCredentials): boolean {
+  return value.includes(accessToken) || (refreshToken !== undefined && value.includes(refreshToken));
+}
+
+export async function tokenResponse(
+  { data, requestedAt }: OAuthTokenExchange,
   scopes: string[],
-  requestedAt: number,
-  previousRefreshToken?: string,
-): OAuthTokens {
+  { previousRefreshToken, revokeInvalidGrant }: {
+    previousRefreshToken?: string;
+    revokeInvalidGrant?: (credentials: OAuthCredentials) => Promise<unknown>;
+  } = {},
+): Promise<OAuthTokens> {
   const { access_token, refresh_token, token_type, expires_in, scope } = data;
   const grantedScopes = typeof scope === "string" ? scope.split(" ") : scopes;
   if (!isBearer(access_token) || (refresh_token !== undefined && !isOpaqueCredential(refresh_token)) ||
@@ -189,10 +203,14 @@ export function tokenResponse(
       (scope !== undefined && typeof scope !== "string") || !isScopes(grantedScopes)) {
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }
+  const credentials = { accessToken: access_token, refreshToken: refresh_token ?? previousRefreshToken };
+  if (grantedScopes.some((scope) => includesCredential(scope, credentials))) {
+    await revokeInvalidGrant?.(credentials);
+    throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
+  }
   const lifetime = expires_in * 1000;
   return {
-    accessToken: access_token,
-    refreshToken: refresh_token ?? previousRefreshToken,
+    ...credentials,
     refreshAfter: requestedAt + lifetime - Math.min(30_000, lifetime / 10),
     scopes: [...new Set(grantedScopes)],
   };

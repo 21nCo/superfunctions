@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  CliAuthError, OAuthRequestError, clientForm, composeAbortSignal, isOpaqueCredential, oauthUrl, postForm, tokenResponse,
-  type OAuthClient, type OAuthEndpoints, type OAuthTokens,
+  CliAuthError, OAuthRequestError, clientForm, composeAbortSignal, isOpaqueCredential, oauthUrl, postForm,
+  type OAuthClient, type OAuthEndpoints, type OAuthTokenExchange,
 } from "./oauth.js";
 
 export interface DevicePrompt {
@@ -17,7 +17,7 @@ export interface GrantOptions {
   signal?: AbortSignal;
 }
 
-export async function deviceGrant(options: GrantOptions, prompt: (details: DevicePrompt) => void): Promise<OAuthTokens> {
+export async function deviceGrant(options: GrantOptions, prompt: (details: DevicePrompt) => void): Promise<OAuthTokenExchange> {
   const { fetcher, client, endpoints, scopes, signal } = options;
   if (!endpoints.device) {
     throw new CliAuthError("unsupported_flow", "The OAuth issuer does not support device login.");
@@ -58,8 +58,8 @@ export async function deviceGrant(options: GrantOptions, prompt: (details: Devic
     const poll = composeAbortSignal(signal, expires);
     try {
       const requestedAt = Date.now();
-      const result = await postForm(fetcher, endpoints.token, form, poll.signal);
-      return tokenResponse(result, scopes, requestedAt);
+      const data = await postForm(fetcher, endpoints.token, form, poll.signal);
+      return { data, requestedAt };
     } catch (error) {
       if (performance.now() >= deadline) throw new CliAuthError("expired_token", "The OAuth device code expired.");
       if (!(error instanceof OAuthRequestError)) throw error;

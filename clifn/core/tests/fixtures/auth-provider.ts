@@ -29,6 +29,8 @@ export async function startAuthProvider() {
     accessRevocationError: undefined as "unsupported_token_type" | "temporarily_unavailable" | undefined,
     accessOnly: false,
     firstRefreshToken: initialRefreshToken,
+    responseScope: "memotron:read",
+    rotateRefreshToken: true,
     revocations: [] as string[],
     codeExchanges: 0,
   };
@@ -46,12 +48,12 @@ export async function startAuthProvider() {
     const grantError = (error = "invalid_grant", status = 400) => {
       json({ error, error_description: initialRefreshToken }, status);
     };
-    const tokens = (accessToken: string, grant: TestGrant) => {
+    const tokens = (accessToken: string, grant: TestGrant, includeRefreshToken = true) => {
       accessGrants.set(accessToken, grant);
       if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
-        access_token: accessToken, refresh_token: grant.refreshToken,
-        expires_in: 60, token_type: "Bearer", scope: "memotron:read",
+        access_token: accessToken, refresh_token: includeRefreshToken ? grant.refreshToken : undefined,
+        expires_in: 60, token_type: "Bearer", scope: state.responseScope,
       });
     };
     const newGrant = () => {
@@ -159,10 +161,10 @@ export async function startAuthProvider() {
           grantError();
           return;
         }
-        grant.refreshToken = `test-refresh-token-${state.refreshRequests}`;
+        if (state.rotateRefreshToken) grant.refreshToken = `test-refresh-token-${state.refreshRequests}`;
         await state.beforeRefreshResponse?.();
         if (state.loseRefreshResponse) response.destroy();
-        else tokens(`test-access-token-${state.refreshRequests}`, grant);
+        else tokens(`test-access-token-${state.refreshRequests}`, grant, state.rotateRefreshToken);
         return;
       }
       default:

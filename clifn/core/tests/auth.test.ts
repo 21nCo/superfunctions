@@ -47,6 +47,7 @@ describe("CLI OAuth authentication", () => {
       appName: clientId,
       paths,
       keychain: false,
+      promptDevice: () => undefined,
       openBrowser: async (url) => {
         const response = await fetch(await provider.callbackFor(url));
         expect(response.status).toBe(200);
@@ -79,7 +80,7 @@ describe("CLI OAuth authentication", () => {
   }
 
   function deviceLogin(overrides?: Partial<CliAuthOptions>, signal?: AbortSignal) {
-    const auth = createCliAuth({ ...options, promptDevice: () => undefined, ...overrides });
+    const auth = createCliAuth({ ...options, ...overrides });
     return auth.login({ ...login, flow: "device", signal });
   }
 
@@ -90,6 +91,13 @@ describe("CLI OAuth authentication", () => {
 
   function expectPrivateFile(path: string) {
     if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+  }
+
+  async function expectUninstalledGrant(result: Promise<unknown>, code: string) {
+    await expect(result).rejects.toMatchObject({ code });
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
   }
 
   function holdRefreshResponse() {
@@ -220,6 +228,27 @@ describe("CLI OAuth authentication", () => {
     await expect(signedIn).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
   });
 
+  it.each([
+    ["device", "equal to the access token", initialAccessToken],
+    ["device", "containing the refresh token", `memotron:${initialRefreshToken}:read`],
+    ["browser", "equal to the refresh token", initialRefreshToken],
+    ["browser", "containing the access token", `memotron:${initialAccessToken}:read`],
+  ] as const)("rejects a %s login scope %s and revokes the uninstalled grant", async (flow, _case, scope) => {
+    provider.state.responseScope = `memotron:read ${scope}`;
+    const { keychain } = memoryKeychain();
+    const auth = createCliAuth({ ...options, keychain });
+    await expectUninstalledGrant(auth.login({ ...login, flow }), "invalid_response");
+    expect(keychain.set).not.toHaveBeenCalled();
+  });
+
+  it.each([initialAccessToken, initialRefreshToken])(
+    "rejects an account containing %s and revokes the uninstalled grant",
+    async (token) => {
+      const auth = createCliAuth({ ...options, resolveAccount: async () => `account:${token}:test` });
+      await expectUninstalledGrant(auth.login(login), "account_lookup_failed");
+    },
+  );
+
   it("falls back to the existing private credentials file when a keychain cannot store the session", async () => {
     const file = credentials();
     file.setProfile("existing", { backend: "https://example.test", key: "test-existing-profile" });
@@ -326,6 +355,28 @@ describe("CLI OAuth authentication", () => {
     vi.mocked(Date.now).mockReturnValue(now + 57_000);
     expect(await auth.getAccessToken()).toBe("test-access-token-1");
     expect(await createCliAuth(options).getAccessToken()).toBe("test-access-token-1");
+    expect(provider.state.refreshRequests).toBe(1);
+  });
+
+  it.each([
+    ["equal to the new access token", "test-access-token-1", true],
+    ["containing the rotated refresh token", "memotron:test-refresh-token-1:read", true],
+    ["containing the retained refresh token", `memotron:${initialRefreshToken}:read`, false],
+  ] as const)("rejects a refresh scope %s without committing the response", async (_case, scope, rotate) => {
+    const auth = await loggedInAuth();
+    const file = credentials();
+    provider.state.responseScope = `memotron:read ${scope}`;
+    provider.state.rotateRefreshToken = rotate;
+
+    await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "invalid_response" });
+    const profile = file.getProfile("clifn-oauth");
+    expect(JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8"))).toMatchObject({
+      accessToken: initialAccessToken,
+      refreshToken: initialRefreshToken,
+      refreshPending: true,
+      scopes: ["memotron:read"],
+    });
+    await expect(createCliAuth(options).getAccessToken()).rejects.toMatchObject({ code: "login_required" });
     expect(provider.state.refreshRequests).toBe(1);
   });
 

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { browserGrant, openSystemBrowser } from "./browser.js";
 import { deviceGrant, type DevicePrompt, type GrantOptions } from "./device.js";
 import {
-  CliAuthError, OAuthRequestError, clientForm, discover, isBearer, isScopes, postForm, revokeToken, tokenResponse,
-  type OAuthClient, type OAuthEndpoints,
+  CliAuthError, OAuthRequestError, clientForm, discover, includesCredential, isBearer, isScopes, postForm,
+  revokeToken, tokenResponse, type OAuthClient, type OAuthCredentials, type OAuthEndpoints,
 } from "./oauth.js";
 import { createSessionStore, type CliAuthKeychain, type Session } from "./session-store.js";
 
@@ -87,7 +87,7 @@ type RevocationWarning = keyof typeof revocationWarnings;
 async function revokeSession(
   fetcher: typeof fetch,
   endpoints: OAuthEndpoints,
-  session: Session,
+  session: OAuthCredentials & Pick<OAuthClient, "clientId">,
 ): Promise<"revocation_unsupported" | undefined> {
   if (session.refreshToken) {
     await revokeToken(fetcher, endpoints.revoke, session.clientId, session.refreshToken, "refresh_token");
@@ -157,16 +157,21 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       const client = { issuer, clientId, resource };
       const endpoints = await discover(fetcher, issuer, signal);
       const grant: GrantOptions = { client, scopes: [...new Set(scopes)], fetcher, endpoints, signal };
-      const tokens = flow === "device" ? await deviceGrant(grant, options.promptDevice ?? writeDevicePrompt) :
+      const exchange = flow === "device" ? await deviceGrant(grant, options.promptDevice ?? writeDevicePrompt) :
         await browserGrant(grant, options.openBrowser ?? openSystemBrowser);
+      // Clean up grants that cannot be installed without hiding the login error.
+      const revokeInvalidGrant = (credentials: OAuthCredentials) =>
+        revokeSession(fetcher, endpoints, { clientId, ...credentials }).catch(() => undefined);
+      const tokens = await tokenResponse(exchange, grant.scopes, { revokeInvalidGrant });
       const session: Session = { ...client, ...tokens, account: null };
       let warning: RevocationWarning | undefined;
       try {
         if (options.resolveAccount) {
           try {
             const account = await options.resolveAccount({ issuer, accessToken: tokens.accessToken, signal });
-            if ((account !== null && typeof account !== "string") ||
-                account === tokens.accessToken || account === tokens.refreshToken) throw new Error();
+            if (account !== null && (typeof account !== "string" || includesCredential(account, tokens))) {
+              throw new Error();
+            }
             session.account = account;
           } catch {
             throw new CliAuthError("account_lookup_failed", "Could not resolve the CLI OAuth account.");
@@ -185,8 +190,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           return incomplete;
         });
       } catch (error) {
-        // A grant whose credentials could not be installed should not stay active.
-        await revokeSession(fetcher, endpoints, session).catch(() => undefined);
+        await revokeInvalidGrant(tokens);
         throw error;
       }
       if (warning) reportLoginWarning(warning, options.onRevocationWarning);
@@ -225,7 +229,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           throw error;
         }
-        const tokens = tokenResponse(data, session.scopes, requestedAt, session.refreshToken);
+        const tokens = await tokenResponse({ data, requestedAt }, session.scopes, { previousRefreshToken: session.refreshToken });
         const previousAccessTokenHash = tokens.accessToken === session.accessToken
           ? session.previousAccessTokenHash : tokenHash(session.accessToken);
         await store.update(pendingProfile, { ...session, ...tokens, previousAccessTokenHash });
