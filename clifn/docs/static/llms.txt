@@ -4,15 +4,22 @@
 
 ## Documentation
 
+- [App directories](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md) — Find per-user config, state and cache paths on Linux, macOS and Windows.
 - [Subprocesses and scaffolding](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/automation.md) — Execute commands and create files with explicit limits and overwrite policy.
+- [Built with cliFn](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) — See how production CLIs use cliFn with their existing parsers and commands.
 - [Build a CLI](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/cli-builder.md) — Wire any parser to the shared action runner and preserve command ownership.
+- [Shell completion](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/completion.md) — Generate and install static completions for bash, zsh and fish.
 - [Configuration](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/configuration.md) — Load local config files, JSON project settings, and typed environment values.
 - [Credentials and HTTP client](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/credentials-and-client.md) — Persist named profiles and make authenticated requests with bounded retries.
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/getting-started.md) — Install CliFn and run your first parser-independent action.
-- [CliFn documentation](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/index.md) — Build reliable command-line tools with parser-agnostic primitives.
+- [Getting started](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/getting-started.md) — Generate a TypeScript CLI and add your first command.
+- [cliFn documentation](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/index.md) — Build a Node.js CLI with JSON results, shell completion, update notices and per-app settings.
 - [Prompts and JSON stdio](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) — Interactive input, terminal feedback, and machine-readable pipes.
+- [JSON output](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md) — Keep one result document on stdout and messages on stderr.
+- [OpenAPI commands](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/openapi.md) — Generate Commander commands from an OpenAPI 3.1 contract with your own API client.
 - [Output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) — Use text or JSON output and stable, redacted diagnostic reports.
 - [Admin capability](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/admin.md) — The current Super Console declaration for CliFn.
-- [Package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) — Complete source-aligned CliFn package guide.
+- [Package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) — The npm package guide for cliFn.
 - [Public exports](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) — Map CliFn subpaths to their public functions, types, and errors.
 - [API reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/index.md) — Public CliFn entry points, exports, and source-aligned package documentation.
+- [Terminal behavior](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/terminal.md) — Resolve color, interactivity and CI behavior from global flags and streams.
+- [Update checks](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/update-checks.md) — Opt in to a cached npm latest check and show the notice on stderr.
