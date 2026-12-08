@@ -1,0 +1,21 @@
+packages/db/src/adapters/sqlite-metadata.ts
+  s_5ba502099f8cc0::t_f7185122c8f410 27-45,54-55,58
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_5ba502099f8cc0::t_e0f02a69276280 168-170,172-173,222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7421eca9f9efe2184728671281d9639d8c758a81",
+  "prompts": {},
+  "sessions": {
+    "s_5ba502099f8cc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "30d30a3f-b27e-4047-8394-4fc9288db6e8",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

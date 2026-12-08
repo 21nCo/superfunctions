@@ -1,0 +1,56 @@
+scripts/cloudflare-docs/config.mjs
+  s_baff4645bebecd::t_1c3919218cc345 268-270
+  s_baff4645bebecd::t_80b196e873bd30 190-209
+  s_baff4645bebecd::t_5969116647b6d9 250-252
+  s_baff4645bebecd::t_c4ae82c110b6c9 223-229,232,234-235
+scripts/fumadocs-next-config.test.mjs
+  s_baff4645bebecd::t_d7ac7eb3f3ddfe 1-19
+scripts/docs-site/origin.test.mjs
+  s_baff4645bebecd::t_bc61e1a83bed4e 8
+  s_baff4645bebecd::t_561bebd980554a 78-94
+billfn/docs/app/api/docs/raw/[...slug]/route.ts
+  s_baff4645bebecd::t_a351710823ec1f 3-11
+scripts/fumadocs-next-config.mjs
+  s_baff4645bebecd::t_caa5ba2b8d6261 1-24
+scripts/cloudflare-docs/select-products.mjs
+  s_baff4645bebecd::t_38cff761290bbe 58-60
+  s_baff4645bebecd::t_e0c0a27994651d 5,25,30,61,65-66,100-101
+.github/workflows/ci.yml
+  s_baff4645bebecd::t_7fb3551607b55b 92
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  s_baff4645bebecd::t_02824e441814b2 48-49,86-87
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  s_baff4645bebecd::t_25cdce01d72a11 17-18
+billfn/docs/app/opengraph-image.tsx
+  s_baff4645bebecd::t_c5afb8af9200fd 3
+billfn/docs/next.config.mjs
+  s_baff4645bebecd::t_bdc1b9ea78562a 2,6-7,9
+datafn/docs/next.config.mjs
+  s_baff4645bebecd::t_237615c2a1ccb5 2,7,9
+hostfn/docs/app/opengraph-image.tsx
+  s_baff4645bebecd::t_91c8f0456754ff 3
+hostfn/docs/next.config.mjs
+  s_baff4645bebecd::t_8035ab67989d90 2,7,9
+scripts/cloudflare-docs/deploy.mjs
+  s_baff4645bebecd::t_fdaf6dba6b7eb9 34
+scripts/cloudflare-docs/sync-routes.mjs
+  s_baff4645bebecd::t_c7243b1c0f91c9 14
+searchfn/docs/next.config.mjs
+  s_baff4645bebecd::t_9bf95aeb59261f 2,7,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b544a4cf7a866d0106efdf8bdd99ac6327ff592e",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

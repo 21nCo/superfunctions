@@ -1,0 +1,35 @@
+catchfn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_70f92e65fbcd4c 6,82,89,139,142,151-152,319,334,338,369,372,374,379-383,391,419
+catchfn/docs/static/llms.txt
+  s_d64a464c67eb60::t_bf0477446a5dd9 9,12-15
+iconfn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_6640c0e74eb8bc 6,37,73-74,77,144,275-276,335-336,347-351,377-379
+logfn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_57e06678d9301c 6,13,30,40-41,96,107-109,143,146-147,150-152,193,244-245,261,318-321
+logfn/docs/static/llms.txt
+  s_d64a464c67eb60::t_4b13fff2ca4b0b 7-8,10-11,13
+uifn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_3aed06e987a5c4 6,30-31,34-43,60,65-80,91
+uifn/docs/static/llms.txt
+  s_d64a464c67eb60::t_2ecfda92eaaad6 9-10
+watchfn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_f9a6ac7b2712b0 6,13,19-20,161,187-189
+watchfn/docs/static/llms.txt
+  s_d64a464c67eb60::t_b68b11dd65c09b 7,11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa2dccb3b959d6476795481bf42e4eef64ca0c38",
+  "prompts": {},
+  "sessions": {
+    "s_d64a464c67eb60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2335ea11-1127-4b1d-a140-919d62f04beb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

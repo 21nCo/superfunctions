@@ -1,0 +1,33 @@
+catchfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_081a2556c9e0ca 336,418
+catchfn/docs/static/llms.txt
+  s_baff4645bebecd::t_95e18a2f266bc9 12,15
+iconfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_be206e0719007d 67-104,158-159,161,183,185-186,188,190-195,198,201-204,206-212,217,222,233
+iconfn/docs/static/llms.txt
+  s_baff4645bebecd::t_770cf38a4e82df 8,11
+logfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_8a3fbd60204767 13,62-63,148,157-158,180
+logfn/docs/static/llms.txt
+  s_baff4645bebecd::t_c44fdd4d5ce4c5 7,12-13
+watchfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_48995ac0bef549 117-118,153,181-184
+watchfn/docs/static/llms.txt
+  s_baff4645bebecd::t_78b1183edbf52e 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2f3ec5a08ab28660cb5b8f6e17d65a88af48278f",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

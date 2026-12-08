@@ -1,0 +1,35 @@
+uifn/theme/src/apply.ts
+  s_0b69746b0c6e0a::t_6cf95c3a172d2a 2,34
+  s_0b69746b0c6e0a::t_7dc645da6f1c3d 19-24
+uifn/theme/src/__tests__/apply.test.ts
+  s_0b69746b0c6e0a::t_370cb5e99dca59 93-121
+uifn/theme/src/__tests__/coarse-control-size.test.ts
+  s_0b69746b0c6e0a::t_370cb5e99dca59 46-55,72-73,75-77,79,81,85
+  s_0b69746b0c6e0a::t_b2ed205a4caf99 91-108
+uifn/theme/README.md
+  s_0b69746b0c6e0a::t_370cb5e99dca59 13
+uifn/theme/src/control-sizes.ts
+  s_0b69746b0c6e0a::t_7dc645da6f1c3d 60,64-65,95-96,102,108
+  s_0b69746b0c6e0a::t_370cb5e99dca59 69,71,78-90
+  s_0b69746b0c6e0a::t_6cf95c3a172d2a 1-58,61-63,66-68,70,72-77,91-94,97-101,103-107,109-122
+  s_0b69746b0c6e0a::t_b2ed205a4caf99 59
+uifn/theme/src/mount.ts
+  s_0b69746b0c6e0a::t_7dc645da6f1c3d 135-140
+  s_0b69746b0c6e0a::t_6cf95c3a172d2a 1-2,21,23,29,89,91,99,129,150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7b66aa6e4616d9534dbaa0ff0756965c6f4b6c3",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

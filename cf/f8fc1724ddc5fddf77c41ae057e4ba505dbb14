@@ -1,0 +1,25 @@
+superconsole/src/lib/components/OperatorShell.svelte
+  s_0b69746b0c6e0a::t_e29216a4bb9d33 73-79,83,106-107
+uifn/theme/README.md
+  s_0b69746b0c6e0a::t_e29216a4bb9d33 13
+uifn/theme/src/control-sizes.ts
+  s_0b69746b0c6e0a::t_e29216a4bb9d33 11-12,122,129
+uifn/theme/src/__tests__/coarse-control-size.test.ts
+  s_0b69746b0c6e0a::t_cbdd39642e03e0 152-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cff8fc1724ddc5fddf77c41ae057e4ba505dbb14",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

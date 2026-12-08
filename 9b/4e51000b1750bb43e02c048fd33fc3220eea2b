@@ -1,0 +1,39 @@
+billfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_806b86625f3478 65
+billfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_8b5666d077f5d6 13-15,35,47
+datafn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_46376f3f6799a9 79
+datafn/docs/app/layout.tsx
+  s_baff4645bebecd::t_fe4f69b3814a60 16-18,38,50
+hostfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_169281f9a72570 56
+hostfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_021a2b400140fc 22-24,44,56
+scripts/cloudflare-docs/deploy.mjs
+  s_baff4645bebecd::t_98bc7ab07cdb95 5,140-146
+scripts/fumadocs-next-config.mjs
+  s_baff4645bebecd::t_c2516fb172741a 6-7,12-13,27
+scripts/fumadocs-next-config.test.mjs
+  s_baff4645bebecd::t_b9a7f0a5d8b614 3,12,14-19
+searchfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_bf1feb47eeece1 65
+searchfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_66dc94923583b1 11-13,33,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9b4e51000b1750bb43e02c048fd33fc3220eea2b",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

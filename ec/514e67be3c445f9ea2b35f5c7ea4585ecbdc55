@@ -1,0 +1,21 @@
+logfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_3711d81f19574f 319-320
+watchfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_da837aa2608967 121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec514e67be3c445f9ea2b35f5c7ea4585ecbdc55",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
