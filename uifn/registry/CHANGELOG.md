@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
 ## 0.0.12
 
 - Version aligned with @uifn/core for the Field control change (UIF-117).

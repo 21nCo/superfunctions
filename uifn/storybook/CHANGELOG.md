@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.14
+
+- Update exact UIfn package versions for `Select.Native`.
+
 ## 0.0.13
 
 - Update exact UIfn package versions for the Field control change (UIF-117).
