@@ -6,6 +6,7 @@
     withSegmentLabel?: boolean;
     segmentAriaLabel?: string;
     dialogDescribedBy?: string;
+    dialogAriaLabel?: string;
   }
 
   let {
@@ -13,6 +14,7 @@
     withSegmentLabel = false,
     segmentAriaLabel,
     dialogDescribedBy,
+    dialogAriaLabel,
   }: Props = $props();
 
   const toasts = [{ id: 'saved', title: 'Saved' }];
@@ -23,7 +25,7 @@
 <Dialog.Root open environment={{ scopeId: 'd1', hydrationSeed: 'd1' }}>
   <Dialog.Portal>
     <Dialog.Positioner>
-      <Dialog.Content data-testid="dialog-content" aria-describedby={dialogDescribedBy}>
+      <Dialog.Content data-testid="dialog-content" aria-describedby={dialogDescribedBy} aria-label={dialogAriaLabel}>
         <Dialog.Title>Edit item</Dialog.Title>
         {#if withDescriptions}
           <Dialog.Description data-testid="dialog-description">Change the item name.</Dialog.Description>

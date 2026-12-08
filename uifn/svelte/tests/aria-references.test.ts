@@ -143,6 +143,15 @@ describe('Svelte ARIA id references point only at rendered parts', () => {
     destination.remove();
   });
 
+  it.each(['', '   '])('keeps the title reference when the app passes a blank aria-label (%j)', async (label) => {
+    render(AriaReferencesHarness, { props: { dialogAriaLabel: label } });
+    await settle();
+    const content = byTestId('dialog-content');
+    const title = content.querySelector<HTMLElement>('h2, [id*="title"]');
+    expect(content.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(content.getAttribute('aria-labelledby')).toBe(title?.id);
+  });
+
   it('keeps references to parts that are rendered', async () => {
     render(AriaReferencesHarness, { props: { withDescriptions: true, withSegmentLabel: true } });
     await settle();

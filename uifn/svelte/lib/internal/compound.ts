@@ -531,7 +531,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       if (value === undefined || value === null) delete next[key];
       else next[key] = value;
     };
-    if (supplied('label') && !supplied('labelledby') && aria.labelledby !== undefined) {
+    // A blank aria-label names nothing, so it leaves the generated reference alone.
+    const labelText = userAria.label;
+    const named = typeof labelText === 'string' ? labelText.trim() !== '' : supplied('label');
+    if (named && !supplied('labelledby') && aria.labelledby !== undefined) {
       const probe = project({ ...userProps, aria: { ...userProps.aria, labelledby: LABELLEDBY_PROBE } });
       if ((probe.aria as Record<string, unknown> | undefined)?.labelledby === LABELLEDBY_PROBE) set('labelledby', undefined);
     }
