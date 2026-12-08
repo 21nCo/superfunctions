@@ -1,24 +1,27 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const resolveWorkspaceMatcher = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
 const npmWorkspaceProbe = `
+  const fs = require('node:fs');
   const path = require('node:path');
   const mapWorkspaces = require(process.argv[1]);
-  const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   async function findMember() {
     for (const [index, project] of input.projects.entries()) {
-      const relative = path.relative(project.directory, input.member).split(path.sep).join('/');
-      const members = input.plannedMember
-        ? mapWorkspaces.virtual({ cwd: project.directory, lockfile: { packages: {
-            // The virtual matcher indexes by name, so the two synthetic entries need distinct names.
-            '': { name: 'uifn-workspace-root', workspaces: project.workspaces },
-            [relative + '/']: { name: 'uifn-workspace-member' },
-          } } })
-        : await mapWorkspaces({ cwd: project.directory, pkg: { workspaces: project.workspaces } });
-      const member = [...members].find(([, directory]) => path.resolve(directory) === input.member);
+      let cwd = project.directory;
+      let target = input.member;
+      if (input.plannedDirectory) {
+        cwd = path.join(input.plannedDirectory, String(index));
+        target = path.join(cwd, path.relative(project.directory, input.member));
+        fs.mkdirSync(target, { recursive: true });
+        fs.writeFileSync(path.join(target, 'package.json'), '{"name":"uifn-planned-workspace-member"}');
+      }
+      const members = await mapWorkspaces({ cwd, pkg: { workspaces: project.workspaces } });
+      const member = [...members].find(([, directory]) => path.resolve(directory) === target);
       if (member) return { index, memberName: member[0] };
     }
     return null;
@@ -67,12 +70,19 @@ export function findNpmWorkspace(rootDir: string, options: WorkspaceSearchOption
   try {
     const probeArgs = ['--input-type=commonjs', '-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')];
     const plannedMember = options.includePlannedMember && !existsSync(path.join(rootDir, 'package.json'));
-    const output = execFileSync(process.execPath, probeArgs, {
-      input: JSON.stringify({ member: rootDir, plannedMember, projects: projects.map(({ directory, manifest }) => ({ directory, workspaces: manifest.workspaces })) }),
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 30_000,
-    });
+    // Check prospective members with npm's filesystem matcher without touching the project.
+    const plannedDirectory = plannedMember ? mkdtempSync(path.join(tmpdir(), 'uifn-planned-workspace-')) : undefined;
+    let output: string;
+    try {
+      output = execFileSync(process.execPath, probeArgs, {
+        input: JSON.stringify({ member: rootDir, plannedDirectory, projects: projects.map(({ directory, manifest }) => ({ directory, workspaces: manifest.workspaces })) }),
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 30_000,
+      });
+    } finally {
+      if (plannedDirectory) rmSync(plannedDirectory, { recursive: true, force: true });
+    }
     const member: unknown = JSON.parse(output);
     if (member === null) return undefined;
     if (typeof member !== 'object' || !('index' in member) || typeof member.index !== 'number' || !Number.isInteger(member.index) ||

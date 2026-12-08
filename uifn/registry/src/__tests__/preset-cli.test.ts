@@ -510,6 +510,9 @@ it('ignores stale ancestor package records after workspace removal', async () =>
 it.each([
   { kind: 'planned workspace member', workspaces: ['packages/*/'], refresh: true },
   { kind: 'planned workspace member with the same directory name as its root', workspaces: ['packages/*', '**'], refresh: true },
+  { kind: 'planned workspace member with an object-form backslash glob', workspaces: { packages: ['packages\\*'] }, refresh: true },
+  { kind: 'planned workspace member under a backslash exclusion', workspaces: ['packages/*', '!packages\\app'], refresh: true },
+  { kind: 'project excluded from its workspace despite a backslash re-inclusion', workspaces: ['packages/*', '!packages/app', 'packages\\app'], refresh: false },
   { kind: 'standalone under a null workspace field', workspaces: null, refresh: false },
 ])('initializes a $kind with the correct lockfile guidance', async ({ workspaces, refresh }) => {
   await withProject(async directory => {
