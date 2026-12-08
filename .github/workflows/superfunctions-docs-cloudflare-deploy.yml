@@ -69,6 +69,7 @@ on:
       - scripts/cloudflare-docs/**
       - scripts/docs-site/**
       - scripts/fumadocs-static-seo.mjs
+      - scripts/fumadocs-next-config.mjs
       - package.json
       - package-lock.json
       - turbo.json
