@@ -20,6 +20,28 @@ const groups = [
 ];
 
 describe('Solid Select.Native', () => {
+  it('keeps its option nodes when the selection changes', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    disposers.push(render(() => (
+      <Select groups={groups} defaultValue="30" name="duration">
+        <Select.Native data-testid="native" />
+      </Select>
+    ), host));
+    await settle();
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="native"]')!;
+    const before = [...select.options];
+    select.value = '60';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    select.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await settle();
+    expect(select.value).toBe('60');
+    expect([...select.options]).toEqual(before);
+    expect([...select.options].every((option, index) => option === before[index])).toBe(true);
+  });
+
+
   it('renders options and optgroups and follows the selection', async () => {
     const onValueChange = vi.fn();
     const host = document.createElement('div');

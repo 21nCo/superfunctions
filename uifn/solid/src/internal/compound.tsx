@@ -657,6 +657,12 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
   if (render) return render(payload);
   const elementProps: AnyRecord = { ...spreadProps(), ref: register };
   if (!VOID_ELEMENTS.has(runtime.element)) {
+    // A native select keeps its option nodes while the option list itself is
+    // unchanged: selection is put on them by the option sync, so a state
+    // change (focus, a new value) must not replace the options under an open
+    // picker.
+    let optionsSignature: string | undefined;
+    let optionNodes: JSX.Element;
     Object.defineProperty(elementProps, 'children', {
       configurable: true,
       enumerable: true,
@@ -664,13 +670,20 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
         const children = runtime.source().children as JSX.Element;
         if (children !== undefined) return children;
         runtime.version();
-        return renderSolidDefaultPartContent(
-          resolveUIFnDefaultPartContent(
-            runtime.bridge.definition.name,
-            runtime.part,
-            runtime.bridge.getSnapshot().state,
-          ),
+        const content = resolveUIFnDefaultPartContent(
+          runtime.bridge.definition.name,
+          runtime.part,
+          runtime.bridge.getSnapshot().state,
         );
+        if (!nativeSelect || !content || typeof content !== 'object' || content.kind !== 'select-options') {
+          return renderSolidDefaultPartContent(content);
+        }
+        const signature = JSON.stringify(content.options, (key, value) => (key === 'selected' ? undefined : value));
+        if (signature !== optionsSignature) {
+          optionsSignature = signature;
+          optionNodes = renderSolidDefaultPartContent(content);
+        }
+        return optionNodes;
       },
     });
   }

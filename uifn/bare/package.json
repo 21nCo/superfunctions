@@ -1,6 +1,6 @@
 {
   "name": "uifn",
-  "version": "0.0.10",
+  "version": "0.0.11",
   "description": "uifn: import \"uifn\" for @uifn/core, npx uifn for the @uifn/registry source installer",
   "type": "module",
   "exports": {

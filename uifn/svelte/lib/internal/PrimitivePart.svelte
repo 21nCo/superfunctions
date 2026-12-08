@@ -134,7 +134,7 @@
       {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
         <path d={fallbackContent.d} fill="currentColor"></path>
       {:else if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'select-options'}
-        {#each fallbackContent.options as entry, index (entry.kind === 'optgroup' ? `group:${entry.label}:${index}` : `option:${entry.key ?? ''}`)}
+        {#each fallbackContent.options as entry (entry.kind === 'optgroup' ? `group:${entry.label}` : `option:${entry.key ?? ''}`)}
           {#if entry.kind === 'optgroup'}
             <optgroup label={entry.label}>
               {#each entry.options as option (option.key)}
