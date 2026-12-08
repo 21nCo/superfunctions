@@ -1,0 +1,121 @@
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  s_baff4645bebecd::t_df7035040966ce 34,57,81,122
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  s_baff4645bebecd::t_82ceb854c0dd4b 38,114
+apifn/docs/.gitignore
+  s_baff4645bebecd::t_21bb4889847050 1-13
+apifn/docs/README.md
+  s_baff4645bebecd::t_b2776c04f7bdd6 1-20
+apifn/docs/content/docs/collections-and-tests.md
+  s_baff4645bebecd::t_063a52c17dbd95 1-17
+apifn/docs/content/docs/diff-and-ci.md
+  s_baff4645bebecd::t_1f9ea62216e9e5 1-21
+apifn/docs/content/docs/getting-started.md
+  s_baff4645bebecd::t_0387586fbbc089 1-32
+apifn/docs/content/docs/index.md
+  s_baff4645bebecd::t_6009e48d6fd1d4 1-26
+apifn/docs/content/docs/interactive-reference.md
+  s_baff4645bebecd::t_182c85df29b181 1-10
+apifn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_4cbf67002ffdde 1-15
+apifn/docs/content/docs/mocking.md
+  s_baff4645bebecd::t_a9994068dfbe42 1-14
+apifn/docs/content/docs/openapi-from-router.md
+  s_baff4645bebecd::t_73de6402fac5da 1-19
+apifn/docs/content/docs/python.md
+  s_baff4645bebecd::t_236193a114e9d3 1-8
+apifn/docs/content/docs/reference/cli.md
+  s_baff4645bebecd::t_7359f953436202 1-341
+apifn/docs/content/docs/reference/collections.md
+  s_baff4645bebecd::t_38a095aa26eca3 1-253
+apifn/docs/content/docs/reference/contracts.md
+  s_baff4645bebecd::t_c5084238e10d02 1-155
+apifn/docs/content/docs/reference/core.md
+  s_baff4645bebecd::t_134363ea1381dc 1-336
+apifn/docs/content/docs/reference/docsfn.md
+  s_baff4645bebecd::t_74fc0a043af838 1-131
+apifn/docs/content/docs/reference/index.md
+  s_baff4645bebecd::t_ac30de71ed7684 1-6
+apifn/docs/content/docs/reference/meta.json
+  s_baff4645bebecd::t_88da9f1b1132eb 1-17
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_688fb06fd07ff0 1-154
+apifn/docs/content/docs/reference/overview.md
+  s_baff4645bebecd::t_e044ca83a8167b 1-255
+apifn/docs/content/docs/reference/react.md
+  s_baff4645bebecd::t_da30e4b223d5c0 1-153
+apifn/docs/content/docs/reference/sdk.md
+  s_baff4645bebecd::t_3b8d624e898dbe 1-127
+apifn/docs/content/docs/reference/snippets.md
+  s_baff4645bebecd::t_23f01b29c01f4b 1-98
+apifn/docs/content/docs/reference/svelte.md
+  s_baff4645bebecd::t_061ad7c34f9f38 1-135
+apifn/docs/content/docs/snippets.md
+  s_baff4645bebecd::t_5fbe0e4b5d7347 1-12
+apifn/docs/docsfn.config.mjs
+  s_baff4645bebecd::t_e62c2f9fc97e92 1-7
+apifn/docs/package.json
+  s_baff4645bebecd::t_f89c2a3a743811 1-38
+apifn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_5d84e292fa0274 1-8
+apifn/docs/src/app.css
+  s_baff4645bebecd::t_133f7c041a58c4 1-5
+apifn/docs/src/app.html
+  s_baff4645bebecd::t_118ee5368d6806 1-12
+apifn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_38197f97c9b1a3 1-5
+apifn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_8c8d85c26d2366 1-5
+apifn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_321e9dd5f225f4 1-8
+apifn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_34af77087fe03b 1-11
+apifn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_79d0ea1d3f1702 1-12
+apifn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_8de6b43a65487f 1-15
+apifn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_f0794cea8ae77f 1-19
+apifn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_9da31fbddab04a 1-4
+apifn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_2ecc68073bf2a9 1-11
+apifn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_b63dcf1675857a 1-9
+apifn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_e2cd5722e54fa5 1-7
+apifn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_02d0815dde293b 1-7
+apifn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_b29c67f6922e46 1-8
+apifn/docs/svelte.config.js
+  s_baff4645bebecd::t_d9a23e51145b05 1-6
+apifn/docs/tsconfig.json
+  s_baff4645bebecd::t_7d12080fe13393 1-63
+apifn/docs/turbo.json
+  s_baff4645bebecd::t_5d5fd36e064f82 1-20
+apifn/docs/vite.config.ts
+  s_baff4645bebecd::t_3a484633b1335e 1-12
+package-lock.json
+  s_baff4645bebecd::t_5a6ba84c3e2af5 396-786,30058-30061
+scripts/cloudflare-docs/config.mjs
+  s_baff4645bebecd::t_3036cb7c23862d 134-143
+scripts/cloudflare-docs/select-products.mjs
+  s_baff4645bebecd::t_ff8627fcbe92c3 79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5e1f2a9a1ce31153249bd86589b39f6fb6462ace",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
