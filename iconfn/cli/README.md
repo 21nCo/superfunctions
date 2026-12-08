@@ -28,3 +28,6 @@ Use `--config path` to select a configuration. `generate --check` compares the
 committed output with the configuration and installed sets. `check` reports
 missing and unused icon references in your source files.
 <!-- endregion:commands -->
+
+See the [configuration and command reference](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/README.md)
+for all options and the license policy.
