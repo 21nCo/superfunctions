@@ -3,7 +3,7 @@ const requestTimeoutMs = 15_000;
 const providerErrors = new Set([
   "access_denied", "authorization_pending", "expired_token", "invalid_client",
   "invalid_grant", "invalid_request", "invalid_scope", "invalid_target", "server_error",
-  "slow_down", "temporarily_unavailable", "unauthorized_client", "unsupported_grant_type",
+  "slow_down", "temporarily_unavailable", "unauthorized_client", "unsupported_grant_type", "unsupported_token_type",
 ]);
 
 export class CliAuthError extends Error {

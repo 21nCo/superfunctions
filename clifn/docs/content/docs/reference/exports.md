@@ -45,12 +45,14 @@ const result = await auth.login({
 });
 ```
 
-Emit `result` from your JSON login command. It contains `account` and `scopes`. Supply `resolveAccount` to look up the account with your API. The account is `null` without a resolver. Device instructions go to stderr. For browser login, use `flow: "browser"` and register `http://127.0.0.1/oauth/callback` for your public client. The CLI selects the port. Use the API's resource identifier for AuthFn providers.
+Emit `result` from your JSON login command. It contains `account` and `scopes`. Supply `resolveAccount` to look up the account with your API. The account is `null` without a resolver. Device instructions and the browser sign-in URL go to stderr. Open that URL manually if the browser fails to launch. For browser login, use `flow: "browser"` and register `http://127.0.0.1/oauth/callback` for your public client. The CLI selects the port. Use the API's resource identifier for AuthFn providers.
 
 Call `auth.getAccessToken()` before an authenticated request so it can refresh near expiry. After a 401, pass `{ rejectedToken: token }` to `getAccessToken()` before retrying once. The retry accepts the current token or the token from the latest rotation of that session. If it throws `session_changed`, stop the retry because the saved token no longer matches. Keep tokens private.
 
-The app stores one OAuth session under `clifn:<appName>` in the OS keychain, with file storage in the app's private `credentials` file when the keychain is unavailable at login. The credential profile name `clifn-oauth` is reserved. If a legacy profile uses that name, move it to another name before signing in.
+The app stores one OAuth session under `clifn:<appName>` in the OS keychain. If the keychain is unavailable at login or a keychain write fails during refresh, the client saves the session to the app's private `credentials` file. The credential profile name `clifn-oauth` is reserved. If a legacy profile uses that name, move it to another name before signing in.
 
-Re-login revokes the superseded grant before installing the new session. `auth.logout()` revokes the saved credentials and clears the session. A rejected or ambiguous refresh can require a new login.
+Re-login revokes the superseded grant before installing the new session when the saved credentials can be read. When the previous keychain session is inaccessible, re-login uses file storage and the older grant may remain active. In this case, `auth.logout()` clears the local profile and throws `revocation_unavailable`.
+
+`auth.logout()` revokes the saved grant and clears the session. After refresh-token revocation succeeds, access-token revocation is best effort. An issuer that cannot revoke the access token may still accept it until it expires. If the issuer is unavailable or refuses to revoke the grant, call `auth.logout({ revoke: false })` to clear the local session and sign in again. The old grant may remain active. A rejected or ambiguous refresh can require a new login.
 
 See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/package.json), [source files](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src), and the task-oriented guides for behavior, defaults, and failure modes.

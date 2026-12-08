@@ -112,6 +112,16 @@ export function createSessionStore(
     throw new CliAuthError("keychain_error", "Could not access the CLI OAuth credential in the system keychain.");
   }
 
+  async function deleteKeychainEntry(profile?: CredentialProfile): Promise<void> {
+    if (profile?.backend !== keychainBackend) return;
+    try {
+      await useKeychain((backend) => backend.delete(service, profile.key));
+    } catch {
+      // The credential file pointer is authoritative. A locked or
+      // unavailable keychain must allow the app to move on.
+    }
+  }
+
   return {
     // CLI-13 locks individual file mutations. OAuth also serializes the
     // complete transaction, including keychain and remote grant operations.
@@ -120,44 +130,63 @@ export function createSessionStore(
     async load() {
       const profile = readProfile();
       if (!profile) return;
-      const value = profile.backend === fileBackend ? Buffer.from(profile.key, "base64url").toString("utf8") :
-        await useKeychain((backend) => backend.get(service, profile.key));
-      if (value === null) {
+      if (profile.backend === fileBackend) {
+        return { profile, session: storedSession(Buffer.from(profile.key, "base64url").toString("utf8")) };
+      }
+      const session = await useKeychain(async (backend) => {
+        const value = await backend.get(service, profile.key);
+        return value === null ? undefined : storedSession(value);
+      });
+      if (!session) {
         await write();
         return;
       }
-      return { profile, session: storedSession(value) };
+      return { profile, session };
     },
-    async replace(session: Session) {
+    async replace(session: Session, { forceFile = false } = {}) {
       const previous = readProfile();
       const value = JSON.stringify(session);
-      const backend = await resolveKeychain();
+      const backend = forceFile ? undefined : await resolveKeychain();
       let profile = fileProfile(value);
       if (backend) {
         const key = randomUUID();
+        const pointer = { backend: keychainBackend, key };
         try {
           await backend.set(service, key, value);
-          profile = { backend: keychainBackend, key };
+          profile = pointer;
         } catch {
-          await backend.delete(service, key).catch(() => undefined);
+          await deleteKeychainEntry(pointer);
         }
       }
       try {
         await write(profile);
       } catch (error) {
-        if (backend && profile.backend === keychainBackend) await backend.delete(service, profile.key).catch(() => undefined);
+        await deleteKeychainEntry(profile);
         throw error;
       }
-      if (backend && previous?.backend === keychainBackend) await backend.delete(service, previous.key).catch(() => undefined);
+      await deleteKeychainEntry(previous);
     },
-    async update(profile: CredentialProfile, session: Session) {
+    async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
-      if (profile.backend === fileBackend) await write(fileProfile(value));
-      else await useKeychain((backend) => backend.set(service, profile.key, value));
+      if (profile.backend === keychainBackend) {
+        try {
+          await useKeychain((backend) => backend.set(service, profile.key, value));
+          return profile;
+        } catch {
+          // Store the session before dropping its keychain pointer. In
+          // particular, a completed rotation cannot be replayed.
+        }
+      }
+      const fallback = fileProfile(value);
+      await write(fallback);
+      await deleteKeychainEntry(profile);
+      return fallback;
     },
-    async clear(profile: CredentialProfile) {
-      if (profile.backend === keychainBackend) await useKeychain((backend) => backend.delete(service, profile.key));
+    async clear() {
+      const profile = readProfile();
+      if (!profile) return;
       await write();
+      await deleteKeychainEntry(profile);
     },
   };
 }

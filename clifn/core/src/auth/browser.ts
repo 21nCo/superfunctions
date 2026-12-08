@@ -102,13 +102,10 @@ export async function browserGrant(
     });
     for (const [key, value] of fields) authorizationUrl.searchParams.set(key, value);
 
-    // Wait for either a callback or a launch failure. A host-supplied opener
-    // may stay pending while the browser finishes the callback.
-    const browserFailure = Promise.resolve().then(() => openBrowser(authorizationUrl.href)).then(
-      () => callback,
-      () => ({ error: new CliAuthError("browser_open_failed", "The OAuth authorization page could not be opened.") }),
-    );
-    const result = await Promise.race([callback, browserFailure]);
+    process.stderr.write(`Open ${authorizationUrl.href} to sign in.\n`);
+    // The user can follow the printed URL even if the launcher fails or waits.
+    void Promise.resolve().then(() => openBrowser(authorizationUrl.href)).catch(() => undefined);
+    const result = await callback;
     if ("error" in result) throw result.error;
     const requestedAt = Date.now();
     const data = await postForm(fetcher, endpoints.token, clientForm(client, {

@@ -50,8 +50,9 @@ export interface CliAuth {
    * After a 401, supply the rejected token to refresh before one retry.
    * A token outside the current session's latest rotation yields session_changed. */
   getAccessToken(options?: { rejectedToken?: string }): Promise<string>;
-  /** Revoke the grant and clear its saved credentials. Safe to call again. */
-  logout(): Promise<void>;
+  /** Revoke the grant and clear its saved credentials. Safe to call again.
+   * Pass revoke: false to clear local credentials when the issuer is unavailable. */
+  logout(options?: { revoke?: boolean }): Promise<void>;
 }
 
 function loginRequired(): CliAuthError {
@@ -77,7 +78,16 @@ async function revokeSession(fetcher: typeof fetch, endpoints: OAuthEndpoints, s
   if (session.refreshToken) {
     await revokeToken(fetcher, endpoints.revoke, session.clientId, session.refreshToken, "refresh_token");
   }
-  await revokeToken(fetcher, endpoints.revoke, session.clientId, session.accessToken, "access_token");
+  try {
+    await revokeToken(fetcher, endpoints.revoke, session.clientId, session.accessToken, "access_token");
+  } catch (error) {
+    if (session.refreshToken ||
+        (error instanceof OAuthRequestError && error.status === 400 && error.code === "unsupported_token_type")) {
+      // Access-token cleanup is best effort once refresh has been revoked.
+      return;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -98,6 +108,17 @@ async function revokeSession(fetcher: typeof fetch, endpoints: OAuthEndpoints, s
 export function createCliAuth(options: CliAuthOptions): CliAuth {
   const store = createSessionStore(options.appName, options.paths, options.keychain);
   const fetcher = options.fetch ?? globalThis.fetch;
+
+  async function loadForSessionChange() {
+    try {
+      return await store.load();
+    } catch (error) {
+      // null marks a keychain session whose grant cannot be revoked.
+      if (error instanceof CliAuthError && error.code === "keychain_error") return null;
+      throw error;
+    }
+  }
+
   return {
     async login({ issuer, clientId, resource, scopes, flow, signal }) {
       if (typeof clientId !== "string" || !clientId.trim() || /[\u0000-\u001f\u007f]/u.test(clientId) ||
@@ -125,15 +146,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         }
         await store.lock(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
-          const previous = await store.load();
+          const previous = await loadForSessionChange();
           if (previous && !sameGrant(previous.session, session)) {
             const previousEndpoints = previous.session.issuer === issuer
-              ? endpoints : await discover(fetcher, previous.session.issuer);
-            // Keep the previous session reachable until both revocations have
-            // succeeded. A failed replacement can then be retried or logged out.
+              ? endpoints : await discover(fetcher, previous.session.issuer, signal);
             await revokeSession(fetcher, previousEndpoints, previous.session);
           }
-          await store.replace(session);
+          await store.replace(session, { forceFile: previous === null });
         });
       } catch (error) {
         // A grant whose credentials could not be installed should not stay active.
@@ -154,13 +173,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         }
         if (Date.now() < session.refreshAfter && session.accessToken !== rejectedToken) return session.accessToken;
         if (!session.refreshToken) {
-          await store.clear(profile);
+          await store.clear();
           throw loginRequired();
         }
         const endpoints = await discover(fetcher, session.issuer);
         // Losing a rotation response is ambiguous. Record that fact before
         // sending the request so a later process cannot replay the old token.
-        await store.update(profile, { ...session, refreshPending: true });
+        const pendingProfile = await store.update(profile, { ...session, refreshPending: true });
         const requestedAt = Date.now();
         let data: Record<string, unknown>;
         try {
@@ -170,7 +189,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }));
         } catch (error) {
           if (error instanceof OAuthRequestError && error.code === "invalid_grant" && error.status === 400) {
-            await store.clear(profile);
+            await store.clear();
             throw loginRequired();
           }
           throw error;
@@ -178,19 +197,25 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         const tokens = tokenResponse(data, session.scopes, requestedAt, session.refreshToken);
         const previousAccessTokenHash = tokens.accessToken === session.accessToken
           ? session.previousAccessTokenHash : tokenHash(session.accessToken);
-        await store.update(profile, { ...session, ...tokens, previousAccessTokenHash });
+        await store.update(pendingProfile, { ...session, ...tokens, previousAccessTokenHash });
         return tokens.accessToken;
       });
     },
 
-    logout() {
+    logout({ revoke = true } = {}) {
       return store.lock(async () => {
-        const stored = await store.load();
+        if (revoke === false) return store.clear();
+        const stored = await loadForSessionChange();
+        if (stored === null) {
+          await store.clear();
+          throw new CliAuthError("revocation_unavailable",
+            "Local OAuth credentials were cleared. The inaccessible keychain session could not be revoked.");
+        }
         if (!stored) return;
-        const { session, profile } = stored;
+        const { session } = stored;
         const endpoints = await discover(fetcher, session.issuer);
         await revokeSession(fetcher, endpoints, session);
-        await store.clear(profile);
+        await store.clear();
       });
     },
   };
