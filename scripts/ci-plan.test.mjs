@@ -12,6 +12,8 @@ test("CI changes cannot silently disable Python coverage", () => {
     ...process.env,
     // Fixture plans must not write to the run summary of the CI step running these tests.
     GITHUB_STEP_SUMMARY: "",
+    // A CI_PLAN_MODE in the caller's shell must not leak into the affected-mode fixtures.
+    CI_PLAN_MODE: "affected",
     GIT_AUTHOR_NAME: "Planner Test", GIT_AUTHOR_EMAIL: "planner@example.invalid",
     GIT_COMMITTER_NAME: "Planner Test", GIT_COMMITTER_EMAIL: "planner@example.invalid",
   };
@@ -59,6 +61,8 @@ test("a change to a product's shared test support runs that product's package te
     ...process.env,
     // Fixture plans must not write to the run summary of the CI step running these tests.
     GITHUB_STEP_SUMMARY: "",
+    // A CI_PLAN_MODE in the caller's shell must not leak into the affected-mode fixtures.
+    CI_PLAN_MODE: "affected",
     GIT_AUTHOR_NAME: "Planner Test", GIT_AUTHOR_EMAIL: "planner@example.invalid",
     GIT_COMMITTER_NAME: "Planner Test", GIT_COMMITTER_EMAIL: "planner@example.invalid",
   };
@@ -97,6 +101,8 @@ function devfnFixture(extraFiles = {}) {
     ...process.env,
     // Fixture plans must not write to the run summary of the CI step running these tests.
     GITHUB_STEP_SUMMARY: "",
+    // A CI_PLAN_MODE in the caller's shell must not leak into the affected-mode fixtures.
+    CI_PLAN_MODE: "affected",
     GIT_AUTHOR_NAME: "Planner Test", GIT_AUTHOR_EMAIL: "planner@example.invalid",
     GIT_COMMITTER_NAME: "Planner Test", GIT_COMMITTER_EMAIL: "planner@example.invalid",
   };
@@ -241,6 +247,8 @@ function pullRequestFixture(prefix) {
     ...process.env,
     // Fixture plans must not write to the run summary of the CI step running these tests.
     GITHUB_STEP_SUMMARY: "",
+    // A CI_PLAN_MODE in the caller's shell must not leak into the affected-mode fixtures.
+    CI_PLAN_MODE: "affected",
     GIT_AUTHOR_NAME: "Planner Test", GIT_AUTHOR_EMAIL: "planner@example.invalid",
     GIT_COMMITTER_NAME: "Planner Test", GIT_COMMITTER_EMAIL: "planner@example.invalid",
   };
@@ -482,7 +490,8 @@ test("a changed package without a task still runs that task in its dependents", 
 test("a package directory Turbo cannot take as a filter fails the plan when a filter would name it", () => {
   for (const [dir, file] of [
     ["filefn/reference assets", "filefn/reference assets/notes.md"],
-    ["devfn/reference assets", "README.md"],
+    // A DevFn directory reaches the JavaScript test step's exclusions whenever that step runs.
+    ["devfn/reference assets", "filefn/core/src/index.ts"],
     ["filefn/reference...", "filefn/reference.../notes.md"],
     ["filefn/{x}", "filefn/{x}/notes.md"],
   ]) {
@@ -494,6 +503,11 @@ test("a package directory Turbo cannot take as a filter fails the plan when a fi
       }, dir);
     } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
   }
+  // When the JavaScript test step does not run, the DevFn exclusions are not passed, so an odd DevFn directory is fine.
+  const quiet = devfnFixture({ "devfn/reference assets/package.json": JSON.stringify({ name: "@fixture/odd" }), "README.md": "# Fixture\n" });
+  try {
+    assert.equal(quiet.plan("README.md").run_js, "false");
+  } finally { rmSync(quiet.root, { recursive: true, force: true, maxRetries: 5 }); }
   // Outside DevFn, an odd directory that no filter names does not block other changes or a full run.
   const odd = devfnFixture({ "fixtures/with space/package.json": JSON.stringify({ name: "@fixture/odd" }) });
   try {
@@ -645,6 +659,48 @@ test("an McpFn change whose dependents include a package outside McpFn keeps the
     assert.equal(outputs.run_mcpfn, "true");
     assert.equal(outputs.mcpfn_only, "false");
     assert.match(outputs.js_test_filters, /--filter=\.\.\.\.\/langfn\/typescript/);
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("lockfile and reference edge cases: removed entries, aliases, @types workspaces, outside-package prefixes and files", () => {
+  const { root, plan } = devfnFixture({
+    "package-lock.json": `${JSON.stringify(fixtureLockfile(), null, 2)}\n`,
+    "typesfn/ambient/package.json": JSON.stringify({ name: "@types/ambient-fixture" }),
+    "iconfn/app/package.json": JSON.stringify({ name: "@iconfn/app", scripts: { build: "vite build" } }),
+    "iconfn/app/src/icons.ts": 'export const icon = new URL(`../../../shared/icons/${theme}.svg`, import.meta.url);\nexport const schema = "../../../shared/schema";\n',
+    "shared/icons/dark.svg": "<svg/>\n",
+    "shared/schema": "{}\n",
+  });
+  try {
+    for (const [name, change] of [
+      ["removed workspace entry", editLockfile((packages) => { delete packages["filefn/core"]; })],
+      ["aliased nested entry", editLockfile((packages) => { packages["filefn/core/node_modules/@clifn/core"] = { name: "left-pad", version: "1.3.0" }; })],
+      ["changed @types workspace", ({ put }) => put("typesfn/ambient/index.d.ts", "declare const x: 1;\n")],
+      ["lockfile with a form feed for its final newline", ({ put, read }) => put("package-lock.json", `${read("package-lock.json").trimEnd()}\f`)],
+    ]) {
+      assert.equal(plan(change).full_js, "true", name);
+    }
+    assert.match(plan(({ put }) => put("shared/icons/dark.svg", "<svg>dark</svg>\n")).js_build_filters, /--filter=\.\.\.\.\/iconfn\/app/);
+    assert.match(plan(({ put }) => put("shared/schema", "{ }\n")).js_build_filters, /--filter=\.\.\.\.\/iconfn\/app/);
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("turbo.jsonc, commented configs and pkg#task prerequisites are read", () => {
+  const { root, plan } = devfnFixture({
+    "jsoncfn/app/package.json": JSON.stringify({ name: "@jsoncfn/app", scripts: { test: "vitest run" } }),
+    "jsoncfn/app/turbo.jsonc": '{\n  // comments are allowed\n  "tasks": { "test": { "inputs": ["$TURBO_ROOT$/shared/schema.txt",] } },\n}\n',
+    "hashfn/owner/package.json": JSON.stringify({ name: "@hashfn/owner", scripts: { build: "tsup" } }),
+    "hashfn/owner/turbo.json": JSON.stringify({ tasks: { build: { dependsOn: ["@hashfn/owner#typecheck:generate"] }, "typecheck:generate": { inputs: ["$TURBO_ROOT$/gen/**"] } } }),
+    "hashfn/app/package.json": JSON.stringify({ name: "@hashfn/app", scripts: { test: "vitest run" }, dependencies: { "@hashfn/owner": "*" } }),
+    "brokenfn/app/package.json": JSON.stringify({ name: "@brokenfn/app" }),
+    "shared/schema.txt": "a\n",
+    "gen/input.txt": "a\n",
+  });
+  try {
+    assert.match(plan(({ put }) => put("shared/schema.txt", "b\n")).js_build_filters, /--filter=\.\/jsoncfn\/app/);
+    assert.match(plan(({ put }) => put("gen/input.txt", "b\n")).js_build_filters, /--filter=\.\.\.\.\/hashfn\/app --filter=\.\.\.\.\/hashfn\/owner/);
+    // A package turbo config the planner cannot read makes every change global.
+    assert.equal(plan(({ put }) => { put("brokenfn/app/turbo.json", "{ not json"); put("README.md", "x\n"); }).full_js, "true");
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 

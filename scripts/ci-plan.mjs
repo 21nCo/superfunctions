@@ -281,11 +281,16 @@ function canonicalJson(value) {
 
 function readLockfileAt(commitish) {
   try {
-    // git() trims its output. npm ends the file with one newline; any other trimmed whitespace makes the file
-    // unreadable here (a full run) rather than letting trimming turn malformed JSON into valid JSON.
+    // git() trims its output. npm ends the file with one newline, so the trimmed text plus "\n" must hash to the
+    // committed blob exactly; anything else makes the file unreadable here (a full run).
     const source = git(["show", `${commitish}:${LOCKFILE}`], { maxBuffer: 256 * 1024 * 1024 });
-    const size = Number(git(["cat-file", "-s", `${commitish}:${LOCKFILE}`]));
-    if (Buffer.byteLength(source, "utf8") + 1 !== size) {
+    const blob = git(["rev-parse", `${commitish}:${LOCKFILE}`]);
+    const rebuilt = git(["hash-object", "--stdin"], {
+      input: `${source}\n`,
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (rebuilt !== blob) {
       return null;
     }
     return JSON.parse(source);
@@ -331,6 +336,9 @@ function classifyLockfileChange(before, after, workspaceDirs, workspaceNames) {
     }
 
     if (workspaceDirs.has(key)) {
+      if (next === undefined) {
+        return global(`the ${key} workspace entry was removed`);
+      }
       dirs.add(key);
       continue;
     }
@@ -343,7 +351,9 @@ function classifyLockfileChange(before, after, workspaceDirs, workspaceNames) {
     const nestedAt = key.indexOf("/node_modules/");
     const nestedIn = nestedAt > 0 && !key.startsWith("node_modules/") ? key.slice(0, nestedAt) : "";
     const nestedNames = nestedIn ? key.slice(nestedAt + "/node_modules/".length).split("/node_modules/") : [];
-    if (nestedIn && workspaceDirs.has(nestedIn) && nestedNames.every((name) => workspaceNames.has(name))) {
+    // An npm alias installs another package under a workspace name; its entry then records the real name.
+    const aliased = [previous, next].some((entry) => entry?.name && entry.name !== nestedNames.at(-1));
+    if (nestedIn && workspaceDirs.has(nestedIn) && !aliased && nestedNames.every((name) => workspaceNames.has(name))) {
       for (const dir of workspaceDirs) {
         if (dir === nestedIn || dir.startsWith(`${nestedIn}/`)) {
           dirs.add(dir);
@@ -441,14 +451,23 @@ const CHECK_TASK = /^(?:test|lint|typecheck)(?::|$)/;
 // to B can break A without A depending on B. A reference from A's test files ("test") affects only A's tests; any
 // other reference ("build": source, build config, tsconfig) can change what A builds, so A's dependents are affected
 // too. Returns `packages[kind]` (referenced package dir -> the package dirs that reference it) and `files[kind]` (a
-// referenced file outside every package -> the package dirs that reference it).
+// referenced file outside every package -> the package dirs that reference it) and `prefixes[kind]` (the literal
+// prefix of an interpolated path outside every package -> the package dirs that reference it).
 function collectSourceReferences(packageDirs) {
   const references = {
     packages: { test: new Map(), build: new Map() },
     files: { test: new Map(), build: new Map() },
+    prefixes: { test: new Map(), build: new Map() },
   };
   let files = [];
+  let tracked = new Set();
   try {
+    tracked = new Set(
+      git(["ls-files", "-z", "--format=|%(path)"], { maxBuffer: 256 * 1024 * 1024 })
+        .split("\0")
+        .filter((record) => record.startsWith("|"))
+        .map((record) => record.slice(1))
+    );
     // Each path carries a "|" prefix, so trimming the output cannot shorten the first or last path.
     files = git(["ls-files", "-z", "--format=|%(path)", "--", ...SOURCE_REFERENCE_FILES], { maxBuffer: 256 * 1024 * 1024 })
       .split("\0")
@@ -489,6 +508,10 @@ function collectSourceReferences(packageDirs) {
             addReference(references.packages[kind], dir, owner);
           }
         }
+        // Files under the prefix outside every package (`../shared/icons/${theme}.svg`).
+        if (prefix !== "" && !holder) {
+          addReference(references.prefixes[kind], prefix, owner);
+        }
         continue;
       }
       // A path naming a package directory itself (`../viewer`) belongs to that package, as does anything inside it.
@@ -496,9 +519,10 @@ function collectSourceReferences(packageDirs) {
       const referenced = findNearestManifestDir(`${trimmed}/-`, packageDirs);
       if (referenced && referenced !== owner) {
         addReference(references.packages[kind], referenced, owner);
-      } else if (!referenced && /^[^.][^/]*\.[^/]+$/.test(path.posix.basename(trimmed))) {
-        // A file outside every package (a product's shared tsconfig, release-packages.json). Directories outside
-        // packages are mostly product or repository roots used to resolve other paths, and would select far too much.
+      } else if (!referenced && tracked.has(trimmed)) {
+        // A tracked file outside every package (a product's shared tsconfig, release-packages.json, a schema).
+        // Directories outside packages are mostly product or repository roots used to resolve other paths, and would
+        // select far too much.
         addReference(references.files[kind], trimmed, owner);
       }
     }
@@ -553,8 +577,35 @@ function collectJsDependents(seedDirs, manifests) {
   return selected;
 }
 
-// The tasks `start` runs first in the same package, following dependsOn entries without `^` (which name tasks of
-// dependencies) or another package's `pkg#task`.
+// Turbo config text: JSON with comments and trailing commas allowed.
+function parseJsonc(text) {
+  let out = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"') {
+      let cursor = index + 1;
+      while (cursor < text.length && text[cursor] !== '"') {
+        cursor += text[cursor] === "\\" ? 2 : 1;
+      }
+      out += text.slice(index, cursor + 1);
+      index = cursor;
+    } else if (char === "/" && text[index + 1] === "/") {
+      while (index < text.length && text[index] !== "\n") {
+        index += 1;
+      }
+      out += "\n";
+    } else if (char === "/" && text[index + 1] === "*") {
+      const close = text.indexOf("*/", index + 2);
+      index = close === -1 ? text.length : close + 1;
+    } else {
+      out += char;
+    }
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+}
+
+// The tasks `start` runs first, following dependsOn entries without `^` (which name tasks of dependencies). A
+// `pkg#task` entry counts as `task`: it may name this package, and over-selecting is safe.
 function tasksReachableFrom(start, tasks) {
   const reached = new Set();
   const queue = [start];
@@ -566,8 +617,8 @@ function tasksReachableFrom(start, tasks) {
     reached.add(name);
     const dependsOn = tasks[name]?.dependsOn;
     for (const dependency of Array.isArray(dependsOn) ? dependsOn : []) {
-      if (typeof dependency === "string" && !dependency.startsWith("^") && !dependency.includes("#")) {
-        queue.push(dependency);
+      if (typeof dependency === "string" && !dependency.startsWith("^")) {
+        queue.push(dependency.replace(/^.*#/, ""));
       }
     }
   }
@@ -581,11 +632,14 @@ function tasksReachableFrom(start, tasks) {
 function collectTurboRootInputs(packageDirs) {
   const inputs = [];
   let rootTasks = {};
-  try {
-    const rootConfig = JSON.parse(readFileSync(path.join(repoRoot, "turbo.json"), "utf8"));
-    rootTasks = rootConfig?.tasks || rootConfig?.pipeline || {};
-  } catch {
-    rootTasks = {};
+  for (const name of ["turbo.json", "turbo.jsonc"]) {
+    try {
+      const rootConfig = parseJsonc(readFileSync(path.join(repoRoot, name), "utf8"));
+      rootTasks = rootConfig?.tasks || rootConfig?.pipeline || {};
+      break;
+    } catch {
+      rootTasks = {};
+    }
   }
   // A root task's input applies to every package, so a change under it is global (owner "*").
   for (const task of Object.values(rootTasks)) {
@@ -597,7 +651,7 @@ function collectTurboRootInputs(packageDirs) {
   }
   let files = [];
   try {
-    files = git(["ls-files", "-z", "--format=|%(path)", "--", "*/turbo.json"])
+    files = git(["ls-files", "-z", "--format=|%(path)", "--", "*/turbo.json", "*/turbo.jsonc"])
       .split("\0")
       .filter((record) => record.startsWith("|"))
       .map((record) => record.slice(1));
@@ -612,8 +666,10 @@ function collectTurboRootInputs(packageDirs) {
     }
     let config;
     try {
-      config = JSON.parse(readFileSync(path.join(repoRoot, file), "utf8"));
+      config = parseJsonc(readFileSync(path.join(repoRoot, file), "utf8"));
     } catch {
+      // Its inputs are unknown, so any change could be one: every plan is global.
+      inputs.push(["*", "", "build"]);
       continue;
     }
     // Turbo merges a package task over the root task field by field, so an omitted dependsOn keeps the root's.
@@ -744,7 +800,11 @@ let lockfile = null;
 
 const turboRootInputs = fullPlan ? [] : collectTurboRootInputs(jsDirs);
 const sourceReferences = fullPlan
-  ? { packages: { test: new Map(), build: new Map() }, files: { test: new Map(), build: new Map() } }
+  ? {
+      packages: { test: new Map(), build: new Map() },
+      files: { test: new Map(), build: new Map() },
+      prefixes: { test: new Map(), build: new Map() },
+    }
   : collectSourceReferences(jsDirs);
 
 for (const entry of changedEntries) {
@@ -761,12 +821,12 @@ for (const entry of changedEntries) {
     }
 
     for (const kind of ["test", "build"]) {
-      for (const [target, owners] of sourceReferences.files[kind]) {
-        if (changedPath === target || changedPath.startsWith(`${target}/`)) {
-          for (const owner of owners) {
-            (kind === "build" ? changedJsDirs : consumerJsDirs).add(owner);
-          }
-        }
+      const owners = [
+        ...[...sourceReferences.files[kind]].filter(([target]) => changedPath === target),
+        ...[...sourceReferences.prefixes[kind]].filter(([prefix]) => changedPath.startsWith(prefix)),
+      ].flatMap(([, referencing]) => [...referencing]);
+      for (const owner of owners) {
+        (kind === "build" ? changedJsDirs : consumerJsDirs).add(owner);
       }
     }
 
@@ -838,6 +898,11 @@ for (const entry of changedEntries) {
       fullPython = true;
     }
   }
+}
+
+// TypeScript loads every visible @types package into projects that do not list their types, without a dependency.
+if ([...changedJsDirs].some((dir) => jsByDir.get(dir)?.name?.startsWith("@types/"))) {
+  fullJs = true;
 }
 
 if (fullPlan) {
@@ -956,7 +1021,8 @@ const SAFE_FILTER_DIR = /^\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*(?:\/\.?[A-Za-
 const filterDirs = new Set([
   ...(fullJs ? [] : jsSeedDirs),
   ...devfnTestPackages,
-  ...jsPackages.map((manifest) => manifest.dir).filter(isDevfnDir),
+  // The DevFn exclusions are passed only when the JavaScript test step runs.
+  ...(hasJsTest ? jsPackages.map((manifest) => manifest.dir).filter(isDevfnDir) : []),
 ]);
 const unsafeDirs = [...filterDirs].filter((dir) => !SAFE_FILTER_DIR.test(dir)).sort(compareStrings);
 if (unsafeDirs.length > 0) {
