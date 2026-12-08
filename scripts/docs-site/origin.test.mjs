@@ -76,7 +76,7 @@ it.skipIf(process.platform === "win32")("actual deploy CLI forwards public targe
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
-it("deploys and routes BillFn and HostFn docs in dev only", () => {
+it("selects and routes BillFn and HostFn docs in dev only, and rejects them for live", () => {
   for (const product of ["billfn", "hostfn"]) {
     expect(hasHost(product, "dev")).toBe(true);
     expect(hasHost(product, "live")).toBe(false);
