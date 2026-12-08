@@ -436,21 +436,11 @@ body {
   min-width: 0;
   max-width: 100%;
 }
-/* Before scroll-tables.ts wraps a table (no JavaScript yet), the table scrolls itself. */
-.rails-home-body table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-}
-/* Wrapped: the focusable region scrolls and the table keeps its native display. */
+/* The server wraps each home overview table (rails/scroll-tables.ts) in a focusable region
+   that scrolls; the table keeps its native display. */
 .rails-table-scroll {
   max-width: 100%;
   overflow-x: auto;
-}
-.rails-home-body .rails-table-scroll > table {
-  display: table;
-  max-width: none;
-  overflow: visible;
 }
 :is(.docsfn-main, .rails-home-body) th,
 :is(.docsfn-main, .rails-home-body) td {
