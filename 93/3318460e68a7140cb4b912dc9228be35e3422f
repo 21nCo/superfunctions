@@ -1,0 +1,73 @@
+scripts/docs-site/rails/site.ts
+  s_baff4645bebecd::t_bf29aaf7609966 161-162,165-172,184-185,188-191
+scripts/docs-site/rails/hooks.ts
+  s_baff4645bebecd::t_bf29aaf7609966 26-28,37
+sendfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+authfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_bf29aaf7609966 10,92-97,127,130,132,154-159
+  s_baff4645bebecd::t_b628ee50022565 160
+mailfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+mdfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+secfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+turbo.json
+  s_baff4645bebecd::t_bf29aaf7609966 34,110,140,186,232,278,316
+scripts/cloudflare-docs/deploy.mjs
+  s_baff4645bebecd::t_bf29aaf7609966 51-54,80-81,83-84,86-88
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  s_baff4645bebecd::t_bf29aaf7609966 90,97
+devfn/docs/.cloudflare-docs-wrangler.jsonc
+  s_baff4645bebecd::t_bf29aaf7609966 1-16
+clifn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+devfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+extfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+filefn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+scripts/docs-site/check-built-site.mjs
+  s_baff4645bebecd::t_bf29aaf7609966 13,29-36
+scripts/docs-site/check-built-site.test.mjs
+  s_baff4645bebecd::t_bf29aaf7609966 34,45-49,77-86
+  s_baff4645bebecd::t_2744d30d164e89 87-88
+devfn/docs/static/llms.txt
+  s_baff4645bebecd::t_bf29aaf7609966 7-27
+devfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_bf29aaf7609966 24,26,51,63,79,81,95,116,132,146,348,382-386,535
+langfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+scripts/docs-site/rails/rails.css
+  s_baff4645bebecd::t_bf29aaf7609966 524-528
+plugfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+scripts/docs-site/rails/RailsShell.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 43
+mcpfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+memoryfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 9
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_baff4645bebecd::t_bf29aaf7609966 59,98,108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "933318460e68a7140cb4b912dc9228be35e3422f",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
