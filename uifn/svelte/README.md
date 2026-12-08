@@ -63,6 +63,24 @@ An app's own value is kept when the part accepts it. A non-blank `aria-label` wi
 
 SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing.
 
+## Field controls
+
+An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the field's control, with no ids written by the app:
+
+```svelte
+<Field.Root invalid>
+  <Field.Label>Name</Field.Label>
+  <Input.Root />
+  <Field.Error>Enter a name.</Field.Error>
+</Field.Root>
+```
+
+- The input takes the field's control id, so `Field.Label` names it.
+- The field's `disabled`, `readOnly`, `required` and `invalid` state reaches it (a flag set on either the field or the input is set; the native `readonly` spelling counts as `readOnly`), and so does the field's `name` unless the input has its own.
+- Its `aria-describedby` names the `Field.Description` when it is rendered and, while the field is invalid, the rendered `Field.Error`; its `aria-errormessage` names that error while the field is invalid.
+- An explicit `id` on the input is kept, and the label's `for` follows it. During SSR the label still names the generated id; it follows the input's own id after hydration.
+- `Field.Control` stays available for custom controls. A field has one control: the first one rendered (a `Field.Control` or an input) is it, and when it unmounts the next one takes over, so swapping an `Input.Root` for a `Textarea.Root` or remounting it keeps the label working. A control that still shares the field once rendering settles is reported through the environment's `warn` with the code `UIFN_FIELD_CONTROL_DUPLICATE`, and on the console when the field's environment `mode` is `development`. A `Field.Control` that is not the field's control renders without the control id and references. An `Input.Root` whose `type` is `hidden` (in any letter case) is not a field control; one that changes to `hidden` hands the field on, and one that stops being hidden joins the end of the line. A control leaving with an outro transition stays the field's control until the transition ends.
+
 ## Forms and portals
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.

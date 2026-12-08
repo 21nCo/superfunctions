@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.13
+## 0.0.14
 
 - Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
 
 ## 0.0.12
 

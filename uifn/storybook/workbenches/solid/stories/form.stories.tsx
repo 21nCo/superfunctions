@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Form",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"form","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"a70ad6df7ddfebddc1706eeb355285598d9959f623ad5286cadfcaf9f8dcd87d","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"form","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"23685e88cf7c32d322560d3cc72f5e190f20b287286d42baf5ce996afe02f129","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

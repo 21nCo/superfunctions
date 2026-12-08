@@ -1,72 +1,9 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { hydrate, tick, unmount } from 'svelte';
-import { createServer, type ViteDevServer } from 'vite';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
+import { describe, expect, it } from 'vitest';
 import AriaReferencesHarness from './fixtures/AriaReferencesHarness.svelte';
+import { useSsrHarness } from './ssr-support';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-let server: ViteDevServer;
-let renderServerModule: (props: Record<string, unknown>) => string;
-
-/**
- * Render with the server build and no global `document`, as in Node SSR, so
- * the bridges take their inactive server path.
- */
-function renderSsr(props: Record<string, unknown>): string {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  if (!descriptor?.configurable) throw new Error('cannot hide the jsdom document for SSR');
-  Reflect.deleteProperty(globalThis, 'document');
-  try {
-    if (typeof globalThis.document !== 'undefined') throw new Error('document still visible during SSR');
-    return renderServerModule(props);
-  } finally {
-    Object.defineProperty(globalThis, 'document', descriptor);
-  }
-}
-
-const mounted: Array<ReturnType<typeof hydrate>> = [];
-
-/** Hydrate strictly: a mismatch throws instead of remounting, and any warning fails the test. */
-function hydrateStrict(container: HTMLElement, props: Record<string, unknown>) {
-  const warn = vi.spyOn(console, 'warn');
-  const error = vi.spyOn(console, 'error');
-  const app = hydrate(AriaReferencesHarness, { target: container, props, recover: false });
-  mounted.push(app);
-  return {
-    app,
-    assertQuiet() {
-      expect(warn).not.toHaveBeenCalled();
-      expect(error).not.toHaveBeenCalled();
-    },
-  };
-}
-
-// Runs after a failed hydration or assertion too, so one test cannot leak into the next.
-afterEach(() => {
-  for (const app of mounted.splice(0)) unmount(app);
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
-
-beforeAll(async () => {
-  server = await createServer({
-    root,
-    configFile: false,
-    appType: 'custom',
-    logLevel: 'error',
-    plugins: [svelte()],
-    ssr: { noExternal: ['@uifn/svelte'] },
-    server: { middlewareMode: true, hmr: false },
-  });
-  const entry = await server.ssrLoadModule('/tests/aria-references-ssr-entry.ts');
-  renderServerModule = entry.renderAriaReferencesSsr;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+const { renderSsr, hydrateStrict } = useSsrHarness('/tests/aria-references-ssr-entry.ts', 'renderAriaReferencesSsr', AriaReferencesHarness);
 
 function byTestId(container: HTMLElement, id: string): HTMLElement {
   const element = container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
