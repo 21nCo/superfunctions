@@ -63,47 +63,105 @@ function usesCurrentColorStroke(
   return true;
 }
 
+type ReferencedStrokeCache = Array<Map<StrokeElement, boolean>>;
+
+function referencedCurrentColor(
+  target: StrokeElement, inherited: boolean, elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp,
+  cache: ReferencedStrokeCache,
+): boolean {
+  const known = cache[Number(inherited)].get(target);
+  if (known !== undefined) return known;
+  const visited = [new Set<StrokeElement>(), new Set<StrokeElement>()];
+  const pending = [{ node: target, inherited, referenced: true }];
+  while (pending.length) {
+    const { node, inherited: parentStroke, referenced } = pending.pop()!;
+    if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
+    const { value: display, important } = presentationValue(node, "display");
+    if (important && display?.toLowerCase() === "none") continue;
+    const index = Number(parentStroke);
+    const result = cache[index].get(node);
+    if (result === true) {
+      cache[Number(inherited)].set(target, true);
+      return true;
+    }
+    if (result === false || visited[index].has(node)) continue;
+    visited[index].add(node);
+    const stroke = usesCurrentColorStroke(node, parentStroke, elementsById, localUrl);
+    let paints = paintedElements.has(node.element);
+    if (node.element === "use") {
+      const ref = referenceTarget(node);
+      const nested = ref && elementsById.get(ref);
+      if (nested) pending.push({ node: nested, inherited: stroke, referenced: true });
+      else if (ref) paints = true;
+    }
+    if (paints && stroke) {
+      cache[Number(inherited)].set(target, true);
+      return true;
+    }
+    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false });
+  }
+  for (const [index, nodes] of visited.entries()) {
+    for (const node of nodes) cache[index].set(node, false);
+  }
+  cache[Number(inherited)].set(target, false);
+  return false;
+}
+
+function inheritsWidth(value: string): boolean {
+  return /^(inherit|unset)$/i.test(value);
+}
+
+function preservesWidth(node: StrokeElement, inherited: boolean): boolean {
+  const { value } = presentationValue(node, "stroke-width");
+  return value === undefined || inheritsWidth(value) ? inherited : /\b(?:calc|clamp|min|max)\(/i.test(value);
+}
+
 export function planTokenStroke(
   roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp, standalone: boolean,
 ): { rootStroke: boolean; latent: ReadonlySet<StrokeElement> } {
-  const visited = Array.from({ length: 4 }, () => new Set<StrokeElement>());
-  const visitedInUse = new Map<StrokeElement, Array<Set<StrokeElement>>>();
+  const visited = Array.from({ length: 8 }, () => new Set<StrokeElement>());
+  const cachedReferences: ReferencedStrokeCache = [new Map(), new Map()];
   const animated = animatedDisplayTargets(roots, elementsById);
   const latent = new Set<StrokeElement>();
-  const pending: Array<{
-    node: StrokeElement; inherited: boolean; referenced: boolean; visible: boolean;
-    use?: { node: StrokeElement; hidden: boolean };
-  }> = roots.map((node) => ({ node, inherited: false, referenced: false, visible: true }));
+  const pending = roots.map((node) => ({
+    node, inherited: false, referenced: false, visible: true, insideUse: false, authoredWidth: false,
+  }));
   while (pending.length) {
-    const { node, inherited, referenced, visible: parentVisible, use } = pending.pop()!;
+    const state = pending.pop()!;
+    const { node, inherited, referenced, insideUse } = state;
     if (nonRendering.has(node.element) || (node.element === "symbol" && !referenced)) continue;
     const { value: display, important } = presentationValue(node, "display");
     const hidden = display?.toLowerCase() === "none" && (important || !animated.has(node));
-    if (hidden && (!standalone || important)) continue;
-    const visible = parentVisible && !hidden;
-    let scope = visited;
-    if (!visible && use) {
-      scope = visitedInUse.get(use.node) ?? [new Set<StrokeElement>(), new Set<StrokeElement>()];
-      visitedInUse.set(use.node, scope);
-    }
-    const seen = scope[Number(inherited) + (!visible && !use ? 2 : 0)];
+    if (hidden && (!standalone || important || insideUse)) continue;
+    const visible = state.visible && !hidden;
+    const authoredWidth = preservesWidth(node, state.authoredWidth);
+    // A shared definition can be reached with different inherited paint and
+    // width or under different display conditions.
+    const seen = visited[Number(inherited) + (visible ? 0 : 2) + (authoredWidth ? 4 : 0)];
     if (seen.has(node)) continue;
     seen.add(node);
     const stroke = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
-    let paints = paintedElements.has(node.element);
+    let eligible = paintedElements.has(node.element) && stroke;
     if (node.element === "use") {
       const href = referenceTarget(node);
       const target = href && elementsById.get(href);
-      if (target) pending.push({ node: target, inherited: stroke, referenced: true, visible, use: use ?? { node, hidden: !visible } });
-      else if (href && standalone) paints = true;
+      if (target && visible) {
+        pending.push({ node: target, inherited: stroke, referenced: true, visible, insideUse: true, authoredWidth });
+      } else if (target && !authoredWidth) {
+        // Use the definition only to compute eligibility. Any latent width
+        // override belongs to the instance and leaves shared artwork intact.
+        eligible = referencedCurrentColor(target, stroke, elementsById, localUrl, cachedReferences);
+      } else if (href && standalone && !target) {
+        eligible = stroke;
+      }
     }
-    if (paints && stroke) {
+    if (eligible) {
       if (visible) return { rootStroke: true, latent };
-      // Read the resolved artwork for eligibility, but keep a latent width
-      // on the use instance, which may share its definition with visible art.
-      if (!use || use.hidden) latent.add(use?.node ?? node);
+      if (!authoredWidth) latent.add(node);
     }
-    for (const child of node.children ?? []) pending.push({ node: child, inherited: stroke, referenced: false, visible, use });
+    for (const child of node.children ?? []) {
+      pending.push({ node: child, inherited: stroke, referenced: false, visible, insideUse, authoredWidth });
+    }
   }
   return { rootStroke: false, latent };
 }
@@ -113,5 +171,5 @@ export const inheritedTokenWidth = `var(${strokeProperty}, inherit)`;
 export function tokenizedWidth(value: string, local: boolean): string {
   // Invalid widths must stay invalid so the authored cascade still works.
   const width = value.trim();
-  return strokeLength.test(width) || (local && /^(inherit|unset)$/i.test(width)) ? `var(${strokeProperty}, ${value})` : value;
+  return strokeLength.test(width) || (local && inheritsWidth(width)) ? `var(${strokeProperty}, ${value})` : value;
 }
