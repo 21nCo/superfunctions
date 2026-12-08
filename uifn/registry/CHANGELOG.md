@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15
+
+- Regenerate the catalog for the appearance boot and apply APIs.
+
 ## 0.0.14
 
 - Regenerate the catalog for the updated appearance package versions.
