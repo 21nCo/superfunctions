@@ -237,7 +237,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
 
   it.each([
     'root', 'ancestor-fallback', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
-    'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default',
+    'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default', 'null-workspaces',
   ] as const)('uses npm workspace override precedence (%s)', (shape) => {
     withProject((workspaceRoot) => {
       const member = 'test-workspace-ui';
@@ -249,7 +249,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       writeFileSync(packagePath, JSON.stringify({ name: shape === 'unnamed-member' ? undefined : member, version: '0.0.0' }));
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
       const { current, previous } = previousPin(rootDir, name);
-      const allowsUpgrade = shape === 'member-only' || shape === 'excluded-member' || shape === 'esm-default';
+      const allowsUpgrade = shape === 'member-only' || shape === 'excluded-member' || shape === 'esm-default' || shape === 'null-workspaces';
       const workspaces: Partial<Record<typeof shape, string[]>> = {
         'excluded-member': ['apps/*', '!apps/ui'],
         'reintroduced-sibling': ['apps/**', '!apps/legacy/**', 'apps/legacy/ui'],
@@ -260,7 +260,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const rootManifest = {
         name: 'test-workspace-root',
         private: true,
-        workspaces: workspaces[shape] ?? ['apps/*'],
+        workspaces: shape === 'null-workspaces' ? null : workspaces[shape] ?? ['apps/*'],
         overrides: shape === 'workspace-scoped' || shape === 'unnamed-member'
           ? { [name]: current, [shape === 'unnamed-member' ? 'ui' : member]: { [name]: previous } }
           : shape === 'member-only' || shape === 'overlapping-exclusions' || shape === 'esm-default' ? {} : { [name]: previous },

@@ -308,7 +308,10 @@ function lockMatchesManifest(lock: NpmLockfile | null, manifest: Record<string, 
 // Read ancestor metadata only. Never add an ancestor lockfile to the write transaction.
 function governingLockfile(rootDir: string): { pathname: string; packageKey: string } | undefined {
   const localPath = assertContainedPath(rootDir, 'package-lock.json');
-  const workspace = findNpmWorkspace(rootDir, directory => existsSync(path.join(directory, 'package-lock.json')));
+  const workspace = findNpmWorkspace(rootDir, {
+    eligible: directory => existsSync(path.join(directory, 'package-lock.json')),
+    includePlannedMember: true,
+  });
   if (workspace) {
     return {
       pathname: path.join(workspace.directory, 'package-lock.json'),

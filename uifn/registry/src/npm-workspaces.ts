@@ -1,16 +1,22 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const resolveWorkspaceMatcher = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
 const npmWorkspaceProbe = `
+  const path = require('node:path');
   const mapWorkspaces = require(process.argv[1]);
   const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   async function findMember() {
     for (const [index, project] of input.projects.entries()) {
-      const members = await mapWorkspaces({ cwd: project.directory, pkg: { workspaces: project.workspaces } });
-      const member = [...members].find(([, directory]) => directory === input.member);
+      const relative = path.relative(project.directory, input.member).split(path.sep).join('/');
+      const members = input.plannedMember
+        ? mapWorkspaces.virtual({ cwd: project.directory, lockfile: { packages: {
+            '': { workspaces: project.workspaces }, [relative + '/']: {},
+          } } })
+        : await mapWorkspaces({ cwd: project.directory, pkg: { workspaces: project.workspaces } });
+      const member = [...members].find(([, directory]) => path.resolve(directory) === input.member);
       if (member) return { index, memberName: member[0] };
     }
     return null;
@@ -32,7 +38,7 @@ export interface NpmWorkspace {
 function readWorkspaceManifest(directory: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'workspaces' in parsed) {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'workspaces' in parsed && parsed.workspaces) {
       return parsed as Record<string, unknown>;
     }
   } catch {
@@ -40,11 +46,16 @@ function readWorkspaceManifest(directory: string): Record<string, unknown> | und
   }
 }
 
-export function findNpmWorkspace(rootDir: string, eligible?: (directory: string) => boolean): NpmWorkspace | undefined {
+interface WorkspaceSearchOptions {
+  eligible?: (directory: string) => boolean;
+  includePlannedMember?: boolean;
+}
+
+export function findNpmWorkspace(rootDir: string, options: WorkspaceSearchOptions = {}): NpmWorkspace | undefined {
   const projects: Array<{ directory: string; manifest: Record<string, unknown> }> = [];
   for (let directory = rootDir; directory !== path.dirname(directory); ) {
     directory = path.dirname(directory);
-    if (eligible && !eligible(directory)) continue;
+    if (options.eligible && !options.eligible(directory)) continue;
     const manifest = readWorkspaceManifest(directory);
     if (manifest) projects.push({ directory, manifest });
   }
@@ -53,8 +64,9 @@ export function findNpmWorkspace(rootDir: string, eligible?: (directory: string)
   // Run npm's asynchronous filesystem matcher once for the synchronous planner.
   try {
     const probeArgs = ['--input-type=commonjs', '-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')];
+    const plannedMember = options.includePlannedMember && !existsSync(path.join(rootDir, 'package.json'));
     const output = execFileSync(process.execPath, probeArgs, {
-      input: JSON.stringify({ member: rootDir, projects: projects.map(({ directory, manifest }) => ({ directory, workspaces: manifest.workspaces })) }),
+      input: JSON.stringify({ member: rootDir, plannedMember, projects: projects.map(({ directory, manifest }) => ({ directory, workspaces: manifest.workspaces })) }),
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: 30_000,

@@ -507,6 +507,27 @@ it('ignores stale ancestor package records after workspace removal', async () =>
   });
 });
 
+it.each([
+  { kind: 'planned workspace member', workspaces: ['packages/*/'], refresh: true },
+  { kind: 'standalone under a null workspace field', workspaces: null, refresh: false },
+])('initializes a $kind with the correct lockfile guidance', async ({ workspaces, refresh }) => {
+  await withProject(async parent => {
+    const rootDir = path.join(parent, 'packages', 'app');
+    const lockPath = path.join(parent, 'package-lock.json');
+    const lockSource = JSON.stringify({ lockfileVersion: 3, packages: {} });
+    writeFileSync(path.join(parent, 'package.json'), JSON.stringify({ name: 'test-root', private: true, workspaces }));
+    writeFileSync(lockPath, lockSource);
+    const expected = refresh ? [{ code: 'UIFN_PRESET_LOCKFILE_REFRESH_REQUIRED', path: '../../package-lock.json' }] : [];
+    const preset = encodePreset({});
+    const dry = initProject({ rootDir, preset, dryRun: true });
+    expect(dry).toMatchObject({ ok: true, requiredActions: expected });
+    expect(existsSync(rootDir)).toBe(false);
+    expect(initProject({ rootDir, preset })).toMatchObject({ ok: true, requiredActions: expected });
+    expect(existsSync(path.join(rootDir, 'package.json'))).toBe(true);
+    expect(readFileSync(lockPath, 'utf8')).toBe(lockSource);
+  });
+});
+
 
 it('safely removes preset sources and registry entries when switching to package mode', async () => {
   await withProject(async rootDir => {
