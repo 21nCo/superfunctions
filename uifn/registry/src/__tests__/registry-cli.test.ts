@@ -266,13 +266,14 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it('keeps an optional dependency range that accepts the advanced pin and excludes the old pin', () => {
+  it.each(['caret', 'union with an empty alternative'])('keeps a compatible optional dependency range (%s)', (shape) => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
-      const { current } = previousPin(rootDir, '@uifn/recipes');
+      const { current, previous } = previousPin(rootDir, '@uifn/recipes');
       const packagePath = path.join(rootDir, 'package.json');
       const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
-      manifest.optionalDependencies = { '@uifn/recipes': `^${current}` };
+      const range = shape === 'caret' ? `^${current}` : `>=${previous} <${previous} || ^${current}`;
+      manifest.optionalDependencies = { '@uifn/recipes': range };
       writeFileSync(packagePath, JSON.stringify(manifest));
       const before = snapshot(rootDir);
       expect(updateInstalled({ rootDir, dryRun: true }).ok).toBe(true);

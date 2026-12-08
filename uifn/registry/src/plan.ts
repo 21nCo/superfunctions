@@ -124,6 +124,16 @@ function npmDirectDependencies(packageJson: Record<string, unknown>): Record<str
   return Object.assign(Object.create(null), ...sections.map(section => packageJson[section]));
 }
 
+function effectiveRangeRequiresVersion(spec: unknown, version: string): boolean {
+  const range = typeof spec === 'string' ? semver.validRange(spec) : null;
+  if (!range || !semver.satisfies(version, range)) return false;
+  // Determine each alternative's minimum separately so an empty alternative cannot hide a valid one.
+  return range.split('||').every(alternative => {
+    const minimum = semver.minVersion(alternative);
+    return !minimum || !semver.lt(minimum, version);
+  });
+}
+
 function conflictsWithNpmOverride(overrides: object, pins: Record<string, unknown>, name: string): boolean {
   const spec = pins[name];
   if (typeof spec !== 'string') return false;
@@ -323,10 +333,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   const advanced = dependencies.filter(dependency => dependency.operation === 'update');
   if (advanced.length) {
     const effective = npmDirectDependencies(packageJson);
-    const shadowed = advanced.find(({ name, resolvedVersion }) => {
-      const spec = effective[name];
-      return typeof spec !== 'string' || !semver.validRange(spec) || semver.minVersion(spec)?.version !== resolvedVersion;
-    });
+    const shadowed = advanced.find(({ name, resolvedVersion }) => !effectiveRangeRequiresVersion(effective[name], resolvedVersion));
     if (shadowed) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Another dependency section pins ${shadowed.name} to ${String(effective[shadowed.name])}.`);
     const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);
     if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm override for ${overridden} conflicts with the updated dependencies.`);
