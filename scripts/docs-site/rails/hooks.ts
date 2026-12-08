@@ -35,13 +35,32 @@ export function railsDocsHandle(
         : new Response(markdown, { headers: markdownHeaders });
     }
     if (response && method === "HEAD") response = new Response(null, response);
-    response ??= await resolve(event);
+    response ??= await resolve(event, { transformPageChunk: ({ html }) => dropFallbackTitle(html) });
     if (!indexable) {
       response = new Response(response.body, response);
       response.headers.set("x-robots-tag", "noindex, nofollow");
     }
     return response;
   };
+}
+
+const fallbackTitleOpen = "<title data-rails-fallback>";
+const titleClose = "</title>";
+
+/**
+ * A site's app.html carries `<title data-rails-fallback>` so every page has a title. Remove it
+ * when the page renders its own title in the head, so the head keeps exactly one.
+ */
+export function dropFallbackTitle(html: string): string {
+  const start = html.indexOf(fallbackTitleOpen);
+  if (start === -1) return html;
+  const end = html.indexOf(titleClose, start + fallbackTitleOpen.length);
+  if (end === -1) return html;
+  const afterFallback = end + titleClose.length;
+  const headEnd = html.indexOf("</head>", afterFallback);
+  const restOfHead = html.slice(afterFallback, headEnd === -1 ? html.length : headEnd);
+  if (!restOfHead.includes("<title")) return html;
+  return html.slice(0, start) + html.slice(afterFallback);
 }
 
 /** Decode %XX escapes, keeping encoded separators out of the path; undefined when malformed. */

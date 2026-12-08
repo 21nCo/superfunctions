@@ -4,9 +4,10 @@ import { describe, expect, it } from "vitest";
 import { docsProducts, repoRoot } from "../cloudflare-docs/config.mjs";
 import { resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { createDocsSiteRuntime } from "./runtime";
-import { railsDocsHandle } from "./rails/hooks";
+import { dropFallbackTitle, railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
 import { wrapTables } from "./rails/scroll-tables";
+import { withSiteRoutes } from "./rails/source";
 import {
   absoluteLinks,
   canonicalUrl,
@@ -195,6 +196,46 @@ describe("Rails docs request hook", () => {
     expect((await call("/docs", false)).headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect((await call("/docs/getting-started.md", false)).headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect((await call("/docs", true)).headers.get("x-robots-tag")).toBeNull();
+  });
+
+  it("keeps one title in the head: the page's own, or app.html's fallback", async () => {
+    const fallback = "<title data-rails-fallback>Site docs</title>";
+    const withPageTitle = `<html><head>${fallback}<title>Page — Site docs</title></head><body></body></html>`;
+    expect(dropFallbackTitle(withPageTitle)).toBe("<html><head><title>Page — Site docs</title></head><body></body></html>");
+    const withoutPageTitle = `<html><head>${fallback}</head><body><svg><title>Icon</title></svg></body></html>`;
+    expect(dropFallbackTitle(withoutPageTitle)).toBe(withoutPageTitle);
+    expect(dropFallbackTitle("<html><head><title>Page</title></head></html>")).toBe("<html><head><title>Page</title></head></html>");
+
+    const handle = railsDocsHandle(site, runtime().loadDocsSiteSource, true);
+    const url = new URL("https://example.21n.site/docs");
+    const response = await handle({
+      event: { url, isDataRequest: false, request: new Request(url) } as never,
+      resolve: async (_event, options) => new Response(
+        await options!.transformPageChunk!({ html: withPageTitle, done: true }),
+        { headers: { "content-type": "text/html" } },
+      ),
+    });
+    expect(await response.text()).not.toContain("data-rails-fallback");
+  });
+});
+
+describe("Rails site source links", () => {
+  it("turns the product's GitHub page sources into site routes and leaves other links alone", () => {
+    const source = "https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs";
+    const markdown = [
+      `[Home](${source}/index.md)`,
+      `[Install](${source}/install.md#npm)`,
+      `[Guide](${source}/guides/index.md)`,
+      `[Other product](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md)`,
+      `[Look-alike](https://githubXcom/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/install.md)`,
+    ].join("\n");
+    expect(withSiteRoutes(markdown, "logfn").split("\n")).toEqual([
+      "[Home](/docs)",
+      "[Install](/docs/install#npm)",
+      "[Guide](/docs/guides)",
+      "[Other product](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md)",
+      "[Look-alike](https://githubXcom/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/install.md)",
+    ]);
   });
 });
 

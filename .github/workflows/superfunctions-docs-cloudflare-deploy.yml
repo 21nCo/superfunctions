@@ -26,6 +26,11 @@ on:
       - superfunctions-docs-filefn-live-*
       - superfunctions-docs-searchfn-live-*
       - superfunctions-docs-authfn-live-*
+      - superfunctions-docs-catchfn-live-*
+      - superfunctions-docs-iconfn-live-*
+      - superfunctions-docs-logfn-live-*
+      - superfunctions-docs-uifn-live-*
+      - superfunctions-docs-watchfn-live-*
       - superfunctions-datafn-docs-live-*
       - superfunctions-extfn-docs-live-*
       - superfunctions-reviewfn-docs-live-*
@@ -43,6 +48,11 @@ on:
       - superfunctions-filefn-docs-live-*
       - superfunctions-searchfn-docs-live-*
       - superfunctions-authfn-docs-live-*
+      - superfunctions-catchfn-docs-live-*
+      - superfunctions-iconfn-docs-live-*
+      - superfunctions-logfn-docs-live-*
+      - superfunctions-uifn-docs-live-*
+      - superfunctions-watchfn-docs-live-*
     paths:
       - datafn/docs/**
       - extfn/docs/**
@@ -61,6 +71,11 @@ on:
       - filefn/docs/**
       - searchfn/docs/**
       - authfn/docs/**
+      - catchfn/docs/**
+      - iconfn/docs/**
+      - logfn/docs/**
+      - uifn/docs/**
+      - watchfn/docs/**
       - docsfn/**
       - apifn/docsfn/**
       - packages/docs-theme/**
@@ -97,6 +112,11 @@ on:
           - filefn
           - searchfn
           - authfn
+          - catchfn
+          - iconfn
+          - logfn
+          - uifn
+          - watchfn
       environment:
         description: Docs environment to deploy
         required: true
