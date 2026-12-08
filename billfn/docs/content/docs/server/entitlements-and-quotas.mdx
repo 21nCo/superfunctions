@@ -29,6 +29,20 @@ const canSync = await billfn.subscriptionProvider.hasFeature(
 );
 ```
 
+## Paid Entitlements
+
+BillFn selects one source from the account's accepted subscriptions using the following precedence.
+
+1. Subscriptions that entitle the account (`active`, `trialing`, or `grace`, including `past_due`) before inactive sources.
+2. Lifetime purchases before recurring subscriptions, even if the recurring subscription has auto-renew turned off.
+3. Earlier plans in `catalog.plans` before later plans.
+4. Later period ends first. Missing or invalid period ends come last.
+5. Subscription IDs in ascending order.
+
+BillFn records the verified price kind on the subscription. For older rows without that kind, it looks up the exact price by plan, provider, and price ID. If the price is unavailable, the legacy row ranks with lifetime purchases. A subscription whose plan is missing from the catalog provides no active entitlement. The selected plan supplies the snapshot's features and limits.
+
+Call `await billfn.recomputeEntitlements(billingAccountId)` from trusted server code to repair a stale snapshot from the account's stored subscriptions. It returns the effective snapshot with any applicable grant, or `null` if the account has no paid or grant snapshot. An unknown account raises `BILLFN_NOT_FOUND`. Repeated recomputes with the same effective values preserve `effectiveAt` and emit no additional `entitlement.changed` event. A change to the effective expiry alone counts as a change.
+
 ## Trials and Comps
 
 `billfn.services.grants` grants a plan's entitlements without payment until an expiry. It is an operator service, not a public route; `@billfn/admin` exposes it as the `grant-entitlement` and `revoke-grant` actions.

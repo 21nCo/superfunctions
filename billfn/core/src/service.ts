@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DuplicateKeyError, type Adapter, type WhereClause } from '@superfunctions/db';
 import { ok } from '@superfunctions/envelope';
 import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } from '@superfunctions/metrics';
+import { compareCodeUnits, PRICE_KIND_METADATA_KEY, selectEntitlementSource, storedPriceKind } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import {
@@ -105,7 +106,6 @@ import type {
   BillableSubject,
   BillingAccountResolver,
   BillingProviderName,
-  EntitlementStatus,
   SubscriptionStatus
 } from './types.js';
 
@@ -760,7 +760,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     subscription: BillFnSubscription;
     plan: ReturnType<typeof requirePlan>;
     price: BillFnPriceDefinition;
-    entitlementPlan: ReturnType<typeof requirePlan>;
     operation: Pick<BillFnProviderOperationResult, 'operationStatus' | 'billingState'> &
       Partial<Pick<BillFnProviderOperationResult, 'clientAction'>>;
     liveStateObservedAt: string;
@@ -782,9 +781,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         })
       : {
           subscription,
-          entitlements:
-            (await findEntitlementSnapshot(deps, billingAccount.id)) ??
-            (await upsertEntitlements(deps, billingAccount.id, input.entitlementPlan, subscription, input.timestamp))
+          entitlements: await projectSubscriptionEntitlements(deps, billingAccount.id)
         };
     await recordBillingEvent(deps, {
       id: deps.generateId('evt'),
@@ -1355,7 +1352,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           plan,
           price,
-          entitlementPlan: plan,
           operation,
           liveStateObservedAt,
           timestamp: committedAt,
@@ -1425,7 +1421,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         subscription,
         plan: appliesTargetImmediately ? target.plan : currentPlan,
         price: appliesTargetImmediately ? target.price : currentPrice,
-        entitlementPlan: currentPlan,
         operation,
         liveStateObservedAt,
         timestamp,
@@ -1449,7 +1444,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           plan,
           price,
-          entitlementPlan: plan,
           operation,
           liveStateObservedAt,
           timestamp: committedAt,
@@ -1953,6 +1947,16 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     async revokeGrant(input: BillFnRevokeGrantRequest): Promise<BillFnGrantResponse> {
       const grant = await revokeGrant(grantDeps, input);
       return ok({ grant, entitlements: await findEffectiveEntitlements(grant.billingAccountId) });
+    },
+    async recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+      if (typeof billingAccountId !== 'string' || billingAccountId.trim().length === 0) {
+        throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'billingAccountId must be a non-empty string' });
+      }
+      if (!(await getBillingAccountById(deps, billingAccountId))) {
+        throw createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Billing account not found' });
+      }
+      const paid = await upsertEntitlements(deps, billingAccountId);
+      return applyGrants(grantDeps, billingAccountId, paid);
     },
     async getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse> {
       const resolved = await resolveBillingAccountReference(deps, requireSubject(subject));
@@ -3893,20 +3897,6 @@ async function upsertReconciliationCursor(
   }
 }
 
-function mapSubscriptionToEntitlementStatus(status: SubscriptionStatus): EntitlementStatus {
-  switch (status) {
-    case 'trialing':
-      return 'trialing';
-    case 'active':
-      return 'active';
-    case 'grace':
-    case 'past_due':
-      return 'grace';
-    default:
-      return 'inactive';
-  }
-}
-
 function applyVerificationState(
   deps: ServiceDeps,
   input: ApplyVerificationStateInput & { occurredAt: string }
@@ -4015,8 +4005,16 @@ async function applyVerificationState(
     const merged = mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw);
     const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
+    const previousKind = baseSubscription &&
+      baseSubscription.priceId === input.price.priceId &&
+      baseSubscription.provider === input.price.provider &&
+      baseSubscription.planKey === input.plan.planKey
+      ? storedPriceKind(baseSubscription)
+      : undefined;
     const metadata = {
       ...mergedMetadata,
+      // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
+      [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price.kind,
       ...(providerStateAt
         ? {
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
@@ -4116,15 +4114,12 @@ async function applyVerificationState(
       message: 'Unable to apply provider event state after multiple retries'
     });
   }
-  // Whether the row carries this call's state; otherwise it publishes the row's own plan, never `input.plan`.
-  let ownState = !liveStateSuperseded;
   // Whether this call records the row's lifecycle event (an import that accepts another run's state records it).
-  let recordLifecycle = ownState;
+  let recordLifecycle = !liveStateSuperseded;
   if (input.importReference) {
     const settled = await settleImportBinding(deps, subscription, input.importReference, input.billingAccount.id, input.importAudit);
     subscription = settled.subscription;
-    ownState = ownState && settled.ownState;
-    recordLifecycle = ownState || settled.acceptedHere;
+    recordLifecycle = (recordLifecycle && settled.ownState) || settled.acceptedHere;
   }
 
   let checkoutSession = input.checkoutSession;
@@ -4132,15 +4127,7 @@ async function applyVerificationState(
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
-  // A superseded read leaves the subscription's state, so its entitlements stand and no lifecycle event is recorded;
-  // an import that ends on another run's state publishes that state's plan.
-  const entitlements = await upsertEntitlements(
-    deps,
-    input.billingAccount.id,
-    ownState ? input.plan : requirePlan(deps.catalog, subscription.planKey),
-    subscription,
-    timestamp
-  );
+  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
   if (!recordLifecycle) {
     return {
       checkoutSession: checkoutSession ?? input.checkoutSession,
@@ -4374,46 +4361,62 @@ async function isProviderReferenceHeldElsewhere(
   return Boolean(holder && holder.id !== subscription.id);
 }
 
-async function upsertEntitlements(
-  deps: ServiceDeps,
-  billingAccountId: string,
-  plan: ReturnType<typeof requirePlan>,
-  subscription: BillFnSubscription,
-  timestamp: string
-) {
+async function projectSubscriptionEntitlements(deps: ServiceDeps, billingAccountId: string) {
+  const snapshot = await upsertEntitlements(deps, billingAccountId);
+  if (!snapshot) {
+    throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'No entitlement source for the subscription account' });
+  }
+  return snapshot;
+}
+
+async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
+    // Read the CAS version before the sources. Even an unchanged winner advances the version, so a competing
+    // projection whose source read missed a subscription write has to reselect.
     const existing = await findEntitlementSnapshot(deps, billingAccountId);
-    if (existing && isEntitlementFromNewerSubscription(existing, subscription)) {
-      return existing;
+    const subscriptions = await deps.db.findMany<BillFnSubscription>({
+      model: TABLES.subscriptions,
+      where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
+      namespace: deps.namespace
+    });
+    const source = selectEntitlementSource(deps.catalog, subscriptions.filter((subscription) => !isImportPending(subscription)));
+    const subscription = source?.subscription;
+    const planKey = subscription?.planKey ?? existing?.planKey;
+    if (planKey === undefined) {
+      return null;
     }
+    const timestamp = nextSubscriptionUpdatedAt(deps.now(), existing?.updatedAt);
     const snapshot: BillFnEntitlementSnapshot = {
       id: existing?.id ?? `ent_${billingAccountId}`,
       billingAccountId,
-      planKey: plan.planKey,
-      status: mapSubscriptionToEntitlementStatus(subscription.status),
-      features: { ...plan.features },
-      limits: { ...plan.limits },
+      planKey,
+      status: source?.status ?? 'inactive',
+      features: { ...source?.plan?.features },
+      limits: { ...source?.plan?.limits },
       effectiveAt: timestamp,
-      expiresAt: subscription.currentPeriodEnd,
-      sourceEventId: buildEntitlementSourceEventId(subscription),
+      expiresAt: subscription?.currentPeriodEnd ?? undefined,
+      sourceEventId: subscription && `${subscription.id}@${subscription.updatedAt}`,
       createdAt: existing?.createdAt ?? timestamp,
       updatedAt: timestamp
     };
+    if (existing && sameEntitlementValues(existing, snapshot)) {
+      snapshot.effectiveAt = existing.effectiveAt;
+    }
+    // Some adapters omit undefined update fields. Clear fields left over from a previous winner explicitly.
+    const data = { ...snapshot, expiresAt: snapshot.expiresAt ?? null, sourceEventId: snapshot.sourceEventId ?? null };
 
     // The `entitlement.changed` this write makes commits with it.
-    const events = await entitlementChangeEvents(deps, existing, snapshot, subscription);
+    const events = await entitlementChangeEvents(deps, existing, snapshot, subscription?.id);
     if (existing) {
       const updated = await writeWithLifecycleEvents(deps, events, existing, async (db, marker) => {
         const count = await db.updateMany({
           model: TABLES.entitlementSnapshots,
           where: [
             { field: 'billingAccountId', operator: 'eq', value: billingAccountId },
-            existing.sourceEventId
-              ? { field: 'sourceEventId', operator: 'eq', value: existing.sourceEventId }
-              : { field: 'updatedAt', operator: 'eq', value: existing.updatedAt },
+            { field: 'updatedAt', operator: 'eq', value: existing.updatedAt },
             ...marker.where
           ],
-          data: { ...snapshot, ...marker.data },
+          data: { ...data, ...marker.data },
           namespace: deps.namespace
         });
         return count === 1;
@@ -4426,16 +4429,15 @@ async function upsertEntitlements(
     }
 
     try {
-      let created = snapshot;
       await writeWithLifecycleEvents(deps, events, null, async (db, marker) => {
-        created = await db.create<BillFnEntitlementSnapshot>({
+        await db.create({
           model: TABLES.entitlementSnapshots,
-          data: { ...snapshot, ...marker.data },
+          data: { ...data, ...marker.data },
           namespace: deps.namespace
         });
         return true;
       });
-      return created;
+      return snapshot;
     } catch (error) {
       if (!isDuplicateRecordError(error)) {
         throw error;
@@ -4458,7 +4460,7 @@ async function entitlementChangeEvents(
   deps: ServiceDeps,
   previousPaid: BillFnEntitlementSnapshot | null,
   paid: BillFnEntitlementSnapshot,
-  subscription: BillFnSubscription
+  subscriptionId?: string
 ): Promise<LifecycleEventInput[]> {
   if (!deps.lifecycle.enabled) {
     return [];
@@ -4469,19 +4471,15 @@ async function entitlementChangeEvents(
   const previous = await applyGrants(deps, paid.billingAccountId, previousPaid, grants);
   const next = (await applyGrants(deps, paid.billingAccountId, paid, grants)) ?? paid;
   if (
-    previous?.planKey === next.planKey &&
-    previous.status === next.status &&
+    previous &&
     previous.grant?.id === next.grant?.id &&
-    sameJson(previous.features, next.features) &&
-    sameJson(previous.limits, next.limits)
+    sameEntitlementValues(previous, next)
   ) {
     return [];
   }
-  const replaced = previous ? entitlementsFingerprint(previous) : 'none';
   const data = {
-    ...(next.grant
-      ? { cause: 'projection' as const, grantId: next.grant.id }
-      : { cause: 'subscription' as const, subscriptionId: subscription.id }),
+    ...(next.grant || !subscriptionId ? { cause: 'projection' as const } : { cause: 'subscription' as const, subscriptionId }),
+    ...(next.grant && { grantId: next.grant.id }),
     planKey: next.planKey,
     status: next.status,
     features: next.features,
@@ -4491,7 +4489,9 @@ async function entitlementChangeEvents(
   };
   return [
     {
-      id: payloadEventId('entitlement.changed', `subscription\n${paid.billingAccountId}\n${paid.sourceEventId ?? ''}\n${replaced}`, data),
+      id: payloadEventId('entitlement.changed', JSON.stringify([
+        paid.billingAccountId, previousPaid?.effectiveAt, previous?.effectiveAt, next.grant?.id ?? subscriptionId, next.expiresAt
+      ]), data),
       type: 'entitlement.changed',
       billingAccountId: next.billingAccountId,
       occurredAt: paid.updatedAt,
@@ -4531,8 +4531,12 @@ function payloadEventId(type: BillFnLifecycleEventType, key: string, data: unkno
   return lifecycleEventId(type, `${key}\n${JSON.stringify(canonicalJson(data))}`);
 }
 
-function entitlementsFingerprint(snapshot: Pick<BillFnEntitlementSnapshot, 'planKey' | 'status' | 'features' | 'limits'>) {
-  return JSON.stringify(canonicalJson([snapshot.planKey, snapshot.status, snapshot.features, snapshot.limits]));
+function sameEntitlementValues(previous: BillFnEntitlementSnapshot, next: BillFnEntitlementSnapshot) {
+  return previous.planKey === next.planKey &&
+    previous.status === next.status &&
+    (previous.expiresAt ?? null) === (next.expiresAt ?? null) &&
+    sameJson(previous.features, next.features) &&
+    sameJson(previous.limits, next.limits);
 }
 
 /**
@@ -4666,14 +4670,6 @@ function canonicalJson(value: unknown): unknown {
       .map((key) => [key, canonicalJson((value as Record<string, unknown>)[key])]);
   }
   return value ?? null;
-}
-
-/** Orders strings by UTF-16 code units, as a comparator-free sort does, never by locale, so canonical bytes stay stable. */
-function compareCodeUnits(left: string, right: string) {
-  if (left < right) {
-    return -1;
-  }
-  return left > right ? 1 : 0;
 }
 
 function findBillingEvent(db: Adapter, namespace: string, id: string) {
@@ -8107,23 +8103,6 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
   const currentTime = now.getTime();
   const previousTime = previous ? Date.parse(previous) : Number.NaN;
   return toIsoString(new Date(Number.isFinite(previousTime) && currentTime <= previousTime ? previousTime + 1 : currentTime));
-}
-
-function buildEntitlementSourceEventId(subscription: BillFnSubscription) {
-  return `${subscription.id}@${subscription.updatedAt}`;
-}
-
-function isEntitlementFromNewerSubscription(
-  snapshot: BillFnEntitlementSnapshot,
-  subscription: BillFnSubscription
-) {
-  const prefix = `${subscription.id}@`;
-  if (!snapshot.sourceEventId?.startsWith(prefix)) {
-    return false;
-  }
-  const snapshotTime = Date.parse(snapshot.sourceEventId.slice(prefix.length));
-  const subscriptionTime = Date.parse(subscription.updatedAt);
-  return Number.isFinite(snapshotTime) && Number.isFinite(subscriptionTime) && snapshotTime > subscriptionTime;
 }
 
 function parseProviderEventTime(value: string): number | null {
