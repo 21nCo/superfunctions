@@ -1,0 +1,21 @@
+datafn/server/__tests__/relation-authorization.test.ts
+  s_d87b67af2161fe::t_873a996637ddce 4,24-28,72,94,121-122,125,129,134,136-142,145,173-176,178
+datafn/server/src/validation/authz.ts
+  s_d87b67af2161fe::t_abd9e6055104af 1253-1255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e87d3ab658d4f5daa194cf66a69254e7e01cb6af",
+  "prompts": {},
+  "sessions": {
+    "s_d87b67af2161fe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e1b55236-900b-4c82-88b9-b6a69bc2a792",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

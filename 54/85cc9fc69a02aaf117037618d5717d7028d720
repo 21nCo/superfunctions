@@ -1,0 +1,29 @@
+datafn/server/__tests__/helpers/relation-authorization-fixture.ts
+  s_27383903a14215::t_cbb758fda7a587 1,31-51
+datafn/server/__tests__/relation-authorization.test.ts
+  s_27383903a14215::t_88646296c86cf8 7,9,65,81,94-137,143,166-168,170
+datafn/server/__tests__/revisions-postgres-writes.test.ts
+  s_27383903a14215::t_3dfcb0ca17153f 216,222,227,237,247
+datafn/server/src/execution/migration/spv2.ts
+  s_27383903a14215::t_568b80dd1bf6c3 448-449,466-467
+datafn/server/src/execution/mutation/share.ts
+  s_27383903a14215::t_43db1b889f0dd7 7,527,557-568
+datafn/server/src/validation/authz.ts
+  s_27383903a14215::t_e211436f21c604 985,1210-1225,1231,1241,1243,1257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5485cc9fc69a02aaf117037618d5717d7028d720",
+  "prompts": {},
+  "sessions": {
+    "s_27383903a14215": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25171-ed29-7452-a4f3-b4b71ee3d592",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

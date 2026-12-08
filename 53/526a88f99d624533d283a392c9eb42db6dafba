@@ -1,0 +1,31 @@
+sendfn/admin/package.json
+  s_87e12db0c2e582::t_f2972f345f122c 41,45
+sendfn/typescript/package.json
+  s_87e12db0c2e582::t_610465125d2979 93
+package-lock.json
+  s_7da5d4478488be::t_466184ea941a85 68646,68650,69070
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53526a88f99d624533d283a392c9eb42db6dafba",
+  "prompts": {},
+  "sessions": {
+    "s_7da5d4478488be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25462-ce42-7630-873d-8d4b730fa5c9",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_87e12db0c2e582": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bdb7eb4-5d70-4c6a-96b6-c9c8baa76d19",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
