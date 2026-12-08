@@ -64,7 +64,8 @@ describe('versioned appearance values', () => {
   });
 
   it('accepts an older unwrapped appearance', () => {
-    expect(parseAppearance('{"scheme":{"mode":"dark"},"density":"compact"}')).toEqual({ appearance: night, repairs: [] });
+    const parsed = parseAppearance('{"scheme":{"mode":"dark"},"density":"compact","appearance":"test-legacy-metadata"}');
+    expect(parsed).toEqual({ appearance: night, repairs: [{ path: 'appearance.appearance', reason: 'unknown-field' }] });
   });
 });
 
@@ -81,7 +82,7 @@ describe('appearance profile store', () => {
     expect(store.active).toBeUndefined();
     expect(store.select(first.id)).toBe(first);
     expect(store.select(second.id)).toBe(second);
-    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBeUndefined();
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBeNull();
     const persisted = storage.get(options.storageKey)!;
     expect(persisted).toBe(JSON.stringify({ schemaVersion: 1, activeId: second.id, profiles: [first, second] }));
 
@@ -96,7 +97,28 @@ describe('appearance profile store', () => {
     expect(reloaded.remove(second.id)).toBe(true);
     expect(reloaded.active).toBeUndefined();
     reloaded.remove(first.id);
-    expect(storage.get(options.storageKey)).toBeUndefined();
+    expect(storage.get(options.storageKey)).toBeNull();
+  });
+
+  it('compares Unicode case equivalents while keeping accents significant', () => {
+    let next = 0;
+    const store = createProfileStore(undefined, { createId: () => `test-profile-${++next}` });
+    const greek = store.save('Σ', night);
+    expect(() => store.save('ς', night)).toThrow('A profile already uses that name.');
+    store.save('Cafe', night);
+    const accented = store.save('Café', night);
+    expect(() => store.rename(accented.id, 'σ')).toThrow('A profile already uses that name.');
+    expect(store.rename(greek.id, 'ς').name).toBe('ς');
+  });
+
+  it('generates a UUID when the Node runtime does not expose global Web Crypto', () => {
+    vi.stubGlobal('crypto', undefined);
+    try {
+      const profile = createProfileStore().save('Night', night);
+      expect(profile.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('validates trimmed names and rejects duplicate names and IDs without losing profiles', () => {
@@ -114,9 +136,10 @@ describe('appearance profile store', () => {
 
   it('reports repairs when loading a newer profile store without writing on read', () => {
     const storage = createMemoryProfileStorage();
-    const stored = JSON.stringify({ schemaVersion: 2, activeId: 'test-night-id', profiles: [
-      { id: 'test-night-id', name: 'Night', updatedAt: '2026-01-01T00:00:00.000Z', appearance: { scheme: { mode: 'dark' }, typeface: 'test-removed-font' }, future: true },
+    const stored = JSON.stringify({ schemaVersion: 2, activeId: 'test-night-id', future: 'test-root-metadata', profiles: [
+      { id: 'test-night-id', name: 'Night', updatedAt: '2026-01-01T00:00:00.000Z', appearance: { scheme: { mode: 'dark' }, typeface: 'test-removed-font', future: true }, future: true },
       { id: 'test-duplicate-id', name: 'night', appearance: {} },
+      { futureProfile: 'test-opaque-row' },
     ] });
     storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
     const store = createProfileStore(storage);
@@ -127,8 +150,20 @@ describe('appearance profile store', () => {
       { path: 'profiles[0].future', reason: 'unknown-field' },
       { path: 'profiles[0].appearance.typeface', reason: 'invalid-field' },
       { path: 'profiles[1]', reason: 'invalid-field' },
+      { path: 'profiles[2]', reason: 'invalid-field' },
     ]));
     expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+    store.select('test-night-id');
+    store.rename('test-night-id', ' Night ');
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+    store.rename('test-night-id', 'Evening');
+    expect(JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!)).toMatchObject({
+      schemaVersion: 2, future: 'test-root-metadata', profiles: [
+        { name: 'Evening', appearance: { typeface: 'test-removed-font', future: true }, future: true },
+        { futureProfile: 'test-opaque-row' },
+      ],
+    });
+    expect(createProfileStore(storage).list()).toHaveLength(1);
   });
 
   it('keeps the session usable when browser storage throws', () => {
@@ -153,6 +188,22 @@ describe('appearance profile store', () => {
     const profile = store.save('Night', night);
     store.select(profile.id);
     expect(createProfileStore(storage).active).toEqual(profile);
+  });
+
+  it('preserves the persisted collection if its first read fails but writes would work', () => {
+    const backing = createMemoryProfileStorage();
+    const persisted = createProfileStore(backing, { createId: () => 'test-persisted-id' });
+    persisted.save('Existing', defaultAppearance);
+    const original = backing.get(APPEARANCE_PROFILE_STORAGE_KEY);
+    const storage = createLocalStorageProfileStorage({
+      getItem: vi.fn(() => { throw new Error('test-storage-read-denied'); }),
+      setItem: backing.set,
+      removeItem: backing.remove,
+    });
+    const store = createProfileStore(storage, { createId: () => 'test-memory-id' });
+    const profile = store.save('Temporary', night);
+    expect(store.select(profile.id)).toBe(profile);
+    expect(backing.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(original);
   });
 
   it('opens an in-memory session when localStorage is missing', () => {

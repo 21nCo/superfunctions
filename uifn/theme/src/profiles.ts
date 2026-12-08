@@ -1,3 +1,4 @@
+import { v4 as randomProfileId } from 'uuid';
 import type { AppearanceValue, CreateAppearanceOptions } from './appearance';
 import { appearanceDefaults, createAppearanceRegistry } from './appearance-registry';
 import { APPEARANCE_AXES, definePolicy, resolveAppearance, type SavedAppearance } from './policy';
@@ -27,6 +28,7 @@ export interface AppearanceProfile {
 }
 
 export interface AppearanceProfileStorage {
+  /** Return null for a missing key and undefined when storage could not be read. */
   get(key: string): string | null | undefined;
   set(key: string, value: string): void;
   remove(key: string): void;
@@ -112,7 +114,9 @@ export function parseAppearance(serialized: string, registry: AppearanceProfileR
   const envelope = record(parsed);
   const options = parserOptions(registry);
   let value = parsed;
-  if (envelope && (Object.hasOwn(envelope, 'appearance') || Object.hasOwn(envelope, 'schemaVersion'))) {
+  const hasLegacyChoices = envelope && APPEARANCE_FIELDS.some(field => Object.hasOwn(envelope, field));
+  if (envelope && (Object.hasOwn(envelope, 'appearance') || Object.hasOwn(envelope, 'schemaVersion')) &&
+      (record(envelope.appearance) || !hasLegacyChoices)) {
     if (envelope.schemaVersion !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(envelope, ['schemaVersion', 'appearance'], '', repairs);
     value = envelope.appearance;
@@ -125,12 +129,16 @@ export function parseAppearance(serialized: string, registry: AppearanceProfileR
 
 export function createMemoryProfileStorage(): AppearanceProfileStorage {
   const values = new Map<string, string>();
-  return { get: key => values.get(key), set: (key, value) => { values.set(key, value); }, remove: key => { values.delete(key); } };
+  return {
+    get: key => values.get(key) ?? null,
+    set: (key, value) => { values.set(key, value); },
+    remove: key => { values.delete(key); },
+  };
 }
 
 export function createLocalStorageProfileStorage(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): AppearanceProfileStorage {
   return {
-    get(key) { try { return (storage ?? globalThis.localStorage)?.getItem(key) ?? null; } catch { return null; } },
+    get(key) { try { return (storage ?? globalThis.localStorage)?.getItem(key); } catch { return undefined; } },
     set(key, value) { try { (storage ?? globalThis.localStorage)?.setItem(key, value); } catch { /* Keep changes in memory. */ } },
     remove(key) { try { (storage ?? globalThis.localStorage)?.removeItem(key); } catch { /* Keep changes in memory. */ } },
   };
@@ -149,49 +157,69 @@ export function createProfileStore(
   const key = options.storageKey ?? APPEARANCE_PROFILE_STORAGE_KEY;
   const parser = parserOptions(options);
   const profiles = new Map<string, AppearanceProfile>();
+  const originals = new Map<string, Record<string, unknown>>();
+  const unreadProfiles: unknown[] = [];
+  const names = new Intl.Collator('en', { usage: 'search', sensitivity: 'accent' });
   const repairs: AppearanceRepair[] = [];
   let activeId: string | null = null;
   let serialized: string | null | undefined;
   try { serialized = storage.get(key); } catch { /* Start with an empty in-memory store. */ }
 
+  const parsed = serialized == null ? undefined : readJson(serialized, repairs, 'profiles');
+  const stored = record(parsed);
+  const version = stored?.schemaVersion;
+  const schemaVersion = typeof version === 'number' && Number.isSafeInteger(version) && version > SCHEMA_VERSION
+    ? version : SCHEMA_VERSION;
+  const futureSchema = schemaVersion > SCHEMA_VERSION;
+  const canPersist = serialized !== undefined && (!futureSchema || Array.isArray(stored?.profiles));
+
   function nameTaken(name: string, except?: string): boolean {
-    const folded = name.toLowerCase();
-    return [...profiles.values()].some(profile => profile.id !== except && profile.name.toLowerCase() === folded);
+    return [...profiles.values()].some(profile => profile.id !== except && names.compare(profile.name, name) === 0);
   }
 
-  if (serialized != null) {
-    const parsed = readJson(serialized, repairs, 'profiles');
-    const stored = record(parsed);
-    if (stored) {
-      if (stored.schemaVersion !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
-      reportExtraFields(stored, ['schemaVersion', 'activeId', 'profiles'], '', repairs);
-      if (Array.isArray(stored.profiles)) {
-        for (const [index, value] of stored.profiles.entries()) {
-          const path = `profiles[${index}]`;
-          const entry = record(value);
-          const id = entry?.id;
-          const name = trimName(entry?.name);
-          if (!entry || typeof id !== 'string' || !id.trim() || profiles.has(id) || !name || nameTaken(name)) {
-            repairs.push({ path, reason: 'invalid-field' });
-            continue;
-          }
-          reportExtraFields(entry, ['id', 'name', 'appearance', 'updatedAt'], `${path}.`, repairs);
-          const timestamp = typeof entry.updatedAt === 'string' ? Date.parse(entry.updatedAt) : NaN;
-          if (!Number.isFinite(timestamp)) repairs.push({ path: `${path}.updatedAt`, reason: 'invalid-field' });
-          const updatedAt = new Date(Number.isFinite(timestamp) ? timestamp : 0).toISOString();
-          const appearance = repairAppearance(entry.appearance, parser, repairs, `${path}.appearance`);
-          profiles.set(id, Object.freeze({ id, name, appearance, updatedAt }));
+  if (stored) {
+    if (version !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
+    reportExtraFields(stored, ['schemaVersion', 'activeId', 'profiles'], '', repairs);
+    if (Array.isArray(stored.profiles)) {
+      for (const [index, value] of stored.profiles.entries()) {
+        const path = `profiles[${index}]`;
+        const entry = record(value);
+        const id = entry?.id;
+        const name = trimName(entry?.name);
+        if (!entry || typeof id !== 'string' || !id.trim() || !name) {
+          repairs.push({ path, reason: 'invalid-field' });
+          if (futureSchema) unreadProfiles.push(value);
+          continue;
         }
-      } else repairs.push({ path: 'profiles', reason: 'invalid-field' });
-      if (typeof stored.activeId === 'string' && profiles.has(stored.activeId)) activeId = stored.activeId;
-      else if (stored.activeId != null) repairs.push({ path: 'activeId', reason: 'invalid-field' });
-    } else if (parsed !== undefined) repairs.push({ path: 'profiles', reason: 'invalid-field' });
-  }
+        if (profiles.has(id) || nameTaken(name)) {
+          repairs.push({ path, reason: 'invalid-field' });
+          continue;
+        }
+        reportExtraFields(entry, ['id', 'name', 'appearance', 'updatedAt'], `${path}.`, repairs);
+        const timestamp = typeof entry.updatedAt === 'string' ? Date.parse(entry.updatedAt) : NaN;
+        if (!Number.isFinite(timestamp)) repairs.push({ path: `${path}.updatedAt`, reason: 'invalid-field' });
+        const updatedAt = new Date(Number.isFinite(timestamp) ? timestamp : 0).toISOString();
+        const appearance = repairAppearance(entry.appearance, parser, repairs, `${path}.appearance`);
+        profiles.set(id, Object.freeze({ id, name, appearance, updatedAt }));
+        originals.set(id, entry);
+      }
+    } else repairs.push({ path: 'profiles', reason: 'invalid-field' });
+    if (typeof stored.activeId === 'string' && profiles.has(stored.activeId)) activeId = stored.activeId;
+    else if (stored.activeId != null) repairs.push({ path: 'activeId', reason: 'invalid-field' });
+  } else if (parsed !== undefined) repairs.push({ path: 'profiles', reason: 'invalid-field' });
 
   function persist() {
+    if (!canPersist) return;
     try {
-      if (profiles.size === 0) storage.remove(key);
-      else storage.set(key, JSON.stringify({ schemaVersion: SCHEMA_VERSION, activeId, profiles: [...profiles.values()] }));
+      if (profiles.size === 0 && !futureSchema) storage.remove(key);
+      else {
+        const entries = [...profiles.values()].map(profile => {
+          const original = originals.get(profile.id);
+          // Retain stored appearance choices and any fields from a newer schema.
+          return original ? { ...original, name: profile.name, updatedAt: profile.updatedAt } : profile;
+        });
+        storage.set(key, JSON.stringify({ ...stored, schemaVersion, activeId, profiles: [...entries, ...unreadProfiles] }));
+      }
     } catch { /* Keep the session usable when storage is unavailable. */ }
   }
 
@@ -222,19 +250,26 @@ export function createProfileStore(
     list: () => [...profiles.values()],
     save(name, appearance) {
       const validName = requireName(name);
-      const id = options.createId ? options.createId() : globalThis.crypto?.randomUUID?.();
+      const id = (options.createId ?? randomProfileId)();
       if (typeof id !== 'string' || !id.trim() || profiles.has(id)) throw new AppearanceProfileError('invalid-id', 'A unique profile ID is required.');
       return writeProfile(id, validName, repairAppearance(appearanceRecord(appearance), parser, [], 'appearance'));
     },
-    rename(id, name) { return writeProfile(id, requireName(name, id), requireProfile(id).appearance); },
+    rename(id, name) {
+      const profile = requireProfile(id);
+      const validName = requireName(name, id);
+      return validName === profile.name ? profile : writeProfile(id, validName, profile.appearance);
+    },
     select(id) {
       const profile = id === null ? undefined : requireProfile(id);
-      activeId = id;
-      persist();
+      if (activeId !== id) {
+        activeId = id;
+        persist();
+      }
       return profile;
     },
     remove(id) {
       if (!profiles.delete(id)) return false;
+      originals.delete(id);
       if (activeId === id) activeId = null;
       persist();
       return true;

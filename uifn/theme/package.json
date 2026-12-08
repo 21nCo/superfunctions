@@ -27,7 +27,8 @@
   },
   "dependencies": {
     "@uifn/tokens": "0.0.6",
-    "css-tree": "3.2.1"
+    "css-tree": "3.2.1",
+    "uuid": "11.1.1"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
