@@ -131,6 +131,11 @@ describe("CLI OAuth authentication", () => {
     expect(provider.state.revocations).toEqual([]);
   }
 
+  function expectNativeAndLocalStoresEmpty(entries: ReadonlyMap<string, string>) {
+    expect(entries.size).toBe(0);
+    expect(credentials().listProfiles()).toEqual([]);
+  }
+
   function failProfileWrite(operation: "setProfile" | "removeProfile", call: number, afterCommit = false) {
     const file = credentials();
     let writes = 0;
@@ -448,8 +453,7 @@ describe("CLI OAuth authentication", () => {
     await auth.logout();
     await expectLoggedOutAndRevoked(auth, initialAccessToken);
     expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
-    expect(entries.size).toBe(0);
-    expect(credentials().listProfiles()).toEqual([]);
+    expectNativeAndLocalStoresEmpty(entries);
   });
 
   it.each([true, false])("retries cleanup after a keychain delete fails on logout with revoke=%s", async (revoke) => {
@@ -471,8 +475,7 @@ describe("CLI OAuth authentication", () => {
     await expect(next.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
     expect(entries.size).toBe(1);
     await next.logout({ revoke });
-    expect(entries.size).toBe(0);
-    expect(credentials().listProfiles()).toEqual([]);
+    expectNativeAndLocalStoresEmpty(entries);
     expect(provider.state.revocations).toEqual(revoke ? [initialRefreshToken, initialAccessToken] : []);
   });
 
@@ -490,8 +493,7 @@ describe("CLI OAuth authentication", () => {
     expect(entries.size).toBe(2);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     await createCliAuth({ ...options, keychain }).logout();
-    expect(entries.size).toBe(0);
-    expect(file.listProfiles()).toEqual([]);
+    expectNativeAndLocalStoresEmpty(entries);
   });
 
   it("warns when re-login falls back to the file and cannot delete the attempted keychain write", async () => {
