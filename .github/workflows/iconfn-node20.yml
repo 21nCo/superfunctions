@@ -2,10 +2,10 @@ name: IconFn Node 20 compatibility
 
 on:
   pull_request:
-    paths: ["iconfn/**", ".github/workflows/iconfn-node20.yml"]
+    paths: ["iconfn/**", "package-lock.json", ".github/workflows/iconfn-node20.yml"]
   push:
     branches: [dev]
-    paths: ["iconfn/**", ".github/workflows/iconfn-node20.yml"]
+    paths: ["iconfn/**", "package-lock.json", ".github/workflows/iconfn-node20.yml"]
 
 permissions:
   contents: read

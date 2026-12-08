@@ -7,12 +7,16 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const svgFiles = { "LucideHouse.svg": "house", "LucideArrowRight.svg": "arrow-right" };
+const svgNamespace = "http://www.w3.org/2000/svg";
 
 function svgPaths(markup) {
   const { JSDOM } = require("jsdom");
   const { window } = new JSDOM(markup, { contentType: "image/svg+xml" });
   try {
-    const paths = Array.from(window.document.querySelectorAll("svg path"), (path) => path.getAttribute("d")?.trim());
+    const root = window.document.documentElement;
+    assert.equal(root.localName, "svg", "expected an SVG root element");
+    assert.equal(root.namespaceURI, svgNamespace, "expected the SVG namespace");
+    const paths = Array.from(root.getElementsByTagNameNS(svgNamespace, "path"), (path) => path.getAttribute("d")?.trim());
     assert.ok(paths.length > 0 && paths.every(Boolean), "expected nonempty SVG path data");
     return paths;
   } finally {
@@ -22,7 +26,7 @@ function svgPaths(markup) {
 
 export function verifySvgAssets(directory, icons) {
   for (const [file, name] of Object.entries(svgFiles)) {
-    const expected = svgPaths(`<svg xmlns="http://www.w3.org/2000/svg">${icons[name].body}</svg>`);
+    const expected = svgPaths(`<svg xmlns="${svgNamespace}">${icons[name].body}</svg>`);
     assert.deepEqual(svgPaths(readFileSync(join(directory, file), "utf8")), expected, file);
   }
 }
