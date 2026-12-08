@@ -1,0 +1,48 @@
+iconfn/typescript/test/svelte.test.ts
+  s_79ecff1a9a0c10::t_7c3f0973dc7e54 71,101-102,121,124,154
+iconfn/typescript/src/generate/body.ts
+  s_79ecff1a9a0c10::t_d8e0bf5cfe9f16 34,38-52,106-107,133-137,141-143
+iconfn/typescript/src/component-tokens.ts
+  s_79ecff1a9a0c10::t_d8e0bf5cfe9f16 16
+iconfn/typescript/src/targets/svelte.ts
+  s_79ecff1a9a0c10::t_d8e0bf5cfe9f16 47
+iconfn/typescript/test/body.test.ts
+  s_79ecff1a9a0c10::t_7c3f0973dc7e54 42-45,56-60,65-70
+  s_79ecff1a9a0c10::t_460d93d161bdfb 71
+iconfn/typescript/test/react.test.ts
+  s_79ecff1a9a0c10::t_7c3f0973dc7e54 88
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_79ecff1a9a0c10::t_d8e0bf5cfe9f16 37
+iconfn/typescript/test/fixtures/render-svelte.mjs
+  s_79ecff1a9a0c10::t_7c3f0973dc7e54 41,46
+iconfn/typescript/test/__snapshots__/custom.test.ts.snap
+  s_b4e07517330edf::t_869d81ac2ae741 23,76
+iconfn/typescript/test/__snapshots__/react.test.ts.snap
+  s_79ecff1a9a0c10::t_b7086be9350d95 23,73,123
+iconfn/typescript/test/__snapshots__/svelte.test.ts.snap
+  s_b4e07517330edf::t_47c640c0ef1de8 29,81,99,131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9ea2792da97d4a4e784cb7698eaeecffe2d4bb15",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b4e07517330edf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252da-1ffb-7f72-9752-6f79d8c0d6c1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
