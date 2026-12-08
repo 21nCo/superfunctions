@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,6 +6,7 @@ import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
 import { isWithinDirectory } from "./paths.js";
+import { fileEntry, readStableFile } from "./stable-file.js";
 import { closestIconNames, createIconResolver, findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
 
 type CustomConfig = NonNullable<IconFnConfig["custom"]>;
@@ -124,7 +125,7 @@ function checkInlineStyle(css: string, element: string, { getCssTokens, presenta
 
 // Check source constructs that a cleanup tool might remove before the shared
 // body validator sees them. The cleaned body still passes the full allowlist.
-function checkSource(file: string, tools: SourceTools): void {
+function checkSource(contents: string, tools: SourceTools): void {
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0;
   let hasRootPaint = false;
@@ -167,7 +168,7 @@ function checkSource(file: string, tools: SourceTools): void {
     }
   });
   parser.on("closetag", () => { depth--; });
-  parser.write(readFileSync(file, "utf8")).close();
+  parser.write(contents).close();
 }
 
 function invalidFile(file: string, error: unknown): Error {
@@ -237,40 +238,28 @@ function useCurrentColor(tools: Tools, svg: InstanceType<Tools["SVG"]>): void {
   });
 }
 
-async function importSet(
+function importSet(
   tools: Tools, directory: string, prefix: string, config: CustomConfig[string], report: (message: string) => void,
-): Promise<Map<string, ResolvedIcon>> {
+): Map<string, ResolvedIcon> {
   const files = svgFiles(directory, report);
-  for (const file of files.values()) {
-    const path = join(directory, file);
-    try {
-      checkSource(path, tools);
-    } catch (error) {
-      throw invalidFile(path, error);
-    }
-  }
-
-  const names = new Map([...files].map(([name, file]) => [file, name]));
-  let imported: Awaited<ReturnType<Tools["importDirectory"]>>;
-  try {
-    // importDirectory runs cleanupSVG and accepts only our prechecked files.
-    imported = await tools.importDirectory(directory, {
-      prefix, includeSubDirs: false, ignoreImportErrors: false,
-      keyword: ({ file, ext }) => names.get(file + ext),
-    });
-  } catch (error) {
-    const keyword = error instanceof Error ? /^Failed to import "([^"]+)"/.exec(error.message)?.[1] : undefined;
-    const file = keyword && files.get(keyword);
-    throw invalidFile(file ? join(directory, file) : directory, error);
-  }
-
+  const imported = tools.blankIconSet(prefix);
   const metadata: ResolvedIcon["set"] = {
     name: prefix, package: `local:${prefix}`, version: "local", source: "local",
     license: { title: config.license, spdx: config.license }, author: { name: config.author },
   };
   const icons = new Map<string, ResolvedIcon>();
   for (const [name, file] of files) {
+    const path = join(directory, file);
     try {
+      if (realpathSync.native(directory) !== directory) throw new Error("the source directory changed during import");
+      const expected = fileEntry(path);
+      const contents = readStableFile(path, expected).toString("utf8");
+      if (realpathSync.native(directory) !== directory) throw new Error("the source directory changed during import");
+      checkSource(contents, tools);
+      // Run Iconify's cleanup on the same bytes that passed the source check.
+      const source = new tools.SVG(contents);
+      tools.cleanupSVG(source, {});
+      imported.fromSVG(name, source);
       const svg = imported.toSVG(name);
       if (!svg) throw new Error("the SVG importer did not produce an icon");
       if (config.monochrome) useCurrentColor(tools, svg);
@@ -278,7 +267,7 @@ async function importSet(
       prepareIconBody(icon.body, `${prefix}:${name}`, "Custom");
       icons.set(name, icon);
     } catch (error) {
-      throw invalidFile(join(directory, file), error);
+      throw invalidFile(path, error);
     }
   }
   return icons;
@@ -304,7 +293,7 @@ export async function loadCustomSets(
   });
   const tools = await loadTools(require);
   for (const { prefix, definition, directory } of sources) {
-    sets.set(prefix, await importSet(tools, directory, prefix, definition, report));
+    sets.set(prefix, importSet(tools, directory, prefix, definition, report));
   }
   return sets;
 }

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generate } from "../src/generate/core.js";
-import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
+import { fixtureSet, linkIconifyTools, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -469,6 +469,34 @@ describe("iconfn generate", () => {
     expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
     expect(await run("--check")).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);
+  });
+
+  it("detects a local SVG edited while its source bytes are read", async () => {
+    linkIconifyTools(project);
+    const source = join(project, "local");
+    mkdirSync(source);
+    const icon = join(source, "mark.svg");
+    writeFileSync(icon, '<svg viewBox="0 0 10 10"><rect width="2" height="2"/></svg>');
+    writeFileSync(configPath, JSON.stringify({
+      icons: ["brand:mark"], targets: [{ framework: "svg", outDir: "output" }],
+      custom: { brand: { dir: "local", license: "MIT", author: "Example" } },
+    }));
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let sourceFd: number | undefined;
+    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      const fd = actual.openSync(path, flags, mode);
+      if (String(path) === realpathSync.native(icon)) sourceFd = fd;
+      return fd;
+    });
+    vi.mocked(readFileSync).mockImplementation((...args) => {
+      const contents = actual.readFileSync(...args);
+      if (sourceFd !== undefined && args[0] === sourceFd) {
+        writeFileSync(icon, '<svg viewBox="0 0 10 10"><rect width="3" height="3"/></svg>');
+      }
+      return contents;
+    });
+    await expect(generate(configPath)).rejects.toThrow(/mark\.svg changed on disk/);
+    expect(existsSync(out)).toBe(false);
   });
 
   it.each([
