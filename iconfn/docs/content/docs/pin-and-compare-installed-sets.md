@@ -19,8 +19,9 @@ npx @iconfn/cli diff --json
 npx @iconfn/cli generate --update-lock
 ```
 
-Diff reports added, removed and changed configured icons. Remove or replace a
-configured icon if its new set version no longer contains it. A version-only
+Diff reports added, removed and changed configured icons. An icon counts as removed
+when you delete it from the configuration or when its new set version no longer
+contains it; in the second case, remove or replace it in the configuration. A version-only
 change with identical bodies and dimensions reports no icon changes. Diff leaves files
 untouched and accepts `--config path`. The JSON output uses the CLI schema
 and returns the sorted `added`, `removed` and `changed` reference lists.

@@ -35,7 +35,10 @@ Posts `{"events": [...]}` to `url` in batches.
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
   `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
-  and `onError(error)` report losses.
+  and `onError(error)` report losses. `reason` is `queue_full` (the queue was
+  over its limit), `delivery_failed` (a batch failed after its retries),
+  `closed` (logged after `close()` started) or
+  `redaction_failed` (the event could not be redacted).
 - Background timers are unref'd so they do not keep a Node process alive;
   while a caller awaits `flush()` or `close()` the retry backoff and request
   timeout do, so the awaited batch is sent or dropped before exit. In

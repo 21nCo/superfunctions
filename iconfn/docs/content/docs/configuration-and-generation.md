@@ -13,7 +13,7 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
-| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
+| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the [license policy](/docs/license-policy). |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
 Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,

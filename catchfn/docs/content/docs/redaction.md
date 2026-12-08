@@ -1,15 +1,18 @@
 ---
 title: "Redaction"
-description: "Redaction in CatchFn."
+description: "The helpers that redact URLs, headers, objects and strings before evidence leaves the page."
 ---
 
-- `redactUrl(url)` removes authority credentials, replaces sensitive query
+- `redactUrl(url, sensitiveParams?)` removes authority credentials, replaces sensitive query
   values (`token`, `key`, `secret`, `password`, `api_key`, `access_token`,
-  `auth`, case-insensitive) with `[REDACTED]`, redacts a fragment that names a
+  `auth`, case-insensitive, plus any names in `sensitiveParams`) with `[REDACTED]`, redacts a fragment that names a
   token, secret, password or API key, keeps relative URLs relative and returns
   `[REDACTED_URL]` for a URL it cannot parse.
 - `redactHeaders(headers)` redacts `authorization`, `cookie`, `set-cookie`,
   `x-api-key`, `x-auth-token` and `x-access-token`, case-insensitive.
-- `redactObject(value)` snapshots a value and redacts keys that name secrets,
-  plus URLs under `url`/`href` keys; the redacted result keeps the 10 KB bound.
+- `redactObject(value, customPatterns?)` snapshots a value and redacts the values of keys
+  that match a secret pattern (`password`, `passwd`, `pwd`, `secret`, `token`,
+  `api_key`, `access_key`, `auth`, `credit_card`, `card_number`, `cvv`, `ssn`,
+  `social_security`, case-insensitive, plus any `customPatterns` regular
+  expressions), plus URLs under `url`/`href` keys; the redacted result keeps the 10 KB bound.
 - `redactString(text)` masks card numbers.

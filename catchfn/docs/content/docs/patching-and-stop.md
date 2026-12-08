@@ -32,11 +32,10 @@ patch the page makes to those later never runs on them. Two exceptions:
 - An `XMLHttpRequest` defined or replaced after catchfn loads has its getters
   captured when `start()` installs the wrappers.
 - Redacting the captured URL string after the call uses the live `URL` and
-  `URLSearchParams` API (see Redaction), so a page that patches it can run
+  `URLSearchParams` API (see [Redaction](/docs/redaction)), so a page that patches it can run
   code at that point.
 
-Known limit, deferred to SFNS-60 (SFNS-56 owner scope amendment of
-2026-11-13): no script can tell a Proxy apart, so a stateful Proxy `init` or
+Known limit: no script can tell a Proxy apart, so a stateful Proxy `init` or
 headers object can observe the reads made after the call. Attribution can be
 wrong after the input is consumed through a `fetch` installed before `start()`
 that defers the native call, or through a reused `init` or `Request`,
@@ -45,8 +44,8 @@ including values an earlier wrapper changed.
 When the page's `fetch` returns a plain platform `Promise` (not a subclass,
 with no own properties, while `Promise.prototype.constructor` and
 `Promise[Symbol.species]` are still the platform's), `fetch` returns a
-promise derived from it through the `Promise.prototype.then` captured at load
-(SFNS-56 owner amendment of 2026-11-14). It settles with the same value or
+promise derived from it through the `Promise.prototype.then` captured at load.
+It settles with the same value or
 reason one microtask later and carries the application's rejection handling:
 a rejection the application leaves unhandled is reported once, with the
 original reason, and a handled one is not reported. Observation records
@@ -213,8 +212,7 @@ constructs through the page's own class and is not observed.
   Loading never throws: with no `Date.now` to capture then (a throwing
   accessor, or none), every observation is dropped.
 
-Known limit, deferred to SFNS-60 (SFNS-57 owner decision of 2026-11-19):
-against hostile same-realm page code (patched intrinsics such as `Set`
+Known limit: against hostile same-realm page code (patched intrinsics such as `Set`
 methods, accessor-backed sockets or payloads, Proxies, forwarding
 library `send` methods), WebSocket send evidence is best-effort. Such code
 can make a `send` the platform discarded be recorded as sent, run while a

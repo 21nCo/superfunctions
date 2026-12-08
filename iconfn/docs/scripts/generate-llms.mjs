@@ -16,7 +16,10 @@ const generatedFooter = "For programmatic access, prefer the MCP server\nor the 
 if (!artifacts.llmsFullTxt.includes(generatedFooter)) {
   throw new Error("Unexpected DocsFn llms-full footer; review the generated artifact before publishing");
 }
-artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, "For a page index, see /docs/llms.txt.");
+const indexUrl = canonicalUrl
+  ? `${canonicalUrl.replace(/\/+$/, "")}/docs/llms.txt`
+  : "https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/static/llms.txt";
+artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, `For a page index, see ${indexUrl}.`);
 artifacts.llmsTxt = withSourceLinks(artifacts.llmsTxt, manifest, "iconfn", canonicalUrl);
 artifacts.llmsFullTxt = withSourceLinks(artifacts.llmsFullTxt, manifest, "iconfn", canonicalUrl);
 writeLlmsArtifacts(resolve(cwd, "static"), artifacts);

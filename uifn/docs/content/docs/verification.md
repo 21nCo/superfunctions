@@ -1,6 +1,6 @@
 ---
 title: "Verification"
-description: "Run package-surface checks from the repository root:"
+description: "The package-surface checks and the version-bump rule for stable UIFn packages."
 ---
 
 Run package-surface checks from the repository root:

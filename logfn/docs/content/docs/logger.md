@@ -11,8 +11,9 @@ description: "Logger in LogFn."
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
   `onError` (default `console.error`). `flush()` first waits for pending
-  async sink calls (also those made through child loggers, and for up to 16 rounds those an `onError` starts meanwhile), then flushes
-  every sink.
+  async sink calls, including calls made through child loggers and, for up to
+  16 rounds, calls that an `onError` handler starts while it waits. Then it
+  flushes every sink.
   Reading a sink's `flush` or a sink's or stage's `name` is inside the same
   isolation: a throwing getter is reported, and sibling sinks still flush.
   An `onError` that logs through a failing sink, or calls `flush()` while a

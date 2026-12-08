@@ -12,7 +12,8 @@ npx @iconfn/cli list --json
 
 Search looks at icon and alias names, categories and tags in local Iconify
 packages. It ranks exact names first, followed by prefixes, substrings and
-category or tag matches. Within each rank, names sort alphabetically. The
+category or tag matches. A query that matches a set's own tags or category returns
+all of that set's icons at the category rank. Within each rank, names sort alphabetically. The
 default limit is 20.
 
 Add checks the icon and its license, sorts the configured icons by reference
@@ -23,7 +24,8 @@ When the config path is a symlink, `add` updates the file it points to.
 
 The [CLI output schema](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/schema/cli-output.schema.json) describes the JSON
 contract for `search --json` and `list --json`. Search returns `results` with
-each icon's reference, set name and license category. List returns `sets`
-with each installed set's version, count of primary icons and license, and
-`configuredIcons` with each configured reference and component name. Missing
-license metadata is represented by `null`.
+each icon's reference, set name and license category; a set without license
+metadata reports `refused`. List returns `sets` with each installed set's version,
+count of primary icons and license, and `configuredIcons` with each configured
+reference and component name. In list output, a set without license metadata has
+`license: null`, and a missing SPDX identifier or URL is `null`.

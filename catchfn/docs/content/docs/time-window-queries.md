@@ -1,6 +1,6 @@
 ---
 title: "Time-window queries"
-description: "Each collector keeps its events in a fixed-size ring buffer (the constructor's maxSize; 0 keeps nothing) and collect({ since, until }) returns the buffered events whose timestamp lies in the…"
+description: "Each collector keeps its newest events in a fixed-size buffer, and collect({ since, until }) returns those in a time window."
 ---
 
 Each collector keeps its events in a fixed-size ring buffer (the constructor's

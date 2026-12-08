@@ -51,8 +51,8 @@ literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and
 nesting beyond 32 levels becomes `"[max-depth]"`. Dates are redacted as the
 ISO text sanitization writes, so the output is final: no later step adds
 unredacted text. The output, like sanitization's, is plain data only: arrays
-become fresh plain arrays (an `Array` subclass, a `Symbol.species` override
-or a proxy keeps no inherited `toJSON`) and functions, symbols and bigints
+become fresh plain arrays (an `Array` subclass, an array with a `Symbol.species`
+override or a proxied array is copied into a plain array, without its `toJSON`) and functions, symbols and bigints
 become `"[unserializable]"`, so serializing it runs no caller code. Own `__proto__` keys are kept as ordinary keys, here and in
 sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
@@ -68,7 +68,7 @@ character; boxed bigints and symbols, like bigints, symbols, functions and
 binary data, become `"[unserializable]"`. Any other object (class instances,
 `Map`, `Set`, `URL`, proxies) becomes a plain object of its own enumerable
 string keys and `toJSON` is never called, so a `URL` becomes `{}`. Kinds are found by brand, not `instanceof`, so an error, date or buffer from another realm (a `vm` context, an iframe) is handled like a local one (an error is what `Error.isError` or the brand check accepts, so a `DOMException` stays an error on every engine; a foreign one, whose class sets its own tag, is read as a record).
-Tags are text: strings (also `String` wrappers) are kept, numbers and booleans written as text, and any other tag value becomes `"[unserializable]"` in sanitization and redaction alike, as its JSON text would hide sensitive keys from redaction.
+Tags are text: strings (also `String` wrappers) are kept, numbers and booleans written as text, and any other tag value becomes `"[unserializable]"` in sanitization and redaction alike: written out as JSON text, an object's keys would no longer be visible to redaction.
 
 Text rules are heuristics with known limits (the same in both runtimes):
 unquoted names with spaces (`pass word=x`), escaped whitespace before the

@@ -7,8 +7,20 @@ description: "Headless and styled UI primitives for React, Svelte, and Solid."
 
 ## Install
 
+Headless packages, one per framework:
+
 ```sh
 npm install @uifn/react
+npm install @uifn/svelte
+npm install @uifn/solid
+```
+
+Styled components, one per framework:
+
+```sh
+npm install @uifn/components-react
+npm install @uifn/components-svelte
+npm install @uifn/components-solid
 ```
 
 ## Pages

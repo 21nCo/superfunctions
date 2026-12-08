@@ -1,13 +1,13 @@
 ---
 title: "Behaviour"
-description: "An event has these fields:"
+description: "How WatchFn validates and stores events, answers queries, runs its lifecycle and serves its HTTP routes."
 ---
 
 ## Ingestion
 
 - `ingest(event)` returns `{ ok: true, event, storage, durable }` only after the storage adapter confirmed the write.
-- Every failure comes back as an `ok: false` receipt with a `code`. `ingest` and `ingestBatch` never throw, whatever value a getter, hook or storage adapter throws (including values that cannot be converted to a string). A receipt's `message` includes at most 500 characters of the underlying error:
-  - `invalid_event`: the event failed validation, with one entry in `issues` per problem (bounded as described below). Nothing was written.
+- Every failure comes back as an `ok: false` receipt whose `error` has a `code`. `ingest` and `ingestBatch` never throw, whatever value a getter, hook or storage adapter throws (including values that cannot be converted to a string). `receipt.error.message` includes at most 500 characters of the underlying error:
+  - `invalid_event`: the event failed validation, with one entry in `receipt.error.issues` per problem (bounded as described below). Nothing was written.
   - `not_started`: the runtime is stopped or stopping.
   - `storage_failed`: the adapter rejected the write. Treat the event as not stored.
   - `ingest_failed`: reading the input threw (for example a getter or a proxy), or a `now` or `generateId` hook threw or returned an invalid value. Nothing was written.

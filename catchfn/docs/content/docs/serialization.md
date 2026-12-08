@@ -1,6 +1,6 @@
 ---
 title: "Serialization"
-description: "Captured values are snapshotted under a closed set of forms:"
+description: "How CatchFn snapshots captured values: the forms it keeps, its size bounds and what it drops."
 ---
 
 Captured values are snapshotted under a closed set of forms:

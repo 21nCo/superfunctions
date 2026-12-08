@@ -7,4 +7,4 @@ description: "catchfn has no runtime dependencies and runs in browsers and Node.
 npm install catchfn
 ```
 
-`catchfn` has no runtime dependencies and runs in browsers and Node.js.
+`catchfn` has no runtime dependencies and runs in browsers and Node.js 18.17 or later.

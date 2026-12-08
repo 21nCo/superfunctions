@@ -10,7 +10,8 @@ description: "Each entry ships ESM (.js), CommonJS (.cjs) and type declarations.
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
 
-Each entry ships ESM (`.js`), CommonJS (`.cjs`) and type declarations. No
+Each JavaScript entry (`@logfn/core`, `/browser` and `/server`) ships ESM (`.js`),
+CommonJS (`.cjs`) and type declarations. No
 entry imports a Node or DOM module, so all of them bundle for browsers; the
 package tests bundle `browser` and the root entry with esbuild's browser
 platform and fail on any Node built-in.

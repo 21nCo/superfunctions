@@ -3,8 +3,8 @@ title: "Local SVG sets"
 description: "Install @iconify/tools 5.0.14 or later in the 5.x series to generate icons from a local folder."
 ---
 
-Install `@iconify/tools` 5.0.14 or later in the 5.x series to generate icons from a
-local folder. IconFn loads it when the configuration defines a custom set.
+Install `@iconify/tools` 5.0.14 or later in the 5.x series, in the project that
+contains the IconFn config, to generate icons from a local folder. IconFn loads it when the configuration defines a custom set.
 
 ```json
 {

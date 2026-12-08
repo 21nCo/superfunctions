@@ -1,10 +1,10 @@
 ---
 title: "Quick start"
-description: "Quick start in CatchFn."
+description: "Create CatchFn's collectors, start them and collect the evidence they captured."
 ---
 
 ```ts
-import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector, validateEvidenceEvent } from "catchfn";
+import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector } from "catchfn";
 
 const consoleCollector = new ConsoleCollector(100); // keeps the newest 100 events
 const network = new NetworkCollector(20, { blockUrls: ["/health"] });
