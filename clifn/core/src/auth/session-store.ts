@@ -1,15 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, unlinkSync } from "node:fs";
-import { dirname } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { createCredentialStore, MissingProfileError, type CredentialProfile } from "../credentials.js";
 import type { StoreAppPathsOptions } from "../store-options.js";
 import { CliAuthError, isBearer, isOpaqueCredential, isScopes, requireObject, type OAuthClient, type OAuthTokens } from "./oauth.js";
+import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
 const fileBackend = "clifn-oauth-file-v1";
 const keychainBackend = "clifn-oauth-keychain-v1";
-const lockWaitMs = 60_000;
 
 export interface CliAuthKeychain {
   get(service: string, account: string): Promise<string | null>;
@@ -20,10 +17,6 @@ export interface CliAuthKeychain {
 export interface Session extends OAuthClient, OAuthTokens {
   account: string | null;
   refreshPending?: true;
-}
-
-function storeError(): CliAuthError {
-  return new CliAuthError("credential_store_error", "Could not read or write the CLI OAuth credentials.");
 }
 
 function storedSession(value: string): Session {
@@ -61,25 +54,6 @@ async function systemKeychain(): Promise<CliAuthKeychain | undefined> {
   }
 }
 
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
-}
-
-async function retryWhileLocked<T>(operation: () => T, isBusy: (error: unknown) => boolean): Promise<T> {
-  const deadline = performance.now() + lockWaitMs;
-  while (true) {
-    try {
-      return operation();
-    } catch (error) {
-      if (!isBusy(error)) throw storeError();
-      if (performance.now() >= deadline) {
-        throw new CliAuthError("credential_store_busy", "Another process holds the CLI credential lock.");
-      }
-      await delay(50);
-    }
-  }
-}
-
 export function createSessionStore(
   appName: string,
   paths?: StoreAppPathsOptions,
@@ -90,34 +64,17 @@ export function createSessionStore(
   let native: Promise<CliAuthKeychain | undefined> | undefined;
   const resolveKeychain = () => native ??= keychain === undefined ? systemKeychain() : Promise.resolve(keychain || undefined);
 
-  // CLI-13 protects individual file mutations. This lock protects an entire
-  // OAuth transaction, including its keychain and remote grant operations.
-  // A process killed while holding this lock leaves it in place. Reclaiming it
-  // on a timer could let two processes spend the same rotating credential.
-  async function lock<T>(operation: () => Promise<T>): Promise<T> {
-    const path = `${credentials.path}.oauth.lock`;
-    const fd = await retryWhileLocked(() => {
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      return openSync(path, "wx", 0o600);
-    }, (error) => hasCode(error, "EEXIST"));
-    try {
-      return await operation();
-    } finally {
-      try {
-        closeSync(fd);
-        unlinkSync(path);
-      } catch {
-        throw storeError();
-      }
-    }
-  }
-
   async function write(profile?: CredentialProfile): Promise<void> {
-    await retryWhileLocked(() => {
-      if (profile) credentials.setProfile(profileName, profile);
-      else credentials.removeProfile(profileName);
-    }, (error) => error instanceof Error && error.message === "CLIFN_CREDENTIAL_STORE_BUSY" &&
-      hasCode(error.cause, "EEXIST"));
+    await retryWhileLocked(`${credentials.path}.lock`, () => {
+      try {
+        if (profile) credentials.setProfile(profileName, profile);
+        else credentials.removeProfile(profileName);
+        return true;
+      } catch (error) {
+        if (!(error instanceof Error && error.message === "CLIFN_CREDENTIAL_STORE_BUSY" &&
+          hasCode(error.cause, "EEXIST"))) throw error;
+      }
+    });
   }
 
   function readProfile(): CredentialProfile | undefined {
@@ -141,7 +98,9 @@ export function createSessionStore(
   }
 
   return {
-    lock,
+    // CLI-13 locks individual file mutations. OAuth also serializes the
+    // complete transaction, including keychain and remote grant operations.
+    lock: <T>(operation: () => Promise<T>) => withSessionLock(`${credentials.path}.oauth.lock`, operation),
     async load() {
       const profile = readProfile();
       if (!profile) return;

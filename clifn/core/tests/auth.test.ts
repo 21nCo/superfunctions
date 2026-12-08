@@ -49,6 +49,34 @@ describe("CLI OAuth authentication", () => {
 
   const credentials = () => createCredentialStore({ appName: options.appName, ...paths });
 
+  function holdRefreshResponse() {
+    let acknowledge!: () => void;
+    let release!: () => void;
+    const refreshing = new Promise<void>((resolve) => { acknowledge = resolve; });
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    provider.state.beforeRefreshResponse = () => {
+      acknowledge();
+      return response;
+    };
+    return { refreshing, release };
+  }
+
+  function startRefresh() {
+    const child = fork(cli, ["refresh", homedir, provider.issuer], {
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      timeout: 7000,
+    });
+    const exited = once(child, "close");
+    return { child, exited };
+  }
+
+  async function beforeExit(operation: Promise<unknown>, exited: Promise<unknown>): Promise<void> {
+    await Promise.race([
+      operation,
+      exited.then(() => { throw new Error("CLI exited before reaching the test checkpoint"); }),
+    ]);
+  }
+
   it("polls device authorization at the advertised interval, backs off, and keeps JSON stdout limited to account and scopes", async () => {
     provider.state.pollErrors.push("authorization_pending", "slow_down");
     const { stdout, stderr } = await runCli(process.execPath, [cli, "login", homedir, provider.issuer], { timeout: 14_000 });
@@ -203,42 +231,64 @@ describe("CLI OAuth authentication", () => {
 
   it("lets two CLI processes recover from the same rejected access token with one rotation", async () => {
     await createCliAuth(options).login(login);
-    let acknowledgeRefresh!: () => void;
-    const refreshing = new Promise<void>((resolve) => { acknowledgeRefresh = resolve; });
-    let releaseRefresh!: () => void;
-    const hold = new Promise<void>((resolve) => { releaseRefresh = resolve; });
-    provider.state.beforeRefreshResponse = () => {
-      acknowledgeRefresh();
-      return hold;
-    };
-    const start = () => {
-      const child = fork(cli, ["refresh", homedir, provider.issuer], {
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        timeout: 7000,
-      });
-      const exited = once(child, "close");
-      const earlyExit = exited.then(() => { throw new Error("CLI exited before it was ready"); });
-      return { ready: Promise.race([once(child, "message"), earlyExit]), exited };
-    };
-    const first = start();
-    await first.ready;
+    const { refreshing, release } = holdRefreshResponse();
+    const first = startRefresh();
     const results = [first.exited];
     try {
-      await Promise.race([refreshing, first.exited.then(() => { throw new Error("First CLI exited before refreshing"); })]);
-      const second = start();
+      await beforeExit(refreshing, first.exited);
+      const second = startRefresh();
       results.push(second.exited);
-      await second.ready;
+      await beforeExit(once(second.child, "message"), second.exited);
       // Leave the first request in flight across several lock retry intervals.
       await delay(200);
       expect(provider.state.refreshRequests).toBe(1);
     } finally {
-      releaseRefresh();
+      release();
       expect(await Promise.all(results)).toEqual(results.map(() => [0, null]));
     }
     expect(provider.state.refreshRequests).toBe(1);
     expect(provider.state.resourceRequests).toBe(2);
     expect(existsSync(`${credentials().path}.oauth.lock`)).toBe(false);
   }, 10_000);
+
+  it.each(["getAccessToken", "login", "logout"] as const)(
+    "recovers the abandoned lock on %s after a process dies during token rotation",
+    async (operation) => {
+      const auth = createCliAuth(options);
+      await auth.login(login);
+      const { refreshing, release } = holdRefreshResponse();
+      const { child, exited } = startRefresh();
+      const lockPath = `${credentials().path}.oauth.lock`;
+      try {
+        await beforeExit(refreshing, exited);
+        expect(child.kill("SIGKILL")).toBe(true);
+        expect(await exited).toEqual([null, "SIGKILL"]);
+        expect(existsSync(lockPath)).toBe(true);
+      } finally {
+        release();
+        await exited;
+      }
+
+      if (operation === "getAccessToken") {
+        const contenders = [auth, createCliAuth(options)];
+        const recovered = await Promise.allSettled(contenders.map((cliAuth) => cliAuth.getAccessToken()));
+        expect(recovered).toEqual(contenders.map(() => ({
+          status: "rejected",
+          reason: expect.objectContaining({ code: "login_required" }),
+        })));
+      } else if (operation === "login") {
+        await auth.login(login);
+        expect(await auth.getAccessToken()).toBe("test-access-token-1");
+      } else {
+        await auth.logout();
+        expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
+        expect(credentials().listProfiles()).toEqual([]);
+      }
+      expect(provider.state.refreshRequests).toBe(1);
+      expect(existsSync(lockPath)).toBe(false);
+    },
+    10_000,
+  );
 
   it.skipIf(process.env.CLIFN_REQUIRE_SYSTEM_KEYCHAIN !== "1")(
     "stores, reads and removes a session using the native keychain",
