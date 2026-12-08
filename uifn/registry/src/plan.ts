@@ -127,10 +127,19 @@ function npmDirectDependencies(packageJson: Record<string, unknown>): Record<str
 function effectiveRangeRequiresVersion(spec: unknown, version: string): boolean {
   const range = typeof spec === 'string' ? semver.validRange(spec) : null;
   if (!range || !semver.satisfies(version, range)) return false;
-  // Determine each alternative's minimum separately so an empty alternative cannot hide a valid one.
   return range.split('||').every(alternative => {
     const minimum = semver.minVersion(alternative);
-    return !minimum || !semver.lt(minimum, version);
+    if (minimum && semver.lt(minimum, version)) return false;
+
+    // minVersion can skip versions in a prerelease-only interval. npm permits
+    // those only on a version tuple named by a prerelease comparator.
+    const clause = new semver.Range(alternative);
+    return clause.set[0].every(({ semver: boundary, operator }) => {
+      if (!boundary.prerelease?.length) return true;
+      const firstPrerelease = `${boundary.major}.${boundary.minor}.${boundary.patch}-0`;
+      const atBoundary = operator === '>' ? `${boundary.version}.0` : boundary.version;
+      return [firstPrerelease, atBoundary].every(candidate => !clause.test(candidate) || !semver.lt(candidate, version));
+    });
   });
 }
 

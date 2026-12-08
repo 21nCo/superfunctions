@@ -286,7 +286,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it('rejects a disjoint optional dependency range that permits an earlier release', () => {
+  it.each(['earlier stable release', 'older prerelease'])('refuses an optional dependency range that permits an %s', (shape) => {
     withProject((rootDir) => {
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
       const { current, previous } = previousPin(rootDir, '@uifn/recipes');
@@ -294,7 +294,8 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const earlier = `${major}.${minor}.${patch - 1}`;
       const packagePath = path.join(rootDir, 'package.json');
       const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
-      manifest.optionalDependencies = { '@uifn/recipes': `${earlier} || ^${current}` };
+      const older = shape === 'earlier stable release' ? earlier : `>${previous} <${current}-rc.2`;
+      manifest.optionalDependencies = { '@uifn/recipes': `${older} || ^${current}` };
       writeFileSync(packagePath, JSON.stringify(manifest));
       const before = snapshot(rootDir);
       expect(updateInstalled({ rootDir, dryRun: true })).toMatchObject({
