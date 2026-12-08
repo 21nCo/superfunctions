@@ -353,6 +353,84 @@ describe('appearance profile store', () => {
     expect(createProfileStore(storage).active).toEqual(profile);
   });
 
+  it('keeps writes from a stale store in memory after another store saves a profile', () => {
+    const storage = createMemoryProfileStorage();
+    const live = createProfileStore(storage, { createId: vi.fn()
+      .mockReturnValueOnce('test-first-id').mockReturnValueOnce('test-latest-id') });
+    const { id } = live.save('First', defaultAppearance);
+    const stale = createProfileStore(storage, { createId: () => 'test-local-id' });
+    const latest = live.save('Latest', night);
+    live.select(latest.id);
+    const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
+    const expectSessionOnly = () => {
+      expect(stale.lastPersistenceSucceeded).toBe(false);
+      expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+    };
+
+    expect(stale.save('Local', defaultAppearance).name).toBe('Local');
+    expectSessionOnly();
+    expect(stale.select(id)?.name).toBe('First');
+    expectSessionOnly();
+    expect(stale.remove(id)).toBe(true);
+    expect(stale.list().map(profile => profile.name)).toEqual(['Local']);
+    expectSessionOnly();
+
+    const reloaded = createProfileStore(storage);
+    expect(reloaded.list().map(profile => profile.name)).toEqual(['First', 'Latest']);
+    expect(reloaded.select(id)?.name).toBe('First');
+    expect(reloaded.lastPersistenceSucceeded).toBe(true);
+  });
+
+  it('preserves the bytes of a newer collection written after the session opens', () => {
+    const storage = createMemoryProfileStorage();
+    const stale = createProfileStore(storage, { createId: () => 'test-local-id' });
+    const future = JSON.stringify({ schemaVersion: 2, activeId: 'test-future-id', profiles: [{ id: 'test-future-id' }], extra: ['example'] }, null, 2);
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, future);
+
+    expect(stale.save('Local', defaultAppearance).name).toBe('Local');
+    expect(stale.lastPersistenceSucceeded).toBe(false);
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(future);
+  });
+
+  it('retries against the last saved snapshot after a failed conflict check', () => {
+    const backing = createMemoryProfileStorage();
+    const get = vi.fn(backing.get);
+    const storage = { ...backing, get };
+    const store = createProfileStore(storage, { createId: () => 'test-profile-id' });
+    const { id } = store.save('Before', night);
+    const original = backing.get(APPEARANCE_PROFILE_STORAGE_KEY);
+
+    get.mockReturnValueOnce(undefined);
+    expect(store.rename(id, 'During').name).toBe('During');
+    expect(store.lastPersistenceSucceeded).toBe(false);
+    expect(backing.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(original);
+
+    store.select(id);
+    expect(store.lastPersistenceSucceeded).toBe(true);
+    expect(createProfileStore(storage).active?.name).toBe('During');
+  });
+
+  it('keeps a reentrant mutation in memory until the next write', () => {
+    const backing = createMemoryProfileStorage();
+    const set = vi.fn(backing.set);
+    const storage = { ...backing, set };
+    const store = createProfileStore(storage, { createId: () => 'test-profile-id' });
+    set.mockImplementationOnce((key, value) => {
+      store.rename('test-profile-id', 'During Write');
+      backing.set(key, value);
+    });
+
+    const { id } = store.save('Before Write', night);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(store.list()[0]?.name).toBe('During Write');
+    expect(store.lastPersistenceSucceeded).toBe(false);
+    expect(createProfileStore(storage).list()[0]?.name).toBe('Before Write');
+
+    store.select(id);
+    expect(store.lastPersistenceSucceeded).toBe(true);
+    expect(createProfileStore(storage).active?.name).toBe('During Write');
+  });
+
   it('preserves the persisted collection if its first read fails but writes would work', () => {
     const backing = createMemoryProfileStorage();
     const persisted = createProfileStore(backing, { createId: () => 'test-persisted-id' });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- Align the core version with the updated registry and UIfn front-door package.
+
 ## 0.0.17
 
 - Align the core version with the updated registry and UIfn front-door package.
