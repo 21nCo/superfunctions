@@ -43,9 +43,16 @@ describe('coarse control sizes', () => {
     expect(shadowRoot.adoptedStyleSheets).toHaveLength(0);
   });
 
-  it('keeps inline control variables in sync with the primary pointer and restores them', () => {
-    const query = new EventTarget() as EventTarget & { matches: boolean };
-    query.matches = false;
+  it.each(['current', 'legacy'])('keeps inline mounts in order with %s pointer listeners', (listenerAPI) => {
+    let change: (() => void) | undefined;
+    const register = (listener: () => void) => { change = listener; };
+    const remove = () => { change = undefined; };
+    const query = {
+      matches: false,
+      ...(listenerAPI === 'current'
+        ? { addEventListener: (_type: string, listener: () => void) => register(listener), removeEventListener: remove }
+        : { addListener: register, removeListener: remove }),
+    };
     const matchMedia = vi.fn(() => query);
     vi.stubGlobal('matchMedia', matchMedia);
     const key = '--uifn-control-size-md';
@@ -62,17 +69,39 @@ describe('coarse control sizes', () => {
       const mounted = mountTheme(touchTheme(), { root });
       expect(matchMedia).toHaveBeenCalledWith('(pointer: coarse)');
       expect(inline.get(key)).toBe('2.5rem');
+
+      const newer = mountTheme('uifn-light', { root });
       query.matches = true;
-      query.dispatchEvent(new Event('change'));
+      change?.();
+      expect(inline.get(key)).toBe('2.5rem');
+      newer.unmount();
       expect(inline.get(key)).toBe('2.75rem');
+
       query.matches = false;
-      query.dispatchEvent(new Event('change'));
+      change?.();
       expect(inline.get(key)).toBe('2.5rem');
       mounted.unmount();
 
-      query.matches = true;
-      query.dispatchEvent(new Event('change'));
+      expect(change).toBeUndefined();
       expect(inline.get(key)).toBe('1rem');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves the root untouched when pointer listener registration fails', () => {
+    const failure = new Error('test-cannot-subscribe');
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: () => { throw failure; },
+      removeEventListener: () => {},
+    }));
+    const setProperty = vi.fn();
+    const setAttribute = vi.fn();
+    try {
+      expect(() => mountTheme(touchTheme(), { root: { style: { setProperty }, setAttribute } })).toThrow(failure);
+      expect(setProperty).not.toHaveBeenCalled();
+      expect(setAttribute).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

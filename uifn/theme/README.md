@@ -10,7 +10,7 @@ Use `createBrandTheme` with `scrim`, `focusRing`, and `info` to override the mod
 
 The first-party themes and the default brand generator set `color.focus.ring` to CSS `initial`, so component variants keep their own focus accent. Set the token to a CSS color to use a single focus ring color across variants.
 
-Custom themes can set dimension tokens under `control.coarseSize.sm`, `control.coarseSize.md`, or `control.coarseSize.lg`. For example, set `control.coarseSize.md` to `2.75rem` so components using the medium control size get a larger hit area when the primary pointer is coarse. `themeToCSS` emits the overrides under the theme's selector in a `(pointer: coarse)` media query. `mountTheme` applies the same overrides to adopted sheets and inline mounts. Sizes without a coarse override use their ordinary control size.
+Custom themes can set dimension tokens under `control.coarseSize.sm`, `control.coarseSize.md`, or `control.coarseSize.lg`. For example, set `control.coarseSize.md` to `2.75rem` so components using the medium control size get a larger hit area when the primary pointer is coarse. `themeToCSS` emits the overrides under the theme's selector in a `(pointer: coarse)` media query. `mountTheme` and `applyAppearance` apply the same overrides at runtime. Sizes without a coarse override use their ordinary control size.
 
 ## Build a theme from a brand palette
 
