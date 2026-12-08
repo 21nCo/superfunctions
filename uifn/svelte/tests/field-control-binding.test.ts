@@ -146,13 +146,29 @@ describe('Field labels the Input or Textarea inside it', () => {
     expect(byTestId('control').hasAttribute('readonly')).toBe(true);
   });
 
-  it('leaves the field to the visible control when a hidden input comes first', async () => {
+  it.each(['hidden', 'HIDDEN'])('leaves the field to the visible control when a type=%j input comes first', async (hiddenType) => {
     const warn = vi.fn();
-    render(FieldControlHarness, { props: { withHiddenInput: true, environment: { warn } } });
+    render(FieldControlHarness, { props: { withHiddenInput: true, hiddenType, required: true, environment: { warn } } });
     await settle();
     expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+    expect(byTestId('control').hasAttribute('required')).toBe(true);
     expect(byTestId('hidden').id).not.toBe(byTestId('control').id);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('releases the field when the first input becomes hidden and claims it again when it stops', async () => {
+    const view = render(FieldControlHarness, { props: { withHiddenInput: true, hiddenType: 'text' } });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('hidden').id);
+
+    await view.rerender({ hiddenType: 'hidden' });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
+
+    // Turning visible again joins the end of the line; the current control keeps the field.
+    await view.rerender({ hiddenType: 'text' });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe(byTestId('control').id);
   });
 
   it('reports a second control during a server render', () => {

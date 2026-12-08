@@ -41,12 +41,14 @@
 
   // A control rendered inside a field claims it and adopts the field's
   // control binding (id, name, state, describing ids) as its `field` input.
-  // A hidden input carries a value, not the field's visible control, so it never claims the field.
-  const field = initialDefinition.fieldRole === 'control' && untrack(() => runtimeProps.type) !== 'hidden'
+  const field = initialDefinition.fieldRole === 'control'
     ? getContext<SveltePrimitiveBridge<any> | undefined>(SVELTE_FIELD_CONTEXT)
     : undefined;
   const fieldOwner = {};
-  field?.claimFieldControl(fieldOwner, `${initialDefinition.name}.Root`);
+  const fieldControlName = `${initialDefinition.name}.Root`;
+  // A hidden input carries a value, not the field's visible control, so it does not claim the field.
+  const isHidden = (props: AnyRecord) => String(props.type ?? '').toLowerCase() === 'hidden';
+  if (!isHidden(untrack(() => runtimeProps))) field?.claimFieldControl(fieldOwner, fieldControlName);
   // Ownership can move to this control later, when the control before it unmounts.
   const readFieldBinding = (): FieldControlBinding | undefined => (field?.isFieldControlOwner(fieldOwner)
     ? getFieldControlBinding(field.getPartProps('control', undefined, {}, fieldOwner))
@@ -124,6 +126,17 @@
       });
     })
     : undefined));
+
+  // A type change to or from hidden releases or claims the field (a new claim joins the end of the line).
+  const hidden = $derived(isHidden(runtimeProps));
+  $effect(() => {
+    if (!field) return;
+    if (hidden) field.releaseFieldControl(fieldOwner);
+    else field.claimFieldControl(fieldOwner, fieldControlName);
+    untrack(() => {
+      fieldEpoch += 1;
+    });
+  });
 
   // An app-supplied id wins over the field's control id; the label follows it.
   $effect(() => {
