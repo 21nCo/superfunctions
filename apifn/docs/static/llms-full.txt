@@ -15,10 +15,10 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
-Import the generated spec into its own directory, then run it. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
+Import the generated spec into its own directory, then run it against the mock from [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
 
 ```sh
-npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported
+npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported --base-url http://localhost:4010
 npx @apifn/cli test .apifn/imported --env development --reporter json
 ```
 
@@ -182,7 +182,7 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. An `exclude` prefix must sit inside an included one, like `/v1/internal/` above. Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. An `exclude` prefix must sit inside an included one, like `/v1/internal/` above. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -330,7 +330,7 @@ apifn check --write   # rewrite a stale spec instead of failing
 - `--base <git-ref>` — base is the spec committed at that ref. Git resolves the ref once to a commit; the spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is then walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried; when the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization. The blob is read as the object the walk found (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8; a file followed by `/` or `/.` in a link target is an error, not the spec. A path proven absent means a new contract, so the diff is skipped and reported, not failed; any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file or a spec outside the repository exits `2`
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
-- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: a file starting with `{` stays JSON, a YAML file stays the YAML `generate` writes, and a missing or unreadable file follows its suffix (`.json` is JSON)
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: text that `JSON.parse` accepts stays JSON (flow-style YAML such as `{openapi: 3.1.0}` is YAML), other text that parses stays the YAML `generate` writes, and a missing or unparseable file follows the destination's suffix (`.json` is JSON)
 - `--format <type>` — `text` (default), `json` or `markdown`
 - `--report <path>` — also write the report to a file
 
@@ -352,7 +352,8 @@ extensions) is compared as written, and a fragment inside a schema with its own 
 that schema.
 
 Writes are safe. Loading, generation, parsing, validation and the comparison finish before any file
-is touched; a failure to load, generate or parse writes nothing. Validation and breaking-change
+is touched; a failure to load the router, generate the spec or read and parse the base writes
+nothing. A malformed committed spec is drift, not such a failure, so `--write` rewrites it. Validation and breaking-change
 results are diagnostics, not such failures: with `--write`, a drifted spec whose regenerated
 document parses is rewritten even when that document then fails validation (exit `1`). Publication can still fail (exit `2`) after it has
 started, and then rolls back every output it wrote. No output may land on a
@@ -1463,9 +1464,9 @@ npm install @apifn/mock
 
 ## Features
 
-- **Instant mock server** — Serve every operation in an OpenAPI spec with no framework
+- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead)
 - **Three response modes** — Deterministic from schema, from examples, or randomized
-- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer)
+- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one is always reported missing and the request gets `400`
 - **Latency simulation** — Add a fixed response delay
 - **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
 - **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
@@ -1520,7 +1521,7 @@ interface MockServer {
 }
 ```
 
-Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` with the CORS headers before route matching, so an `options` operation in the spec is never served.
+Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` before route matching, with the CORS headers when `cors` is enabled, so an `options` operation in the spec is never served.
 
 ---
 
@@ -1660,12 +1661,13 @@ export default defineConfig({
 ```
 
 ```bash
-apifn generate                          # → .apifn/openapi.yml
-apifn validate .apifn/openapi.yml       # validate the document
-apifn mock .apifn/openapi.yml           # mock server on :4010
-apifn serve .apifn/openapi.yml          # interactive explorer on :4100
-apifn test .apifn/collection            # run collection tests
+npx @apifn/cli generate                      # → .apifn/openapi.yml
+npx @apifn/cli validate .apifn/openapi.yml   # validate the document
+npx @apifn/cli mock .apifn/openapi.yml       # mock server on :4010 (runs until stopped)
+npx @apifn/cli serve .apifn/openapi.yml      # explorer on :4100, in another terminal
 ```
+
+[Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md) and [Collections and tests](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/collections-and-tests.md) walk through these steps, including importing and running a collection.
 
 Or use the library directly:
 

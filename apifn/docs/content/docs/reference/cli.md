@@ -129,7 +129,7 @@ apifn check --write   # rewrite a stale spec instead of failing
 - `--base <git-ref>` — base is the spec committed at that ref. Git resolves the ref once to a commit; the spec's path (as given, relative to the repository root, keeping the spelling of a symlinked directory on the way, even one back to the root) is then walked in that commit's tree one component at a time, as the kernel would: a tracked symbolic link met on the way is followed inside the same tree from the directory that holds it, and `..` returns to the directory actually walked. Only when that path is absent is the file a write to the spec lands on (an untracked spec symlink followed) tried; when the repository sets `core.ignorecase`, a missing name matches a tracked name equal under case folding and Unicode normalization. The blob is read as the object the walk found (`git cat-file blob <object>`), with replace objects disabled on every git call, and must be valid UTF-8; a file followed by `/` or `/.` in a link target is an error, not the spec. A path proven absent means a new contract, so the diff is skipped and reported, not failed; any git failure (including an unreadable `core.ignorecase`), several matching names, a link leaving the repository, a match that is not a file or a spec outside the repository exits `2`
 - `--base-spec <path|url>` — base spec file or HTTP(S) URL (only one of `--base` and `--base-spec`); one 30-second deadline covers the request and the whole response body
 - `--allow-breaking` — report breaking changes without failing
-- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: a file starting with `{` stays JSON, a YAML file stays the YAML `generate` writes, and a missing or unreadable file follows its suffix (`.json` is JSON)
+- `--write` — rewrite a drifted (stale, missing or unparseable) spec instead of failing, in the committed file's format: text that `JSON.parse` accepts stays JSON (flow-style YAML such as `{openapi: 3.1.0}` is YAML), other text that parses stays the YAML `generate` writes, and a missing or unparseable file follows the destination's suffix (`.json` is JSON)
 - `--format <type>` — `text` (default), `json` or `markdown`
 - `--report <path>` — also write the report to a file
 
@@ -151,7 +151,8 @@ extensions) is compared as written, and a fragment inside a schema with its own 
 that schema.
 
 Writes are safe. Loading, generation, parsing, validation and the comparison finish before any file
-is touched; a failure to load, generate or parse writes nothing. Validation and breaking-change
+is touched; a failure to load the router, generate the spec or read and parse the base writes
+nothing. A malformed committed spec is drift, not such a failure, so `--write` rewrites it. Validation and breaking-change
 results are diagnostics, not such failures: with `--write`, a drifted spec whose regenerated
 document parses is rewritten even when that document then fails validation (exit `1`). Publication can still fail (exit `2`) after it has
 started, and then rolls back every output it wrote. No output may land on a

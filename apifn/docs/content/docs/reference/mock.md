@@ -13,9 +13,9 @@ npm install @apifn/mock
 
 ## Features
 
-- **Instant mock server** — Serve every operation in an OpenAPI spec with no framework
+- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead)
 - **Three response modes** — Deterministic from schema, from examples, or randomized
-- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer)
+- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one is always reported missing and the request gets `400`
 - **Latency simulation** — Add a fixed response delay
 - **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
 - **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
@@ -70,7 +70,7 @@ interface MockServer {
 }
 ```
 
-Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` with the CORS headers before route matching, so an `options` operation in the spec is never served.
+Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` before route matching, with the CORS headers when `cors` is enabled, so an `options` operation in the spec is never served.
 
 ---
 
