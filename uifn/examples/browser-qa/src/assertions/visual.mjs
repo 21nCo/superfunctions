@@ -373,6 +373,12 @@ export async function assertVisual(page, key = {}) {
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);
   const baseline = resolveBaseline(key, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
+  const referencePath = key.shape && shapeReferencePath(key);
+  if (referencePath && !baseline.ok && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
+    const directory = path.resolve("uifn/.conduct/evidence/browser-qa/svelte-shape-failures");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, path.basename(referencePath)), buffer);
+  }
   return {
     key: {
       framework: key.framework,

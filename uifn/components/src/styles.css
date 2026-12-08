@@ -480,7 +480,7 @@
     min-inline-size: 14rem;
     gap: .25rem;
     border: 1px solid var(--uifn-component-border);
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-md));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-component-bg);
     box-shadow: var(--uifn-component-shadow);
     padding: .375rem;

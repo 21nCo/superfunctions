@@ -1596,10 +1596,7 @@ export function activateCatalogUi(
       applyCatalogTheme(shell, theme);
       navigation?.onThemeChange?.(shell.dataset.uifnTheme ?? 'light');
     };
-    const requested = new URLSearchParams(window.location.search).get('theme');
-    const stored = safeLocalStorageGet('uifn-catalog-theme');
-    const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    applyTheme(requested || stored || preferred);
+    applyTheme(resolveCatalogTheme(window.location.search));
     themeButton.addEventListener('click', () => {
       const next = shell.dataset.uifnTheme === 'dark' ? 'light' : 'dark';
       safeLocalStorageSet('uifn-catalog-theme', next);
@@ -1815,9 +1812,19 @@ function safeLocalStorageSet(key: string, value: string): void {
   }
 }
 
+function normalizeCatalogTheme(theme: string): string {
+  return ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'].includes(theme) ? theme : 'light';
+}
+
+export function resolveCatalogTheme(search: string): string {
+  const requested = new URLSearchParams(search).get('theme');
+  const stored = safeLocalStorageGet('uifn-catalog-theme');
+  const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return normalizeCatalogTheme(requested || stored || preferred);
+}
+
 export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
-  const accepted = ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'];
-  const next = accepted.includes(theme) ? theme : 'light';
+  const next = normalizeCatalogTheme(theme);
   shell.dataset.uifnTheme = next;
   for (const [name, value] of Object.entries(catalogThemeStyle(next))) {
     shell.style.setProperty(name, value);

@@ -140,6 +140,15 @@ jobs:
       - name: Verify the six shape baselines
         run: npm run verify:uifn-browser -- --shape-only
 
+      - name: Upload mismatched shape snapshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uifn-svelte-shape-failures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: uifn/.conduct/evidence/browser-qa/svelte-shape-failures
+          if-no-files-found: ignore
+          retention-days: 14
+
   browser:
     name: uifn browser (${{ matrix.engine }})
     if: github.repository == '21nCo/superfunctions'

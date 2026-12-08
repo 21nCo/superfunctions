@@ -83,7 +83,6 @@ describe('styled presentation contract', () => {
     ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
     ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
     ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
-    ['[data-uifn-component="popover"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="tabs"][data-uifn-part="trigger"]', 'tab', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="segment-group"][data-uifn-part="item"]', 'tab', 'var(--uifn-component-radius-md)'],
   ])('uses the %s group shape radius with its prior fallback', (selector, group, fallback) => {
@@ -111,6 +110,11 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toMatch(/--uifn-component-panel-radius: min\(\s*var\(--uifn-shape-panel-radius\),\s*var\(--uifn-nested-panel-radius, var\(--uifn-shape-panel-radius\)\)/);
     expect(declarationsFor('[data-uifn-component="accordion"][data-uifn-part="root"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
     expect(declarationsFor('[data-uifn-component="listbox"][data-uifn-part="content"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));');
+  });
+
+  it.each(['popover', 'select'])('uses the enclosing panel radius for inline %s content', (component) => {
+    expect(declarationsFor(`[data-uifn-component="${component}"][data-uifn-part="content"]`))
+      .toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
   });
 
   it('preserves the QR image and the geometry of the crop region', () => {

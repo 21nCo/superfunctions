@@ -39,6 +39,7 @@
     patternModelHtml,
     patternProps,
     parseWorkbenchPath,
+    resolveCatalogTheme,
     getScenarioBySlug,
     scenarioModelHtml,
     stripCatalogBasePath,
@@ -75,11 +76,11 @@
   );
   let path = $state(initialPath());
   let search = $state(window.location.search);
+  let theme = $state(resolveCatalogTheme(window.location.search));
   let buttonToastOpen = $state(false);
   let shellElement: HTMLElement;
   const route = $derived(parseWorkbenchPath(path));
   const query = $derived(new URLSearchParams(search));
-  const theme = $derived(query.get("theme") || "light");
   const shape = $derived(["square", "soft", "round"].find((preset) => preset === query.get("shape")));
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
   const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
@@ -96,6 +97,7 @@
   }
 
   function syncCatalogTheme(activeTheme: string) {
+    theme = activeTheme;
     const url = new URL(window.location.href);
     if (!shape && !url.searchParams.has("theme")) return;
     if (url.searchParams.get("theme") === activeTheme) return;
@@ -108,8 +110,8 @@
     const syncLocation = () => {
       path = stripCatalogBasePath(window.location.pathname, basePath);
       search = window.location.search;
-      const restoredTheme = new URLSearchParams(search).get("theme");
-      if (shellElement && restoredTheme) applyCatalogTheme(shellElement, restoredTheme);
+      theme = resolveCatalogTheme(search);
+      if (shellElement) applyCatalogTheme(shellElement, theme);
     };
     window.addEventListener("popstate", syncLocation);
     return () => window.removeEventListener("popstate", syncLocation);
