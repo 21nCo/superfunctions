@@ -130,7 +130,7 @@ jobs:
       collection_dir: .apifn/collection
 ```
 
-The workflow doesn't start your API. `collection_dir` runs the collection against the URLs it holds, so start the API (or `apifn mock`) in an earlier step of the job, or leave `collection_dir` out and the tests are reported as not run.
+The workflow doesn't start your API, and a job that calls it can't add steps of its own. `collection_dir` runs the collection against the URLs its environment holds, so point that environment at an API the workflow's runner can reach, such as a deployed preview. To test against the spec instead, set `start_mock_server: true` and import the collection with `--base-url http://localhost:<mock_port>`. Leave `collection_dir` out and the tests are reported as not run.
 
 Pin a commit or release tag instead of `@dev` when the caller requires an
 immutable workflow. Omit `cli_version` to use the workflow's static default
