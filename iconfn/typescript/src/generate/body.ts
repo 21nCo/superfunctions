@@ -1,5 +1,5 @@
 import { SaxesParser } from "saxes";
-import { inheritedTokenWidth, planTokenStroke, tokenizedWidth, type StrokeElement } from "./stroke.js";
+import { hasCurrentColorStroke, tokenizedWidth, type StrokeElement } from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -78,7 +78,6 @@ export function prepareIconBody(
   body: string;
   instanceParts: string[];
   tokenStroke: boolean;
-  rootStroke: boolean;
 } {
   // XML disallows this character, so it can only appear at a rewritten ID.
   const instanceMarker = "\uFFFF";
@@ -138,10 +137,9 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  const strokePlan = strokeTokens ? planTokenStroke(roots, elementsById, localUrl, !namespaceMissingReferences) : undefined;
-  const rootStroke = strokePlan?.rootStroke ?? false;
+  const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
-  const rewrite = (name: string, value: string, latent: boolean) => {
+  const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
     if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
@@ -154,23 +152,19 @@ export function prepareIconBody(
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
-    if ((rootStroke || latent) && name === "stroke-width") return tokenizedWidth(rewritten, latent);
-    if ((rootStroke || latent) && name === "style") {
+    if (tokenStroke && name === "stroke-width") return tokenizedWidth(rewritten);
+    if (tokenStroke && name === "style") {
       return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
         (_match, separator: string, property: string, width: string, suffix: string) =>
-          `${separator}${property}${tokenizedWidth(width, latent)}${suffix}`);
+          `${separator}${property}${tokenizedWidth(width)}${suffix}`);
     }
     return rewritten;
   };
 
   const instanceParts = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
-    const latent = !rootStroke && strokePlan?.latent.has(chunk) === true;
-    let attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value, latent))}"`).join("");
-    // When CSS could reveal otherwise hidden geometry, keep the width token
-    // local to that geometry so unrelated visible strokes keep their widths.
-    if (latent && !chunk.attributes.some(([name]) => name === "stroke-width")) attrs += ` stroke-width="${inheritedTokenWidth}"`;
+    const attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke: rootStroke || Boolean(strokePlan?.latent.size), rootStroke };
+  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke };
 }

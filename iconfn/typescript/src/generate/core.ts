@@ -52,11 +52,11 @@ export async function generate(
     if (!preparedIcons) {
       preparedIcons = resolved.map(({ name, icon }) => {
         const ref = `${icon.prefix}:${icon.name}`;
-        const { body, instanceParts, tokenStroke, rootStroke } = prepareIconBody(icon.body, ref, name, {
+        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, name, {
           namespaceMissingReferences: mode === "sprite",
           strokeTokens: mode !== "svg",
         });
-        return { name, icon: { ...icon, body }, instanceParts, tokenStroke, rootStroke, license: byRef.get(ref)! };
+        return { name, icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
       }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
       prepared.set(mode, preparedIcons);
     }

@@ -3,7 +3,7 @@ import { componentFile } from "./component-file.js";
 import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
-function component({ name, icon, license, instanceParts, tokenStroke, rootStroke }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
   const details = attribution(license).replace(/-(?=-)/g, "- ");
   const hasIds = instanceParts.length > 1;
   return [
@@ -42,8 +42,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, rootStroke
     "  width={width ?? iconSize}",
     "  height={height ?? iconSize}",
     "  stroke={strokeToken ? undefined : stroke}",
-    ...(rootStroke ? ['  stroke-width={strokeToken ?? rest["stroke-width"]}'] : []),
     ...(tokenStroke ? [
+      '  stroke-width={strokeToken ?? rest["stroke-width"]}',
       `  ${svelteStrokeStyle("strokeToken")}`,
     ] : []),
     '  role={title ? "img" : rest.role}',

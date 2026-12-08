@@ -16,7 +16,6 @@ export interface PreparedIcon {
   icon: ResolvedIcon;
   instanceParts: readonly string[];
   tokenStroke: boolean;
-  rootStroke: boolean;
   license: LicenseManifestEntry;
 }
 

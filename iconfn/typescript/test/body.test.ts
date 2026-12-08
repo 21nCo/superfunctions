@@ -68,6 +68,9 @@ describe("prepareIconBody", () => {
     '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
     '<defs><path id="shape" stroke="red" stroke-width="2"/></defs><use href="#shape" stroke="currentColor"/>',
     '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
+    '<g display="none"><path stroke="currentColor"/></g><path stroke="red" stroke-width="6"/>',
+    '<use display="none" href="#host-shape" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
+    '<path display="none" stroke="currentColor" stroke-width="2"><set attributeName="display" to="inline"/></path>',
     '<path style="display:none !important; display:inline" stroke="currentColor"/><path stroke="red" stroke-width="2"/>',
     '<path class="revealed" style="display:none !important" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
     '<defs><g id="shape"><path display="none" stroke="currentColor"/><path stroke="red"/></g></defs><use href="#shape"/>',
@@ -108,69 +111,6 @@ describe("prepareIconBody", () => {
       tokenStroke: true,
       body: '<g display="none"><path id="iconfn-FixtureIcon-1" stroke-width="var(--iconfn-stroke-width, 2)"/></g>'
         + '<use href="#iconfn-FixtureIcon-1" stroke="currentColor"/>',
-    });
-  });
-
-  it.each([
-    '<path display="none" stroke="currentColor" stroke-width="2"><set attributeName="display" to="inline"/></path>',
-    '<g id="shape" display="none"><path stroke="currentColor" stroke-width="2"/></g><set href="#shape" attributeName="display" to="inline"/>',
-  ])("applies a stroke token when a display animation reveals geometry", (body) => {
-    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
-    expect(prepared.tokenStroke).toBe(true);
-    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
-  });
-
-  it.each([
-    ['<path class="revealed" display="none" stroke="currentColor" stroke-width="2"/>', 'stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'],
-    ['<path display="none" stroke="currentColor" stroke-width="2"/>', 'stroke-width="2"', 'stroke-width="var(--iconfn-stroke-width, 2)"'],
-    ['<path display="none" stroke="currentColor" stroke-width="inherit"/>', 'stroke-width="inherit"', 'stroke-width="var(--iconfn-stroke-width, inherit)"'],
-    ['<g display="none"><path stroke="currentColor"/></g>', '<path stroke="currentColor"/>', '<path stroke="currentColor" stroke-width="var(--iconfn-stroke-width, inherit)"/>'],
-  ])("keeps widths local when host styles reveal a hidden standalone stroke", (hidden, original, tokenized) => {
-    const visible = '<path stroke="red" stroke-width="6"/><path stroke="red"/>';
-    const body = hidden + visible;
-    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
-      tokenStroke: true, rootStroke: false, body: hidden.replace(original, tokenized) + visible,
-    });
-    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, namespaceMissingReferences: true })).toMatchObject({
-      tokenStroke: false, rootStroke: false, body,
-    });
-  });
-
-  it("leaves a shared definition's width intact when a hidden use can be revealed", () => {
-    const body = '<defs><path id="shape" stroke-width="6"/></defs>'
-      + '<use display="none" href="#shape" stroke="currentColor"/>'
-      + '<use href="#shape" stroke="red"/>';
-    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
-    expect(prepared).toMatchObject({
-      tokenStroke: true,
-      rootStroke: false,
-      body: '<defs><path id="iconfn-FixtureIcon-1" stroke-width="6"/></defs>'
-        + '<use display="none" href="#iconfn-FixtureIcon-1" stroke="currentColor" stroke-width="var(--iconfn-stroke-width, inherit)"/>'
-        + '<use href="#iconfn-FixtureIcon-1" stroke="red"/>',
-    });
-  });
-
-  it.each([
-    ["currentColor", "", true],
-    ["red", ' stroke="currentColor"', false],
-  ])("checks the referenced %s paint before assigning a hidden use's token", (paint, stroke, eligible) => {
-    const body = `<defs><symbol id="shape"><path stroke="${paint}"/></symbol></defs>`
-      + `<use display="none" href="#shape" class="reveal"${stroke}/>`;
-    const { rootStroke, tokenStroke, body: output } = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
-    expect(rootStroke).toBe(false);
-    expect(tokenStroke).toBe(eligible);
-    expect(output).toBe(eligible
-      ? prepare(body).replace('class="reveal"/>', 'class="reveal" stroke-width="var(--iconfn-stroke-width, inherit)"/>')
-      : prepare(body));
-  });
-
-  it("shares the eligibility of many hidden fixed-color uses without changing their bodies", () => {
-    const markup = '<defs><symbol id="shape">' + '<path stroke="red"/>'.repeat(256) + '</symbol></defs>'
-      + '<use display="none" href="#shape" stroke="currentColor"/>'.repeat(256);
-    expect(prepareIconBody(markup, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
-      tokenStroke: false,
-      rootStroke: false,
-      body: prepare(markup),
     });
   });
 

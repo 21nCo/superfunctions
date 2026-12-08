@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
@@ -11,7 +11,7 @@ import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(lstatSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
@@ -188,7 +189,7 @@ describe("iconfn generate", () => {
     expect(await run("--check")).toBe(accepted ? 1 : 2);
     expect(pending()).toEqual(records);
     expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
-    const unrelated = join(records[0], "ready", "keep.txt");
+    const unrelated = join(dirname(records[0]), `ready-${basename(records[0])}`, "keep.txt");
     if (accepted) writeFileSync(unrelated, "hand-written file");
     expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
     expect(pending()).toEqual([]);
@@ -214,17 +215,21 @@ describe("iconfn generate", () => {
     expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
   });
 
-  it("can retry when the staged pending record was interrupted before publication", async () => {
+  it("skips inaccessible staging directories interrupted before publication", async () => {
     expect(await run()).toBe(0);
     const pending = () => pendingUpdate(project, "iconfn.config.json");
-    const incomplete = join(pending().path, "update-interrupted");
+    const incomplete = join(pending().path, "update-00000000-0000-4000-8000-000000000001");
     mkdirSync(incomplete, { recursive: true });
     const owner = join(incomplete, "owner.txt");
     writeFileSync(owner, "# incomplete");
-    const { readFileSync: realRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(readFileSync).mockImplementation((...args) => {
-      if (args[0] === join(realpathSync.native(incomplete), "owner.txt")) throw new Error("test unreadable marker");
-      return realRead(...args);
+    const restricted = realpathSync.native(incomplete);
+    const { lstatSync: realStat } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(lstatSync).mockImplementation((...args) => {
+      const path = String(args[0]);
+      if (path === restricted || path.startsWith(restricted + sep)) {
+        throw Object.assign(new Error("test inaccessible staging directory"), { code: "EACCES" });
+      }
+      return Reflect.apply(realStat, undefined, args);
     });
     expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
     expect(io.error).not.toHaveBeenCalled();
@@ -233,7 +238,7 @@ describe("iconfn generate", () => {
     expect(await run()).toBe(0);
     expect(await run("--check")).toBe(0);
     expect(pending().records).toEqual([]);
-    expect(realRead(owner, "utf8")).toBe("# incomplete");
+    expect(readFileSync(owner, "utf8")).toBe("# incomplete");
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {
@@ -360,7 +365,7 @@ describe("iconfn generate", () => {
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
   });
 
-  it("keeps a standalone component's hidden stroke token off the framework SVG root", async () => {
+  it("keeps a hidden stroke from changing the generated framework components", async () => {
     const shape = '<path display="none" stroke="currentColor"/><path stroke="red"/>';
     fixtureSet(project, "plain", "MIT", { icons: { mark: { body: shape } } });
     writeFileSync(configPath, JSON.stringify({
@@ -373,8 +378,7 @@ describe("iconfn generate", () => {
       ["svelte", "PlainMark.svelte", "stroke-width={strokeToken"],
     ]) {
       const component = readFileSync(join(project, target, name), "utf8");
-      expect(component).toContain("var(--iconfn-stroke-width, inherit)");
-      expect(component).toContain("style={strokeToken");
+      expect(component).not.toContain("--iconfn-stroke-width");
       expect(component).not.toContain(rootAttribute);
     }
   });

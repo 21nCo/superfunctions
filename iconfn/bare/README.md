@@ -230,11 +230,9 @@ These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fal
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
-Standalone icons also support stroke tokens on host-provided shapes and on
-strokes that host styles reveal. Hidden strokes keep their tokens local when
-no token-eligible stroke is visible by default.
-For a hidden local `<use>` reference, the token applies to the instance width.
-Widths set on the shared definition still take precedence.
+Stroke tokens consider artwork visible by default, including standalone references
+to host-provided shapes. A `display="none"` element does not enable a stroke token
+when host styles or animations reveal it later.
 
 ## Svelte target
 

@@ -1,10 +1,15 @@
-import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { generatedBy } from "./headers.js";
 
 const ownerName = "owner.txt";
-const readyName = "ready";
+const readyPrefix = "ready-";
+const recordName = /^update-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+function readinessPath(record: string): string {
+  return join(dirname(record), readyPrefix + basename(record));
+}
 
 function owned(directory: string, contents: string): boolean {
   const path = join(directory, ownerName);
@@ -21,10 +26,11 @@ export function pendingUpdate(configDir: string, configName: string) {
     throw new Error(`IconFn cannot use the pending-update path ${path}: an unrelated entry already exists.`);
   }
   const records = directory ? readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
-    if (!entry.isDirectory() || !entry.name.startsWith("update-")) return [];
-    const record = join(path, entry.name);
-    return lstatSync(join(record, readyName), { throwIfNoEntry: false })?.isDirectory() && owned(record, contents)
-      ? [record] : [];
+    if (!entry.isDirectory() || !entry.name.startsWith(readyPrefix)) return [];
+    const name = entry.name.slice(readyPrefix.length);
+    if (!recordName.test(name)) return [];
+    const record = join(path, name);
+    return owned(record, contents) ? [record] : [];
   }) : [];
   return { path, contents, directory, records };
 }
@@ -50,12 +56,13 @@ export function startPendingUpdate(pending: PendingUpdate) {
   } else {
     mkdirSync(path);
   }
-  const directory = mkdtempSync(join(path, "update-"));
+  const directory = join(path, `update-${randomUUID()}`);
+  mkdirSync(directory);
   const owner = join(directory, ownerName);
-  // Only the ready directory publishes the record. Exclusive directory
-  // creation has no partly written state and works without hard links.
+  // Publish readiness next to the staging directory so discovery does not
+  // open abandoned staging directories. Exclusive mkdir works without links.
   writeFileSync(owner, contents, { flag: "wx" });
-  mkdirSync(join(directory, readyName));
+  mkdirSync(readinessPath(directory));
   return { directory, createdContainer: !previous };
 }
 
@@ -65,7 +72,7 @@ export function clearPendingUpdate(
   for (const record of records) {
     if (!owned(record, pending.contents)) continue;
     unlinkSync(join(record, ownerName));
-    removeEmpty(join(record, readyName));
+    removeEmpty(readinessPath(record));
     removeEmpty(record);
   }
   if (createdContainer) removeEmpty(pending.path);
