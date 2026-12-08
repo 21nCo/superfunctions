@@ -186,6 +186,8 @@ as `calc()` keep their authored values. The fallbacks work without installing UI
 Standalone icons also support stroke tokens on host-provided shapes and on
 strokes that host styles reveal. Hidden strokes keep their tokens local when
 no token-eligible stroke is visible by default.
+For a hidden local `<use>` reference, the token applies to the instance width.
+Widths set on the shared definition still take precedence.
 
 ## Svelte target
 

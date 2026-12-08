@@ -85,7 +85,9 @@ export function planTokenStroke(
     if (node.element === "use") {
       const href = referenceTarget(node);
       const target = href && elementsById.get(href);
-      if (target) pending.push({ node: target, inherited: stroke, referenced: true, visible });
+      // A latent reference may share its definition with a currently visible
+      // fixed-color instance. Apply its width only where the instance inherits it.
+      if (target && visible) pending.push({ node: target, inherited: stroke, referenced: true, visible });
       else if (href && standalone) paints = true;
     }
     if (paints && stroke) {
@@ -99,7 +101,8 @@ export function planTokenStroke(
 
 export const inheritedTokenWidth = `var(${strokeProperty}, inherit)`;
 
-export function tokenizedWidth(value: string): string {
+export function tokenizedWidth(value: string, local: boolean): string {
   // Invalid widths must stay invalid so the authored cascade still works.
-  return strokeLength.test(value.trim()) ? `var(${strokeProperty}, ${value})` : value;
+  const width = value.trim();
+  return strokeLength.test(width) || (local && /^(inherit|unset)$/i.test(width)) ? `var(${strokeProperty}, ${value})` : value;
 }

@@ -141,7 +141,7 @@ export function prepareIconBody(
   const strokePlan = strokeTokens ? planTokenStroke(roots, elementsById, localUrl, !namespaceMissingReferences) : undefined;
   const rootStroke = strokePlan?.rootStroke ?? false;
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
-  const rewrite = (name: string, value: string, useToken: boolean) => {
+  const rewrite = (name: string, value: string, latent: boolean) => {
     if (name === "id") return ids.get(value) ?? value;
     if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
@@ -154,11 +154,11 @@ export function prepareIconBody(
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
-    if (useToken && name === "stroke-width") return tokenizedWidth(rewritten);
-    if (useToken && name === "style") {
+    if ((rootStroke || latent) && name === "stroke-width") return tokenizedWidth(rewritten, latent);
+    if ((rootStroke || latent) && name === "style") {
       return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
         (_match, separator: string, property: string, width: string, suffix: string) =>
-          `${separator}${property}${tokenizedWidth(width)}${suffix}`);
+          `${separator}${property}${tokenizedWidth(width, latent)}${suffix}`);
     }
     return rewritten;
   };
@@ -166,7 +166,7 @@ export function prepareIconBody(
   const instanceParts = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
     const latent = !rootStroke && strokePlan?.latent.has(chunk) === true;
-    let attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value, rootStroke || latent))}"`).join("");
+    let attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value, latent))}"`).join("");
     // When CSS could reveal otherwise hidden geometry, keep the width token
     // local to that geometry so unrelated visible strokes keep their widths.
     if (latent && !chunk.attributes.some(([name]) => name === "stroke-width")) attrs += ` stroke-width="${inheritedTokenWidth}"`;
