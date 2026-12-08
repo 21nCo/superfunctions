@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { createBaseLayoutOptions, docsRobots, isIndexableDocsBuild } from '@superfunctions/docs-theme';
+import {
+  createBaseLayoutOptions,
+  docsGenerateMetadata,
+  docsOgImagePath,
+  docsPageMetadata,
+  docsPagePath,
+  docsRobots,
+  docsRootMetadata,
+  isIndexableDocsBuild,
+} from '@superfunctions/docs-theme';
+import { OG_IMAGE_PATH } from '../../../scripts/fumadocs-next-config.mjs';
 
 test('only live builds, or Vercel production without a site environment, are indexable', () => {
   assert.equal(isIndexableDocsBuild({ VITE_SITE_ENVIRONMENT: 'live' }), true);
@@ -42,4 +52,67 @@ test('base layout results do not share mutable navigation objects', () => {
   assert.deepEqual(createBaseLayoutOptions('Second', gitConfig).nav, {
     title: 'Second', url: '/docs',
   });
+});
+
+const site = { name: 'DataFn Docs', description: 'Docs for DataFn.', siteUrl: 'https://datafn.dev' };
+
+test('the Open Graph image sits under /docs on Cloudflare builds, where the deploy stages it', () => {
+  assert.equal(docsOgImagePath({}), '/opengraph-image');
+  assert.equal(docsOgImagePath({ CLOUDFLARE_DOCS_DEPLOY: '0' }), '/opengraph-image');
+  assert.equal(docsOgImagePath({ CLOUDFLARE_DOCS_DEPLOY: '1' }), OG_IMAGE_PATH);
+});
+
+test('root metadata names the site, follows the indexing policy and uses the build image', () => {
+  const metadata = docsRootMetadata(site, { CLOUDFLARE_DOCS_DEPLOY: '1', VITE_SITE_ENVIRONMENT: 'dev' });
+  assert.equal(metadata.metadataBase.href, 'https://datafn.dev/');
+  assert.deepEqual(metadata.robots, { index: false, follow: false });
+  assert.deepEqual(metadata.title, { default: 'DataFn Docs', template: '%s | DataFn Docs' });
+  assert.equal(metadata.openGraph.url, 'https://datafn.dev');
+  assert.deepEqual(metadata.openGraph.images, [
+    { url: '/docs/opengraph-image.png', width: 1200, height: 630, alt: 'DataFn Docs' },
+  ]);
+  assert.deepEqual(metadata.twitter.images, ['/docs/opengraph-image.png']);
+  assert.deepEqual(docsRootMetadata(site, { VITE_SITE_ENVIRONMENT: 'live' }).robots, { index: true, follow: true });
+});
+
+test('page metadata is canonical to the page and carries the site name', () => {
+  const metadata = docsPageMetadata({ title: 'Setup', description: 'Install it.', path: '/docs/setup' }, 'DataFn Docs', {});
+  assert.deepEqual(metadata.alternates, { canonical: '/docs/setup' });
+  assert.equal(metadata.openGraph.siteName, 'DataFn Docs');
+  assert.equal(metadata.openGraph.url, '/docs/setup');
+  assert.deepEqual(metadata.openGraph.images, [
+    { url: '/opengraph-image', width: 1200, height: 630, alt: 'Setup | DataFn Docs' },
+  ]);
+  assert.equal(metadata.twitter.description, 'Install it.');
+});
+
+test('generated page metadata resolves the slug and rejects unknown pages', async () => {
+  assert.equal(docsPagePath(undefined), '/docs');
+  assert.equal(docsPagePath([]), '/docs');
+  assert.equal(docsPagePath(['guides', 'setup']), '/docs/guides/setup');
+
+  const pages = {
+    'guides/setup': { title: 'Setup', description: 'Install it.', body: () => null },
+    '': { title: 'Overview' },
+  };
+  const source = {
+    getPage: (slug) => {
+      const data = pages[(slug ?? []).join('/')];
+      return data ? { data } : undefined;
+    },
+  };
+  const notFound = () => {
+    throw new Error('NEXT_NOT_FOUND');
+  };
+  const generateMetadata = docsGenerateMetadata(source, 'DataFn Docs', notFound, { CLOUDFLARE_DOCS_DEPLOY: '1' });
+  const metadata = await generateMetadata({ params: Promise.resolve({ slug: ['guides', 'setup'] }) });
+  assert.equal(metadata.title, 'Setup');
+  assert.equal(metadata.description, 'Install it.');
+  assert.deepEqual(metadata.alternates, { canonical: '/docs/guides/setup' });
+  assert.equal(metadata.openGraph.images[0].url, '/docs/opengraph-image.png');
+  const index = await generateMetadata({ params: Promise.resolve({}) });
+  assert.equal(index.title, 'Overview');
+  assert.equal(index.description, undefined);
+  assert.deepEqual(index.alternates, { canonical: '/docs' });
+  await assert.rejects(generateMetadata({ params: Promise.resolve({ slug: ['missing'] }) }), /NEXT_NOT_FOUND/);
 });

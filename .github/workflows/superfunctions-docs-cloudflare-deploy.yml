@@ -55,6 +55,8 @@ on:
       - superfunctions-watchfn-docs-live-*
     paths:
       - datafn/docs/**
+      - billfn/docs/**
+      - hostfn/docs/**
       - extfn/docs/**
       - reviewfn/docs/**
       - memoryfn/docs/**
@@ -82,6 +84,7 @@ on:
       - scripts/cloudflare-docs/**
       - scripts/docs-site/**
       - scripts/fumadocs-static-seo.mjs
+      - scripts/fumadocs-next-config.mjs
       - package.json
       - package-lock.json
       - turbo.json
@@ -96,6 +99,8 @@ on:
         options:
           - all
           - datafn
+          - billfn
+          - hostfn
           - extfn
           - reviewfn
           - memoryfn
