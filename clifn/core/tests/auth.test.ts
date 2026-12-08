@@ -1,0 +1,262 @@
+import { execFile, fork } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCliAuth, loopbackPath, type CliAuthOptions, type CliLoginOptions } from "../src/auth/index.js";
+import { createCredentialStore } from "../src/credentials.js";
+import {
+  clientId, initialAccessToken, initialRefreshToken, resource, startAuthProvider, userCode,
+} from "./fixtures/auth-provider.js";
+
+const cli = fileURLToPath(new URL("./fixtures/auth-cli.mjs", import.meta.url));
+const runCli = promisify(execFile);
+const scopes = ["memotron:read", "memotron:write"];
+
+describe("CLI OAuth authentication", () => {
+  let provider: Awaited<ReturnType<typeof startAuthProvider>>;
+  let homedir: string;
+  let paths: NonNullable<CliAuthOptions["paths"]>;
+  let options: CliAuthOptions;
+  let login: CliLoginOptions;
+
+  beforeEach(async () => {
+    provider = await startAuthProvider();
+    homedir = mkdtempSync(join(tmpdir(), "clifn-auth-"));
+    paths = { homedir, env: {} };
+    options = {
+      appName: clientId,
+      paths,
+      keychain: false,
+      openBrowser: async (url) => {
+        const response = await fetch(await provider.callbackFor(url));
+        expect(response.status).toBe(200);
+      },
+    };
+    login = { issuer: provider.issuer, clientId, resource, scopes, flow: "browser" };
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await provider.close();
+    rmSync(homedir, { recursive: true, force: true });
+  });
+
+  const credentials = () => createCredentialStore({ appName: options.appName, ...paths });
+
+  it("polls device authorization at the advertised interval, backs off, and keeps JSON stdout limited to account and scopes", async () => {
+    provider.state.pollErrors.push("authorization_pending", "slow_down");
+    const { stdout, stderr } = await runCli(process.execPath, [cli, "login", homedir, provider.issuer], { timeout: 14_000 });
+    expect(JSON.parse(stdout)).toEqual({ account: "test-account", scopes: ["memotron:read"] });
+    expect(stderr).toBe(`Open ${provider.issuer}/verify and enter the code ${userCode}.\n`);
+    const [first, second, third] = provider.state.polls;
+    expect(second - first).toBeGreaterThanOrEqual(990);
+    expect(third - second).toBeGreaterThanOrEqual(5990);
+    expect(await createCliAuth(options).getAccessToken()).toBe(initialAccessToken);
+  }, 16_000);
+
+  it("stops polling on device denial and keeps provider descriptions out of errors", async () => {
+    provider.state.pollErrors.push("access_denied");
+    const auth = createCliAuth({ ...options, promptDevice: () => undefined });
+    await expect(auth.login({ ...login, flow: "device" })).rejects.toMatchObject({
+      code: "access_denied", message: "OAuth request failed (access_denied).",
+    });
+    expect(provider.state.polls).toHaveLength(1);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it("lets the device code expire when the next permitted poll would be too late", async () => {
+    provider.state.deviceLifetime = 1;
+    const auth = createCliAuth({ ...options, promptDevice: () => undefined });
+    await expect(auth.login({ ...login, flow: "device" })).rejects.toMatchObject({ code: "expired_token" });
+    expect(provider.state.polls).toHaveLength(0);
+  });
+
+  it("rejects a credential endpoint that downgrades an HTTPS issuer to plaintext", async () => {
+    const issuer = "https://oauth.example.test";
+    const fetcher = vi.fn(async () => Response.json({
+      issuer,
+      token_endpoint: "http://127.0.0.1:8000/token",
+      revocation_endpoint: `${issuer}/revoke`,
+    }));
+    const auth = createCliAuth({ ...options, fetch: fetcher });
+    await expect(auth.login({ ...login, issuer })).rejects.toMatchObject({ code: "invalid_url" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("exchanges the S256-bound authorization code after rejecting callbacks with the wrong state or issuer", async () => {
+    let callback!: URL;
+    const auth = createCliAuth({
+      ...options,
+      openBrowser: async (url) => {
+        callback = await provider.callbackFor(url);
+        expect(callback.hostname).toBe("127.0.0.1");
+        expect(callback.pathname).toBe(loopbackPath);
+        for (const [name, value] of [["state", "test-wrong-state"], ["iss", "https://wrong.example.test"]]) {
+          const incorrect = new URL(callback);
+          incorrect.searchParams.set(name, value);
+          expect((await fetch(incorrect)).status).toBe(400);
+        }
+        expect((await fetch(callback)).status).toBe(200);
+      },
+    });
+    expect(await auth.login(login)).toEqual({ account: null, scopes: ["memotron:read"] });
+    expect(provider.state.codeExchanges).toBe(1);
+    await expect(fetch(callback)).rejects.toThrow();
+  });
+
+  it("closes the loopback listener on cancellation before exchanging a code", async () => {
+    const abort = new AbortController();
+    let callback!: string;
+    const auth = createCliAuth({
+      ...options,
+      openBrowser: (url) => {
+        callback = new URL(url).searchParams.get("redirect_uri")!;
+        abort.abort();
+      },
+    });
+    await expect(auth.login({ ...login, signal: abort.signal })).rejects.toMatchObject({ code: "cancelled" });
+    await expect(fetch(callback)).rejects.toThrow();
+    expect(provider.state.codeExchanges).toBe(0);
+  });
+
+  it("falls back to the existing private credentials file when a keychain cannot store the session", async () => {
+    const file = credentials();
+    file.setProfile("existing", { backend: "https://example.test", key: "test-existing-profile" });
+    const unavailable = vi.fn(async () => { throw new Error("test-keychain-unavailable"); });
+    const auth = createCliAuth({
+      ...options, keychain: { get: unavailable, set: unavailable, delete: unavailable },
+    });
+    await auth.login(login);
+    expect(unavailable).toHaveBeenCalledWith(`clifn:${clientId}`, expect.any(String), expect.any(String));
+    expect(readFileSync(file.path, "utf8")).toContain(initialAccessToken);
+    if (process.platform !== "win32") expect(statSync(file.path).mode & 0o777).toBe(0o600);
+    expect(file.getProfile("existing").key).toBe("test-existing-profile");
+    await auth.logout();
+    expect(file.listProfiles()).toEqual(["existing"]);
+  });
+
+  it("keeps tokens off disk when the keychain is available and revokes both credentials before clearing them", async () => {
+    const entries = new Map<string, string>();
+    const keychain = {
+      async get(service: string, account: string) { return entries.get(`${service}/${account}`) ?? null; },
+      async set(service: string, account: string, value: string) { entries.set(`${service}/${account}`, value); },
+      async delete(service: string, account: string) { entries.delete(`${service}/${account}`); },
+    };
+    const auth = createCliAuth({ ...options, keychain });
+    await auth.login(login);
+    const file = readFileSync(credentials().path, "utf8");
+    expect(file).not.toContain(initialAccessToken);
+    expect(file).not.toContain(initialRefreshToken);
+    expect(await auth.getAccessToken()).toBe(initialAccessToken);
+
+    provider.state.failRevocation = true;
+    await expect(auth.logout()).rejects.toMatchObject({ code: "temporarily_unavailable" });
+    expect(entries.size).toBe(1);
+    provider.state.failRevocation = false;
+    await auth.logout();
+    await auth.logout();
+    expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
+    const response = await fetch(`${provider.issuer}/api`, { headers: { Authorization: `Bearer ${initialAccessToken}` } });
+    expect(response.status).toBe(401);
+    expect(entries.size).toBe(0);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it("refreshes before expiry and persists the rotated token for the next invocation", async () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const auth = createCliAuth(options);
+    await auth.login(login);
+    expect(await auth.getAccessToken()).toBe(initialAccessToken);
+    vi.mocked(Date.now).mockReturnValue(now + 57_000);
+    expect(await auth.getAccessToken()).toBe("test-access-token-1");
+    expect(await createCliAuth(options).getAccessToken()).toBe("test-access-token-1");
+    expect(provider.state.refreshRequests).toBe(1);
+  });
+
+  it.each(["expired", "revoked"] as const)("clears a session whose refresh grant is %s", async (failure) => {
+    const auth = createCliAuth(options);
+    await auth.login(login);
+    provider.state.refreshError = failure;
+    await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "login_required" });
+    await expect(createCliAuth(options).getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    expect(provider.state.refreshRequests).toBe(1);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it("preserves revocation data without replaying a refresh whose response was lost", async () => {
+    const auth = createCliAuth(options);
+    await auth.login(login);
+    provider.state.loseRefreshResponse = true;
+    await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "network_error" });
+    await expect(createCliAuth(options).getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    expect(provider.state.refreshRequests).toBe(1);
+    await auth.logout();
+    expect(provider.state.revocations).toContain(initialRefreshToken);
+  });
+
+  it("lets two CLI processes recover from the same rejected access token with one rotation", async () => {
+    await createCliAuth(options).login(login);
+    let acknowledgeRefresh!: () => void;
+    const refreshing = new Promise<void>((resolve) => { acknowledgeRefresh = resolve; });
+    let releaseRefresh!: () => void;
+    const hold = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    provider.state.beforeRefreshResponse = () => {
+      acknowledgeRefresh();
+      return hold;
+    };
+    const start = () => {
+      const child = fork(cli, ["refresh", homedir, provider.issuer], {
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        timeout: 7000,
+      });
+      const exited = once(child, "close");
+      const earlyExit = exited.then(() => { throw new Error("CLI exited before it was ready"); });
+      return { ready: Promise.race([once(child, "message"), earlyExit]), exited };
+    };
+    const first = start();
+    await first.ready;
+    const results = [first.exited];
+    try {
+      await Promise.race([refreshing, first.exited.then(() => { throw new Error("First CLI exited before refreshing"); })]);
+      const second = start();
+      results.push(second.exited);
+      await second.ready;
+      // Leave the first request in flight across several lock retry intervals.
+      await delay(200);
+      expect(provider.state.refreshRequests).toBe(1);
+    } finally {
+      releaseRefresh();
+      expect(await Promise.all(results)).toEqual(results.map(() => [0, null]));
+    }
+    expect(provider.state.refreshRequests).toBe(1);
+    expect(provider.state.resourceRequests).toBe(2);
+    expect(existsSync(`${credentials().path}.oauth.lock`)).toBe(false);
+  }, 10_000);
+
+  it.skipIf(process.env.CLIFN_REQUIRE_SYSTEM_KEYCHAIN !== "1")(
+    "stores, reads and removes a session using the native keychain",
+    async () => {
+      const appName = `test-clifn-${randomUUID()}`;
+      const keychainOptions = { ...options, appName, keychain: undefined };
+      const auth = createCliAuth(keychainOptions);
+      await auth.login(login);
+      try {
+        const file = createCredentialStore({ appName, ...paths });
+        const raw = readFileSync(file.path, "utf8");
+        expect(raw).toContain("clifn-oauth-keychain-v1");
+        expect(raw).not.toContain(initialAccessToken);
+        expect(await createCliAuth(keychainOptions).getAccessToken()).toBe(initialAccessToken);
+      } finally {
+        await auth.logout();
+      }
+      expect(createCredentialStore({ appName, ...paths }).listProfiles()).toEqual([]);
+    },
+  );
+});
