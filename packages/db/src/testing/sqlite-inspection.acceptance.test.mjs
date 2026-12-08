@@ -10,6 +10,11 @@ const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
 const unverifiedForeignKeys = 'Could not confirm that the SQLite table has no foreign keys';
 const unverifiedCatalogOrder = 'Could not verify the SQLite catalog lookup order';
 
+function rewriteQuery(query, ...replacements) {
+  return (sql, params) => query(replacements.reduce((statement, [pattern, replacement]) =>
+    statement.replace(pattern, replacement), sql), params);
+}
+
 function openNodeSqlite(t, seed = seedStatements) {
   const db = new DatabaseSync(':memory:');
   let open = true;
@@ -74,7 +79,7 @@ test('confirms an empty foreign-key list on an FTS5 table with readable DDL', as
     status: 'ok',
     inspection: { ...mapping, schema: 'main', foreignKeys: [] },
   });
-  const withoutDdl = (sql, params) => query(sql.replace(...hideDdl), params);
+  const withoutDdl = rewriteQuery(query, hideDdl);
   await assert.rejects(readSqliteModel(withoutDdl, mapping), { message: unverifiedForeignKeys });
 });
 
@@ -101,8 +106,8 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
     ['attached name', "SELECT CASE WHEN name <> 'aux' THEN name END AS name, seq"],
   ];
   for (const [source, projection] of hiddenCatalogs) {
-    const suppressed = (sql, params) => query(sql.replace(/pragma_database_list\(\)/g,
-      `(${projection} FROM pragma_database_list())`), params);
+    const suppressed = rewriteQuery(query, [/pragma_database_list\(\)/g,
+      `(${projection} FROM pragma_database_list())`]);
     await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }),
       { message: unverifiedCatalogOrder }, source);
   }
@@ -143,11 +148,10 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
       [/pragma_database_list\(\)/g, '(SELECT NULL AS name, NULL AS seq WHERE 0)']],
   ];
   for (const [source, name, message, ...replacements] of cases) {
-    const suppressed = (sql, params) => query(replacements.reduce((statement, [pattern, replacement]) =>
-      statement.replace(pattern, replacement), sql), params);
+    const suppressed = rewriteQuery(query, ...replacements);
     await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), { message }, source);
   }
-  const hideTargetColumns = (sql, params) => query(sql.replace('f."to"', 'NULL'), params);
+  const hideTargetColumns = rewriteQuery(query, ['f."to"', 'NULL']);
   const hidden = await readSqliteModel(hideTargetColumns, { table, columns: {} });
   const composite = hidden.inspection.foreignKeys.find((key) => key.sourceColumns[0] === 'right_ref');
   assert.deepEqual(composite, {
