@@ -7,7 +7,7 @@ description: Canonical bootstrap, short-lived regional grants, HTTP and WebSocke
 
 With direct regional routing, the application authenticates the user at one canonical bootstrap endpoint. That endpoint resolves DataFn namespace placement and returns a signed ticket plus approved HTTP and WebSocket URLs. Subsequent queries, mutations and sync traffic go directly to the owning cell. Clients never construct a URL from a region ID.
 
-This feature is opt-in and provider neutral. Fixed `remote` clients, single-region servers, and [canonical gateway forwarding](./multi-region-gateway) continue to work. Direct tickets are a separate credential format from the single-request internal routing assertions; their keys and audiences should also be separate.
+This feature is opt-in and provider neutral. Fixed `remote` clients, single-region servers, and [canonical gateway forwarding](/docs/documentation/multi-region-gateway) continue to work. Direct tickets are a separate credential format from the single-request internal routing assertions; their keys and audiences should also be separate.
 
 ## Bootstrap at the canonical application
 
