@@ -2,7 +2,7 @@
 
 ## 0.12.2
 
-- Rewrote the npm README around the cliFn starter and added guides with tested examples for JSON output, terminal behavior, app directories, update checks and shell completion (CLI-17).
+- Rewrote the npm README around the cliFn starter and added guides with tested examples for JSON output, terminal behavior, app directories, update checks, shell completion and OpenAPI commands (CLI-17).
 
 ## 0.12.1
 

@@ -4,6 +4,7 @@
     "index",
     "getting-started",
     "cli-builder",
+    "openapi",
     "json-output",
     "terminal",
     "completion",

@@ -33,7 +33,7 @@ The starter also includes:
 
 - `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](/docs/app-directories).
 - `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](/docs/completion).
-- An opt-in [npm update check](/docs/update-checks) already wired into the starter's action helper.
+- An [npm update check](/docs/update-checks) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
 
 ## Add cliFn to an existing CLI
 

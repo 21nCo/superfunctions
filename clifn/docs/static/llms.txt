@@ -15,6 +15,7 @@
 - [cliFn documentation](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/index.md) — Build a Node.js CLI with JSON results, shell completion, update notices and per-app settings.
 - [Prompts and JSON stdio](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) — Interactive input, terminal feedback, and machine-readable pipes.
 - [JSON output](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md) — Keep one result document on stdout and messages on stderr.
+- [OpenAPI commands](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/openapi.md) — Generate Commander commands from an OpenAPI 3.1 contract with your own API client.
 - [Output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) — Use text or JSON output and stable, redacted diagnostic reports.
 - [Admin capability](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/admin.md) — The current Super Console declaration for CliFn.
 - [Package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) — The npm package guide for cliFn.

@@ -9,6 +9,7 @@ import { runCommanderFixture } from "./fixtures/commander/index.js";
 import { runParseArgsFixture } from "./fixtures/parse-args/index.js";
 
 const coreDir = fileURLToPath(new URL("..", import.meta.url));
+const repoDir = path.resolve(coreDir, "../..");
 const docsDir = path.resolve(coreDir, "../docs/content/docs");
 const mirrorPath = "reference/core-readme.md";
 const run = promisify(execFile);
@@ -41,12 +42,20 @@ function docsRoute(file: string) {
 }
 
 describe("published documentation", () => {
+  let readme: string;
+  let pages: Awaited<ReturnType<typeof readDocs>>;
+
+  beforeAll(async () => {
+    [readme, pages] = await Promise.all([
+      fs.readFile(path.join(coreDir, "README.md"), "utf8"),
+      readDocs(),
+    ]);
+  });
+
   it("type-checks the marked TypeScript examples against the built package and runs the offline ones", async () => {
-    const readme = await fs.readFile(path.join(coreDir, "README.md"), "utf8");
-    const pages = (await readDocs()).filter(({ file }) => file !== mirrorPath);
     const examples = [
       ...extractExamples("README.md", readme),
-      ...pages.flatMap(({ file, source }) => extractExamples(file, source)),
+      ...pages.filter(({ file }) => file !== mirrorPath).flatMap(({ file, source }) => extractExamples(file, source)),
     ];
     expect(examples).not.toHaveLength(0);
     expect(examples.some(({ network }) => !network)).toBe(true);
@@ -84,13 +93,19 @@ describe("published documentation", () => {
   }, 45_000);
 
   it("keeps guide links, the README mirror and the export reference aligned with their sources", async () => {
-    const pages = await readDocs();
     const routes = new Set(pages.map(({ file }) => docsRoute(file)));
     for (const { file, source } of pages) {
       const route = docsRoute(file);
       const prose = source.replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, "");
       const links = prose.matchAll(/\]\(([^\s)]+)\)/g);
       for (const [, href] of links) {
+        const repositoryLink = href.match(/^https:\/\/github\.com\/21nCo\/superfunctions\/(blob|tree)\/dev\/([^?#]+)/);
+        if (repositoryLink) {
+          const [, kind, target] = repositoryLink;
+          const stat = await fs.stat(path.resolve(repoDir, decodeURIComponent(target)));
+          expect(kind === "blob" ? stat.isFile() : stat.isDirectory(), `${file}: ${href} has no repository ${kind}`).toBe(true);
+          continue;
+        }
         if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href)) continue;
         const base = new URL(file.endsWith("index.md") ? `${route}/` : route, "https://clifn.com");
         const target = new URL(href, base).pathname.replace(/\/$/, "");
@@ -98,7 +113,6 @@ describe("published documentation", () => {
       }
     }
 
-    const readme = await fs.readFile(path.join(coreDir, "README.md"), "utf8");
     const mirror = pages.find(({ file }) => file === mirrorPath)?.source;
     expect(mirror?.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\r?\n/, "")).toBe(
       readme.replace(/^# cliFn\r?\n\r?\n/, "").replaceAll("](https://clifn.com/docs/", "](/docs/"),

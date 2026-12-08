@@ -48,6 +48,7 @@ Map a parser's default `color: true` for a lone `--no-color` option to `"auto"` 
 
 <!-- example -->
 ```ts
+import assert from "node:assert/strict";
 import { resolveRunnerOptions } from "@clifn/core/terminal";
 
 const flags = { color: false, yes: true };
@@ -55,7 +56,8 @@ const options = resolveRunnerOptions({
   color: flags.color === false ? false : "auto",
   yes: flags.yes,
 });
-console.log(options.color, options.nonInteractive); // false true
+assert.equal(options.color, false);
+assert.equal(options.nonInteractive, true);
 ```
 
 See the [terminal guide](/docs/terminal) for precedence and piped output.
@@ -66,10 +68,11 @@ Use your executable name as the app name. This example supplies a home and platf
 
 <!-- example -->
 ```ts
+import assert from "node:assert/strict";
 import { resolveAppPaths } from "@clifn/core/paths";
 
 const paths = resolveAppPaths("my-cli", { platform: "linux", env: {}, homedir: "/home/ada" });
-console.log(paths.config); // /home/ada/.config/my-cli
+assert.equal(paths.config, "/home/ada/.config/my-cli");
 ```
 
 Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](/docs/app-directories).
@@ -116,6 +119,10 @@ process.stderr.write(completionInstructions("my-cli", "bash").join("\n") + "\n")
 ```
 
 See the [completion guide](/docs/completion) for bash, zsh and fish setup.
+
+## Generate commands from OpenAPI
+
+Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](/docs/openapi) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
 
 ## Compatibility notes
 
