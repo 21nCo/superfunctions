@@ -3,7 +3,7 @@ import path from 'node:path';
 import { planInstall } from '../plan';
 import { checksumContent, readLockFile, selectedFromLock, serializeLockFile, serializeSelectedComponents } from '../lockfile';
 import { buildRegistry } from '../build-registry';
-import { readNpmWorkspace } from '../npm-workspaces';
+import { findNpmWorkspace } from '../npm-workspaces';
 import { assertContainedPath, commitTransaction, type TransactionChange } from '../transaction';
 import { decodePreset, encodePreset, normalizePreset } from './codec';
 import { assertApprovedInit, compilePreset, type PresetCompilePlan } from './compiler';
@@ -307,20 +307,15 @@ function lockMatchesManifest(lock: NpmLockfile | null, manifest: Record<string, 
 
 // Read ancestor metadata only. Never add an ancestor lockfile to the write transaction.
 function governingLockfile(rootDir: string): { pathname: string; packageKey: string } | undefined {
-  let directory = rootDir;
-  let localLock: { pathname: string; packageKey: string } | undefined;
-  while (true) {
-    const pathname = directory === rootDir ? assertContainedPath(rootDir, 'package-lock.json') : path.join(directory, 'package-lock.json');
-    if (existsSync(pathname)) {
-      if (directory === rootDir) localLock = { pathname, packageKey: '' };
-      else if (readNpmWorkspace(directory, rootDir)) {
-        return { pathname, packageKey: path.relative(directory, rootDir).split(path.sep).join('/') };
-      }
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return localLock;
-    directory = parent;
+  const localPath = assertContainedPath(rootDir, 'package-lock.json');
+  const workspace = findNpmWorkspace(rootDir, directory => existsSync(path.join(directory, 'package-lock.json')));
+  if (workspace) {
+    return {
+      pathname: path.join(workspace.directory, 'package-lock.json'),
+      packageKey: path.relative(workspace.directory, rootDir).split(path.sep).join('/'),
+    };
   }
+  return existsSync(localPath) ? { pathname: localPath, packageKey: '' } : undefined;
 }
 
 // Lock resolution belongs to npm. Never guess integrity hashes or run install

@@ -236,7 +236,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
   });
 
   it.each([
-    'root', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
+    'root', 'ancestor-fallback', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
     'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default',
   ] as const)('uses npm workspace override precedence (%s)', (shape) => {
     withProject((workspaceRoot) => {
@@ -268,6 +268,11 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const rootPackagePath = path.join(workspaceRoot, 'package.json');
       const rootSource = JSON.stringify(rootManifest);
       writeFileSync(rootPackagePath, rootSource);
+      if (shape === 'ancestor-fallback') {
+        writeFileSync(path.join(workspaceRoot, 'apps', 'package.json'), JSON.stringify({
+          name: 'test-nearer-workspace', private: true, workspaces: ['unrelated/*'],
+        }));
+      }
       if (shape === 'member-only' || shape === 'overlapping-exclusions') {
         const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
         writeFileSync(packagePath, JSON.stringify({ ...manifest, overrides: { [name]: previous } }));
