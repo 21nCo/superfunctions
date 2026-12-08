@@ -122,6 +122,9 @@ function deployNextStatic(productId, docsDir, name) {
   copyDir(outDir, stageDir);
 
   for (const name of ["llms.txt", "llms-full.txt"]) {
+    // Sites whose SEO step generates the llms files (scripts/fumadocs-static-seo.mjs --llms)
+    // already export them under /docs; the others publish them at the export root.
+    if (fs.existsSync(path.join(outDir, "docs", name))) continue;
     const source = path.join(outDir, name);
     assertFile(source, `Missing generated docs artifact: ${source}`);
     fs.mkdirSync(path.join(stageDir, "docs"), { recursive: true });
