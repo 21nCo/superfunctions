@@ -5,6 +5,7 @@ import {
   type Actor,
   type CreateInboxInput,
   type CreateProjectInput,
+  type MailFnErrorCode,
   type MailFnScope,
   type MessageFilter,
   type UpdateInboxInput,
@@ -14,6 +15,7 @@ import {
   createRouter,
   MethodNotAllowedError,
   NotFoundError,
+  RouterError,
   type HttpMethod,
   type Route,
   type RouteContext,
@@ -30,6 +32,12 @@ export interface MailFnHttpHandlerConfig {
 interface MailFnHttpContext {
   requestId: string;
 }
+
+const routerClientErrors: Partial<Record<number, { code: MailFnErrorCode; message: string }>> = {
+  401: { code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required' },
+  403: { code: 'MAILFN_FORBIDDEN', message: 'Forbidden' },
+  429: { code: 'MAILFN_RATE_LIMITED', message: 'Too many requests' },
+};
 
 export function createMailFnHttpHandler(config: MailFnHttpHandlerConfig): (request: Request) => Promise<Response> {
   const router = createMailFnRouter(config);
@@ -55,6 +63,19 @@ function mailFnRouterError(error: Error, request: Request): Error {
   }
   if (error instanceof MethodNotAllowedError) {
     return new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', status: 405 });
+  }
+  if (error instanceof RouterError) {
+    const status = error.statusCode;
+    // Use public messages so middleware details stay out of the response.
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      const { code, message } = routerClientErrors[status] ?? {
+        code: 'MAILFN_VALIDATION_FAILED', message: 'Request rejected',
+      };
+      return new MailFnError({ code, message, status });
+    }
+    if (Number.isInteger(status) && status >= 500 && status <= 599) {
+      return new MailFnError({ code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', status });
+    }
   }
   if (error instanceof URIError) {
     // The router decodes path parameters even when looking up allowed methods.

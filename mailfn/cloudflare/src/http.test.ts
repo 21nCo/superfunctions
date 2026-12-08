@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MailFn, MemoryMailFnObjectStore, MemoryMailFnStore, noOpSecretProtector, type ParsedMessage } from '@mailfn/core';
+import { BadRequestError, ForbiddenError, ServiceUnavailableError, TooManyRequestsError, UnauthorizedError } from '@superfunctions/http';
 import { createMailFnHttpHandler, createMailFnRouter } from './http.js';
 
 function createTestMailFn(): MailFn {
@@ -105,22 +106,57 @@ describe('MailFn Cloudflare HTTP API', () => {
     expect(response.status).toBe(401);
     expect(body).toContain('MAILFN_UNAUTHORIZED');
     expect(body).not.toContain(secret);
-    const missing = await handler(new Request('https://mailfn.test/v1/not-a-route', { headers: { Authorization: `Bearer ${secret}` } }));
-    expect(missing.status).toBe(404);
-    await expect(missing.json()).resolves.toMatchObject({ error: { code: 'MAILFN_NOT_FOUND' } });
   });
 
   it.each([
-    { path: '/v1/inboxes/abc', status: 405, message: 'Method not allowed', allow: 'GET, PATCH, DELETE' },
-    { path: '/v1/inboxes/%', status: 400, message: 'Invalid URL path encoding', allow: null },
-  ])('returns a non-retryable error for PUT $path', async ({ path, status, message, allow }) => {
-    const handler = createMailFnHttpHandler({ mailfn: createTestMailFn() });
-    const response = await handler(new Request(`https://mailfn.test${path}`, { method: 'PUT' }));
+    {
+      name: 'unknown route', path: '/v1/not-a-route', status: 404,
+      code: 'MAILFN_NOT_FOUND', message: 'Route not found',
+    },
+    {
+      name: 'unsupported method', method: 'PUT', path: '/v1/inboxes/abc', status: 405,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', headerValue: 'GET, PATCH, DELETE',
+    },
+    {
+      name: 'malformed path', method: 'PUT', path: '/v1/inboxes/%', status: 400,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding',
+    },
+    {
+      name: 'bad request', raised: new BadRequestError('private middleware details'), status: 400,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Request rejected',
+    },
+    {
+      name: 'unauthorized', raised: new UnauthorizedError(), status: 401,
+      code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required', header: 'WWW-Authenticate',
+      headerValue: 'Bearer realm="mailfn"',
+    },
+    {
+      name: 'forbidden', raised: new ForbiddenError(), status: 403,
+      code: 'MAILFN_FORBIDDEN', message: 'Forbidden',
+    },
+    {
+      name: 'rate limited', raised: new TooManyRequestsError(), status: 429,
+      code: 'MAILFN_RATE_LIMITED', message: 'Too many requests', header: 'Retry-After', headerValue: '1',
+    },
+    {
+      name: 'explicit server error', raised: new ServiceUnavailableError(), status: 503,
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed',
+    },
+    {
+      name: 'unexpected failure', raised: new Error('private middleware details'), status: 500,
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+  ])('returns a MailFn error envelope for $name', async ({
+    path = '/health', method = 'GET', raised, status, code, message, header = 'Allow', headerValue = null, retryable = false,
+  }) => {
+    const router = createMailFnRouter({ mailfn: createTestMailFn() });
+    if (raised) router.use(() => { throw raised; });
+    const response = await router.handle(new Request(`https://mailfn.test${path}`, { method }));
 
     expect(response.status).toBe(status);
-    expect(response.headers.get('Allow')).toBe(allow);
+    expect(response.headers.get(header)).toBe(headerValue);
     await expect(response.json()).resolves.toMatchObject({
-      ok: false, data: null, error: { code: 'MAILFN_VALIDATION_FAILED', message, retryable: false },
+      ok: false, data: null, error: { code, message, retryable },
     });
   });
 
