@@ -96,6 +96,9 @@
     {/if}
   </main>
 {:else}
+  <!-- Remount the whole layout per page: DocsFn's contents list watches headings it found
+       on mount, and the phone drawer's open state lives in the layout. -->
+  {#key rails.route}
   <div class="sf-frame sf-row">
     <div class="sf-rail" aria-hidden="true"></div>
     <div class="sf-body rails-layout">
@@ -104,8 +107,6 @@
           <Breadcrumbs surface={data.surface} />
           {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath} data-sveltekit-reload>View as Markdown</a>{/if}
         </div>
-        <!-- Remount the article per page so DocsContent starts fresh; the sidebar stays mounted. -->
-        {#key rails.route}
         {#if data.routeEntry.kind === "page" && data.compiled}
           <article id="rails-content" tabindex="-1">
             {#if rails.showTitle}
@@ -119,12 +120,12 @@
         {:else if data.routeEntry.kind === "api"}
           <article id="rails-content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
         {/if}
-        {/key}
         <Pagination surface={data.surface} />
       </DocsLayout>
     </div>
     <div class="sf-rail" aria-hidden="true"></div>
   </div>
+  {/key}
 {/if}
 
 <style>
