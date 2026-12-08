@@ -6676,14 +6676,15 @@ async function applyParsedWebhookEvent(
   deps: ServiceDeps,
   providerName: BillingProviderName,
   event: ParsedProviderEvent & { billingState: VerifiedBillingState },
-  projection: ProviderProjectionContext
+  projection: ProviderProjectionContext,
+  retained = false
 ) {
   const { subscription, billingAccount } = projection;
   const state = event.billingState;
   const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt) : 'apply';
   const accessReduced = reducesAccess(state);
   const transactionScoped = accessReduced && (
-    event.refund?.scope === 'transaction' || /^(REFUND|REFUND_DECLINED_RENEWAL|REVOKE)(\.|$)/.test(event.type) ||
+    event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
     event.type.startsWith('refund.') || event.type.startsWith('dispute.')
   );
   const retired = subscription && !projection.price && event.signatureVerified;
@@ -6714,6 +6715,8 @@ async function applyParsedWebhookEvent(
     });
     return null;
   }
+  // A retained activation without a price cannot apply or hold back a later revocation.
+  if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
   const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, projection.subscription);
   const applied = await applyVerificationState(deps, {
@@ -7488,7 +7491,7 @@ async function applyUnlinkedWebhookEvent(
   const occurredAt = event.occurredAt ?? row.createdAt;
   let applied: ProjectionResult | null;
   try {
-    applied = await applyParsedWebhookEvent(deps, row.provider, { ...event, occurredAt, billingState: state }, projection);
+    applied = await applyParsedWebhookEvent(deps, row.provider, { ...event, occurredAt, billingState: state }, projection, true);
   } catch (error) {
     // An unread event inside a mutation window stays retained without holding back the events after it.
     if (isWindowReadFailure(error)) {

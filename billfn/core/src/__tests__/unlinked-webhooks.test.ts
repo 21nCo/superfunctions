@@ -2776,6 +2776,26 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await lifecycle()).toHaveLength(1);
   });
 
+  it('lets a revocation pass a retained activation after its price is retired', async () => {
+    const name = 'retired_replay_activation';
+    const chargeId = 'pay_retired_replay_activation';
+    const env = await committedMutation(name, { chargeless: true, retirePrice: 'on-sync' });
+    const retained = at(name, 'held_activation', 'active', '06.000', { chargeId, withSubscription: false });
+    await deliver(env.billfn, [retained]);
+    await holdRetainedEvent(env.db, retained.providerEventId, env.clock.current.toISOString());
+    await expect(deliver(env.billfn, [at(name, 'linking', 'active', '00.500', { chargeId })]))
+      .rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(await env.stored()).toMatchObject({ providerChargeId: chargeId, status: 'active' });
+
+    env.retirePrice();
+    env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+    await deliver(env.billfn, [at(name, 'revoked', 'canceled', '07.000', { chargeId })]);
+    expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
+    expect(await env.db.findOne({ model: 'unlinkedWebhookEvents', namespace: 'billfn',
+      where: [{ field: 'providerEventId', operator: 'eq', value: retained.providerEventId }]
+    })).toMatchObject({ status: 'skipped' });
+  });
+
   it('applies a newer delivered event while a retained window event still cannot be read, then skips the retained one', async () => {
     const env = await committedMutation('replay_newer', { read: recoveringRead({ value: true }, 'throws', 'canceled'), chargeless: true });
     await expect(retainWindowCancellationThenLink(env, 'replay_newer')).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });

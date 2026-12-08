@@ -1406,7 +1406,8 @@ function mapApplePurchaseResponse(
   const expiresAt = millisToIso(readTimestamp(transaction, ['expiresDate'])) ?? undefined;
   const revokedAt = millisToIso(readTimestamp(transaction, ['revocationDate'])) ?? undefined;
   const isExpired = Boolean(expiresAt && new Date(expiresAt).getTime() < Date.now());
-  const subscriptionStatus = revokedAt ? 'canceled' : isExpired ? 'expired' : 'active';
+  const revoked = revokedAt && (!expectation.matchCharge || refundsWholeTransaction(transaction, undefined));
+  const subscriptionStatus = revoked ? 'canceled' : isExpired ? 'expired' : 'active';
   return {
     subscriptionStatus,
     checkoutStatus: subscriptionStatus === 'expired' ? 'failed' : 'succeeded',
