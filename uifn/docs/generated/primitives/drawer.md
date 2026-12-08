@@ -141,6 +141,9 @@ CSS variables:
 - `--uifn-component-shadow-overlay` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-dialog-content-padding` (shared)
+- `--uifn-nested-panel-radius` (shared)
+- `--uifn-shape-panel-radius` (shared)
 
 ## Package install
 

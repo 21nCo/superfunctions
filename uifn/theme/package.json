@@ -1,6 +1,6 @@
 {
   "name": "@uifn/theme",
-  "version": "0.0.10",
+  "version": "0.0.13",
   "description": "Runtime CSS variable theming for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",
-    "@uifn/tokens": "0.0.6",
+    "@uifn/tokens": "0.0.7",
     "css-tree": "3.2.1",
     "uuid": "11.1.1"
   },

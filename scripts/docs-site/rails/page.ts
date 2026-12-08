@@ -1,5 +1,6 @@
 import { loadDocsPage } from "../page";
 import { railsHomeCards, type RailsHomeCard } from "./site";
+import { wrapTables } from "./scroll-tables";
 
 type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
 
@@ -33,7 +34,9 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     cards,
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
   };
-  return { ...data, rails };
+  // The docs home overview's wide tables scroll inside their own focusable region.
+  const compiled = rails.isHome && data.compiled ? wrapTables(data.compiled) : data.compiled;
+  return { ...data, compiled, rails };
 }
 
 type RailsDocsPageDeps = Omit<LoadDocsPageInput, "slug" | "source"> & {

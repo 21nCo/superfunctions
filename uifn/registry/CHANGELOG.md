@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
+
 ## 0.0.15
 
 - Regenerate the catalog for the appearance boot and apply APIs.
