@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCliAuth, loopbackPath, type CliAuthOptions, type CliLoginOptions } from "../src/auth/index.js";
+import { createCliAuth, loopbackPath, type CliAuth, type CliAuthOptions, type CliLoginOptions } from "../src/auth/index.js";
 import { createCredentialStore } from "../src/credentials.js";
 import {
   clientId, initialAccessToken, initialRefreshToken, resource, startAuthProvider, userCode,
@@ -69,6 +69,20 @@ describe("CLI OAuth authentication", () => {
     return auth;
   }
 
+  function deviceLogin(overrides?: Partial<CliAuthOptions>, signal?: AbortSignal) {
+    const auth = createCliAuth({ ...options, promptDevice: () => undefined, ...overrides });
+    return auth.login({ ...login, flow: "device", signal });
+  }
+
+  async function expectLoggedOutAndRevoked(auth: CliAuth, ...tokens: string[]) {
+    await auth.logout();
+    for (const token of tokens) expect(await provider.tokenStatus(token)).toBe(401);
+  }
+
+  function expectPrivateFile(path: string) {
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+  }
+
   function holdRefreshResponse() {
     let acknowledge!: () => void;
     let release!: () => void;
@@ -110,8 +124,7 @@ describe("CLI OAuth authentication", () => {
 
   it("stops polling on device denial and keeps provider descriptions out of errors", async () => {
     provider.state.pollErrors.push("access_denied");
-    const auth = createCliAuth({ ...options, promptDevice: () => undefined });
-    await expect(auth.login({ ...login, flow: "device" })).rejects.toMatchObject({
+    await expect(deviceLogin()).rejects.toMatchObject({
       code: "access_denied", message: "OAuth request failed (access_denied).",
     });
     expect(provider.state.polls).toHaveLength(1);
@@ -120,8 +133,7 @@ describe("CLI OAuth authentication", () => {
 
   it("lets the device code expire when the next permitted poll would be too late", async () => {
     provider.state.deviceLifetime = 1;
-    const auth = createCliAuth({ ...options, promptDevice: () => undefined });
-    await expect(auth.login({ ...login, flow: "device" })).rejects.toMatchObject({ code: "expired_token" });
+    await expect(deviceLogin()).rejects.toMatchObject({ code: "expired_token" });
     expect(provider.state.polls).toHaveLength(0);
   });
 
@@ -131,8 +143,7 @@ describe("CLI OAuth authentication", () => {
       if (String(url) === `${provider.issuer}/token`) abort.abort();
       return fetch(url, init);
     };
-    const auth = createCliAuth({ ...options, fetch: fetcher, promptDevice: () => undefined });
-    await expect(auth.login({ ...login, flow: "device", signal: abort.signal })).rejects.toMatchObject({ code: "cancelled" });
+    await expect(deviceLogin({ fetch: fetcher }, abort.signal)).rejects.toMatchObject({ code: "cancelled" });
     expect(abort.signal.aborted).toBe(true);
     expect(credentials().listProfiles()).toEqual([]);
   });
@@ -216,7 +227,7 @@ describe("CLI OAuth authentication", () => {
     expect(JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8"))).toMatchObject({
       account, refreshToken: provider.state.firstRefreshToken,
     });
-    if (process.platform !== "win32") expect(statSync(file.path).mode & 0o777).toBe(0o600);
+    expectPrivateFile(file.path);
     expect(file.getProfile("existing").key).toBe("test-existing-profile");
     await expect(createCliAuth(options).getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe("test-access-token-1");
     await auth.logout();
@@ -250,9 +261,8 @@ describe("CLI OAuth authentication", () => {
     expect(entries.size).toBe(1);
     provider.state.failRevocation = false;
     await auth.logout();
-    await auth.logout();
+    await expectLoggedOutAndRevoked(auth, initialAccessToken);
     expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     expect(entries.size).toBe(0);
     expect(credentials().listProfiles()).toEqual([]);
   });
@@ -267,8 +277,7 @@ describe("CLI OAuth authentication", () => {
     await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-login-access-token-1");
     expect(keychain.set).toHaveBeenCalledOnce();
     expect(provider.state.revocations).toEqual([]);
-    await auth.logout();
-    expect(await provider.tokenStatus("test-login-access-token-1")).toBe(401);
+    await expectLoggedOutAndRevoked(auth, "test-login-access-token-1");
   });
 
   it("clears an inaccessible keychain session and reports that it could not revoke the grant", async () => {
@@ -290,11 +299,9 @@ describe("CLI OAuth authentication", () => {
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe("test-access-token-1");
     expect(entries.size).toBe(0);
     expect(provider.state.refreshRequests).toBe(1);
-    const file = credentials();
-    if (process.platform !== "win32") expect(statSync(file.path).mode & 0o777).toBe(0o600);
+    expectPrivateFile(credentials().path);
     await expect(createCliAuth(options).getAccessToken()).resolves.toBe("test-access-token-1");
-    await auth.logout();
-    expect(await provider.tokenStatus("test-access-token-1")).toBe(401);
+    await expectLoggedOutAndRevoked(auth, "test-access-token-1");
   });
 
   it("refreshes before expiry and persists the rotated token for the next invocation", async () => {
@@ -337,8 +344,7 @@ describe("CLI OAuth authentication", () => {
     await expect(auth.getAccessToken({ rejectedToken: staleToken })).rejects.toMatchObject({ code: "session_changed" });
     expect(provider.state.refreshRequests).toBe(1);
     expect(await provider.tokenStatus(staleToken)).toBe(401);
-    await auth.logout();
-    expect(await provider.tokenStatus(replacementToken)).toBe(401);
+    await expectLoggedOutAndRevoked(auth, replacementToken);
   });
 
   it("keeps the existing login when its revocation fails and revokes the uninstalled grant", async () => {
@@ -349,8 +355,7 @@ describe("CLI OAuth authentication", () => {
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
     expect(await provider.tokenStatus("test-login-access-token-1")).toBe(401);
     provider.state.failRevocation = false;
-    await auth.logout();
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken);
   });
 
   it.each(["unsupported_token_type", "temporarily_unavailable"] as const)(
@@ -360,10 +365,9 @@ describe("CLI OAuth authentication", () => {
       provider.state.accessRevocationError = error;
       await auth.login(login);
       const replacement = await auth.getAccessToken();
-      await auth.logout();
+      await expectLoggedOutAndRevoked(auth, initialAccessToken, replacement);
       expect(credentials().listProfiles()).toEqual([]);
       expect(provider.state.revocations).toEqual([initialRefreshToken, "test-login-refresh-token-1"]);
-      for (const token of [initialAccessToken, replacement]) expect(await provider.tokenStatus(token)).toBe(401);
     },
   );
 
