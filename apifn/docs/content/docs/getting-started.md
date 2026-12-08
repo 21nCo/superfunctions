@@ -25,8 +25,16 @@ export default defineConfig({
 ```sh
 npx @apifn/cli generate
 npx @apifn/cli validate .apifn/openapi.yml
-npx @apifn/cli mock .apifn/openapi.yml
-npx @apifn/cli serve .apifn/openapi.yml
 ```
 
-Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`. `validate` checks the document; `mock` runs a mock HTTP server (port 4010 by default); `serve` opens an interactive explorer (port 4100). Commit the spec, then gate changes to it with [`apifn check`](/docs/diff-and-ci). Read the [CLI reference](/docs/reference/cli) for flags and defaults.
+Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`, and `validate` checks the document. `mock` and `serve` each keep running until you stop them, so start them in separate terminals:
+
+```sh
+# Terminal 1: a mock HTTP server on port 4010
+npx @apifn/cli mock .apifn/openapi.yml
+
+# Terminal 2: an interactive explorer on port 4100; --open opens it in the browser
+npx @apifn/cli serve .apifn/openapi.yml --open
+```
+
+Commit the spec, then gate changes to it with [`apifn check`](/docs/diff-and-ci). Read the [CLI reference](/docs/reference/cli) for flags and defaults.

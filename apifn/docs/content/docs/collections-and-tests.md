@@ -5,9 +5,11 @@ description: Run portable request suites with assertions and reports.
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
+Import the generated spec into its own directory, then run it. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
+
 ```sh
-npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/collection
-npx @apifn/cli test .apifn/collection --env development --reporter json
+npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported
+npx @apifn/cli test .apifn/imported --env development --reporter json
 ```
 
 Keep environment-specific base URLs and credentials out of reusable request definitions: pass them with `--env-var KEY=value`, a `--dotenv` file, or `--allow-env NAME` for a named process variable. The runner supports assertions, bounded retries, timeouts, and console, JSON, JUnit, or silent reports.

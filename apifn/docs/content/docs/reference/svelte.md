@@ -69,7 +69,8 @@ section headings are not used as unassociated form labels.
   export let schema;
 </script>
 
-<EndpointViewer path="/users/{id}" method="get" {operation} />
+<!-- Braces in a quoted Svelte attribute are an expression, so pass the OpenAPI path as a string. -->
+<EndpointViewer path={"/users/{id}"} method="get" {operation} />
 
 <SchemaViewer {schema} name="User" required expandDepth={3} />
 

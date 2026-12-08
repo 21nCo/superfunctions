@@ -16,7 +16,7 @@ npm install @apifn/collections
 - **Read / Write** — Load and persist an OpenCollection directory (`opencollection.yml` + per-request YAML + environments)
 - **Generate** — Produce a collection from an OpenAPI document or a `@superfunctions/http` router
 - **Run** — Execute a collection with sequential or parallel scheduling, retries, timeouts, and bail-on-failure
-- **Assertions** — Chai-like `expect`/`test` runtime with JSONPath and a JSON Schema subset: `type`, `enum`, `required`, `properties` and `items`. `enum` compares objects and arrays by identity, so separately parsed equal values don't match. `.matchSchema` doesn't check `minimum`, `format`, `$ref` or other keywords
+- **Assertions** — Chai-like `expect`/`test` runtime with JSONPath and a JSON Schema subset. `type` checks a single `string`, `number`, `integer`, `boolean`, `array` or `object` (not `null`, and not a list of types); `required` and `properties` apply only with `type: "object"`, and `items` only with `type: "array"`. `enum` compares objects and arrays by identity, so separately parsed equal values don't match. `.matchSchema` doesn't check `minimum`, `format`, `$ref` or other keywords
 - **Scripting** — Pre-request and test scripts in a Node `vm` context, run only when you allow scripts for a trusted collection (see [Scripting](#scripting))
 - **Reporters** — Console, JSON, JUnit XML, and silent reporters
 - **Safety** — Secret redaction in captured request/response data, path-traversal-safe writes
@@ -226,8 +226,9 @@ const context = resolveVariableContext({
   overrides: loadDotEnvFile(".env"),
 });
 
+// A credential belongs in a header: reports redact sensitive headers but record URLs as sent.
 const { value, warnings } = interpolateVariables(
-  "{{baseUrl}}/users?token={{process.env.API_TOKEN}}",
+  "Bearer {{process.env.API_TOKEN}}",
   context,
   { processEnv: { API_TOKEN: process.env.API_TOKEN } },
 );

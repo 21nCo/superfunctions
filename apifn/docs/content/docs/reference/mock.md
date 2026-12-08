@@ -15,7 +15,7 @@ npm install @apifn/mock
 
 - **Instant mock server** — Serve every operation in an OpenAPI spec with no framework
 - **Three response modes** — Deterministic from schema, from examples, or randomized
-- **Request validation** — Optionally validate query/path params and JSON bodies against schemas
+- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer)
 - **Latency simulation** — Add a fixed response delay
 - **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
 - **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
@@ -70,7 +70,7 @@ interface MockServer {
 }
 ```
 
-Unmatched routes return `404 { error: "Not Found", path }`. `OPTIONS` preflight requests return `204`.
+Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` with the CORS headers before route matching, so an `options` operation in the spec is never served.
 
 ---
 
@@ -80,7 +80,7 @@ Use the generators directly when you need a mock payload without a server.
 
 ### generateResponse
 
-Pick the first 2xx response for an operation and produce a body for the given mode.
+Pick the first 2xx response for an operation (or, with none, the first response) and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and a `default`-only response has no usable status, so neither can be served.
 
 ```typescript
 import { generateResponse } from "@apifn/mock";

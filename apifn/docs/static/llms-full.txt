@@ -15,9 +15,11 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
+Import the generated spec into its own directory, then run it. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
+
 ```sh
-npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/collection
-npx @apifn/cli test .apifn/collection --env development --reporter json
+npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported
+npx @apifn/cli test .apifn/imported --env development --reporter json
 ```
 
 Keep environment-specific base URLs and credentials out of reusable request definitions: pass them with `--env-var KEY=value`, a `--dotenv` file, or `--allow-env NAME` for a named process variable. The runner supports assertions, bounded retries, timeouts, and console, JSON, JUnit, or silent reports.
@@ -41,12 +43,14 @@ npx @apifn/cli check --base origin/dev --format markdown --report apifn-check.md
 npx @apifn/cli check --write   # rewrite a stale spec instead of failing
 ```
 
+The breaking-change gate needs a baseline: pass `--base <git-ref>` (the spec committed at that ref) or `--base-spec <path|url>`. Without one, `check` still fails on drift and an invalid spec, but skips the comparison, so a breaking change passes.
+
 `--allow-breaking` (or `diff.failOnBreaking: false` in `apifn.config.ts`) reports breaking changes without failing. Without a router, compare a committed spec with an approved baseline and run the collections yourself:
 
 ```sh
 npx @apifn/cli validate .apifn/openapi.yml --format json
 npx @apifn/cli diff .apifn/base-openapi.yml .apifn/openapi.yml --format json
-npx @apifn/cli test .apifn/collection --env development --reporter json
+npx @apifn/cli test .apifn/imported --env development --reporter json
 ```
 
 The reusable GitHub Actions workflow at `.github/workflows/apifn-api-check.yml` installs the pinned published CLI and checks the caller repository. With `router_path` it runs `apifn check`; without it, it validates a committed spec and diffs it against the base branch. It can also run collections and post a PR summary. The calling job needs `contents: read` and `pull-requests: write`. Pin a full-length commit SHA for an immutable workflow revision. The workflow's `cli_version` input asserts its lockfile pin; it does not select an arbitrary package version. See the [overview's CI/CD section](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md) for complete caller examples and non-GitHub CI, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md#check) for every `check` option and exit code.
@@ -81,11 +85,19 @@ export default defineConfig({
 ```sh
 npx @apifn/cli generate
 npx @apifn/cli validate .apifn/openapi.yml
-npx @apifn/cli mock .apifn/openapi.yml
-npx @apifn/cli serve .apifn/openapi.yml
 ```
 
-Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`. `validate` checks the document; `mock` runs a mock HTTP server (port 4010 by default); `serve` opens an interactive explorer (port 4100). Commit the spec, then gate changes to it with [`apifn check`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md). Read the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for flags and defaults.
+Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`, and `validate` checks the document. `mock` and `serve` each keep running until you stop them, so start them in separate terminals:
+
+```sh
+# Terminal 1: a mock HTTP server on port 4010
+npx @apifn/cli mock .apifn/openapi.yml
+
+# Terminal 2: an interactive explorer on port 4100; --open opens it in the browser
+npx @apifn/cli serve .apifn/openapi.yml --open
+```
+
+Commit the spec, then gate changes to it with [`apifn check`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md). Read the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for flags and defaults.
 
 ---
 
@@ -165,12 +177,12 @@ import { fromRouter } from "@apifn/core";
 const doc = fromRouter(router, {
   info: { title: "My API", version: "1.0.0" },
   servers: [{ url: "https://api.example.com" }],
-  include: ["/v1"],
-  exclude: ["/internal"],
+  include: ["/v1/"],
+  exclude: ["/v1/internal/"],
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`. Choose non-overlapping prefixes. Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. An `exclude` prefix must sit inside an included one, like `/v1/internal/` above. Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -217,7 +229,6 @@ npx @apifn/cli --help
 | `serve [specPath]` | Serve an interactive API explorer |
 | `mock <specPath>` | Start a mock server from a spec |
 | `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
-| `sdk generate` | Generate an SDK package from an operation catalog |
 | `sdk generate` | Generate an SDK package from an operation catalog |
 
 ### Global options
@@ -290,7 +301,7 @@ apifn test .apifn/collection --env development --reporter json --output test-rep
 | `--concurrency <n>` | Max concurrent requests |
 | `--timeout <ms>` | Per-request timeout |
 | `--include <pattern>` / `--exclude <pattern>` | Filter requests (repeatable) |
-| `--retries <n>` | Retry failed requests |
+| `--retries <n>` | Retry a request after a transport error or an HTTP 5xx response (other failures run once) |
 | `--delay <ms>` | Delay between sequential requests |
 | `--env-var <KEY=value>` | Override an environment variable (repeatable) |
 | `--allow-env <name>` | Expose a named process environment variable to interpolation (repeatable) |
@@ -306,7 +317,8 @@ Exit codes: `0` all passed · `1` failures/errors · `2` load/run error.
 
 The one command a developer or CI runs: it regenerates the spec from the router in memory (the
 `generate` code path), fails when the committed spec is stale, validates it, diffs it against a
-base and fails a breaking change unless the contract version (`info.version`) was bumped.
+base and fails a breaking change unless the contract version (`info.version`) was bumped. The
+comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
 apifn check --base origin/dev --format markdown --report apifn-check.md
@@ -340,7 +352,9 @@ extensions) is compared as written, and a fragment inside a schema with its own 
 that schema.
 
 Writes are safe. Loading, generation, parsing, validation and the comparison finish before any file
-is touched; a failure there writes nothing. Publication can still fail (exit `2`) after it has
+is touched; a failure to load, generate or parse writes nothing. Validation and breaking-change
+results are diagnostics, not such failures: with `--write`, a drifted spec whose regenerated
+document parses is rewritten even when that document then fails validation (exit `1`). Publication can still fail (exit `2`) after it has
 started, and then rolls back every output it wrote. No output may land on a
 file the run reads (the spec, a local `--base-spec` file, the router module, the config file) or on
 the other output; paths are compared after symlinks, by directory identity and, conservatively,
@@ -550,7 +564,7 @@ npm install @apifn/collections
 - **Read / Write** — Load and persist an OpenCollection directory (`opencollection.yml` + per-request YAML + environments)
 - **Generate** — Produce a collection from an OpenAPI document or a `@superfunctions/http` router
 - **Run** — Execute a collection with sequential or parallel scheduling, retries, timeouts, and bail-on-failure
-- **Assertions** — Chai-like `expect`/`test` runtime with JSONPath and a JSON Schema subset: `type`, `enum`, `required`, `properties` and `items`. `enum` compares objects and arrays by identity, so separately parsed equal values don't match. `.matchSchema` doesn't check `minimum`, `format`, `$ref` or other keywords
+- **Assertions** — Chai-like `expect`/`test` runtime with JSONPath and a JSON Schema subset. `type` checks a single `string`, `number`, `integer`, `boolean`, `array` or `object` (not `null`, and not a list of types); `required` and `properties` apply only with `type: "object"`, and `items` only with `type: "array"`. `enum` compares objects and arrays by identity, so separately parsed equal values don't match. `.matchSchema` doesn't check `minimum`, `format`, `$ref` or other keywords
 - **Scripting** — Pre-request and test scripts in a Node `vm` context, run only when you allow scripts for a trusted collection (see [Scripting](#scripting))
 - **Reporters** — Console, JSON, JUnit XML, and silent reporters
 - **Safety** — Secret redaction in captured request/response data, path-traversal-safe writes
@@ -760,8 +774,9 @@ const context = resolveVariableContext({
   overrides: loadDotEnvFile(".env"),
 });
 
+// A credential belongs in a header: reports redact sensitive headers but record URLs as sent.
 const { value, warnings } = interpolateVariables(
-  "{{baseUrl}}/users?token={{process.env.API_TOKEN}}",
+  "Bearer {{process.env.API_TOKEN}}",
   context,
   { processEnv: { API_TOKEN: process.env.API_TOKEN } },
 );
@@ -1450,7 +1465,7 @@ npm install @apifn/mock
 
 - **Instant mock server** — Serve every operation in an OpenAPI spec with no framework
 - **Three response modes** — Deterministic from schema, from examples, or randomized
-- **Request validation** — Optionally validate query/path params and JSON bodies against schemas
+- **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer)
 - **Latency simulation** — Add a fixed response delay
 - **CORS** — Built-in headers; supports a string or array `origin` and `credentials`. Allowed methods and headers are fixed, and other CORS options are ignored. An array is sent as one comma-separated header rather than matched against the request origin, so use a string for a single allowed origin
 - **Safety** — Configurable max request body size (default 10 MiB), enforced for POST, PUT and PATCH when `validateRequests: true`
@@ -1505,7 +1520,7 @@ interface MockServer {
 }
 ```
 
-Unmatched routes return `404 { error: "Not Found", path }`. `OPTIONS` preflight requests return `204`.
+Unmatched routes return `404 { error: "Not Found", path }`. Every `OPTIONS` request returns `204` with the CORS headers before route matching, so an `options` operation in the spec is never served.
 
 ---
 
@@ -1515,7 +1530,7 @@ Use the generators directly when you need a mock payload without a server.
 
 ### generateResponse
 
-Pick the first 2xx response for an operation and produce a body for the given mode.
+Pick the first 2xx response for an operation (or, with none, the first response) and produce a body for the given mode. Status codes must be explicit numbers: a range key such as `2XX` becomes status `2`, and a `default`-only response has no usable status, so neither can be served.
 
 ```typescript
 import { generateResponse } from "@apifn/mock";
@@ -1615,27 +1630,6 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/contracts`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
 | [`@apifn/sdk`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
 
-### npm release dependency order
-
-The collection runner, OpenAPI validation, watchFn middleware and request idempotency updates keep exact pins aligned across the npm packages. Publish in this order.
-
-1. `@apifn/core` **0.3.0**.
-2. `@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/react` and
-   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.9**, `@apifn/contracts`
-   **0.1.4**, and `@apifn/admin` **0.1.6**. These packages pin Core. Admin also
-   requires the published `@superfunctions/admin` **^0.1.4** peer.
-3. `@apifn/sdk` **0.1.4** after Contracts, and `@apifn/docsfn` **0.1.4**
-   after both renderers.
-4. `@apifn/cli` **0.1.4** after its dependencies are available.
-
-The npm registry lists `@apifn/react` and `@apifn/svelte` up to **0.0.5** and
-`@apifn/docsfn` up to **0.1.2**, so `@apifn/react` and `@apifn/svelte`
-**0.0.7** and `@apifn/docsfn` **0.1.4** are unreleased and ship the Core
-**0.3.0** pin.
-
-The reusable workflow can move to the fixed CLI after it is published. API-6
-tracks the lockfile pin, workflow default, and external caller example.
-
 ## Python SDK
 
 [`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
@@ -1726,6 +1720,9 @@ Without `router_path` it validates a committed spec and diffs it against the bas
 branch, as before (same-repo callers can use `uses: ./.github/workflows/apifn-api-check.yml`):
 
 ```yaml
+permissions:
+  contents: read
+  pull-requests: write
 jobs:
   api-check:
     uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
@@ -2311,7 +2308,8 @@ section headings are not used as unassociated form labels.
   export let schema;
 </script>
 
-<EndpointViewer path="/users/{id}" method="get" {operation} />
+<!-- Braces in a quoted Svelte attribute are an expression, so pass the OpenAPI path as a string. -->
+<EndpointViewer path={"/users/{id}"} method="get" {operation} />
 
 <SchemaViewer {schema} name="User" required expandDepth={3} />
 

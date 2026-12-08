@@ -29,7 +29,6 @@ npx @apifn/cli --help
 | `mock <specPath>` | Start a mock server from a spec |
 | `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
 | `sdk generate` | Generate an SDK package from an operation catalog |
-| `sdk generate` | Generate an SDK package from an operation catalog |
 
 ### Global options
 
@@ -101,7 +100,7 @@ apifn test .apifn/collection --env development --reporter json --output test-rep
 | `--concurrency <n>` | Max concurrent requests |
 | `--timeout <ms>` | Per-request timeout |
 | `--include <pattern>` / `--exclude <pattern>` | Filter requests (repeatable) |
-| `--retries <n>` | Retry failed requests |
+| `--retries <n>` | Retry a request after a transport error or an HTTP 5xx response (other failures run once) |
 | `--delay <ms>` | Delay between sequential requests |
 | `--env-var <KEY=value>` | Override an environment variable (repeatable) |
 | `--allow-env <name>` | Expose a named process environment variable to interpolation (repeatable) |
@@ -117,7 +116,8 @@ Exit codes: `0` all passed · `1` failures/errors · `2` load/run error.
 
 The one command a developer or CI runs: it regenerates the spec from the router in memory (the
 `generate` code path), fails when the committed spec is stale, validates it, diffs it against a
-base and fails a breaking change unless the contract version (`info.version`) was bumped.
+base and fails a breaking change unless the contract version (`info.version`) was bumped. The
+comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
 apifn check --base origin/dev --format markdown --report apifn-check.md
@@ -151,7 +151,9 @@ extensions) is compared as written, and a fragment inside a schema with its own 
 that schema.
 
 Writes are safe. Loading, generation, parsing, validation and the comparison finish before any file
-is touched; a failure there writes nothing. Publication can still fail (exit `2`) after it has
+is touched; a failure to load, generate or parse writes nothing. Validation and breaking-change
+results are diagnostics, not such failures: with `--write`, a drifted spec whose regenerated
+document parses is rewritten even when that document then fails validation (exit `1`). Publication can still fail (exit `2`) after it has
 started, and then rolls back every output it wrote. No output may land on a
 file the run reads (the spec, a local `--base-spec` file, the router module, the config file) or on
 the other output; paths are compared after symlinks, by directory identity and, conservatively,

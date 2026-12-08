@@ -22,27 +22,6 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/contracts`](/docs/reference/contracts) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
 | [`@apifn/sdk`](/docs/reference/sdk) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
 
-### npm release dependency order
-
-The collection runner, OpenAPI validation, watchFn middleware and request idempotency updates keep exact pins aligned across the npm packages. Publish in this order.
-
-1. `@apifn/core` **0.3.0**.
-2. `@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/react` and
-   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.9**, `@apifn/contracts`
-   **0.1.4**, and `@apifn/admin` **0.1.6**. These packages pin Core. Admin also
-   requires the published `@superfunctions/admin` **^0.1.4** peer.
-3. `@apifn/sdk` **0.1.4** after Contracts, and `@apifn/docsfn` **0.1.4**
-   after both renderers.
-4. `@apifn/cli` **0.1.4** after its dependencies are available.
-
-The npm registry lists `@apifn/react` and `@apifn/svelte` up to **0.0.5** and
-`@apifn/docsfn` up to **0.1.2**, so `@apifn/react` and `@apifn/svelte`
-**0.0.7** and `@apifn/docsfn` **0.1.4** are unreleased and ship the Core
-**0.3.0** pin.
-
-The reusable workflow can move to the fixed CLI after it is published. API-6
-tracks the lockfile pin, workflow default, and external caller example.
-
 ## Python SDK
 
 [`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
@@ -133,6 +112,9 @@ Without `router_path` it validates a committed spec and diffs it against the bas
 branch, as before (same-repo callers can use `uses: ./.github/workflows/apifn-api-check.yml`):
 
 ```yaml
+permissions:
+  contents: read
+  pull-requests: write
 jobs:
   api-check:
     uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
