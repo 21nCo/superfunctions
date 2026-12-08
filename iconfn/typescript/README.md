@@ -1,5 +1,6 @@
 # @iconfn/core
 
+<!-- region:usage -->
 Load an IconFn JSON configuration and resolve icon data from locally installed Iconify packages.
 
 ```ts
@@ -11,8 +12,12 @@ const house = resolveIcon("lucide:house", { cwd: configDir });
 
 Resolve relative output paths against `configDir`. If the config file is a symlink, `configDir` is the directory containing the file it points to.
 
-Install the icon sets you use, for example `npm install @iconify-json/lucide`. The CLI reports the installed version with `iconfn --version`.
+Install the icon sets you use, for example `npm install @iconify-json/lucide`.
+<!-- endregion:usage -->
 
+For command-line usage, see the [CLI guide](../cli/README.md).
+
+<!-- region:pipeline -->
 The license manifest records each icon set's published metadata, and the attribution notices use the set's author and license links when available. When redistributing icons, include any license text and notice files required by the upstream terms.
 
 ## Pick icons from installed sets
@@ -35,8 +40,8 @@ Use `--name` with one icon to set its component name. All three commands
 accept `--config path` to resolve sets and configured icons from that project.
 When the config path is a symlink, `add` updates the file it points to.
 
-The JSON contract for `search --json` and `list --json` is published as
-`@iconfn/core/schema/cli-output.schema.json`. Search returns `results` with
+The [CLI output schema](./schema/cli-output.schema.json) describes the JSON
+contract for `search --json` and `list --json`. Search returns `results` with
 each icon's reference, set name and license category. List returns `sets`
 with each installed set's version, count of primary icons and license, and
 `configuredIcons` with each configured reference and component name. Missing
@@ -94,8 +99,8 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports, literal sprite names such as `<Icon name="lucide-house">`
-or `<Icon name={'lucide-house'}>`, and references such as `icon="lucide:house"`
+named index imports, sprite `Icon` names such as `name="lucide-house"`
+or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
 `<Icon>` still uses the sprite check. Import the sprite wrapper via its
@@ -165,8 +170,11 @@ project with a broad TypeScript include, add `generated/sprite/Icon.tsx` to the
 `tsconfig.json` excludes. Svelte uses `class` when both `class` and `className`
 are provided.
 
-```tsx
-<Icon name="lucide-arrow-right" size={24} title="Next" />
+```ts
+import { createElement } from "react";
+import { Icon } from "./generated/sprite/Icon";
+
+const next = createElement(Icon, { name: "lucide-arrow-right", size: 24, title: "Next" });
 ```
 
 Names use the kebab-case form of each configured component name. Each symbol
@@ -215,3 +223,4 @@ Declare a license for each set. Use `LicenseRef-*` for your own license terms.
 The generated license manifest records the declared license and author. Set
 `"monochrome": true` to use `currentColor` for a single opaque paint colour.
 Multi-colour icons and gradients retain their colours.
+<!-- endregion:pipeline -->
