@@ -65,3 +65,21 @@ editableAxes(policy); // the settings a settings screen shows
 A policy fixes the requested settings, not what a palette can render. For example, `contrast` fixed to `more` requests the high-contrast variant; with a standard theme that has no `highContrast` pair, `createAppearance` renders that standard palette and reports a `contrast` fallback in `getSnapshot().fallbacks` (a theme that is itself high contrast reports `more` with no fallback). Register a high-contrast pair for every reachable standard theme when the rendered contrast must follow the policy.
 
 Only a policy returned by `definePolicy` is accepted (a copy is refused, so its rules cannot be edited past validation); a policy made through the ESM build is accepted by the CommonJS build and the reverse. That handoff needs a writable `globalThis`; where it is frozen or non-extensible before `@uifn/theme` loads, create and use each policy through the same build. `resolveAppearance` reads only plain own properties of the saved value, so getters never run.
+
+## Saved appearance profiles
+
+Use `createProfileStore()` for an in-memory session or pass `createLocalStorageProfileStorage()` to persist profiles between visits. Pass the same theme, shape, typeface and default options you give `createAppearance` so custom choices can be restored.
+
+```ts
+import { createAppearance, createLocalStorageProfileStorage, createProfileStore } from '@uifn/theme';
+
+const profiles = createProfileStore(createLocalStorageProfileStorage());
+const current = createAppearance({ scheme: { mode: 'dark' } });
+const evening = profiles.save('Evening', current.value);
+profiles.select(evening.id);
+const active = profiles.active;
+```
+
+`save` trims names and accepts 1–60 characters. Names are unique regardless of case. `select` makes a saved profile active, `select(null)` clears the selection, and `remove` clears it when the active profile is deleted. A profile ID comes from `crypto.randomUUID()` or the store's `createId` option. Pass `storageKey` to keep different products' profiles separate. The default key is `APPEARANCE_PROFILE_STORAGE_KEY` (`uifn.appearance.profiles`). Its JSON contains `schemaVersion`, `activeId` and `profiles`.
+
+`serializeAppearance` writes one appearance as `{ schemaVersion: 1, appearance }`. `parseAppearance` restores known choices, falls back to defaults for invalid or removed choices, and reports repairs with their field paths. Extra fields from newer versions are ignored and reported. Stores expose repairs from loading and keep working in memory when browser storage is unavailable. Apply your product policy with `resolveAppearance` before using a profile's appearance.
