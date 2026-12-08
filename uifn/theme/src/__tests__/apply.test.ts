@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  APPEARANCE_PROFILE_STORAGE_KEY,
+  appearanceBootScript,
+  appearanceBootScriptHash,
+  applyAppearance,
+  createAppearance,
+  definePolicy,
+  FIRST_PARTY_THEMES,
+} from '../index';
+
+const product = {
+  themes: { 'test-night': { theme: { ...FIRST_PARTY_THEMES['uifn-dark'], name: 'test-product-night' } } },
+  typefaces: [{ id: 'test-font', label: 'Test Font', family: 'Test Sans, sans-serif', mono: 'Test Mono, monospace' }],
+};
+const root = document.documentElement;
+
+function storeAppearance(appearance: unknown, key = APPEARANCE_PROFILE_STORAGE_KEY): void {
+  localStorage.setItem(key, JSON.stringify({
+    schemaVersion: 1,
+    activeId: 'test-active',
+    profiles: [
+      { id: 'test-inactive', appearance: { scheme: { mode: 'light' } } },
+      { id: 'test-active', appearance },
+    ],
+  }));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  for (const name of root.getAttributeNames()) root.removeAttribute(name);
+});
+
+describe('applying an appearance to the document', () => {
+  it('uses the rendered theme name and restores previous attributes and inline declarations on undo', () => {
+    root.setAttribute('data-uifn-theme', 'test-original');
+    root.setAttribute('data-uifn-typeface', '');
+    root.dir = 'ltr';
+    root.style.setProperty('--uifn-shape-control-radius', '6px', 'important');
+    root.style.setProperty('display', 'grid');
+    const controller = createAppearance({
+      ...product, scheme: { mode: 'dark', dark: 'test-night' }, shape: 'square',
+      typeface: 'test-font', size: 1.125, density: 'compact', direction: 'rtl',
+    });
+    const resolved = controller.getSnapshot();
+    const undo = applyAppearance(root, resolved);
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-product-night');
+    expect(root.getAttribute('data-uifn-shape')).toBe('square');
+    expect(root.getAttribute('data-uifn-density')).toBe('compact');
+    expect(root.getAttribute('data-uifn-typeface')).toBe('test-font');
+    expect(root.getAttribute('data-uifn-size')).toBe('1.125');
+    expect(root.dir).toBe('rtl');
+    expect(root.style.getPropertyValue('--uifn-color-surface-canvas')).toBe(resolved.vars['--uifn-color-surface-canvas']);
+    expect(root.style.getPropertyValue('--uifn-shape-control-radius')).toBe('0');
+    expect(root.style.getPropertyValue('--uifn-typography-family-sans')).toBe('Test Sans, sans-serif');
+    expect(root.style.getPropertyValue('--uifn-size-scale')).toBe('1.125');
+    undo();
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-original');
+    expect(root.hasAttribute('data-uifn-shape')).toBe(false);
+    expect(root.hasAttribute('data-uifn-density')).toBe(false);
+    expect(root.getAttribute('data-uifn-typeface')).toBe('');
+    expect(root.hasAttribute('data-uifn-size')).toBe(false);
+    expect(root.dir).toBe('ltr');
+    expect(root.style.getPropertyValue('--uifn-shape-control-radius')).toBe('6px');
+    expect(root.style.getPropertyPriority('--uifn-shape-control-radius')).toBe('important');
+    expect(root.style.getPropertyValue('--uifn-size-scale')).toBe('');
+    expect(root.style.getPropertyValue('display')).toBe('grid');
+    root.dir = 'rtl';
+    undo();
+    expect(root.dir).toBe('rtl');
+    controller.destroy();
+  });
+});
+
+describe('inline appearance boot script', () => {
+  it('applies the active saved appearance and matches policy and system choices in the DOM', () => {
+    const storageKey = 'test-appearance';
+    const policy = definePolicy({
+      'scheme.dark': { mode: 'fixed', value: 'test-night' },
+      density: { mode: 'fixed', value: 'compact' },
+    }, product);
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('color-scheme') }));
+    storeAppearance({ scheme: { mode: 'system', dark: 'uifn-dark' }, shape: 'round', typeface: 'test-font', size: 1.125, density: 'spacious', direction: 'rtl' }, storageKey);
+    const script = appearanceBootScript({ policy, ...product, storageKey });
+    window.eval(script);
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-product-night');
+    expect(root.getAttribute('data-uifn-shape')).toBe('round');
+    expect(root.getAttribute('data-uifn-density')).toBe('compact');
+    expect(root.getAttribute('data-uifn-typeface')).toBe('test-font');
+    expect(root.getAttribute('data-uifn-size')).toBe('1.125');
+    expect(root.dir).toBe('rtl');
+  });
+
+  it('uses allowed fallbacks for invalid settings and keeps valid saved choices', () => {
+    const injected = '</script><script>test-untrusted</script>';
+    storeAppearance({ scheme: { mode: 'dark', dark: injected }, shape: injected, size: '1.125', density: 'compact', typeface: injected, direction: injected, contrast: 'more' });
+    window.eval(appearanceBootScript());
+    expect(root.getAttribute('data-uifn-theme')).toBe('uifn-high-contrast-dark');
+    expect(root.getAttribute('data-uifn-shape')).toBe('soft');
+    expect(root.getAttribute('data-uifn-density')).toBe('compact');
+    expect(root.hasAttribute('data-uifn-typeface')).toBe(false);
+    expect(root.getAttribute('data-uifn-size')).toBe('1');
+    expect(root.dir).toBe('ltr');
+    expect(root.outerHTML).not.toContain('test-untrusted');
+  });
+
+  it.each(['{', '{"activeId":"test-missing","profiles":[]}', '{"profiles":[null]}'])('keeps server attributes with unusable stored data %s', raw => {
+    localStorage.setItem(APPEARANCE_PROFILE_STORAGE_KEY, raw);
+    root.setAttribute('data-uifn-theme', 'test-server');
+    root.dir = 'rtl';
+    expect(() => window.eval(appearanceBootScript())).not.toThrow();
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
+    expect(root.dir).toBe('rtl');
+  });
+
+  it('preserves server attributes when storage is denied or the preference query throws', () => {
+    storeAppearance({ scheme: { mode: 'system' } });
+    root.setAttribute('data-uifn-theme', 'test-server');
+    vi.stubGlobal('matchMedia', () => { throw new Error('test-media-error'); });
+    expect(() => window.eval(appearanceBootScript())).not.toThrow();
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('test-storage-denied'); });
+    expect(() => window.eval(appearanceBootScript())).not.toThrow();
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
+  });
+
+  it('escapes inline configuration, fits the byte budget and hashes the exact emitted text', () => {
+    const script = appearanceBootScript({ storageKey: 'test-</script>-é-\u2028' });
+    expect(script).not.toMatch(/<\/script|\u2028/i);
+    expect(new TextEncoder().encode(script).length).toBeLessThan(1500);
+    expect(appearanceBootScriptHash(script)).toBe(`'sha256-${createHash('sha256').update(script).digest('base64')}'`);
+    expect(appearanceBootScriptHash(`${script}\n`)).not.toBe(appearanceBootScriptHash(script));
+    expect(() => appearanceBootScript({ storageKey: 'test-'.repeat(400) })).toThrow(RangeError);
+  });
+});

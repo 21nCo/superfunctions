@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.8
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
 ## 0.2.0-experimental.7
 
 - Update exact UIfn package versions for saved appearance profiles.

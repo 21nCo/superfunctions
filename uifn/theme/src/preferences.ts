@@ -77,9 +77,12 @@ export function createThemePreferenceController(options: CreateThemePreferenceOp
   };
 }
 
-export function preferenceAttributes(snapshot: ThemePreferenceSnapshot): Record<string, string> {
+export function preferenceAttributes(
+  snapshot: ThemePreferenceSnapshot,
+  resolveThemeName?: (mode: ThemePreferenceSnapshot['resolvedMode']) => string,
+): Record<string, string> {
   return {
-    'data-uifn-theme': `uifn-${snapshot.resolvedMode}`,
+    'data-uifn-theme': resolveThemeName?.(snapshot.resolvedMode) ?? `uifn-${snapshot.resolvedMode}`,
     'data-uifn-density': snapshot.density,
     'data-uifn-reduced-motion': String(snapshot.reducedMotion),
     'data-uifn-forced-colors': String(snapshot.forcedColors),

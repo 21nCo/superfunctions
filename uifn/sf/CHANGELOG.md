@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.7
+
+- Update the exact patterns dependency for the appearance boot and apply APIs.
+
 ## 0.1.0-experimental.6
 
 - Update the exact patterns dependency for saved appearance profiles.
