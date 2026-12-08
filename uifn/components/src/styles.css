@@ -2804,6 +2804,8 @@
 
   :where(
     [data-uifn-component="textarea"][data-uifn-part="root"],
+    textarea[data-uifn-component][data-uifn-part="control"],
+    [data-uifn-component="field"][data-uifn-part="control"] > textarea,
     [data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)
   ) {
     border-radius: min(

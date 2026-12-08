@@ -4761,6 +4761,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [

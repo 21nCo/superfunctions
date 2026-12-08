@@ -120,8 +120,13 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="color-picker"][data-uifn-part="area"]')).not.toContain('border-radius:');
   });
 
-  it('bounds multiline control corners by the panel radius', () => {
-    const declarations = declarationsFor('[data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)');
+  it.each([
+    '[data-uifn-component="textarea"][data-uifn-part="root"]',
+    'textarea[data-uifn-component][data-uifn-part="control"]',
+    '[data-uifn-component="field"][data-uifn-part="control"] > textarea',
+    '[data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)',
+  ])('bounds multiline control corners by the panel radius for %s', (selector) => {
+    const declarations = declarationsFor(selector);
     expect(declarations).toMatch(/border-radius: min\(\s*var\(--uifn-shape-control-radius, var\(--uifn-component-radius-md\)\),\s*var\(--uifn-shape-panel-radius, var\(--uifn-component-radius-md\)\)/);
   });
 });
