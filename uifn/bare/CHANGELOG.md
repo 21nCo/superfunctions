@@ -2,7 +2,7 @@
 
 ## 0.0.21
 
-- Track `@uifn/core` 0.0.11.
+- Track `@uifn/core` and `@uifn/registry` 0.0.21 for the Toast button fix.
 
 ## 0.0.20
 
