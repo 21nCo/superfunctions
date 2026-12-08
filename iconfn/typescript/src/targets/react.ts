@@ -1,5 +1,6 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
+import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 const header = `// ${generatedBy}`;
@@ -16,7 +17,7 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
   const withIds = instanceParts.length > 1;
   return [
     header,
@@ -28,14 +29,19 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
       : `const body = ${JSON.stringify(icon.body)};`,
     "",
+    sizeLookup,
+    strokeLookup,
+    "",
     "const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(",
-    '  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },',
+    '  { size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },',
     "  ref,",
     ") {",
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       `  const body = bodyParts.join("iconfn-${name}-" + instance + "-");`,
     ] : []),
+    "  const iconSize = resolveSize(size);",
+    "  const strokeToken = resolveStroke(stroke);",
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
     "  return (",
     "    <svg",
@@ -44,8 +50,13 @@ function component({ name, icon, license, instanceParts }: PreparedIcon): string
     '      xmlns="http://www.w3.org/2000/svg"',
     ...(icon.body.includes("xlink:href=") ? ['      xmlnsXlink="http://www.w3.org/1999/xlink"'] : []),
     `      viewBox={props.viewBox ?? "0 0 ${icon.width} ${icon.height}"}`,
-    "      width={width}",
-    "      height={height}",
+    "      width={width === undefined ? iconSize : width}",
+    "      height={height === undefined ? iconSize : height}",
+    "      stroke={strokeToken ? undefined : stroke}",
+    ...(tokenStroke ? [
+      "      strokeWidth={strokeToken ?? props.strokeWidth}",
+      `      style={strokeToken ? { ...props.style, "${strokeProperty}": strokeToken } as React.CSSProperties : props.style}`,
+    ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',
     '      focusable={title ? props.focusable : "false"}',

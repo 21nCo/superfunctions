@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { JSDOM } = require("jsdom");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { FixtureShape, PlainMark } = require("./compiled/generated/index.js");
+const { FixtureShape, FixtureTurned, PlainMark } = require("./compiled/generated/index.js");
 const { Icon: SpriteIcon } = require("./compiled/sprite/Icon.js");
 
 const { window } = new JSDOM();
@@ -71,6 +71,28 @@ assert.equal(spriteDecorative.getAttribute("focusable"), "false");
 assert.equal(spriteDecorative.getAttribute("tabindex"), null);
 assert.equal(spriteDecorative.querySelector("title"), null);
 assert.equal(spriteDecorative.textContent, "");
+
+const [stroked, sized, strokeSymbol, filledSymbol] = render(React.createElement(
+  React.Fragment,
+  null,
+  React.createElement(FixtureTurned, { size: "sm", stroke: "strong", width: 10, style: { opacity: 0.5 } }),
+  React.createElement(PlainMark, { size: "2rem", stroke: "regular" }),
+  React.createElement(SpriteIcon, { name: "fixture-turned", size: "md", stroke: "regular" }),
+  React.createElement(SpriteIcon, { name: "plain-mark", size: "lg", stroke: "strong", height: "2rem" }),
+)).querySelectorAll("svg");
+assert.equal(stroked.getAttribute("width"), "10");
+assert.equal(stroked.getAttribute("height"), "var(--uifn-icon-size-sm, 0.875rem)");
+assert.equal(stroked.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
+assert.equal(stroked.style.opacity, "0.5");
+assert.equal(stroked.querySelector("path").getAttribute("stroke-width"), "var(--iconfn-stroke-width, 2)");
+assert.equal(sized.getAttribute("width"), "2rem");
+assert.equal(sized.getAttribute("stroke"), null);
+assert.equal(sized.getAttribute("style"), null);
+assert.equal(strokeSymbol.getAttribute("width"), "var(--uifn-icon-size-md, 1rem)");
+assert.equal(strokeSymbol.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-regular, 1.75)");
+assert.equal(filledSymbol.getAttribute("width"), "var(--uifn-icon-size-lg, 1.25rem)");
+assert.equal(filledSymbol.getAttribute("height"), "2rem");
+assert.equal(filledSymbol.getAttribute("stroke-width"), null);
 
 const pair = render(React.createElement(
   React.Fragment,
