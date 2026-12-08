@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
 ## 0.0.13
 
 - `Input.Root` and `Textarea.Root` rendered inside `Field.Root` become the field's control: `Field.Label` names them, and the field's state, rendered description and rendered error reach them, with no ids written by the app. An explicit `id` on the control is kept and the label follows it. When a field holds both `Field.Control` and an input, the first one rendered is the control and the second is reported with an `UIFN_FIELD_CONTROL_DUPLICATE` warning.

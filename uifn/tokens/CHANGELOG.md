@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Compare text contrast against its budget before rounding the reported ratio.
+
 ## 0.0.5
 
 - Add optional brand palette roles for subtle text, accent hover, and accent labels.

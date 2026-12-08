@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.6
+
+- Update exact UIfn package versions for token and registry hardening.
+
 ## 0.2.0-experimental.5
 
 - Update exact UIfn package versions for brand palette support.
