@@ -143,7 +143,67 @@ describe('MailFn Cloudflare HTTP API', () => {
       code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed',
     },
     {
+      name: 'unauthorized from a legacy router copy', status: 401,
+      raised: Object.assign(new Error('private middleware details'), { name: 'UnauthorizedError', statusCode: 401 }),
+      code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required', header: 'WWW-Authenticate',
+      headerValue: 'Bearer realm="mailfn"',
+    },
+    {
+      name: 'forbidden from marked HTTP middleware', status: 403,
+      raised: Object.assign(new Error('private middleware details'), { isHttpError: true, statusCode: 403 }),
+      code: 'MAILFN_FORBIDDEN', message: 'Forbidden',
+    },
+    {
+      name: 'not found from another router copy', status: 404,
+      raised: Object.assign(new Error('private middleware details'), { name: 'NotFoundError', statusCode: 404 }),
+      code: 'MAILFN_NOT_FOUND', message: 'Route not found',
+    },
+    {
+      name: 'method not allowed from another router copy', status: 405,
+      raised: Object.assign(new Error('private middleware details'), {
+        name: 'MethodNotAllowedError', statusCode: 405, allowedMethods: ['GET', 'PATCH'],
+      }),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', headerValue: 'GET, PATCH',
+    },
+    {
+      name: 'invalid method metadata from another router copy', status: 405,
+      raised: Object.assign(new Error('private middleware details'), {
+        name: 'MethodNotAllowedError', statusCode: 405, allowedMethods: ['invalid method'],
+      }),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed',
+    },
+    {
+      name: 'unreadable method metadata from another router copy', status: 405,
+      raised: Object.defineProperty(
+        Object.assign(new Error('private middleware details'), { name: 'MethodNotAllowedError', statusCode: 405 }),
+        'allowedMethods', { get() { throw new Error('allowed methods unavailable'); } },
+      ),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed',
+    },
+    {
+      name: 'rate limited from another router copy', status: 429,
+      raised: Object.assign(new Error('private middleware details'), { name: 'TooManyRequestsError', statusCode: 429 }),
+      code: 'MAILFN_RATE_LIMITED', message: 'Too many requests', header: 'Retry-After', headerValue: '1',
+    },
+    {
       name: 'unexpected failure', raised: new Error('private middleware details'), status: 500,
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+    {
+      name: 'unrecognized error with an HTTP status', status: 500,
+      raised: Object.assign(new Error('private middleware details'), { statusCode: 401 }),
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', header: 'WWW-Authenticate', retryable: true,
+    },
+    {
+      name: 'marked error with a fractional status', status: 500,
+      raised: Object.assign(new Error('private middleware details'), { isHttpError: true, statusCode: 403.5 }),
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+    {
+      name: 'unreadable HTTP error metadata', status: 500,
+      raised: Object.defineProperty(new Error('private middleware details'), 'isHttpError', {
+        get() { throw new Error('metadata unavailable'); },
+      }),
       code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
     },
   ])('returns a MailFn error envelope for $name', async ({
@@ -156,7 +216,7 @@ describe('MailFn Cloudflare HTTP API', () => {
     expect(response.status).toBe(status);
     expect(response.headers.get(header)).toBe(headerValue);
     await expect(response.json()).resolves.toMatchObject({
-      ok: false, data: null, error: { code, message, retryable },
+      ok: false, data: null, error: { code, message, retryable }, meta: { requestId: expect.any(String) },
     });
   });
 

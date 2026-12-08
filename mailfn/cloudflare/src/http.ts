@@ -33,9 +33,27 @@ interface MailFnHttpContext {
   requestId: string;
 }
 
+// Older copies of @superfunctions/http identify their errors by name and status.
+const routerErrorNames = new Set([
+  'RouterError',
+  'BadRequestError',
+  'UnauthorizedError',
+  'ForbiddenError',
+  'NotFoundError',
+  'MethodNotAllowedError',
+  'ConflictError',
+  'UnprocessableEntityError',
+  'PayloadTooLargeError',
+  'TooManyRequestsError',
+  'InternalServerError',
+  'NotImplementedError',
+  'ServiceUnavailableError',
+]);
+
 const routerClientErrors: Partial<Record<number, { code: MailFnErrorCode; message: string }>> = {
   401: { code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required' },
   403: { code: 'MAILFN_FORBIDDEN', message: 'Forbidden' },
+  405: { code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed' },
   429: { code: 'MAILFN_RATE_LIMITED', message: 'Too many requests' },
 };
 
@@ -53,29 +71,26 @@ export function createMailFnRouter(config: MailFnHttpHandlerConfig): Router<Mail
   return createRouter<MailFnHttpContext>({
     routes: createMailFnRoutes(config),
     context: (request) => ({ requestId: requestId(request) }),
-    onError: (error, request) => errorResponse(mailFnRouterError(error, request), requestId(request)),
+    onError: mailFnRouterErrorResponse,
   });
 }
 
-function mailFnRouterError(error: Error, request: Request): Error {
-  if (error instanceof NotFoundError) {
-    return new MailFnError({ code: 'MAILFN_NOT_FOUND', message: 'Route not found', status: 404 });
-  }
-  if (error instanceof MethodNotAllowedError) {
-    return new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', status: 405 });
-  }
-  if (error instanceof RouterError) {
-    const status = error.statusCode;
+function mailFnRouterErrorResponse(error: Error, request: Request): Response {
+  const id = requestId(request);
+  const routerError = readRouterError(error);
+  if (routerError) {
+    const { status, name, allow } = routerError;
+    if (status === 404 && name === 'NotFoundError') {
+      return errorResponse(new MailFnError({ code: 'MAILFN_NOT_FOUND', message: 'Route not found', status }), id);
+    }
     // Use public messages so middleware details stay out of the response.
-    if (Number.isInteger(status) && status >= 400 && status < 500) {
+    if (status < 500) {
       const { code, message } = routerClientErrors[status] ?? {
         code: 'MAILFN_VALIDATION_FAILED', message: 'Request rejected',
       };
-      return new MailFnError({ code, message, status });
+      return errorResponse(new MailFnError({ code, message, status }), id, allow);
     }
-    if (Number.isInteger(status) && status >= 500 && status <= 599) {
-      return new MailFnError({ code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', status });
-    }
+    return errorResponse(new MailFnError({ code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', status }), id);
   }
   if (error instanceof URIError) {
     // The router decodes path parameters even when looking up allowed methods.
@@ -83,10 +98,48 @@ function mailFnRouterError(error: Error, request: Request): Error {
     try {
       decodeURIComponent(new URL(request.url).pathname);
     } catch {
-      return new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding', status: 400 });
+      return errorResponse(new MailFnError({
+        code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding', status: 400,
+      }), id);
     }
   }
-  return error;
+  return errorResponse(error, id);
+}
+
+function readRouterError(error: Error): { status: number; name?: string; allow?: string } | undefined {
+  if (error instanceof NotFoundError) return { status: 404, name: 'NotFoundError' };
+  if (error instanceof MethodNotAllowedError) return { status: 405 }; // The router adds Allow for its own errors.
+
+  try {
+    const candidate = error as Error & { isHttpError?: unknown; statusCode?: unknown; allowedMethods?: unknown };
+    const localError = error instanceof RouterError;
+    const name = localError ? undefined : candidate?.name;
+    if (!localError && candidate?.isHttpError !== true && (name === undefined || !routerErrorNames.has(name))) {
+      return undefined;
+    }
+    const status = candidate.statusCode;
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 400 || status > 599) {
+      return undefined;
+    }
+    return { status, name, allow: status === 405 ? readAllowHeader(candidate) : undefined };
+  } catch {
+    // Unreadable middleware metadata must still go through the MailFn error envelope.
+    return undefined;
+  }
+}
+
+function readAllowHeader(error: { allowedMethods?: unknown }): string | undefined {
+  try {
+    const methods = error.allowedMethods;
+    if (!Array.isArray(methods) || methods.length === 0) return undefined;
+    const values = Array.from(methods);
+    if (values.every((method) => typeof method === 'string' && /^[!#$%&'*+.^_`|~\w-]+$/.test(method))) {
+      return values.join(', ');
+    }
+  } catch {
+    // Keep the validated status when optional header metadata cannot be read.
+    return undefined;
+  }
 }
 
 function createMailFnRoutes(config: MailFnHttpHandlerConfig): Route<MailFnHttpContext>[] {
@@ -230,7 +283,7 @@ function json(data: unknown, requestId: string, status = 200): Response {
   });
 }
 
-function errorResponse(error: unknown, requestId: string): Response {
+function errorResponse(error: unknown, requestId: string, allow?: string): Response {
   const mailError = error instanceof MailFnError
     ? error
     : new MailFnError({ code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', status: 500, retryable: true, cause: error });
@@ -244,6 +297,7 @@ function errorResponse(error: unknown, requestId: string): Response {
     headers: {
       'Cache-Control': 'no-store',
       'X-Request-Id': requestId,
+      ...(allow ? { Allow: allow } : {}),
       ...(mailError.status === 429 ? { 'Retry-After': '1' } : {}),
       ...(mailError.status === 401 ? { 'WWW-Authenticate': 'Bearer realm="mailfn"' } : {}),
     },
