@@ -1,0 +1,82 @@
+mdfn/components-solid/package.json
+  s_7bbd415aacca73::t_bcf8db247d7079 5
+uifn/dom/package.json
+  s_ef3c759844a07a::t_1932ba42932f1c 28
+  s_c55b2b93a48b3b::t_68bf315745f60e 3
+uifn/solid/package.json
+  s_c55b2b93a48b3b::t_502be9737a1625 3,49,51
+  s_ef3c759844a07a::t_48202d835c6d6f 50
+uifn/registry/package.json
+  s_ef3c759844a07a::t_8785e10906dc84 3
+mdfn/components-react/package.json
+  s_7bbd415aacca73::t_3538e88e14f759 5
+uifn/components-react/package.json
+  s_7bbd415aacca73::t_97f2530e707de6 3
+  s_c55b2b93a48b3b::t_a14dc5bc1e0c4e 19
+uifn/react/package.json
+  s_ef3c759844a07a::t_ec6e8c7001da04 45
+  s_c55b2b93a48b3b::t_711c8ea7a86dfb 3,44,46
+uifn/svelte/package.json
+  s_ef3c759844a07a::t_ad5cd7ce199aef 3,58
+  s_c55b2b93a48b3b::t_8312c446357e93 57,59
+superconsole/package.json
+  s_c55b2b93a48b3b::t_ac82c0289fe16d 31
+uifn/registry/CHANGELOG.md
+  s_ef3c759844a07a::t_5cd83e4fb2e327 3-6
+uifn/core/package.json
+  s_ef3c759844a07a::t_81b97b132fc6f3 3
+uifn/adapter-kit/package.json
+  s_ef3c759844a07a::t_1aea587326c577 24
+  s_c55b2b93a48b3b::t_9578e53c058150 3
+uifn/components-svelte/package.json
+  s_c55b2b93a48b3b::t_0c0cf9a3965175 3
+  s_ef3c759844a07a::t_b0d2a263533209 21
+uifn/storybook/package.json
+  s_ef3c759844a07a::t_16f29cfea03ec2 45
+  s_c55b2b93a48b3b::t_e7755ea7021979 3
+uifn/create/package.json
+  s_ef3c759844a07a::t_d06b06505d4d76 26
+  s_c55b2b93a48b3b::t_09b52ad5557964 31
+  s_7bbd415aacca73::t_3060d7ccc7c2b0 27
+mdfn/components-svelte/package.json
+  s_c55b2b93a48b3b::t_9bf07ae7da935b 5
+uifn/components-solid/package.json
+  s_c55b2b93a48b3b::t_ec37fe0d9a64cc 19
+  s_7bbd415aacca73::t_a1accca2ed80d3 3
+uifn/bare/CHANGELOG.md
+  s_ef3c759844a07a::t_0ef30c2bb5d357 3-6
+uifn/bare/package.json
+  s_ef3c759844a07a::t_8c230960bb41db 3,30,33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d68b3cb65d0bad19b51dbe2d8a20a7adbd2c891a",
+  "prompts": {},
+  "sessions": {
+    "s_7bbd415aacca73": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251d2-805d-7b70-a7c7-cb22c6fae0cf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c55b2b93a48b3b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251cd-a05e-79f3-97d9-1423b61a4228",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_ef3c759844a07a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2542f-f16f-7b30-97aa-0079fc907e80",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
