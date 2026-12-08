@@ -129,7 +129,7 @@ export function mountTheme(
   const css = themeCss(vars, scope);
   const shadowRoot = options.shadowRoot;
   const previousSheets = shadowRoot?.adoptedStyleSheets;
-  const mountedSheet = shadowRoot ? createThemeStyleSheet(css) : undefined;
+  const mountedSheet = previousSheets ? createThemeStyleSheet(css) : undefined;
   const root = options.root;
   const previousThemeName = root?.getAttribute?.('data-uifn-theme') ?? null;
   const hadThemeName = root?.hasAttribute?.('data-uifn-theme') ?? previousThemeName !== null;
@@ -145,8 +145,9 @@ export function mountTheme(
     } finally {
       if (hadThemeName) root?.setAttribute?.('data-uifn-theme', previousThemeName ?? '');
       else root?.removeAttribute?.('data-uifn-theme');
-      if (shadowRoot && mountedSheet && shadowRoot.adoptedStyleSheets.includes(mountedSheet)) {
-        shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter(sheet => sheet !== mountedSheet);
+      const currentSheets = shadowRoot?.adoptedStyleSheets;
+      if (shadowRoot && mountedSheet && currentSheets?.includes(mountedSheet)) {
+        shadowRoot.adoptedStyleSheets = currentSheets.filter(sheet => sheet !== mountedSheet);
       }
     }
   }

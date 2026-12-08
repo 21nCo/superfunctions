@@ -43,6 +43,13 @@ describe('coarse control sizes', () => {
     expect(shadowRoot.adoptedStyleSheets).toHaveLength(0);
   });
 
+  it('allows cleanup on a shadow root without adopted stylesheet support', () => {
+    const shadowRoot = {} as { adoptedStyleSheets: ThemeStyleSheet[] };
+    const mounted = mountTheme(touchTheme(), { shadowRoot, scope: ':host' });
+    expect(mounted.css).toContain('@media (pointer: coarse)');
+    expect(() => mounted.unmount()).not.toThrow();
+  });
+
   it.each(['current', 'legacy'])('keeps inline mounts in order with %s pointer listeners', (listenerAPI) => {
     let change: (() => void) | undefined;
     const register = (listener: () => void) => { change = listener; };
@@ -117,24 +124,26 @@ describe('coarse control sizes', () => {
     }
   });
 
-  it('clears a coarse-only size on targets that implement only setProperty', () => {
+  it.each([true, false])('restores a coarse-only size when its prior value is readable: %s', hasGetter => {
     const pointer = new EventTarget() as EventTarget & { matches: boolean };
     pointer.matches = true;
     vi.stubGlobal('matchMedia', () => pointer);
     const original = touchTheme();
     const theme = { ...original, tokens: { ...original.tokens, control: { coarseSize: original.tokens.control.coarseSize } } };
-    const inline = new Map<string, string>();
     const key = '--uifn-control-size-md';
+    const inline = new Map([[key, hasGetter ? '' : '1rem']]);
+    const setProperty = (name: string, value: string) => inline.set(name, value);
+    const style = hasGetter ? { setProperty, getPropertyValue: (name: string) => inline.get(name) ?? '' } : { setProperty };
     try {
-      const mounted = mountTheme(theme, { root: { style: { setProperty: (name, value) => inline.set(name, value) } } });
-      expect(inline.get(key)).toBe('2.75rem');
+      const mounted = mountTheme(theme, { root: { style } });
+      expect(inline.get(key)).toBe(hasGetter ? '2.75rem' : '1rem');
       pointer.matches = false;
       pointer.dispatchEvent(new Event('change'));
-      expect(inline.get(key)).toBe('');
+      expect(inline.get(key)).toBe(hasGetter ? '' : '1rem');
       pointer.matches = true;
       pointer.dispatchEvent(new Event('change'));
       mounted.unmount();
-      expect(inline.get(key)).toBe('');
+      expect(inline.get(key)).toBe(hasGetter ? '' : '1rem');
     } finally {
       vi.unstubAllGlobals();
     }

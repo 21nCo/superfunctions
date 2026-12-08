@@ -6,7 +6,7 @@ type ThemeVariable = `--uifn-${string}`;
 type ThemeVariables = Readonly<Record<ThemeVariable, string>>;
 type Declaration = { value: string; priority?: string };
 type MountedControl = () => Declaration | undefined;
-type ControlStack = { original: Declaration; mounts: MountedControl[] };
+type ControlStack = { original: Declaration | undefined; mounts: MountedControl[] };
 
 // Only an opted-in control size (and later mounts over it) needs live ownership.
 const mountedControls = new WeakMap<StyleTarget, Map<ThemeVariable, ControlStack>>();
@@ -20,12 +20,14 @@ export function controlSizeOverrides(vars: ThemeVariables): Record<ThemeVariable
   return overrides;
 }
 
-function readDeclaration(style: StyleTarget, name: ThemeVariable): Declaration {
-  return { value: style.getPropertyValue?.(name) ?? '', priority: style.getPropertyPriority?.(name) };
+function readDeclaration(style: StyleTarget, name: ThemeVariable): Declaration | undefined {
+  const value = style.getPropertyValue?.(name);
+  return value === undefined ? undefined : { value, priority: style.getPropertyPriority?.(name) };
 }
 
-function writeDeclaration(style: StyleTarget, name: ThemeVariable, declaration: Declaration) {
-  if (declaration.value === '' && style.removeProperty) style.removeProperty(name);
+function writeDeclaration(style: StyleTarget, name: ThemeVariable, declaration: Declaration | undefined) {
+  if (!declaration) style.removeProperty?.(name);
+  else if (declaration.value === '' && style.removeProperty) style.removeProperty(name);
   else style.setProperty(name, declaration.value, declaration.priority);
 }
 
@@ -73,12 +75,18 @@ export function mountInlineThemeVars(
   applyAttributes: () => void,
 ): () => void {
   const overrides = controlSizeOverrides(vars);
+  if (!style.getPropertyValue) {
+    // A coarse-only value needs a readable declaration to fall back to.
+    for (const name of Object.keys(overrides) as ThemeVariable[]) {
+      if (vars[name] === undefined) delete overrides[name];
+    }
+  }
   const pointer = Object.keys(overrides).length ? environment.matchMedia?.(COARSE_POINTER_QUERY) : undefined;
   const names = Object.keys({ ...overrides, ...vars }) as ThemeVariable[];
   const originals = names.map(name => [name, readDeclaration(style, name)] as const);
   const stacks = mountedControls.get(style) ?? new Map<ThemeVariable, ControlStack>();
   const controls = new Map<ThemeVariable, MountedControl>();
-  const previous = new Map<ThemeVariable, Declaration>();
+  const previous = new Map<ThemeVariable, Declaration | undefined>();
   let mounted = true;
   const stop = listenForPointerChanges(pointer, () => {
     if (!mounted) return;
