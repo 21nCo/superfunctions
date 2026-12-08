@@ -1005,7 +1005,8 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const contextDigest = sha256(JSON.stringify(frozen, null, 2));
     const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test", "value", contextDigest.slice(0, 4)];
     const changedPaths = ["src/diff.ts", "src/findings.ts"];
-    const missingPath = "src/diff-missing.ts";
+    const missingPath = "src/[REDACTED]-missing.ts";
+    const unverifiedPath = "src/diff-missing.ts";
     const unchangedPath = "test/value.test.ts";
     const inspectedPaths = [...changedPaths, unchangedPath];
     const uninspected = [{ scope: changedPaths[0], reason: "More checks are needed." }];
@@ -1041,7 +1042,11 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
         const requirement = { ...raw.requirements[0], sources: [source] };
         raw.requirements = [{ ...requirement, id: "R-diff" }, { ...requirement, id: linkedRequirementId, statement: "Keep the fixture stable" }];
         raw.assessments = raw.requirements.map(({ id }) => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [evidenceIds[1], contextEvidence.id] }));
-        return { ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems, inspectedPaths, uninspected, events: [event] };
+        return {
+          ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems,
+          inspectedPaths: missingInRequirements ? [...inspectedPaths, unverifiedPath] : inspectedPaths,
+          uninspected, events: [event],
+        };
       },
       b: () => slotOutput({ evidence: [evidenceItems[0]], findings: [{ ...finding(linkedTitle, "high", evidenceIds[0]), requirementIds: [linkedRequirementId] }], inspectedPaths }),
     } });
@@ -1050,7 +1055,7 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     const setup = coordinator(harness, { contexts, environment, execution }, changedPaths);
     setup.source.verifyAnchor = async (_root, raw) => {
       const ref = raw as typeof anchor;
-      return ref.commit === head && inspectedPaths.includes(ref.path)
+      return ref.commit === head && (changedPaths.includes(ref.path) || ref.path === unchangedPath)
         && (!ref.symbol || (ref.path === unchangedPath && "function diffLines() {}".includes(ref.symbol)));
     };
     const result = await setup.coordinator.run(request(panelPolicy));
@@ -1069,17 +1074,23 @@ describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
     expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
       findings: [{ title: redacted, fingerprint: findingFromA.fingerprint, evidenceIds: storedIds, anchor: lineAnchor }],
       evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
-      inspectedPaths, uninspected, events,
+      inspectedPaths: missingInRequirements ? [...inspectedPaths, expect.any(String)] : inspectedPaths, uninspected, events,
     } });
     for (const slotRun of result.report.slotRuns) {
       expect(slotRun.outputDigest).toBe(sha256((await setup.artifacts.get(slotRun.outputArtifact!))!));
     }
     const persisted = await slotDocument(setup, result.reportArtifact) as unknown as typeof result.report;
     if (missingInRequirements) {
-      expect(persisted.coverageReasons).toContain("REVIEWFN_REPORT_INVALID /requirementsReport: Changed path src/[REDACTED]-missing.ts has no inspected or explicitly uninspected scope.");
-      expect(result.validation.issues.map(issue => issue.message)).toEqual([
-        `Changed path ${missingPath} has no inspected or explicitly uninspected scope.`,
-      ]);
+      const slotPaths = (document.output as HarnessOutput).inspectedPaths;
+      const missingReason = `Changed path ${missingPath} has no inspected or explicitly uninspected scope.`;
+      expect(slotPaths).not.toContain(missingPath);
+      expect(slotPaths).not.toContain(unverifiedPath);
+      expect(persisted.requirementsReport?.inspectedPaths).toEqual(slotPaths);
+      expect(persisted.coverageReasons).toContain(`REVIEWFN_REPORT_INVALID /requirementsReport: ${missingReason}`);
+      expect(result.validation.issues.map(issue => issue.message)).toContain(missingReason);
+      expect(await validatePanelReport(persisted, policy, {
+        sourceControl: setup.source, root: repo, context: frozen, artifacts: setup.artifacts, panelPolicy,
+      })).toEqual(result.validation);
     }
     expect(persisted.coverageReasons).toContain("Slot a did not inspect src/[REDACTED].ts: More checks are needed.");
     expect(persisted.coverageReasons.join("\n")).not.toContain("src/diff");

@@ -153,13 +153,23 @@ export function createSlotIdDigest(): SlotIdDigest {
   };
 }
 
+const REDACTED_ID_PREFIX = "[REDACTED]~";
+
+function maskedId(value: string, digest: SlotIdDigest): string {
+  return REDACTED_ID_PREFIX + digest(value);
+}
+
+/** An absolute placeholder cannot name a repository-relative path. */
+function maskedPath(value: string, digest: SlotIdDigest): string {
+  return `/${maskedId(value, digest)}`;
+}
+
 /** The same raw ID must resolve identically even in a slot that only references it. */
 function redactId(value: unknown, secrets: readonly string[], slotIdDigest: SlotIdDigest): unknown {
   if (typeof value !== "string") return redactJson(value, secrets);
-  const prefix = "[REDACTED]~";
   // Reserve the encoded namespace so raw IDs cannot impersonate a redacted ID in another slot.
-  if (!value.startsWith(prefix) && !changesUnderRedaction(value, secrets)) return value;
-  return prefix + slotIdDigest(value);
+  if (!value.startsWith(REDACTED_ID_PREFIX) && !changesUnderRedaction(value, secrets)) return value;
+  return maskedId(value, slotIdDigest);
 }
 
 /** Keep a verified line anchor that covers the passage, or locate the first literal occurrence. */
@@ -282,6 +292,18 @@ interface FieldRedactionContext {
   slotIdDigest: SlotIdDigest;
 }
 
+/** A spelling produced by redaction is not evidence, even when it occurs literally in the reviewed input. */
+function maskRejectedReference(kind: ReferenceKind, raw: ReferenceRecord, redacted: ReferenceRecord, digest: SlotIdDigest): ReferenceRecord {
+  if (kind === "source") {
+    if (typeof raw.sourceId !== "string" || (raw.sourceId === redacted.sourceId && raw.anchor === redacted.anchor && raw.excerpt === redacted.excerpt)) return redacted;
+    // Excerpts can verify independently of the line anchor, so remove the excerpt and invalidate the anchor.
+    const { excerpt: _excerpt, ...rest } = redacted;
+    return { ...rest, sourceId: maskedId(raw.sourceId, digest), anchor: "[REDACTED]" };
+  }
+  if (typeof raw.commit !== "string" || typeof raw.path !== "string" || (raw.commit === redacted.commit && raw.path === redacted.path && raw.symbol === redacted.symbol)) return redacted;
+  return { ...redacted, commit: maskedId(raw.commit, digest), path: raw.path === redacted.path ? raw.path : maskedPath(raw.path, digest) };
+}
+
 function redactField(value: unknown, policy: FieldPolicy, context: FieldRedactionContext, verifiedIdentity?: string): unknown {
   const { secrets, known, slotIdDigest } = context;
   if (policy === "slotId") return redactId(value, secrets, slotIdDigest);
@@ -292,7 +314,9 @@ function redactField(value: unknown, policy: FieldPolicy, context: FieldRedactio
     const source = policy.identity;
     const keep = typeof value === "string" && (source === "reference" ? value === verifiedIdentity
       : known[source]?.has(value) || (source === "scopes" && known.paths?.has(value)));
-    return keep ? value : redactJson(value, secrets);
+    if (keep) return value;
+    if (source === "reference" || !changesUnderRedaction(value, secrets)) return redactJson(value, secrets);
+    return source === "paths" || source === "scopes" ? maskedPath(value, slotIdDigest) : maskedId(value, slotIdDigest);
   }
   if ("list" in policy) {
     if (Array.isArray(value)) return value.map(item => redactField(item, policy.list, context));
@@ -301,7 +325,7 @@ function redactField(value: unknown, policy: FieldPolicy, context: FieldRedactio
   if (!value || typeof value !== "object" || Array.isArray(value)) return redactJson(value, secrets);
   const record = value as ReferenceRecord;
   const verified = policy.reference ? verifyReference(policy.reference, record, secrets, known) : undefined;
-  return Object.fromEntries(Object.entries(verified ? verified.record : record).map(([key, field]) => {
+  const redacted = Object.fromEntries(Object.entries(verified?.record ?? record).map(([key, field]) => {
     const fieldPolicy = Object.hasOwn(policy.fields, key) ? policy.fields[key] : undefined;
     const extra = !fieldPolicy && policy.freeformExtras;
     return [
@@ -309,6 +333,7 @@ function redactField(value: unknown, policy: FieldPolicy, context: FieldRedactio
       redactField(field, fieldPolicy ?? (extra ? "freeform" : "text"), context, verified?.identities[key]),
     ];
   }));
+  return policy.reference && !verified ? maskRejectedReference(policy.reference, record, redacted, slotIdDigest) : redacted;
 }
 
 export function redactHarnessEvents(events: readonly NormalizedRunEvent[], secrets: readonly string[]): NormalizedRunEvent[] {

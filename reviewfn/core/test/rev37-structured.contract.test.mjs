@@ -11,6 +11,8 @@ import { createSlotIdDigest, redactHarnessOutput, verifyHarnessReferences } from
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
 const context = JSON.parse(readFileSync(new URL("./fixtures/rev37-source-context.json", import.meta.url), "utf8"));
+const maskedIdPattern = /^\[REDACTED\]~[a-f\d]{64}$/;
+const maskedPathPattern = /^\/\[REDACTED\]~[a-f\d]{64}$/;
 const harness = {
   async run(credential) {
     const output = structuredClone(fixture);
@@ -195,29 +197,34 @@ test("keeps known references in their typed fields and redacts unknown reference
   assert.deepEqual(output.evidence[2].source, firstPassage);
   assert.equal(output.evidence[3].receiptId, receiptId);
   assert.equal(output.evidence[4].artifactDigest, artifactDigest);
-  assert.equal(output.evidence[5].artifactDigest, "[REDACTED]" + "00".repeat(30));
+  assert.match(output.evidence[5].artifactDigest, maskedIdPattern);
   assert.equal(output.evidence[6].code.symbol, "[REDACTED]Missing");
-  assert.equal(output.evidence[7].code.path, "[REDACTED]/missing.[REDACTED].ts");
-  assert.deepEqual(output.evidence[8].code, { path: "[REDACTED]/value.[REDACTED].ts", commit: code.code.commit, symbol: "[REDACTED]Lines" });
+  assert.match(output.evidence[6].code.commit, maskedIdPattern);
+  assert.match(output.evidence[7].code.path, maskedPathPattern);
+  assert.match(output.evidence[8].code.path, maskedPathPattern);
+  assert.equal(output.evidence[8].code.symbol, "[REDACTED]Lines");
   assert.deepEqual(output.evidence[9].code, raw.evidence[9].code);
   assert.deepEqual(output.evidence[10].code, { ...output.evidence[8].code, startLine: 1, endLine: 2 });
-  assert.deepEqual(output.requirements[0].sources, [
-    firstPassage, { sourceId, anchor: "L4-6" }, firstPassage,
-    { sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Other [REDACTED]" },
-    { sourceId: "[REDACTED]:unknown", anchor: "[REDACTED]" },
-    { ...cleanExcerpt, anchor: "[REDACTED] label" },
-  ]);
+  const [first, covering, trailingNewline, rejectedExcerpt, unknownSource, unusedLocator] = output.requirements[0].sources;
+  assert.deepEqual([first, covering, trailingNewline], [firstPassage, { sourceId, anchor: "L4-6" }, firstPassage]);
+  assert.deepEqual(unusedLocator, { ...cleanExcerpt, anchor: "[REDACTED] label" });
+  for (const rejected of [rejectedExcerpt, unknownSource]) {
+    assert.match(rejected.sourceId, maskedIdPattern);
+    assert.equal(rejected.excerpt, undefined);
+    assert.equal(sourceValid(rejected), false);
+  }
   assert.deepEqual(output.assessments[0].waiverReference, firstPassage);
   const sources = output.requirements[0].sources.slice(0, 3);
   assert.ok([output.evidence[2].source, ...sources, output.assessments[0].waiverReference].every(sourceValid));
   for (const sourceContent of [undefined, () => "Fixture heading"]) {
     const withoutPassage = redactHarnessOutput(raw, secrets, { source: sourceValid, sourceContent });
-    assert.deepEqual(withoutPassage.evidence[2].source, {
-      sourceId: "[REDACTED]:fixture", anchor: "[REDACTED]", excerpt: "Add a [REDACTED]\r\nKeep the fixture",
-    });
+    const rejected = withoutPassage.evidence[2].source;
+    assert.match(rejected.sourceId, maskedIdPattern);
+    assert.equal(rejected.excerpt, undefined);
+    assert.equal(sourceValid(rejected), false);
   }
   assert.deepEqual(output.findings[0].anchor, lineAnchor);
-  assert.deepEqual(output.inspectedPaths, [changed, unchanged, "[REDACTED]/missing.[REDACTED].ts"]);
+  assert.deepEqual(output.inspectedPaths, [changed, unchanged, output.evidence[7].code.path]);
   assert.deepEqual(output.uninspected, [{ scope: unchanged, reason: "[REDACTED]" }]);
   assert.deepEqual(output.events[0].data, { nested: [{ "[REDACTED]": "Echo [REDACTED]" }] });
 });
@@ -267,6 +274,50 @@ test("redacts colliding IDs without changing link targets or resolving a danglin
   }
 });
 
+test("redaction cannot turn rejected references into verified evidence", async () => {
+  const credential = "sample-private-value";
+  const secrets = [credential];
+  const [source] = context.sources;
+  const policy = { ...DEFAULT_POLICY, sourceAuthority: { ...DEFAULT_POLICY.sourceAuthority, waiverAuthorities: [source.id] } };
+  const sourceValid = sourceReferenceChecker(context, policy);
+  const ref = { sourceId: source.id, anchor: "L1", excerpt: `Sanitized result: ${credential}` };
+  const claimedPath = `src/${credential}.ts`;
+  const changedPath = "src/[REDACTED].ts";
+  const anchor = { ...fixture.evidence[0].code, path: claimedPath };
+  const pathValid = path => path === changedPath;
+  const anchorValid = item => item.commit === anchor.commit && pathValid(item.path);
+  const receiptId = `check-${credential}`;
+  const receiptIds = new Set(["check-[REDACTED]"]);
+  const raw = {
+    ...fixture,
+    requirements: [{ ...fixture.requirements[0], sources: [ref] }],
+    assessments: [{ ...fixture.assessments[0], status: "not_applicable", waiverReference: ref }],
+    evidence: [{ ...fixture.evidence[0], code: anchor }, { ...fixture.evidence[2], source: ref }, { ...fixture.evidence[3], receiptId }],
+    findings: [{ ...fixture.findings[0], anchor }],
+    inspectedPaths: [claimedPath],
+    uninspected: [{ scope: claimedPath, reason: "Unable to inspect" }],
+  };
+  const verified = await verifyHarnessReferences(raw, secrets, { anchor: async item => anchorValid(item), path: async path => pathValid(path) });
+  const output = JSON.parse(JSON.stringify(redactHarnessOutput(raw, secrets, {
+    ...verified, source: sourceValid, scopes: new Set([changedPath]), receiptIds,
+  })));
+  const waiverValid = item => policy.sourceAuthority.waiverAuthorities.includes(item.sourceId) && sourceValid(item);
+  assert.ok(waiverValid({ ...ref, excerpt: "Sanitized result: [REDACTED]" }), "the literal replacement is authorized by the fixture");
+  assert.equal(sourceValid(ref), false);
+  assert.equal(output.assessments[0].status, "not_applicable");
+  assert.deepEqual({
+    requirement: sourceValid(output.requirements[0].sources[0]),
+    evidence: sourceValid(output.evidence[1].source),
+    waiver: waiverValid(output.assessments[0].waiverReference),
+    inspected: output.inspectedPaths.some(pathValid),
+    uninspected: output.uninspected.some(item => pathValid(item.scope)),
+    code: anchorValid(output.evidence[0].code),
+    finding: anchorValid(output.findings[0].anchor),
+    receipt: receiptIds.has(output.evidence[2].receiptId),
+  }, { requirement: false, evidence: false, waiver: false, inspected: false, uninspected: false, code: false, finding: false, receipt: false });
+  assert.ok(!JSON.stringify(output).includes(credential));
+});
+
 test("does not trust a reference probe that finishes after cancellation", async () => {
   const raw = structuredClone(fixture);
   const controller = new AbortController();
@@ -276,8 +327,8 @@ test("does not trust a reference probe that finishes after cancellation", async 
     path: async () => assert.fail("Cancellation should prevent the next probe"),
   }, controller.signal);
   const output = redactHarnessOutput(raw, secrets, verified);
-  assert.equal(output.evidence[0].code.path, "src/[REDACTED].ts");
-  assert.deepEqual(output.inspectedPaths, ["src/[REDACTED].ts"]);
+  assert.match(output.evidence[0].code.path, maskedPathPattern);
+  assert.deepEqual(output.inspectedPaths, [output.evidence[0].code.path]);
 });
 
 for (const pending of ["anchor", "path"]) {
@@ -303,7 +354,7 @@ for (const pending of ["anchor", "path"]) {
     assert.deepEqual(getEventListeners(controller.signal, "abort"), []);
     assert.deepEqual(probes, pending === "anchor" ? ["anchor"] : ["anchor", "path"]);
     const output = redactHarnessOutput(fixture, secrets, verified);
-    assert.equal(output.evidence[0].code.path, "src/[REDACTED].ts");
-    assert.deepEqual(output.inspectedPaths, ["src/[REDACTED].ts"]);
+    assert.match(output.evidence[0].code.path, maskedPathPattern);
+    assert.deepEqual(output.inspectedPaths, [output.evidence[0].code.path]);
   });
 }
