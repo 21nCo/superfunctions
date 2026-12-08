@@ -113,6 +113,28 @@ test('uses SQLite lookup order and binds names with SQL punctuation', async (t) 
   }
 });
 
+test('rejects qualified lookups that match a differently named catalog', async (t) => {
+  const { query } = openNodeSqlite(t, [`
+    ATTACH ':memory:' AS cafe;
+    ATTACH ':memory:' AS "café";
+    CREATE TABLE cafe.entry (id INTEGER PRIMARY KEY);
+    CREATE TABLE "café".entry (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) ON DELETE RESTRICT);
+  `]);
+  const mapping = { table: 'entry', schema: 'CAFé', columns: {} };
+  const native = await readSqliteModel(query, mapping);
+  assert.equal(native.status, 'ok');
+  assert.equal(native.inspection.schema, 'café');
+  assert.equal(native.inspection.foreignKeys[0].onDelete, 'RESTRICT');
+
+  const widenedCollation = rewriteQuery(query,
+    ['t.schema = r.schema COLLATE NOCASE', "t.schema IN ('cafe', 'café')"],
+    ['d.name = r.schema COLLATE NOCASE', "d.name IN ('cafe', 'café')"]);
+  for (const name of ['entry', 'missing']) {
+    await assert.rejects(readSqliteModel(widenedCollation, { ...mapping, table: name }),
+      { message: 'SQLite catalog metadata did not match the requested schema' }, name);
+  }
+});
+
 test('rejects missing SQLite metadata and keeps hidden target columns unresolved', async (t) => {
   const bomTable = 'bom_reference';
   const { query } = openNodeSqlite(t, [...seedStatements, `

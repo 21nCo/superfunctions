@@ -161,6 +161,14 @@ async function readMetadata(
   }
   const result = metadata as Record<string, unknown>;
   if (result.catalogLookupVerified !== 1) throw new Error('Could not verify the SQLite catalog lookup order');
+  if (mapping.schema !== undefined) {
+    // A connection can redefine NOCASE. SQLite's native catalog lookup folds only ASCII case.
+    const requestedSchema = foldIdentifier(mapping.schema);
+    const candidates = result.name === null ? result.attachedSchemas : [result.schema];
+    if (!Array.isArray(candidates) || !candidates.every((schema) => isName(schema) && foldIdentifier(schema) === requestedSchema)) {
+      throw new Error('SQLite catalog metadata did not match the requested schema');
+    }
+  }
   return result;
 }
 
