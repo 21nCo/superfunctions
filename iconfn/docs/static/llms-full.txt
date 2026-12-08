@@ -198,7 +198,7 @@ for all options and the license policy.
 ## Install
 
 ```sh
-npm install -D @iconfn/cli @iconfn/core
+npm install @iconfn/core @iconify-json/lucide
 ```
 
 ## Pages
