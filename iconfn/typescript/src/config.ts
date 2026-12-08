@@ -7,9 +7,10 @@ import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 export interface IconFnConfig {
   $schema?: string;
   icons: Array<string | { icon: string; name: string }>;
-  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string }>;
+  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string; importPath?: string }>;
   allowLicenses?: string[];
   spriteUrl?: string;
+  check?: { include?: string[]; stringProps?: string[] };
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
