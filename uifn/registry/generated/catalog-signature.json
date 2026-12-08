@@ -3,6 +3,6 @@
   "algorithm": "Ed25519",
   "domain": "uifn-registry-v2",
   "keyId": "a72cc93c0e85e7af79cf582c",
-  "catalogSha256": "389af2463656ba3a0823e4feb8c5efeb1845cc9d775492a1d7163272000308f1",
-  "signatureBase64": "KsniyMuU/ZCWWjID/4c2tybcdydWR+yJ9kqY92YIenyvo5zlkwRYS7UxqDvnEneo0TUx5I3WkVS/ddcGw8ovBA=="
+  "catalogSha256": "018c90731b85f1955e1cb0e0012a636395eb25930f0a8c0790f7280d9c9dab87",
+  "signatureBase64": "mFwgwSDiX+djdoEtEB66fKLWYOFRji2z6X3FevHz8yAEf/5D2J8BlM2DdmxZXY7j/vqJRq+qAvcGaRi0QzT3Ag=="
 }
