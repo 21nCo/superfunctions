@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Update the exact tokens dependency for contrast validation.
+
 ## 0.0.7
 
 - Generate light and dark themes from supplied brand colors and validate text contrast.

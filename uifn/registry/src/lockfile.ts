@@ -69,13 +69,18 @@ export function emptyLockFile(catalogSha256: string, signatureKeyId: string): Ui
 }
 
 export function readLockFile(rootDir: string, fallback?: { catalogSha256: string; signatureKeyId: string }): UifnLockFile {
+  return readLockSnapshot(rootDir, fallback).lockfile;
+}
+
+export function readLockSnapshot(rootDir: string, fallback?: { catalogSha256: string; signatureKeyId: string }): { lockfile: UifnLockFile; sha256?: string } {
   const pathname = lockfilePath(rootDir);
-  if (!existsSync(pathname)) return emptyLockFile(fallback?.catalogSha256 ?? '', fallback?.signatureKeyId ?? '');
-  const parsed = JSON.parse(readFileSync(pathname, 'utf8')) as UifnLockFile;
+  if (!existsSync(pathname)) return { lockfile: emptyLockFile(fallback?.catalogSha256 ?? '', fallback?.signatureKeyId ?? '') };
+  const source = readFileSync(pathname);
+  const parsed = JSON.parse(source.toString('utf8')) as UifnLockFile;
   if (parsed.schemaVersion !== 2 || parsed.registry !== 'https://uifn.dev/registry' || typeof parsed.items !== 'object') {
     throw Object.assign(new Error('Unsupported or malformed uifn registry lock file.'), { code: 'UIFN_REGISTRY_LOCK_INVALID' });
   }
-  return parsed;
+  return { lockfile: parsed, sha256: checksumContent(source) };
 }
 
 export function selectedFromLock(lockfile: UifnLockFile): UifnSelectedComponentsFile {
