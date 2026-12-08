@@ -84,6 +84,8 @@ const active = profiles.active;
 
 After a change, `lastPersistenceSucceeded === false` means the change is available in memory for this session. `true` means the configured adapter accepted the latest snapshot. The lifetime of that snapshot depends on the adapter. The value starts as `undefined`, and actions that make no change leave it as it was. Storage adapters can report a failed write or removal by returning `false` or throwing.
 
+Before writing, the store compares the current storage bytes with the snapshot it last loaded or saved. If another tab wrote a different snapshot, the store keeps the local change in memory and reports `lastPersistenceSucceeded === false`. Create a new store to load the latest saved profiles. The comparison and the write use separate synchronous calls to the storage adapter.
+
 `serializeAppearance` writes one appearance as `{ schemaVersion: 1, appearance }`. `parseAppearance` restores known choices, falls back to defaults for invalid or removed choices, and reports repairs with their field paths. Extra fields from newer versions are ignored and reported. The store exposes repairs from loading and preserves the stored appearance when you rename or select a profile. The store loads readable profiles from newer versions and keeps their stored JSON intact. Changes to a newer collection or made after a failed initial read last for the current session. A custom storage adapter returns `null` for a missing key and `undefined` when a read fails. Apply your product policy with `resolveAppearance` before using a profile's appearance.
 
 ## Apply appearance before first paint

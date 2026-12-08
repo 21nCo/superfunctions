@@ -250,22 +250,31 @@ export function createProfileStore(
 
   // Rewriting a newer version could lose data even when its known fields are readable.
   const canPersist = serialized !== undefined && !futureSchema;
+  let persistedSnapshot = serialized;
+  let mutationVersion = 0;
+  let persisting = false;
   let lastPersistenceSucceeded: boolean | undefined;
 
   function persist() {
-    if (!canPersist) {
-      lastPersistenceSucceeded = false;
-      return;
-    }
+    mutationVersion += 1;
+    lastPersistenceSucceeded = false;
+    if (!canPersist || persisting) return;
+
+    persisting = true;
     try {
-      let result: unknown;
-      if (rows.size === 0) result = storage.remove(key);
-      else {
-        const profiles = [...rows.values()].map(row => row.original ?? row.profile);
-        result = storage.set(key, JSON.stringify({ ...stored, schemaVersion: SCHEMA_VERSION, activeId, profiles }));
+      if (storage.get(key) !== persistedSnapshot) return;
+      const writeVersion = mutationVersion;
+      const snapshot = rows.size === 0 ? null : JSON.stringify({
+        ...stored, schemaVersion: SCHEMA_VERSION, activeId, profiles: [...rows.values()].map(row => row.original ?? row.profile),
+      });
+      const result: unknown = snapshot === null ? storage.remove(key) : storage.set(key, snapshot);
+      if (result !== false) {
+        persistedSnapshot = snapshot;
+        // An adapter can trigger another mutation while committing this snapshot.
+        lastPersistenceSucceeded = mutationVersion === writeVersion;
       }
-      lastPersistenceSucceeded = result !== false;
-    } catch { lastPersistenceSucceeded = false; }
+    } catch { /* Keep changes usable in memory. */ }
+    finally { persisting = false; }
   }
 
   function requireProfile(id: string): AppearanceProfile {

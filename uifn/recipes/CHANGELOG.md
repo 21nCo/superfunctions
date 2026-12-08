@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
 ## 0.0.11
 
 - Update exact UIfn package versions for the profile persistence change.

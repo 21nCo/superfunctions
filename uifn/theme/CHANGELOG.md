@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Keep stale appearance profile changes in memory when storage contains a newer snapshot.
+
 ## 0.0.11
 
 - Report whether the configured storage adapter accepted the last appearance profile change.
