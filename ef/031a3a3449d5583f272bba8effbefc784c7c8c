@@ -1,0 +1,19 @@
+package-lock.json
+  s_a5fa115528c1a9::t_50263825378a96 22728,66447,68794,68799,73530,73542
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef031a3a3449d5583f272bba8effbefc784c7c8c",
+  "prompts": {},
+  "sessions": {
+    "s_a5fa115528c1a9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "97263a8c-4543-419b-97c0-449843c63730",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

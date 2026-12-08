@@ -1,0 +1,33 @@
+iconfn/typescript/src/targets/svelte.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 2,50
+iconfn/typescript/src/resolve.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 41,104-111,159,172-174,210,218
+iconfn/typescript/src/targets/component-file.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 1-14
+iconfn/typescript/src/targets/react.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 2,65
+iconfn/typescript/src/catalog.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 4,40,45,56,59-60,62
+iconfn/typescript/src/targets/svg.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 2,13
+iconfn/typescript/test/catalog.test.ts
+  s_79ecff1a9a0c10::t_dd851342b972a1 23-27,31,81,100,102-107,118-119,132-133,177-182,184-185,221
+iconfn/typescript/src/add.ts
+  s_79ecff1a9a0c10::t_10fa1d1010722c 6,8,41-43,54-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70e3be13cf6d0639b4fd52e5f88bd8816d4780ab",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

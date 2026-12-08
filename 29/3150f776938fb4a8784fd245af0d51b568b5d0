@@ -1,0 +1,31 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_89dbcbe948583a::t_40d8c979c4d417 7,711-716,790-796
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_a2d0caf47f895b::t_b693f9a9b91faa 116-117,119,127,132-150
+packages/cli/src/utils/introspection.ts
+  s_89dbcbe948583a::t_b7f1adb0c317d9 330-353,357,375-376
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "293150f776938fb4a8784fd245af0d51b568b5d0",
+  "prompts": {},
+  "sessions": {
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a2d0caf47f895b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f42a883b-d994-45f0-9b50-18c88fcefc8f",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

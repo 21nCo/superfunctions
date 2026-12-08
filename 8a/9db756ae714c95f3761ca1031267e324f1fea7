@@ -1,0 +1,23 @@
+package-lock.json
+  s_6cb6475f9bda75::t_d2cdb175b28e81 21559,21939,22293,23406,23480,23522,46299,46838,59620,59696,66010-66013,67999,68002-68003,68017,68020,68022,68298,68301-68302,68358,68361-68362,69692-69693,70077,70600,70603,71109,71113,74210,74226,74229-74230
+uifn/registry/src/plan.ts
+  s_6cb6475f9bda75::t_c571823ac698e7 126
+uifn/registry/src/preset/compiler.ts
+  s_6cb6475f9bda75::t_253f09bef554b1 284,286-287,293,295-296,301-302,304-305
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a9db756ae714c95f3761ca1031267e324f1fea7",
+  "prompts": {},
+  "sessions": {
+    "s_6cb6475f9bda75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25015-d25f-7600-bfe3-a2ff201547ee",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

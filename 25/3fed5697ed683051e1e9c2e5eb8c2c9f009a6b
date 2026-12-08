@@ -1,0 +1,589 @@
+datafn/admin/README.md
+  s_0b69746b0c6e0a::t_569f1f8afa896f 1-19
+datafn/admin/package.json
+  s_0b69746b0c6e0a::t_231794c862e796 3
+iconfn/packages/react-19-test/package.json
+  s_0b69746b0c6e0a::t_7f42ebef081139 1-11
+iconfn/typescript/README.md
+  s_0b69746b0c6e0a::t_6a2ea0d27ab967 17-28
+iconfn/typescript/package.json
+  s_0b69746b0c6e0a::t_e2a031619f2f10 69-76,78,82-87
+iconfn/typescript/src/generate/body.ts
+  s_0b69746b0c6e0a::t_14ad26190a9d2f 68-74,97,127,131-132
+iconfn/typescript/src/generate/core.ts
+  s_0b69746b0c6e0a::t_48a06ecb60fd8e 28-29
+iconfn/typescript/src/targets/index.ts
+  s_0b69746b0c6e0a::t_03d82511e198f5 4,6,16,23
+iconfn/typescript/src/targets/react.ts
+  s_0b69746b0c6e0a::t_955c5e258dc35e 1-82
+iconfn/typescript/src/targets/svelte.ts
+  s_0b69746b0c6e0a::t_211d2b4740e9f5 1-59
+iconfn/typescript/test/__snapshots__/react.test.ts.snap
+  s_0b69746b0c6e0a::t_ea4409fd919dbc 1-117
+iconfn/typescript/test/__snapshots__/svelte.test.ts.snap
+  s_0b69746b0c6e0a::t_55ffaa9321728d 1-110
+iconfn/typescript/test/body.test.ts
+  s_0b69746b0c6e0a::t_3acb6534416ea1 4
+iconfn/typescript/test/fixtures/icon-set.ts
+  s_0b69746b0c6e0a::t_616b320d0d2712 1-35
+iconfn/typescript/test/fixtures/render-react.cjs
+  s_0b69746b0c6e0a::t_292babe33208da 1-81
+iconfn/typescript/test/fixtures/render-svelte.mjs
+  s_0b69746b0c6e0a::t_44f19e5a7c0c9e 1-75
+iconfn/typescript/test/generate.test.ts
+  s_0b69746b0c6e0a::t_bd1a3139011035 9,33,40,269,290
+iconfn/typescript/test/react.test.ts
+  s_0b69746b0c6e0a::t_4162d763079ad2 1-93
+iconfn/typescript/test/svelte.test.ts
+  s_0b69746b0c6e0a::t_d00ad6abb1d9e3 1-114
+mdfn/components-react/package.json
+  s_0b69746b0c6e0a::t_9a6748d52248f3 5
+mdfn/components-solid/package.json
+  s_0b69746b0c6e0a::t_937c1221afe1ad 5
+mdfn/components-svelte/package.json
+  s_0b69746b0c6e0a::t_6941f46509ae8f 5
+mdfn/examples/react/package.json
+  s_0b69746b0c6e0a::t_b276b7387e43da 15
+mdfn/examples/solid/package.json
+  s_0b69746b0c6e0a::t_7601f324e8874d 15
+mdfn/examples/svelte/package.json
+  s_0b69746b0c6e0a::t_11ccb313b8e8fc 16
+package-lock.json
+  s_0b69746b0c6e0a::t_171d7f62670c1f 9415,15768-15776,15791,15795-15800,15807-15814,15829-15957,15968-15989,16006-16104,16115-16204,16213-16282,21994,22374,22728,23841,23915,23957,31357-31360,66446-66449,67160,67163,67374,67377,67383,68435,68438-68439,68453,68456-68458,68734,68737-68739,68794,68797-68799,69911,70128-70131,70145,70149,70510,70513,70724,70727-70729,71036,71039,71250,71270,71273,71484,71487-71489,71545,71548-71549,73530,73533-73535,74646,74663,74666-74667
+superconsole/package.json
+  s_0b69746b0c6e0a::t_da2dd41a478a8c 30-33
+uifn/adapter-kit/CHANGELOG.md
+  s_0b69746b0c6e0a::t_30d72a192c78eb 3,7-10
+uifn/adapter-kit/package.json
+  s_0b69746b0c6e0a::t_bd699913c194a4 3,24
+uifn/bare/CHANGELOG.md
+  s_0b69746b0c6e0a::t_367693048c5834 3,7-10
+uifn/bare/package.json
+  s_0b69746b0c6e0a::t_b8be8adb3ee0e8 3,30,33
+uifn/components-react/CHANGELOG.md
+  s_0b69746b0c6e0a::t_91b00b7112c70a 3,7-10
+uifn/components-react/package.json
+  s_0b69746b0c6e0a::t_d779c3392d49ca 3,19
+uifn/components-solid/CHANGELOG.md
+  s_0b69746b0c6e0a::t_9a2894d71c2a69 3,7-10
+uifn/components-solid/package.json
+  s_0b69746b0c6e0a::t_7da2ea1a699b68 3,19
+uifn/components-svelte/CHANGELOG.md
+  s_0b69746b0c6e0a::t_e787fa54655f0a 3,7-10
+uifn/components-svelte/package.json
+  s_0b69746b0c6e0a::t_9722a4166f25fd 3,21
+uifn/components/CHANGELOG.md
+  s_0b69746b0c6e0a::t_df4c304bb619bc 3,7-10
+uifn/components/package.json
+  s_0b69746b0c6e0a::t_49da0fc845b8d0 3,28-29
+uifn/core/CHANGELOG.md
+  s_0b69746b0c6e0a::t_a3bf7464baa45c 3,7-10
+uifn/core/package.json
+  s_0b69746b0c6e0a::t_7048e5caaf694a 3
+uifn/create/package.json
+  s_0b69746b0c6e0a::t_e080d7d8f8f89f 26-28,31
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_7f1c3e24c6fa91 10
+uifn/dom/CHANGELOG.md
+  s_0b69746b0c6e0a::t_3883b9c03d4f03 3,7-10
+uifn/dom/package.json
+  s_0b69746b0c6e0a::t_c3ec1af4001867 3,28
+uifn/patterns/CHANGELOG.md
+  s_0b69746b0c6e0a::t_1e2d9582b15209 3,7-10
+uifn/patterns/package.json
+  s_0b69746b0c6e0a::t_597e79a442e3ab 3,24
+uifn/react/CHANGELOG.md
+  s_0b69746b0c6e0a::t_bd36c3cb0db6b0 3,7-10
+uifn/react/package.json
+  s_0b69746b0c6e0a::t_a33b22b8e45fa5 3,44-46
+uifn/recipes/CHANGELOG.md
+  s_0b69746b0c6e0a::t_6a86c44af5bb5f 3,7-10
+uifn/recipes/package.json
+  s_0b69746b0c6e0a::t_b773d55baf976c 3,29
+uifn/registry/CHANGELOG.md
+  s_0b69746b0c6e0a::t_f553fad72570dd 3,7-10
+uifn/registry/generated/catalog.json
+  s_0b69746b0c6e0a::t_1b0b7e3d485d26 57,62,67,156,161,166,196,201,206,264,269,274,408,413,418,448,453,458,516,521,526,606,611,616,646,651,656,714,719,724,840,845,850,880,885,890,948,953,958,1020,1025,1030,1060,1065,1070,1128,1133,1138,1209,1214,1219,1249,1254,1259,1317,1322,1327,1434,1439,1444,1474,1479,1484,1542,1547,1552,1632,1637,1642,1672,1677,1682,1740,1745,1750,1848,1853,1858,1888,1893,1898,1956,1961,1966,2028,2033,2038,2068,2073,2078,2136,2141,2146,2208,2213,2218,2248,2253,2258,2316,2321,2326,2469,2474,2479,2509,2514,2519,2577,2582,2587,2730,2735,2740,2770,2775,2780,2838,2843,2848,2982,2987,2992,3022,3027,3032,3090,3095,3100,3180,3185,3190,3220,3225,3230,3288,3293,3298,3468,3473,3478,3508,3513,3518,3576,3581,3586,3702,3707,3712,3742,3747,3752,3810,3815,3820,3945,3950,3955,3985,3990,3995,4053,4058,4063,4179,4184,4189,4219,4224,4229,4287,4292,4297,4386,4391,4396,4426,4431,4436,4494,4499,4504,4584,4589,4594,4624,4629,4634,4692,4697,4702,4845,4850,4855,4885,4890,4895,4953,4958,4963,5088,5093,5098,5128,5133,5138,5196,5201,5206,5268,5273,5278,5308,5313,5318,5376,5381,5386,5466,5471,5476,5506,5511,5516,5574,5579,5584,5682,5687,5692,5722,5727,5732,5790,5795,5800,5844,5849,5854,5884,5889,5894,5952,5957,5962,6069,6074,6079,6109,6114,6119,6177,6182,6187,6258,6263,6268,6298,6303,6308,6366,6371,6376,6510,6515,6520,6550,6555,6560,6618,6623,6628,6726,6731,6736,6766,6771,6776,6834,6839,6844,6924,6929,6934,6964,6969,6974,7032,7037,7042,7149,7154,7159,7189,7194,7199,7257,7262,7267,7383,7388,7393,7423,7428,7433,7491,7496,7501,7599,7604,7609,7639,7644,7649,7707,7712,7717,7806,7811,7816,7846,7851,7856,7914,7919,7924,8013,8018,8023,8053,8058,8063,8121,8126,8131,8247,8252,8257,8287,8292,8297,8355,8360,8365,8454,8459,8464,8494,8499,8504,8562,8567,8572,8634,8639,8644,8674,8679,8684,8742,8747,8752,8850,8855,8860,8890,8895,8900,8958,8963,8968,9066,9071,9076,9106,9111,9116,9174,9179,9184,9273,9278,9283,9313,9318,9323,9381,9386,9391,9480,9485,9490,9520,9525,9530,9588,9593,9598,9759,9764,9769,9799,9804,9809,9867,9872,9877,9921,9926,9931,9961,9966,9971,10029,10034,10039,10137,10142,10147,10177,10182,10187,10245,10250,10255,10362,10367,10372,10402,10407,10412,10470,10475,10480,10551,10556,10561,10591,10596,10601,10659,10664,10669,10776,10781,10786,10816,10821,10826,10884,10889,10894,10974,10979,10984,11014,11019,11024,11082,11087,11092,11172,11177,11182,11212,11217,11222,11280,11285,11290,11415,11420,11425,11455,11460,11465,11523,11528,11533,11622,11627,11632,11662,11667,11672,11730,11735,11740,11829,11834,11839,11869,11874,11879,11937,11942,11947,11991,11996,12001,12031,12036,12041,12099,12104,12109,12162,12167,12172,12202,12207,12212,12270,12275,12280,12360,12365,12370,12400,12405,12410,12468,12473,12478,12558,12563,12568,12598,12603,12608,12666,12671,12676,12828,12833,12838,12868,12873,12878,12936,12941,12946,13053,13058,13063,13093,13098,13103,13161,13166,13171,13215,13220,13225,13255,13260,13265,13323,13328,13333,13431,13436,13441,13471,13476,13481,13539,13544,13549,13647,13652,13657,13687,13692,13697,13755,13760,13765,13917,13922,13927,13957,13962,13967,14025,14030,14035,14133,14138,14143,14173,14178,14183,14241,14246,14251,14295,14300,14305,14335,14340,14345,14403,14408,14413,14529,14534,14539,14569,14574,14579,14637,14642,14647,14691,14696,14701,14731,14736,14741,14762
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_4bbf09b64cf52a 6
+uifn/registry/package.json
+  s_0b69746b0c6e0a::t_7f077c33a97594 3
+uifn/registry/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_48358880b7a35c 59,64,69,158,163,168,198,203,208,266,271,276,410,415,420,450,455,460,518,523,528,608,613,618,648,653,658,716,721,726,842,847,852,882,887,892,950,955,960,1022,1027,1032,1062,1067,1072,1130,1135,1140,1211,1216,1221,1251,1256,1261,1319,1324,1329,1436,1441,1446,1476,1481,1486,1544,1549,1554,1634,1639,1644,1674,1679,1684,1742,1747,1752,1850,1855,1860,1890,1895,1900,1958,1963,1968,2030,2035,2040,2070,2075,2080,2138,2143,2148,2210,2215,2220,2250,2255,2260,2318,2323,2328,2471,2476,2481,2511,2516,2521,2579,2584,2589,2732,2737,2742,2772,2777,2782,2840,2845,2850,2984,2989,2994,3024,3029,3034,3092,3097,3102,3182,3187,3192,3222,3227,3232,3290,3295,3300,3470,3475,3480,3510,3515,3520,3578,3583,3588,3704,3709,3714,3744,3749,3754,3812,3817,3822,3947,3952,3957,3987,3992,3997,4055,4060,4065,4181,4186,4191,4221,4226,4231,4289,4294,4299,4388,4393,4398,4428,4433,4438,4496,4501,4506,4586,4591,4596,4626,4631,4636,4694,4699,4704,4847,4852,4857,4887,4892,4897,4955,4960,4965,5090,5095,5100,5130,5135,5140,5198,5203,5208,5270,5275,5280,5310,5315,5320,5378,5383,5388,5468,5473,5478,5508,5513,5518,5576,5581,5586,5684,5689,5694,5724,5729,5734,5792,5797,5802,5846,5851,5856,5886,5891,5896,5954,5959,5964,6071,6076,6081,6111,6116,6121,6179,6184,6189,6260,6265,6270,6300,6305,6310,6368,6373,6378,6512,6517,6522,6552,6557,6562,6620,6625,6630,6728,6733,6738,6768,6773,6778,6836,6841,6846,6926,6931,6936,6966,6971,6976,7034,7039,7044,7151,7156,7161,7191,7196,7201,7259,7264,7269,7385,7390,7395,7425,7430,7435,7493,7498,7503,7601,7606,7611,7641,7646,7651,7709,7714,7719,7808,7813,7818,7848,7853,7858,7916,7921,7926,8015,8020,8025,8055,8060,8065,8123,8128,8133,8249,8254,8259,8289,8294,8299,8357,8362,8367,8456,8461,8466,8496,8501,8506,8564,8569,8574,8636,8641,8646,8676,8681,8686,8744,8749,8754,8852,8857,8862,8892,8897,8902,8960,8965,8970,9068,9073,9078,9108,9113,9118,9176,9181,9186,9275,9280,9285,9315,9320,9325,9383,9388,9393,9482,9487,9492,9522,9527,9532,9590,9595,9600,9761,9766,9771,9801,9806,9811,9869,9874,9879,9923,9928,9933,9963,9968,9973,10031,10036,10041,10139,10144,10149,10179,10184,10189,10247,10252,10257,10364,10369,10374,10404,10409,10414,10472,10477,10482,10553,10558,10563,10593,10598,10603,10661,10666,10671,10778,10783,10788,10818,10823,10828,10886,10891,10896,10976,10981,10986,11016,11021,11026,11084,11089,11094,11174,11179,11184,11214,11219,11224,11282,11287,11292,11417,11422,11427,11457,11462,11467,11525,11530,11535,11624,11629,11634,11664,11669,11674,11732,11737,11742,11831,11836,11841,11871,11876,11881,11939,11944,11949,11993,11998,12003,12033,12038,12043,12101,12106,12111,12164,12169,12174,12204,12209,12214,12272,12277,12282,12362,12367,12372,12402,12407,12412,12470,12475,12480,12560,12565,12570,12600,12605,12610,12668,12673,12678,12830,12835,12840,12870,12875,12880,12938,12943,12948,13055,13060,13065,13095,13100,13105,13163,13168,13173,13217,13222,13227,13257,13262,13267,13325,13330,13335,13433,13438,13443,13473,13478,13483,13541,13546,13551,13649,13654,13659,13689,13694,13699,13757,13762,13767,13919,13924,13929,13959,13964,13969,14027,14032,14037,14135,14140,14145,14175,14180,14185,14243,14248,14253,14297,14302,14307,14337,14342,14347,14405,14410,14415,14531,14536,14541,14571,14576,14581,14639,14644,14649,14693,14698,14703,14733,14738,14743,14764,14766
+uifn/registry/src/plan.ts
+  s_0b69746b0c6e0a::t_f34ff49a196f4e 126
+uifn/registry/src/preset/compiler.ts
+  s_0b69746b0c6e0a::t_5312b36d846df9 284-287,293-296,301-305
+uifn/release-lanes.json
+  s_0b69746b0c6e0a::t_61e179d52cc994 11-12
+uifn/sf/CHANGELOG.md
+  s_0b69746b0c6e0a::t_0cf4bb0ef3322d 3-6,9
+uifn/sf/package.json
+  s_0b69746b0c6e0a::t_bbf239b9c880ef 3,24
+uifn/solid/CHANGELOG.md
+  s_0b69746b0c6e0a::t_16fd53284f2cf6 3,7-10
+uifn/solid/package.json
+  s_0b69746b0c6e0a::t_24583a491c4590 3,49-51
+uifn/storybook/CHANGELOG.md
+  s_0b69746b0c6e0a::t_4b3d79ea515933 3,7-10
+uifn/storybook/generated/story-inventory.json
+  s_0b69746b0c6e0a::t_504512ee4abfdf 14,16
+uifn/storybook/package.json
+  s_0b69746b0c6e0a::t_8da5f0796516f7 3,45-46
+uifn/storybook/workbenches/react/stories/accordion.stories.tsx
+  s_0b69746b0c6e0a::t_8ef97ada09f01f 12
+uifn/storybook/workbenches/react/stories/alert-dialog.stories.tsx
+  s_0b69746b0c6e0a::t_587feb0bc2050d 12
+uifn/storybook/workbenches/react/stories/angle-slider.stories.tsx
+  s_0b69746b0c6e0a::t_33a3ef392c8dbb 12
+uifn/storybook/workbenches/react/stories/autocomplete.stories.tsx
+  s_0b69746b0c6e0a::t_7cb00788131d4a 12
+uifn/storybook/workbenches/react/stories/avatar.stories.tsx
+  s_0b69746b0c6e0a::t_2778958df84921 12
+uifn/storybook/workbenches/react/stories/badge.stories.tsx
+  s_0b69746b0c6e0a::t_732252fd135001 12
+uifn/storybook/workbenches/react/stories/breadcrumb.stories.tsx
+  s_0b69746b0c6e0a::t_6ebb72bb235ff9 12
+uifn/storybook/workbenches/react/stories/button.stories.tsx
+  s_0b69746b0c6e0a::t_4294b0a776c2c5 12
+uifn/storybook/workbenches/react/stories/card.stories.tsx
+  s_0b69746b0c6e0a::t_a34a743c262399 12
+uifn/storybook/workbenches/react/stories/carousel.stories.tsx
+  s_0b69746b0c6e0a::t_662bbea106a741 12
+uifn/storybook/workbenches/react/stories/checkbox-group.stories.tsx
+  s_0b69746b0c6e0a::t_17be281a20bec4 12
+uifn/storybook/workbenches/react/stories/checkbox.stories.tsx
+  s_0b69746b0c6e0a::t_eb795b007568d0 12
+uifn/storybook/workbenches/react/stories/clipboard.stories.tsx
+  s_0b69746b0c6e0a::t_1108bdb33c62c9 12
+uifn/storybook/workbenches/react/stories/collapsible.stories.tsx
+  s_0b69746b0c6e0a::t_171d1ec1da6692 12
+uifn/storybook/workbenches/react/stories/color-picker.stories.tsx
+  s_0b69746b0c6e0a::t_febfcc43189c16 12
+uifn/storybook/workbenches/react/stories/combobox.stories.tsx
+  s_0b69746b0c6e0a::t_a05908ce1bef06 12
+uifn/storybook/workbenches/react/stories/command.stories.tsx
+  s_0b69746b0c6e0a::t_840a90c002f89e 12
+uifn/storybook/workbenches/react/stories/context-menu.stories.tsx
+  s_0b69746b0c6e0a::t_cb9171e3a12a86 12
+uifn/storybook/workbenches/react/stories/date-input.stories.tsx
+  s_0b69746b0c6e0a::t_43be96ad638de4 12
+uifn/storybook/workbenches/react/stories/date-picker.stories.tsx
+  s_0b69746b0c6e0a::t_772caabfb4e637 12
+uifn/storybook/workbenches/react/stories/dialog.stories.tsx
+  s_0b69746b0c6e0a::t_4c0b4069cc64b1 12
+uifn/storybook/workbenches/react/stories/drawer.stories.tsx
+  s_0b69746b0c6e0a::t_49a37cf11c3f7c 12
+uifn/storybook/workbenches/react/stories/editable.stories.tsx
+  s_0b69746b0c6e0a::t_4c2b8821e66318 12
+uifn/storybook/workbenches/react/stories/field.stories.tsx
+  s_0b69746b0c6e0a::t_077a108c70a29e 12
+uifn/storybook/workbenches/react/stories/fieldset.stories.tsx
+  s_0b69746b0c6e0a::t_3d6480b2a72ef4 12
+uifn/storybook/workbenches/react/stories/file-upload.stories.tsx
+  s_0b69746b0c6e0a::t_d866e4cd18556c 12
+uifn/storybook/workbenches/react/stories/floating-panel.stories.tsx
+  s_0b69746b0c6e0a::t_e58259a10fb670 12
+uifn/storybook/workbenches/react/stories/form.stories.tsx
+  s_0b69746b0c6e0a::t_d907cc971de12a 12
+uifn/storybook/workbenches/react/stories/hover-card.stories.tsx
+  s_0b69746b0c6e0a::t_a9c8b989fb9dbe 12
+uifn/storybook/workbenches/react/stories/image-cropper.stories.tsx
+  s_0b69746b0c6e0a::t_d357371a4e979e 12
+uifn/storybook/workbenches/react/stories/input-group.stories.tsx
+  s_0b69746b0c6e0a::t_7e4337c6769eb1 12
+uifn/storybook/workbenches/react/stories/input.stories.tsx
+  s_0b69746b0c6e0a::t_cf9ecb9ecf7bb8 12
+uifn/storybook/workbenches/react/stories/listbox.stories.tsx
+  s_0b69746b0c6e0a::t_38cde1731d2545 12
+uifn/storybook/workbenches/react/stories/marquee.stories.tsx
+  s_0b69746b0c6e0a::t_8e377ca27c5ab9 12
+uifn/storybook/workbenches/react/stories/menu.stories.tsx
+  s_0b69746b0c6e0a::t_3751fbf6a5a6f2 12
+uifn/storybook/workbenches/react/stories/menubar.stories.tsx
+  s_0b69746b0c6e0a::t_afc79c40a9dab2 12
+uifn/storybook/workbenches/react/stories/meter.stories.tsx
+  s_0b69746b0c6e0a::t_f7b9536281adc9 12
+uifn/storybook/workbenches/react/stories/navigation-menu.stories.tsx
+  s_0b69746b0c6e0a::t_d41403c2f630c2 12
+uifn/storybook/workbenches/react/stories/number-input.stories.tsx
+  s_0b69746b0c6e0a::t_c7579eab3c8810 12
+uifn/storybook/workbenches/react/stories/pagination.stories.tsx
+  s_0b69746b0c6e0a::t_299601407bc18c 12
+uifn/storybook/workbenches/react/stories/password-input.stories.tsx
+  s_0b69746b0c6e0a::t_b58813b1128200 12
+uifn/storybook/workbenches/react/stories/pin-input.stories.tsx
+  s_0b69746b0c6e0a::t_12dfc1979fe5fb 12
+uifn/storybook/workbenches/react/stories/popover.stories.tsx
+  s_0b69746b0c6e0a::t_af90e8ee45fdfd 12
+uifn/storybook/workbenches/react/stories/progress.stories.tsx
+  s_0b69746b0c6e0a::t_fb17741aaabaa8 12
+uifn/storybook/workbenches/react/stories/qr-code.stories.tsx
+  s_0b69746b0c6e0a::t_01f84c81c01fb3 12
+uifn/storybook/workbenches/react/stories/radio-group.stories.tsx
+  s_0b69746b0c6e0a::t_94c344ca8b5d44 12
+uifn/storybook/workbenches/react/stories/rating-group.stories.tsx
+  s_0b69746b0c6e0a::t_39f128e317ae41 12
+uifn/storybook/workbenches/react/stories/scroll-area.stories.tsx
+  s_0b69746b0c6e0a::t_1f064dec738d16 12
+uifn/storybook/workbenches/react/stories/segment-group.stories.tsx
+  s_0b69746b0c6e0a::t_cae3f33d8e3193 12
+uifn/storybook/workbenches/react/stories/select.stories.tsx
+  s_0b69746b0c6e0a::t_93c4a8ec8e7014 12
+uifn/storybook/workbenches/react/stories/separator.stories.tsx
+  s_0b69746b0c6e0a::t_2b16e79d47e1dc 12
+uifn/storybook/workbenches/react/stories/signature-pad.stories.tsx
+  s_0b69746b0c6e0a::t_4696c59d58b00f 12
+uifn/storybook/workbenches/react/stories/skeleton.stories.tsx
+  s_0b69746b0c6e0a::t_c8812d1ce278f6 12
+uifn/storybook/workbenches/react/stories/slider.stories.tsx
+  s_0b69746b0c6e0a::t_a24ef52e17d981 12
+uifn/storybook/workbenches/react/stories/splitter.stories.tsx
+  s_0b69746b0c6e0a::t_18b120bec51c9e 12
+uifn/storybook/workbenches/react/stories/steps.stories.tsx
+  s_0b69746b0c6e0a::t_7408c142a88057 12
+uifn/storybook/workbenches/react/stories/switch.stories.tsx
+  s_0b69746b0c6e0a::t_be37f5f1fe0d98 12
+uifn/storybook/workbenches/react/stories/table.stories.tsx
+  s_0b69746b0c6e0a::t_ace3fcd26bb270 12
+uifn/storybook/workbenches/react/stories/tabs.stories.tsx
+  s_0b69746b0c6e0a::t_9d9b15272280d2 12
+uifn/storybook/workbenches/react/stories/tags-input.stories.tsx
+  s_0b69746b0c6e0a::t_c295287ea01591 12
+uifn/storybook/workbenches/react/stories/textarea.stories.tsx
+  s_0b69746b0c6e0a::t_585b72ecc905c8 12
+uifn/storybook/workbenches/react/stories/timer.stories.tsx
+  s_0b69746b0c6e0a::t_d8a39c45a39c4c 12
+uifn/storybook/workbenches/react/stories/toast.stories.tsx
+  s_0b69746b0c6e0a::t_03dd6053db8e10 12
+uifn/storybook/workbenches/react/stories/toggle-group.stories.tsx
+  s_0b69746b0c6e0a::t_1b619a22bc54de 12
+uifn/storybook/workbenches/react/stories/toggle.stories.tsx
+  s_0b69746b0c6e0a::t_ec89a78dd2c60f 12
+uifn/storybook/workbenches/react/stories/toolbar.stories.tsx
+  s_0b69746b0c6e0a::t_54eacb57874491 12
+uifn/storybook/workbenches/react/stories/tooltip.stories.tsx
+  s_0b69746b0c6e0a::t_c519d4187977c0 12
+uifn/storybook/workbenches/react/stories/tour.stories.tsx
+  s_0b69746b0c6e0a::t_9e12a69e31b496 12
+uifn/storybook/workbenches/react/stories/tree-view.stories.tsx
+  s_0b69746b0c6e0a::t_b5a76eb370c074 12
+uifn/storybook/workbenches/solid/stories/accordion.stories.tsx
+  s_0b69746b0c6e0a::t_4a03a37d081624 11
+uifn/storybook/workbenches/solid/stories/alert-dialog.stories.tsx
+  s_0b69746b0c6e0a::t_7ee9b287e67559 11
+uifn/storybook/workbenches/solid/stories/angle-slider.stories.tsx
+  s_0b69746b0c6e0a::t_7e14427c873049 11
+uifn/storybook/workbenches/solid/stories/autocomplete.stories.tsx
+  s_0b69746b0c6e0a::t_6393fd84dc7e20 11
+uifn/storybook/workbenches/solid/stories/avatar.stories.tsx
+  s_0b69746b0c6e0a::t_6c4d9ca9bbe697 11
+uifn/storybook/workbenches/solid/stories/badge.stories.tsx
+  s_0b69746b0c6e0a::t_162dc4948dbec8 11
+uifn/storybook/workbenches/solid/stories/breadcrumb.stories.tsx
+  s_0b69746b0c6e0a::t_bf6b33b5e844aa 11
+uifn/storybook/workbenches/solid/stories/button.stories.tsx
+  s_0b69746b0c6e0a::t_d05922c9ce5b14 11
+uifn/storybook/workbenches/solid/stories/card.stories.tsx
+  s_0b69746b0c6e0a::t_4835ba68aec3bf 11
+uifn/storybook/workbenches/solid/stories/carousel.stories.tsx
+  s_0b69746b0c6e0a::t_971a7d1393a277 11
+uifn/storybook/workbenches/solid/stories/checkbox-group.stories.tsx
+  s_0b69746b0c6e0a::t_cfc4e1f9ddae1d 11
+uifn/storybook/workbenches/solid/stories/checkbox.stories.tsx
+  s_0b69746b0c6e0a::t_7b321552e12442 11
+uifn/storybook/workbenches/solid/stories/clipboard.stories.tsx
+  s_0b69746b0c6e0a::t_0c12468457ecd4 11
+uifn/storybook/workbenches/solid/stories/collapsible.stories.tsx
+  s_0b69746b0c6e0a::t_ac5f90f723bac6 11
+uifn/storybook/workbenches/solid/stories/color-picker.stories.tsx
+  s_0b69746b0c6e0a::t_778e01068a43f8 11
+uifn/storybook/workbenches/solid/stories/combobox.stories.tsx
+  s_0b69746b0c6e0a::t_fbf7239a39751b 11
+uifn/storybook/workbenches/solid/stories/command.stories.tsx
+  s_0b69746b0c6e0a::t_02010d103a6fda 11
+uifn/storybook/workbenches/solid/stories/context-menu.stories.tsx
+  s_0b69746b0c6e0a::t_4759298d9b7317 11
+uifn/storybook/workbenches/solid/stories/date-input.stories.tsx
+  s_0b69746b0c6e0a::t_79be00e25a3d2a 11
+uifn/storybook/workbenches/solid/stories/date-picker.stories.tsx
+  s_0b69746b0c6e0a::t_292327410bcfe8 11
+uifn/storybook/workbenches/solid/stories/dialog.stories.tsx
+  s_0b69746b0c6e0a::t_ebf96f1a0b245f 11
+uifn/storybook/workbenches/solid/stories/drawer.stories.tsx
+  s_0b69746b0c6e0a::t_28f996c01c68cf 11
+uifn/storybook/workbenches/solid/stories/editable.stories.tsx
+  s_0b69746b0c6e0a::t_704c403226eecd 11
+uifn/storybook/workbenches/solid/stories/field.stories.tsx
+  s_0b69746b0c6e0a::t_8f29d55dde6d71 11
+uifn/storybook/workbenches/solid/stories/fieldset.stories.tsx
+  s_0b69746b0c6e0a::t_e3535d34aa1b85 11
+uifn/storybook/workbenches/solid/stories/file-upload.stories.tsx
+  s_0b69746b0c6e0a::t_16ed03cd69a27a 11
+uifn/storybook/workbenches/solid/stories/floating-panel.stories.tsx
+  s_0b69746b0c6e0a::t_8d57fc8f2febfd 11
+uifn/storybook/workbenches/solid/stories/form.stories.tsx
+  s_0b69746b0c6e0a::t_bdf257d2ffc3ac 11
+uifn/storybook/workbenches/solid/stories/hover-card.stories.tsx
+  s_0b69746b0c6e0a::t_f7449778876db5 11
+uifn/storybook/workbenches/solid/stories/image-cropper.stories.tsx
+  s_0b69746b0c6e0a::t_af20c778288e67 11
+uifn/storybook/workbenches/solid/stories/input-group.stories.tsx
+  s_0b69746b0c6e0a::t_69e9aa2c7a3e1b 11
+uifn/storybook/workbenches/solid/stories/input.stories.tsx
+  s_0b69746b0c6e0a::t_14efcfa260df27 11
+uifn/storybook/workbenches/solid/stories/listbox.stories.tsx
+  s_0b69746b0c6e0a::t_09c250c51fe6f5 11
+uifn/storybook/workbenches/solid/stories/marquee.stories.tsx
+  s_0b69746b0c6e0a::t_7e123035aa3bd0 11
+uifn/storybook/workbenches/solid/stories/menu.stories.tsx
+  s_0b69746b0c6e0a::t_3bd4a794319e2a 11
+uifn/storybook/workbenches/solid/stories/menubar.stories.tsx
+  s_0b69746b0c6e0a::t_4d5be688504832 11
+uifn/storybook/workbenches/solid/stories/meter.stories.tsx
+  s_0b69746b0c6e0a::t_ef636efd6a5d4f 11
+uifn/storybook/workbenches/solid/stories/navigation-menu.stories.tsx
+  s_0b69746b0c6e0a::t_a51b90559fff17 11
+uifn/storybook/workbenches/solid/stories/number-input.stories.tsx
+  s_0b69746b0c6e0a::t_6fdc54150ce816 11
+uifn/storybook/workbenches/solid/stories/pagination.stories.tsx
+  s_0b69746b0c6e0a::t_5b1005114dcf82 11
+uifn/storybook/workbenches/solid/stories/password-input.stories.tsx
+  s_0b69746b0c6e0a::t_b38d199a07ee84 11
+uifn/storybook/workbenches/solid/stories/pin-input.stories.tsx
+  s_0b69746b0c6e0a::t_d8a0307f918545 11
+uifn/storybook/workbenches/solid/stories/popover.stories.tsx
+  s_0b69746b0c6e0a::t_60feee1c58e7e7 11
+uifn/storybook/workbenches/solid/stories/progress.stories.tsx
+  s_0b69746b0c6e0a::t_c27520ffc348a6 11
+uifn/storybook/workbenches/solid/stories/qr-code.stories.tsx
+  s_0b69746b0c6e0a::t_334b0a2794cc96 11
+uifn/storybook/workbenches/solid/stories/radio-group.stories.tsx
+  s_0b69746b0c6e0a::t_e74fb57b007758 11
+uifn/storybook/workbenches/solid/stories/rating-group.stories.tsx
+  s_0b69746b0c6e0a::t_203b078f0e0aa1 11
+uifn/storybook/workbenches/solid/stories/scroll-area.stories.tsx
+  s_0b69746b0c6e0a::t_0e6fa58e797ef8 11
+uifn/storybook/workbenches/solid/stories/segment-group.stories.tsx
+  s_0b69746b0c6e0a::t_9f7f39a816141d 11
+uifn/storybook/workbenches/solid/stories/select.stories.tsx
+  s_0b69746b0c6e0a::t_ebecdc44b75aec 11
+uifn/storybook/workbenches/solid/stories/separator.stories.tsx
+  s_0b69746b0c6e0a::t_fb69d2cc1d1fd9 11
+uifn/storybook/workbenches/solid/stories/signature-pad.stories.tsx
+  s_0b69746b0c6e0a::t_f7d370b4aa43be 11
+uifn/storybook/workbenches/solid/stories/skeleton.stories.tsx
+  s_0b69746b0c6e0a::t_df21f4274e605b 11
+uifn/storybook/workbenches/solid/stories/slider.stories.tsx
+  s_0b69746b0c6e0a::t_51f30537a4e615 11
+uifn/storybook/workbenches/solid/stories/splitter.stories.tsx
+  s_0b69746b0c6e0a::t_af9ce15152b89c 11
+uifn/storybook/workbenches/solid/stories/steps.stories.tsx
+  s_0b69746b0c6e0a::t_7136267fcba44a 11
+uifn/storybook/workbenches/solid/stories/switch.stories.tsx
+  s_0b69746b0c6e0a::t_ef1e1bf44da71e 11
+uifn/storybook/workbenches/solid/stories/table.stories.tsx
+  s_0b69746b0c6e0a::t_8032d4f6c2081f 11
+uifn/storybook/workbenches/solid/stories/tabs.stories.tsx
+  s_0b69746b0c6e0a::t_a06482d621f01b 11
+uifn/storybook/workbenches/solid/stories/tags-input.stories.tsx
+  s_0b69746b0c6e0a::t_b45ad01af04d5d 11
+uifn/storybook/workbenches/solid/stories/textarea.stories.tsx
+  s_0b69746b0c6e0a::t_5849d5d50e33c5 11
+uifn/storybook/workbenches/solid/stories/timer.stories.tsx
+  s_0b69746b0c6e0a::t_f2bfb7892c25d5 11
+uifn/storybook/workbenches/solid/stories/toast.stories.tsx
+  s_0b69746b0c6e0a::t_1a966d9b04bbef 11
+uifn/storybook/workbenches/solid/stories/toggle-group.stories.tsx
+  s_0b69746b0c6e0a::t_64d6a24549322d 11
+uifn/storybook/workbenches/solid/stories/toggle.stories.tsx
+  s_0b69746b0c6e0a::t_61f94872eecc17 11
+uifn/storybook/workbenches/solid/stories/toolbar.stories.tsx
+  s_0b69746b0c6e0a::t_5684caafbe5f1f 11
+uifn/storybook/workbenches/solid/stories/tooltip.stories.tsx
+  s_0b69746b0c6e0a::t_aa833c743ad98a 11
+uifn/storybook/workbenches/solid/stories/tour.stories.tsx
+  s_0b69746b0c6e0a::t_4b16c877d16f03 11
+uifn/storybook/workbenches/solid/stories/tree-view.stories.tsx
+  s_0b69746b0c6e0a::t_44bc8078d9aff4 11
+uifn/storybook/workbenches/svelte/stories/accordion.stories.ts
+  s_0b69746b0c6e0a::t_6df62e843a1fa3 12
+uifn/storybook/workbenches/svelte/stories/alert-dialog.stories.ts
+  s_0b69746b0c6e0a::t_a4355c658f660b 12
+uifn/storybook/workbenches/svelte/stories/angle-slider.stories.ts
+  s_0b69746b0c6e0a::t_1c5dcf24afa681 12
+uifn/storybook/workbenches/svelte/stories/autocomplete.stories.ts
+  s_0b69746b0c6e0a::t_37e46000268e16 12
+uifn/storybook/workbenches/svelte/stories/avatar.stories.ts
+  s_0b69746b0c6e0a::t_15030ef3d1fa12 12
+uifn/storybook/workbenches/svelte/stories/badge.stories.ts
+  s_0b69746b0c6e0a::t_d8f7d49c429505 12
+uifn/storybook/workbenches/svelte/stories/breadcrumb.stories.ts
+  s_0b69746b0c6e0a::t_f7809b31f1f8e5 12
+uifn/storybook/workbenches/svelte/stories/button.stories.ts
+  s_0b69746b0c6e0a::t_80704d0763683e 12
+uifn/storybook/workbenches/svelte/stories/card.stories.ts
+  s_0b69746b0c6e0a::t_9a1970d56769c1 12
+uifn/storybook/workbenches/svelte/stories/carousel.stories.ts
+  s_0b69746b0c6e0a::t_5996513aefe956 12
+uifn/storybook/workbenches/svelte/stories/checkbox-group.stories.ts
+  s_0b69746b0c6e0a::t_fed9a44a629fc2 12
+uifn/storybook/workbenches/svelte/stories/checkbox.stories.ts
+  s_0b69746b0c6e0a::t_fd80b8534f25e4 12
+uifn/storybook/workbenches/svelte/stories/clipboard.stories.ts
+  s_0b69746b0c6e0a::t_f0c34fe2988f38 12
+uifn/storybook/workbenches/svelte/stories/collapsible.stories.ts
+  s_0b69746b0c6e0a::t_cb1caadbe7b9e4 12
+uifn/storybook/workbenches/svelte/stories/color-picker.stories.ts
+  s_0b69746b0c6e0a::t_52d05e1d211980 12
+uifn/storybook/workbenches/svelte/stories/combobox.stories.ts
+  s_0b69746b0c6e0a::t_1d95a58d723cb0 12
+uifn/storybook/workbenches/svelte/stories/command.stories.ts
+  s_0b69746b0c6e0a::t_ce4acafe5d656d 12
+uifn/storybook/workbenches/svelte/stories/context-menu.stories.ts
+  s_0b69746b0c6e0a::t_48880fd0facecc 12
+uifn/storybook/workbenches/svelte/stories/date-input.stories.ts
+  s_0b69746b0c6e0a::t_9219117ded3458 12
+uifn/storybook/workbenches/svelte/stories/date-picker.stories.ts
+  s_0b69746b0c6e0a::t_3a94dd72d30280 12
+uifn/storybook/workbenches/svelte/stories/dialog.stories.ts
+  s_0b69746b0c6e0a::t_b1336b4c8c1d45 12
+uifn/storybook/workbenches/svelte/stories/drawer.stories.ts
+  s_0b69746b0c6e0a::t_88cbbb68d5787b 12
+uifn/storybook/workbenches/svelte/stories/editable.stories.ts
+  s_0b69746b0c6e0a::t_f4f9c0c3ad95d3 12
+uifn/storybook/workbenches/svelte/stories/field.stories.ts
+  s_0b69746b0c6e0a::t_c326213636d24b 12
+uifn/storybook/workbenches/svelte/stories/fieldset.stories.ts
+  s_0b69746b0c6e0a::t_280d86450832ef 12
+uifn/storybook/workbenches/svelte/stories/file-upload.stories.ts
+  s_0b69746b0c6e0a::t_9a2b0b893b8957 12
+uifn/storybook/workbenches/svelte/stories/floating-panel.stories.ts
+  s_0b69746b0c6e0a::t_74236056b50041 12
+uifn/storybook/workbenches/svelte/stories/form.stories.ts
+  s_0b69746b0c6e0a::t_4f9a91a9a24d86 12
+uifn/storybook/workbenches/svelte/stories/hover-card.stories.ts
+  s_0b69746b0c6e0a::t_49390c13c703dd 12
+uifn/storybook/workbenches/svelte/stories/image-cropper.stories.ts
+  s_0b69746b0c6e0a::t_02aad3d3274a5e 12
+uifn/storybook/workbenches/svelte/stories/input-group.stories.ts
+  s_0b69746b0c6e0a::t_72ac8382b593bb 12
+uifn/storybook/workbenches/svelte/stories/input.stories.ts
+  s_0b69746b0c6e0a::t_7c9c7c76f05bd6 12
+uifn/storybook/workbenches/svelte/stories/listbox.stories.ts
+  s_0b69746b0c6e0a::t_11baab473ff734 12
+uifn/storybook/workbenches/svelte/stories/marquee.stories.ts
+  s_0b69746b0c6e0a::t_def66be375f59e 12
+uifn/storybook/workbenches/svelte/stories/menu.stories.ts
+  s_0b69746b0c6e0a::t_bb857f8cdb556e 12
+uifn/storybook/workbenches/svelte/stories/menubar.stories.ts
+  s_0b69746b0c6e0a::t_e3f2122270ac24 12
+uifn/storybook/workbenches/svelte/stories/meter.stories.ts
+  s_0b69746b0c6e0a::t_d88f526a7824c4 12
+uifn/storybook/workbenches/svelte/stories/navigation-menu.stories.ts
+  s_0b69746b0c6e0a::t_94a74eb4a1c6ab 12
+uifn/storybook/workbenches/svelte/stories/number-input.stories.ts
+  s_0b69746b0c6e0a::t_c0837c517e64e9 12
+uifn/storybook/workbenches/svelte/stories/pagination.stories.ts
+  s_0b69746b0c6e0a::t_151c32d96b829f 12
+uifn/storybook/workbenches/svelte/stories/password-input.stories.ts
+  s_0b69746b0c6e0a::t_526f7a93186c80 12
+uifn/storybook/workbenches/svelte/stories/pin-input.stories.ts
+  s_0b69746b0c6e0a::t_fe08a44d7bc7b6 12
+uifn/storybook/workbenches/svelte/stories/popover.stories.ts
+  s_0b69746b0c6e0a::t_e2dc86d39b54e0 12
+uifn/storybook/workbenches/svelte/stories/progress.stories.ts
+  s_0b69746b0c6e0a::t_78e14a613b3560 12
+uifn/storybook/workbenches/svelte/stories/qr-code.stories.ts
+  s_0b69746b0c6e0a::t_464670a54cd1c8 12
+uifn/storybook/workbenches/svelte/stories/radio-group.stories.ts
+  s_0b69746b0c6e0a::t_5b3a7335ab669d 12
+uifn/storybook/workbenches/svelte/stories/rating-group.stories.ts
+  s_0b69746b0c6e0a::t_40631e611b39c2 12
+uifn/storybook/workbenches/svelte/stories/scroll-area.stories.ts
+  s_0b69746b0c6e0a::t_980094f5aec967 12
+uifn/storybook/workbenches/svelte/stories/segment-group.stories.ts
+  s_0b69746b0c6e0a::t_88ca6328cee318 12
+uifn/storybook/workbenches/svelte/stories/select.stories.ts
+  s_0b69746b0c6e0a::t_7fae8f461e08bc 12
+uifn/storybook/workbenches/svelte/stories/separator.stories.ts
+  s_0b69746b0c6e0a::t_3cbf5779eeaaf4 12
+uifn/storybook/workbenches/svelte/stories/signature-pad.stories.ts
+  s_0b69746b0c6e0a::t_4c314a02ecd13f 12
+uifn/storybook/workbenches/svelte/stories/skeleton.stories.ts
+  s_0b69746b0c6e0a::t_b40b1cf4815f31 12
+uifn/storybook/workbenches/svelte/stories/slider.stories.ts
+  s_0b69746b0c6e0a::t_1c9b6bb9ae2dd1 12
+uifn/storybook/workbenches/svelte/stories/splitter.stories.ts
+  s_0b69746b0c6e0a::t_11b320c72a5c0b 12
+uifn/storybook/workbenches/svelte/stories/steps.stories.ts
+  s_0b69746b0c6e0a::t_f4ae50f34fc6df 12
+uifn/storybook/workbenches/svelte/stories/switch.stories.ts
+  s_0b69746b0c6e0a::t_ee264b4b4becd6 12
+uifn/storybook/workbenches/svelte/stories/table.stories.ts
+  s_0b69746b0c6e0a::t_33103a7b1e25cf 12
+uifn/storybook/workbenches/svelte/stories/tabs.stories.ts
+  s_0b69746b0c6e0a::t_1036fd25174ed4 12
+uifn/storybook/workbenches/svelte/stories/tags-input.stories.ts
+  s_0b69746b0c6e0a::t_0d261e66ee66bb 12
+uifn/storybook/workbenches/svelte/stories/textarea.stories.ts
+  s_0b69746b0c6e0a::t_5f7b1366e51e60 12
+uifn/storybook/workbenches/svelte/stories/timer.stories.ts
+  s_0b69746b0c6e0a::t_7c796385764b87 12
+uifn/storybook/workbenches/svelte/stories/toast.stories.ts
+  s_0b69746b0c6e0a::t_b9f9cad469f139 12
+uifn/storybook/workbenches/svelte/stories/toggle-group.stories.ts
+  s_0b69746b0c6e0a::t_b7bc235f7772ce 12
+uifn/storybook/workbenches/svelte/stories/toggle.stories.ts
+  s_0b69746b0c6e0a::t_97d96ce155a6ce 12
+uifn/storybook/workbenches/svelte/stories/toolbar.stories.ts
+  s_0b69746b0c6e0a::t_26cdb3621c241c 12
+uifn/storybook/workbenches/svelte/stories/tooltip.stories.ts
+  s_0b69746b0c6e0a::t_a424358cdf6d6d 12
+uifn/storybook/workbenches/svelte/stories/tour.stories.ts
+  s_0b69746b0c6e0a::t_93a9f7f3a2130d 12
+uifn/storybook/workbenches/svelte/stories/tree-view.stories.ts
+  s_0b69746b0c6e0a::t_e0f2638fc1ce8f 12
+uifn/svelte/CHANGELOG.md
+  s_0b69746b0c6e0a::t_1a1ee611b3ea37 3,7-10
+uifn/svelte/package.json
+  s_0b69746b0c6e0a::t_5c15287155de9a 3,57-59
+uifn/theme-tailwind/CHANGELOG.md
+  s_0b69746b0c6e0a::t_0a0687316bd213 3,7-10
+uifn/theme-tailwind/package.json
+  s_0b69746b0c6e0a::t_7ac667b33e071b 3,24-25
+uifn/theme/CHANGELOG.md
+  s_0b69746b0c6e0a::t_69459bff949d51 3,7-10
+uifn/theme/README.md
+  s_0b69746b0c6e0a::t_5349e0882286b6 42-67
+uifn/theme/package.json
+  s_0b69746b0c6e0a::t_0fb73c06fa8f35 3
+uifn/theme/src/__tests__/appearance.test.ts
+  s_0b69746b0c6e0a::t_108788c157b914 389-395
+uifn/theme/src/__tests__/policy.test.ts
+  s_0b69746b0c6e0a::t_0a1e8a5066a504 1-239
+uifn/theme/src/appearance-registry.ts
+  s_0b69746b0c6e0a::t_26a3f9ae3e4fac 1-42
+uifn/theme/src/appearance.ts
+  s_0b69746b0c6e0a::t_913d8e8e9753d8 5,116
+uifn/theme/src/index.ts
+  s_0b69746b0c6e0a::t_202371374ab2ac 7
+uifn/theme/src/policy.ts
+  s_0b69746b0c6e0a::t_8a964fdecdcd92 1-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "253fed5697ed683051e1e9c2e5eb8c2c9f009a6b",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
