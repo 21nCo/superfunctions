@@ -29,11 +29,15 @@ npx @apifn/cli validate .apifn/openapi.yml
 
 Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`, and `validate` checks the document. `mock` and `serve` each keep running until you stop them, so start them in separate terminals:
 
-```sh
-# Terminal 1: a mock HTTP server on port 4010
-npx @apifn/cli mock .apifn/openapi.yml
+In the first terminal, a mock HTTP server on port 4010:
 
-# Terminal 2: an interactive explorer on port 4100; --open opens it in the browser
+```sh
+npx @apifn/cli mock .apifn/openapi.yml
+```
+
+In the second, an interactive explorer on port 4100 (`--open` opens it in the browser):
+
+```sh
 npx @apifn/cli serve .apifn/openapi.yml --open
 ```
 

@@ -5,7 +5,7 @@ description: Run portable request suites with assertions and reports.
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
-Import the generated spec into its own directory, then run it against the mock from [Getting started](/docs/getting-started). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
+Import the generated spec into its own directory, then run it against the mock from [Getting started](/docs/getting-started). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which removes its collection files before reading the spec, so a missing or malformed spec leaves the directory without a collection. Import into a fresh directory, as here, to keep the old one until the new import succeeds.
 
 ```sh
 npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported --base-url http://localhost:4010

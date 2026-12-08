@@ -3,7 +3,7 @@ title: "@apifn/snippets"
 description: "Request code snippets for curl, fetch, Axios, Python, Go and more."
 ---
 
-Code snippet generation for ApiFn. Turn any OpenAPI operation into a ready-to-run request snippet across 11 languages and HTTP clients.
+Code snippet generation for ApiFn. Turn any OpenAPI operation into a request snippet across 11 languages and HTTP clients. Treat a snippet as a starting point: required query parameters and non-auth headers are left out even when the spec has examples, so add them before running it.
 
 ## Installation
 

@@ -15,7 +15,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
-Import the generated spec into its own directory, then run it against the mock from [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which replaces its collection files.
+Import the generated spec into its own directory, then run it against the mock from [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which removes its collection files before reading the spec, so a missing or malformed spec leaves the directory without a collection. Import into a fresh directory, as here, to keep the old one until the new import succeeds.
 
 ```sh
 npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported --base-url http://localhost:4010
@@ -89,11 +89,15 @@ npx @apifn/cli validate .apifn/openapi.yml
 
 Generation targets OpenAPI 3.1 and writes `.apifn/openapi.yml`, and `validate` checks the document. `mock` and `serve` each keep running until you stop them, so start them in separate terminals:
 
-```sh
-# Terminal 1: a mock HTTP server on port 4010
-npx @apifn/cli mock .apifn/openapi.yml
+In the first terminal, a mock HTTP server on port 4010:
 
-# Terminal 2: an interactive explorer on port 4100; --open opens it in the browser
+```sh
+npx @apifn/cli mock .apifn/openapi.yml
+```
+
+In the second, an interactive explorer on port 4100 (`--open` opens it in the browser):
+
+```sh
 npx @apifn/cli serve .apifn/openapi.yml --open
 ```
 
@@ -182,7 +186,7 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. An `exclude` prefix must sit inside an included one, like `/v1/internal/` above. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -1464,7 +1468,7 @@ npm install @apifn/mock
 
 ## Features
 
-- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead)
+- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead). A path that references a Path Item (`$ref` to `components.pathItems`) registers no methods and returns `404`, so dereference those before mocking
 - **Three response modes** — Deterministic from schema, from examples, or randomized
 - **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one declared inline is always reported missing and the request gets `400`. A parameter declared through `$ref` is skipped entirely, so it is never checked
 - **Latency simulation** — Add a fixed response delay
@@ -2147,7 +2151,7 @@ The tests generate the fixture SDK, type-check and compile it with TypeScript, a
 > Request code snippets for curl, fetch, Axios, Python, Go and more.
 
 
-Code snippet generation for ApiFn. Turn any OpenAPI operation into a ready-to-run request snippet across 11 languages and HTTP clients.
+Code snippet generation for ApiFn. Turn any OpenAPI operation into a request snippet across 11 languages and HTTP clients. Treat a snippet as a starting point: required query parameters and non-auth headers are left out even when the spec has examples, so add them before running it.
 
 ## Installation
 
