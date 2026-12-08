@@ -177,10 +177,15 @@ function invalidFile(file: string, error: unknown): Error {
 
 function fillCoverage(root: SvgElement) {
   const ids = new Map<string, SvgElement>();
+  const animatedPaths = new Set<string>();
   const pending = [root];
   while (pending.length) {
     const item = pending.pop()!;
     if (typeof item.attribs.id === "string") ids.set(item.attribs.id, item);
+    if (item.attribs.attributeName === "d" && (item.tag === "animate" || item.tag === "set")) {
+      const href = item.attribs.href ?? item.attribs["xlink:href"];
+      if (typeof href === "string" && href.startsWith("#")) animatedPaths.add(href.slice(1));
+    }
     for (const child of item.children) if (child.type === "tag") pending.push(child);
   }
   const cached = new Map<SvgElement, boolean>();
@@ -196,7 +201,8 @@ function fillCoverage(root: SvgElement) {
       result = !target || paintsFill(target);
     } else if (fillable.has(element.tag)) {
       // A single straight segment has no area, even with implicit closure.
-      result = !(element.tag === "path" && element.children.length === 0 && straightPath.test(String(element.attribs.d ?? "")));
+      result = !(element.tag === "path" && element.children.length === 0 &&
+        !animatedPaths.has(String(element.attribs.id ?? "")) && straightPath.test(String(element.attribs.d ?? "")));
     } else {
       result = element.children.some((child) => child.type === "tag" &&
         inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));

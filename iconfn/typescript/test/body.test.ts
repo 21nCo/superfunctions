@@ -109,6 +109,15 @@ describe("prepareIconBody", () => {
     });
   });
 
+  it.each([
+    '<path display="none" stroke="currentColor" stroke-width="2"><set attributeName="display" to="inline"/></path>',
+    '<g id="shape" display="none"><path stroke="currentColor" stroke-width="2"/></g><set href="#shape" attributeName="display" to="inline"/>',
+  ])("applies a stroke token when a display animation reveals geometry", (body) => {
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.tokenStroke).toBe(true);
+    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
   it("applies stroke tokens to host-provided geometry only in the standalone target", () => {
     const body = '<use href="#host-shape" stroke="currentColor" stroke-width="2"/>';
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({

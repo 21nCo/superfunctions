@@ -92,6 +92,7 @@ describe("local SVG sets", () => {
     ["referenced rectangle", '<defs><rect id="shape" stroke="red" width="10" height="10"/></defs><use href="#shape" fill="blue"/>', false],
     ["straight segment", '<path stroke="red" d="M1 1L10 10"/>', true],
     ["open triangle", '<path stroke="red" d="M1 1L10 10L6 1"/>', false],
+    ["animated segment", '<path id="shape" stroke="red" d="M1 1L10 10"/><set href="#shape" attributeName="d" to="M1 1L10 10L6 1"/>', false],
   ])("accounts for the painted fill of a %s", async (_label, artwork, monochrome) => {
     linkIconifyTools(project);
     source("mark.svg", artwork);

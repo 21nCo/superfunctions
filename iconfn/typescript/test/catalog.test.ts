@@ -123,6 +123,16 @@ describe("search and list", () => {
     expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["bulk:mark-final"]);
   });
 
+  it("ranks a narrow result through a long alias chain", async () => {
+    const aliases = Object.fromEntries(Array.from({ length: 512 }, (_, i) => {
+      const name = `alias-${String(i).padStart(3, "0")}`;
+      return [name, { parent: i === 511 ? "base" : `alias-${String(i + 1).padStart(3, "0")}` }];
+    }));
+    fixtureSet(project, "chain", "MIT", { icons: { base: shape }, aliases });
+    expect(await run("search", "alias", "--set", "chain", "--limit", "1", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["chain:alias-000"]);
+  });
+
   it("lists dedicated and aggregate sets, resolving dedicated packages first", async () => {
     aggregateFixtureSet(project, "bundle", { icons: { moon: shape }, categories: { Space: ["moon"] } });
     const aggregate = join(project, "node_modules", "@iconify", "json");

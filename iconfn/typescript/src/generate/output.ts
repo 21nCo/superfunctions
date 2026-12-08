@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
   writeFileSync, type BigIntStats } from "node:fs";
 import { join, sep } from "node:path";
 import { clearPendingUpdate, type pendingUpdate } from "../lock.js";
@@ -113,14 +113,28 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
   });
 }
 
+function publishPending({ path, contents }: LockOutput["pending"]): void {
+  const fd = openSync(path, "wx");
+  try {
+    const created = fstatSync(fd, { bigint: true });
+    try {
+      writeFileSync(fd, contents);
+    } catch (error) {
+      if (sameEntry(created, lookup(path))) rmSync(path);
+      throw error;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
   const { pending } = lock;
   if (lock.previous !== undefined) accessSync(lockPath, constants.W_OK);
   const apply = (restore: () => void) => withStagedWrite(lock.directory, lock.file.contents, (staged) => {
-    if (!pending.exists) {
-      // Publish a complete record without replacing a pre-existing entry.
-      withStagedWrite(lock.directory, pending.contents, (marker) => linkSync(marker, pending.path));
-    }
+    // Write the recovery record before the lock changes using only ordinary
+    // file operations, including on filesystems without hard links.
+    if (!pending.exists) publishPending(pending);
     try {
       // A failed lock replacement should leave every target untouched.
       renameSync(staged, lockPath);

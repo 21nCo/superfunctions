@@ -195,6 +195,20 @@ describe("iconfn generate", () => {
     expect(await run("--check")).toBe(0);
   });
 
+  it("does not replace an unrelated file created at the pending path after preflight", async () => {
+    const { openSync: realOpen } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      if (flags === "wx" && String(path).endsWith(".pending")) writeFileSync(String(path), "hand-written file");
+      return realOpen(path, flags, mode);
+    });
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("EEXIST"));
+    const [name] = readdirSync(project).filter((entry) => entry.endsWith(".pending"));
+    expect(readFileSync(join(project, name), "utf8")).toBe("hand-written file");
+    expect(existsSync(out)).toBe(false);
+    expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
+  });
+
   it("refuses a hand-written name clash before writing any files", async () => {
     mkdirSync(out);
     writeFileSync(join(out, "PlainMark.svg"), "<svg/>");

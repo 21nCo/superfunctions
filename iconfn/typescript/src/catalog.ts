@@ -69,18 +69,17 @@ function rankedCandidates(
     matchKeywords(keywords?.tags, normalized, categoryMatches);
     const matchesSetLabel = searchLabels.some((label) => label.toLowerCase().includes(normalized));
     const iconNames = new Set([...Object.keys(data.icons), ...Object.keys(data.aliases ?? {})]);
-    const candidates: Array<SearchRank & { parents: string[] }> = [];
+    const candidates: SearchRank[] = [];
     for (const name of iconNames) {
       if (!iconNamePattern.test(name)) continue;
-      const path = aliasParents(data, name);
-      if (!path) continue;
       let rank: number;
       if (name === normalized) rank = 0;
       else if (name.startsWith(normalized)) rank = 1;
       else if (name.includes(normalized)) rank = 2;
-      else if (matchesSetLabel || categoryMatches.has(name) || path.some((parent) => categoryMatches.has(parent))) rank = 3;
+      else if (matchesSetLabel || categoryMatches.has(name) ||
+        (categoryMatches.size && aliasParents(data, name)?.some((parent) => categoryMatches.has(parent)))) rank = 3;
       else continue;
-      const candidate = { rank, name, prefix, parents: path };
+      const candidate = { rank, name, prefix };
       if (!after || compareRank(candidate, after) > 0) candidates.push(candidate);
     }
     if (!candidates.length) continue;
@@ -92,7 +91,9 @@ function rankedCandidates(
         next.push(matches[kept++]);
       }
       if (next.length === limit) break;
-      const { rank, name, parents } = candidate;
+      const { rank, name } = candidate;
+      const parents = aliasParents(data, name);
+      if (!parents) continue;
       try {
         next.push({ rank, name, prefix, raw: internalGetIconData(data, name, parents), metadata });
       } catch {
