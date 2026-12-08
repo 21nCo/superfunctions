@@ -63,8 +63,8 @@ describe('versioned appearance values', () => {
     expect(parseAppearance(input)).toEqual({ appearance: defaultAppearance, repairs: [{ path, reason }] });
   });
 
-  it('accepts an older unwrapped appearance', () => {
-    const parsed = parseAppearance('{"scheme":{"mode":"dark"},"density":"compact","appearance":"test-legacy-metadata"}');
+  it.each(['test-legacy-metadata', { source: 'test-legacy-metadata' }])('accepts an older unwrapped appearance with %j', appearance => {
+    const parsed = parseAppearance(JSON.stringify({ scheme: { mode: 'dark' }, density: 'compact', appearance }));
     expect(parsed).toEqual({ appearance: night, repairs: [{ path: 'appearance.appearance', reason: 'unknown-field' }] });
   });
 });
@@ -164,6 +164,35 @@ describe('appearance profile store', () => {
       ],
     });
     expect(createProfileStore(storage).list()).toHaveLength(1);
+  });
+
+  it('preserves an unread selection, row order and IDs when editing a readable profile', () => {
+    const storage = createMemoryProfileStorage();
+    const opaque = { id: 'test-future-id', label: 'Future Profile', settings: {} };
+    const readable = { id: 'test-visible-id', name: 'Visible', appearance: {} };
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion: 2, activeId: opaque.id, profiles: [opaque, readable] }));
+    const createId = vi.fn().mockReturnValueOnce(opaque.id).mockReturnValueOnce('test-new-id');
+    const store = createProfileStore(storage, { createId });
+    expect(store.active).toBeUndefined();
+    expect(() => store.save('Colliding', night)).toThrow('A unique profile ID is required.');
+    store.rename(readable.id, 'Renamed');
+    const last = store.save('New', night);
+    const readStorage = () => JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!);
+    expect(readStorage()).toMatchObject({
+      activeId: opaque.id, profiles: [opaque, { id: readable.id, name: 'Renamed' }, { id: last.id }],
+    });
+    expect(store.select(readable.id)?.name).toBe('Renamed');
+    expect(readStorage().activeId).toBe(readable.id);
+  });
+
+  it('keeps changes in memory for an incompatible newer profile collection', () => {
+    const storage = createMemoryProfileStorage();
+    const stored = JSON.stringify({ schemaVersion: 2, activeId: 'test-future-id', profiles: [{ id: 'test-future-id', label: 'Future Profile', settings: {} }] });
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
+    const store = createProfileStore(storage, { createId: () => 'test-memory-id' });
+    const profile = store.save('Temporary', night);
+    expect(store.select(profile.id)).toBe(profile);
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
   });
 
   it('keeps the session usable when browser storage throws', () => {
