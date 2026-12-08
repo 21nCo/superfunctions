@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.13
+## 0.0.15
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.13
+
+- Update exact UIfn package versions for saved appearance profiles.
 
 ## 0.0.12
 

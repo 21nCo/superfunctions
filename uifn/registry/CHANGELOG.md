@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.14
+## 0.0.16
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.15
+
+- Regenerate the catalog for the appearance boot and apply APIs.
+
+## 0.0.14
+
+- Regenerate the catalog for the updated appearance package versions.
 
 ## 0.0.13
 

@@ -5,6 +5,8 @@ export type { CreateThemeFromPaletteOptions, PaletteFoundations, ThemePalette } 
 export * from './preferences';
 export * from './appearance';
 export * from './policy';
+export * from './profiles';
+export * from './apply';
 export * from './foundations';
 
 export const themePackage = {

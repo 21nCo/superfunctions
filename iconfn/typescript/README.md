@@ -37,9 +37,9 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
-Run `npx iconfn generate` after editing the config. Commit the config, lockfile,
-generated files and attribution notices. In CI, run `npx iconfn generate --check`
-to detect stale files and `npx iconfn check` to spot missing icon references.
+Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
+generated files and attribution notices. In CI, run `npx @iconfn/cli generate --check`
+to detect stale files and `npx @iconfn/cli check` to spot missing icon references.
 Use `--config` to select a different file, `--help` for command syntax and
 `--version` for the installed CLI version.
 
@@ -73,10 +73,10 @@ full published value in `allowLicenses`.
 ## Pick icons from installed sets
 
 ```sh
-npx iconfn search arrow --set lucide --limit 10
-npx iconfn add lucide:arrow-left lucide:arrow-right
-npx iconfn add lucide:arrow-up --name ScrollToTop --generate
-npx iconfn list --json
+npx @iconfn/cli search arrow --set lucide --limit 10
+npx @iconfn/cli add lucide:arrow-left lucide:arrow-right
+npx @iconfn/cli add lucide:arrow-up --name ScrollToTop --generate
+npx @iconfn/cli list --json
 ```
 
 Search looks at icon and alias names, categories and tags in local Iconify
@@ -110,9 +110,9 @@ still track changes to the artwork.
 After upgrading an installed set, preview the changes and regenerate:
 
 ```sh
-npx iconfn diff
-npx iconfn diff --json
-npx iconfn generate --update-lock
+npx @iconfn/cli diff
+npx @iconfn/cli diff --json
+npx @iconfn/cli generate --update-lock
 ```
 
 Diff reports added, removed and changed configured icons. Remove or replace a

@@ -174,8 +174,10 @@ class PublicationMoved extends Error {
  */
 type QuotaAccount = { principalId?: string; tenantId?: string };
 
+type CompletedUpload = { uploadSessionId?: string; fileId: string; versionId: string };
+
 type PublishOutcome =
-  | { kind: 'completed'; storageKey: string; quotaAccount: QuotaAccount }
+  | { kind: 'completed'; versionId: string; storageKey: string; quotaAccount: QuotaAccount }
   | { kind: 'refused' }
   | { kind: 'other'; current: UploadSession | null };
 
@@ -735,9 +737,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // The result a completed session recorded.
-  async function recordedResult(session: UploadSession): Promise<{ fileId: string; versionId: string }> {
+  async function recordedResult(session: UploadSession): Promise<CompletedUpload> {
     if (session.fileId && session.completionVersionId) {
-      return { fileId: session.fileId, versionId: session.completionVersionId };
+      return { uploadSessionId: session.uploadSessionId, fileId: session.fileId, versionId: session.completionVersionId };
     }
     // Sessions completed before completionVersionId was recorded.
     const file = session.fileId
@@ -753,7 +755,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // The answer of a completion that lost its claim (taken over after the
   // completion timeout): the session's state as it is now. It deletes nothing.
-  async function lostClaimResult(uploadSessionId: string, current?: UploadSession | null): Promise<{ fileId: string; versionId: string }> {
+  async function lostClaimResult(uploadSessionId: string, current?: UploadSession | null): Promise<CompletedUpload> {
     const session = current === undefined ? await readSession(uploadSessionId) : current;
     if (!session) throw errors.sessionNotFound();
     if (session.status === 'completed') return recordedResult(session);
@@ -1233,7 +1235,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         { status: 'completed', completionVersionId: versionId, completionPublication: { ...publication, finishedBy } },
         (row) => row.status === 'completed' && row.completionPublication?.finishedBy === finishedBy,
       );
-      if (finished.applied) return { kind: 'completed', storageKey, quotaAccount };
+      if (finished.applied) return { kind: 'completed', versionId, storageKey, quotaAccount };
       if (finished.current?.status !== 'publishing') return { kind: 'other', current: finished.current };
       session = finished.current;
     }
@@ -1241,7 +1243,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // Finishes a 'publishing' session (rollForward, under the fileId key) and,
   // in the call that completed it, runs the completion's effects.
-  async function publishSession(session: UploadSession, ctx: FileProviderContext): Promise<{ fileId: string; versionId: string }> {
+  async function publishSession(session: UploadSession, ctx: FileProviderContext): Promise<CompletedUpload> {
     const fileId = session.fileId!;
     const publication = session.completionPublication!;
     const outcome = await runSerialized(
@@ -1268,7 +1270,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       throw errors.forbidden({ fileId, operation: 'replace' });
     }
     await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, ctx);
-    return { fileId, versionId: publication.versionId };
+    return { uploadSessionId: session.uploadSessionId, fileId, versionId: outcome.versionId };
   }
 
   // The session's file when it exists and was not written by this session
@@ -2018,7 +2020,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       events.emit('part.recorded', createPartRecordedEvent({ uploadSessionId, partNumber, size }, ctx.requestId));
     },
 
-    async completeSession(uploadSessionId: string, ctx: FileProviderContext, uploadSessionToken?: string): Promise<{ fileId: string; versionId: string }> {
+    async completeSession(uploadSessionId: string, ctx: FileProviderContext, uploadSessionToken?: string): Promise<CompletedUpload> {
       let session = await readSession(uploadSessionId);
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
@@ -2147,7 +2149,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         session: UploadSession,
         claim: string,
         parts: Array<{ partNumber: number; etag: string }>,
-      ): Promise<{ fileId: string; versionId: string }> {
+      ): Promise<CompletedUpload> {
         const policy = policies.get(session.policy);
         const policyStorageTarget = policy ? resolveStorageTarget(policy) : undefined;
         // The object this call finalizes, and the one the claim it took over (or
