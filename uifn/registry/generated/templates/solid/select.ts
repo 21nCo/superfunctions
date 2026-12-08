@@ -15,7 +15,8 @@ import {
   SelectItemIndicator as HeadlessSelectItemIndicator,
   SelectGroup as HeadlessSelectGroup,
   SelectGroupLabel as HeadlessSelectGroupLabel,
-  SelectHiddenInput as HeadlessSelectHiddenInput
+  SelectHiddenInput as HeadlessSelectHiddenInput,
+  SelectNative as HeadlessSelectNative
 } from '@uifn/solid/select';
 
 type StyledSolidProps = StyledComponentProps & { class?: string; style?: StyledInlineStyle };
@@ -65,5 +66,6 @@ export const SelectItemIndicator = styleSolidPart(HeadlessSelectItemIndicator, '
 export const SelectGroup = styleSolidPart(HeadlessSelectGroup, 'select', 'group');
 export const SelectGroupLabel = styleSolidPart(HeadlessSelectGroupLabel, 'select', 'groupLabel');
 export const SelectHiddenInput = styleSolidPart(HeadlessSelectHiddenInput, 'select', 'hiddenInput');
+export const SelectNative = styleSolidPart(HeadlessSelectNative, 'select', 'native');
 
-export const Select = /* @__PURE__ */ Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput });
+export const Select = /* @__PURE__ */ Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput, Native: SelectNative });

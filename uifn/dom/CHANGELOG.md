@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Update exact UIfn package versions for `Select.Native`.
+
 ## 0.0.18
 
 - Update exact UIfn package versions for the coarse-pointer control size tokens.
