@@ -120,6 +120,20 @@ describe('inline appearance boot script', () => {
     expect(root.outerHTML).not.toContain('test-untrusted');
   });
 
+  it.each([['test-removed-shape', 'soft'], ['square', 'round']])('boots %s with the runtime repair and policy precedence', (shape, expected) => {
+    const policy = definePolicy({ shape: { mode: 'editable', options: ['soft', 'round'], default: 'round' } });
+    storeAppearance({ scheme: { mode: 'dark' }, shape });
+    window.eval(appearanceBootScript({ policy }));
+    expect(root.getAttribute('data-uifn-shape')).toBe(expected);
+  });
+
+  it('uses the configured default typeface when the policy fixes the choice to undefined', () => {
+    const policy = definePolicy({ typeface: { mode: 'fixed', value: undefined } }, { typefaces: product.typefaces });
+    storeAppearance({ typeface: 'test-untrusted-font' });
+    window.eval(appearanceBootScript({ typefaces: product.typefaces, defaults: { typeface: 'test-font' }, policy }));
+    expect(root.getAttribute('data-uifn-typeface')).toBe('test-font');
+  });
+
   it.each([
     '{',
     '{"activeId":"test-missing","profiles":[]}',
@@ -142,6 +156,17 @@ describe('inline appearance boot script', () => {
     expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('test-storage-denied'); });
     expect(() => window.eval(appearanceBootScript())).not.toThrow();
+    expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
+  });
+
+  it.each([1, 2])('leaves the server theme for unusable version-%s selections', schemaVersion => {
+    const first = { id: 'test-first-id', name: 'Night', appearance: { scheme: { mode: 'light' } } };
+    const last = schemaVersion === 1
+      ? { id: 'test-active-id', name: ' night ', appearance: { scheme: { mode: 'dark' } } }
+      : { id: 'test-active-id', name: 'Future', appearance: { futurePalette: 'test-future-palette' } };
+    localStorage.setItem(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion, profiles: [first, last], activeId: last.id }));
+    root.setAttribute('data-uifn-theme', 'test-server');
+    window.eval(appearanceBootScript());
     expect(root.getAttribute('data-uifn-theme')).toBe('test-server');
   });
 

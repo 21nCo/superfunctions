@@ -88,7 +88,7 @@ const active = profiles.active;
 
 Use `applyAppearance(root, controller.getSnapshot())` to set the resolved theme variables and appearance attributes on an element. The returned function restores the previous attributes and inline values. `preferenceAttributes(snapshot, mode => productThemeName(mode))` also accepts a theme-name resolver for callers that use the theme preference controller.
 
-For server rendering, place the script returned by `appearanceBootScript()` in a synchronous inline `<script>` in `<head>`. Pass the same `policy`, theme, shape, and typeface registrations, defaults, and `storageKey` as your app. The script reads the active profile and selects only values allowed by the product policy. If it cannot read a usable profile, the rendered defaults stay in place.
+For server rendering, place the script returned by `appearanceBootScript()` in a synchronous inline `<script>` in `<head>`. Pass the same `policy`, theme, shape, and typeface registrations, defaults, and `storageKey` as your app. The script reads the active profile in the current storage format and selects only values allowed by the product policy. Malformed or newer collections keep the rendered defaults until the profile store loads on the client.
 
 Load the stylesheet for those choices in `<head>` as well. The boot script selects through `data-uifn-theme`, `data-uifn-shape`, `data-uifn-density`, `data-uifn-typeface`, `data-uifn-size`, and `dir`. Use those selectors for any first-paint styles your app supplies. At runtime, `applyAppearance` also sets inline theme, shape, font, and size variables.
 
