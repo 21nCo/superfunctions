@@ -60,6 +60,9 @@ describe("fumadocs-static-seo", () => {
     assert.equal(parseFrontmatter("---\ndescription: >-\n  One\n  two.\ntitle: T\n---\nB").data.description, "One two.");
     assert.equal(parseFrontmatter("---\ndescription: |\n  One\n  two.\n---\nB").data.description, "One\ntwo.");
     assert.equal(parseFrontmatter("---\ndescription: |2- # literal\n  One\n---\nB").data.description, "One");
+    assert.equal(parseFrontmatter("---\ndescription: One\n  two\n  three.\ntitle: T\n---\nB").data.description, "One two three.");
+    assert.equal(parseFrontmatter("---\ndescription: 'it''s'\n---\nB").data.description, "it's");
+    assert.equal(parseFrontmatter("---\ndescription: \"a \\\"b\\\" \\\\ c\"\n---\nB").data.description, "a \"b\" \\ c");
     assert.equal(parseFrontmatter("---\ndescription: |\n  Run:\n\n      npm test\n---\nB").data.description, "Run:\n\n    npm test");
     assert.equal(parseFrontmatter("---\ndescription: |2-\n      npm test\n  Then deploy.\n---\nB").data.description, "    npm test\nThen deploy.");
     assert.equal(parseFrontmatter("---\ndescription: >\n  One\n  two.\n\n  Three.\n---\nB").data.description, "One two.\n\nThree.");
@@ -123,6 +126,9 @@ describe("fumadocs-static-seo", () => {
     assert.equal(mdxToMarkdown("export const label = 1\n\n## Heading\n\nProse.\n"), "## Heading\n\nProse.\n");
     assert.equal(mdxToMarkdown("import x from 'y' // note\n\nProse.\n"), "Prose.\n");
     assert.equal(mdxToMarkdown("import {\n  A,\n  B\n} from './widget.js';\n\nProse.\n"), "Prose.\n");
+    assert.equal(mdxToMarkdown("import {\n  A,\n  B\n}\nfrom './widget.js';\n\nProse.\n"), "Prose.\n");
+    assert.equal(mdxToMarkdown("export const label = 1\nfrom here on, prose.\n"), "from here on, prose.\n");
+    assert.equal(mdxToMarkdown("import { A } from './a.js';\nfrom './b.js' is prose.\n"), "from './b.js' is prose.\n");
     assert.equal(mdxToMarkdown("export const meta = {\n  a: 1,\n  b: '}'\n};\n\nProse.\n"), "Prose.\n");
     assert.equal(mdxToMarkdown('export const endpoint = new URL("https://example.dev");\n\n## Heading\n\nProse.\n'), "## Heading\n\nProse.\n");
   });

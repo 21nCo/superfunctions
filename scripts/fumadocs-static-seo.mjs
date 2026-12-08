@@ -49,8 +49,19 @@ export function parseFrontmatter(raw) {
         ? parts.join("\n").trim().split(/\n{2,}/).map((paragraph) => paragraph.split("\n").join(" ")).join("\n\n")
         // Literal: keep relative indentation; drop only leading and trailing blank lines.
         : parts.join("\n").replace(/^\n+/, "").trimEnd();
-    } else if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
-      value = value.slice(1, -1);
+    } else if (value.length >= 2 && value[0] === "'" && value.at(-1) === "'") {
+      // Single-quoted: '' is the only escape.
+      value = value.slice(1, -1).replaceAll("''", "'");
+    } else if (value.length >= 2 && value[0] === '"' && value.at(-1) === '"') {
+      // Double-quoted: the common backslash escapes.
+      const escapes = { n: "\n", t: "\t", '"': '"', "\\": "\\", "/": "/" };
+      value = value.slice(1, -1).replace(/\\(["\\/nt])/g, (_, char) => escapes[char]);
+    } else if (value) {
+      // A plain scalar continues on more-indented lines; they fold into one line.
+      while (index + 1 < lines.length && /^\s+\S/.test(lines[index + 1])) {
+        index += 1;
+        value += ` ${lines[index].trim()}`;
+      }
     }
     data[field[1]] = value;
   }
@@ -146,11 +157,16 @@ export function mdxToMarkdown(body) {
     depth += (text.match(/[{[(]/g) ?? []).length - (text.match(/[}\])]/g) ?? []).length;
     return depth > 0 || /[{[(,]\s*$/.test(text);
   };
+  // A statement that ended without a semicolon may still take a `from` clause on the next line.
+  let awaitingFrom = false;
+  const endsOpen = (line) => !/;\s*$/.test(code(line));
   for (const line of convertComponents(body).split(/\r?\n/)) {
-    if (inStatement) {
+    if (inStatement || (awaitingFrom && /^\s*from\s+["']/.test(line))) {
       inStatement = step(line);
+      awaitingFrom = !inStatement && endsOpen(line);
       continue;
     }
+    awaitingFrom = false;
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
       if (!fence) fence = fenceMatch[1];
@@ -161,6 +177,7 @@ export function mdxToMarkdown(body) {
     if (!fence && /^(import|export)\s/.test(line)) {
       depth = 0;
       inStatement = step(line);
+      awaitingFrom = !inStatement && endsOpen(line);
       continue;
     }
     out.push(line);
