@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.1
+
+- Added opt-in cursor paging to generated OpenAPI commands (CLI-52). Use `--cursor` to start at a specific page and `--all` to collect items across pages, with `--max-pages` defaulting to 10. JSON mode prints the collected items in one result document.
+- Generated commands render object lists as tables and records as key-value lines in text mode. HTTP problems still use the existing exit codes and print a single line on stderr in text mode.
+
 ## 0.12.0
 
 - Added `@clifn/core/openapi` (CLI-51) to generate Commander commands from selected OpenAPI 3.1 operations. The generator maps path parameters to positionals and query parameters to typed flags with defaults and enum choices. JSON bodies can come from `--data`, a file, or stdin. Hosts provide the transport callback.
