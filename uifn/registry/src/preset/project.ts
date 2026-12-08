@@ -3,7 +3,7 @@ import path from 'node:path';
 import { planInstall } from '../plan';
 import { checksumContent, readLockFile, selectedFromLock, serializeLockFile, serializeSelectedComponents } from '../lockfile';
 import { buildRegistry } from '../build-registry';
-import { readNpmWorkspaceManifest } from '../npm-workspaces';
+import { readNpmWorkspace } from '../npm-workspaces';
 import { assertContainedPath, commitTransaction, type TransactionChange } from '../transaction';
 import { decodePreset, encodePreset, normalizePreset } from './codec';
 import { assertApprovedInit, compilePreset, type PresetCompilePlan } from './compiler';
@@ -313,7 +313,7 @@ function governingLockfile(rootDir: string): { pathname: string; packageKey: str
     const pathname = directory === rootDir ? assertContainedPath(rootDir, 'package-lock.json') : path.join(directory, 'package-lock.json');
     if (existsSync(pathname)) {
       if (directory === rootDir) localLock = { pathname, packageKey: '' };
-      else if (readNpmWorkspaceManifest(directory, rootDir)) {
+      else if (readNpmWorkspace(directory, rootDir)) {
         return { pathname, packageKey: path.relative(directory, rootDir).split(path.sep).join('/') };
       }
     }

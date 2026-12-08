@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import semver from 'semver';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
-import { findNpmWorkspaceManifest } from './npm-workspaces';
+import { findNpmWorkspace, type NpmWorkspace } from './npm-workspaces';
 import {
   checksumContent,
   checksumFile,
@@ -175,17 +175,15 @@ function newNpmOverrideConflict(overrides: unknown, before: Record<string, unkno
 }
 
 function workspaceOverrideConflict(
-  workspaceRoot: Record<string, unknown>,
-  member: Record<string, unknown>,
+  workspace: NpmWorkspace,
+  memberVersion: unknown,
   pins: Record<string, unknown>,
   advanced: RegistryPlanDependency[],
 ): RegistryPlanDependency | undefined {
-  const { overrides } = workspaceRoot;
+  const { overrides } = workspace.manifest;
   if (!overrides || typeof overrides !== 'object') return undefined;
-  const rootPins = npmDirectDependencies(workspaceRoot);
-  const scoped = typeof member.name === 'string'
-    ? npmOverrideRule(overrides, member.name, typeof member.version === 'string' ? member.version : '0.0.0')?.[1]
-    : undefined;
+  const rootPins = npmDirectDependencies(workspace.manifest);
+  const scoped = npmOverrideRule(overrides, workspace.memberName, typeof memberVersion === 'string' ? memberVersion : '0.0.0')?.[1];
   return advanced.find(({ name, resolvedVersion }) => {
     const spec = String(pins[name]);
     const rule = (scoped && typeof scoped === 'object' ? npmOverrideRule(scoped, name, spec) : undefined) ?? npmOverrideRule(overrides, name, spec);
@@ -373,9 +371,9 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     const effective = npmDirectDependencies(packageJson);
     const shadowed = advanced.find(({ name, resolvedVersion }) => !effectiveRangeRequiresVersion(effective[name], resolvedVersion));
     if (shadowed) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Another dependency section pins ${shadowed.name} to ${String(effective[shadowed.name])}.`);
-    const workspaceRoot = findNpmWorkspaceManifest(rootDir);
-    if (workspaceRoot) {
-      const overridden = workspaceOverrideConflict(workspaceRoot, packageJson, effective, advanced);
+    const workspace = findNpmWorkspace(rootDir);
+    if (workspace) {
+      const overridden = workspaceOverrideConflict(workspace, packageJson.version, effective, advanced);
       if (overridden) return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `An npm workspace root override for ${overridden.name} conflicts with ${overridden.resolvedVersion}.`);
     } else {
       const overridden = newNpmOverrideConflict(packageJson.overrides, npmDirectDependencies(packageResult.value), effective);

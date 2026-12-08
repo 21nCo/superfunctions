@@ -40,7 +40,6 @@
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@types/npmcli__map-workspaces": "^3.0.4",
     "@types/semver": "^7.7.1",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",

@@ -1,40 +1,61 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import mapWorkspaces from '@npmcli/map-workspaces';
 
-export function readNpmWorkspaceManifest(directory: string, rootDir: string): Record<string, unknown> | undefined {
+const resolveWorkspaceMatcher = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
+const npmWorkspaceProbe = `
+  const mapWorkspaces = require(process.argv[1]);
+  const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+  mapWorkspaces({ cwd: input.directory, pkg: { workspaces: input.workspaces } }).then(members => {
+    const member = [...members].find(([, directory]) => directory === input.member);
+    process.stdout.write(member?.[0] ?? '');
+  }, error => {
+    process.stderr.write(error.message);
+    process.exitCode = 1;
+  });
+`;
+
+export interface NpmWorkspace {
+  manifest: Record<string, unknown>;
+  memberName: string;
+}
+
+export function readNpmWorkspace(directory: string, rootDir: string): NpmWorkspace | undefined {
+  let manifest: Record<string, unknown>;
   try {
-    const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8')) as Record<string, unknown>;
-    const config = manifest.workspaces;
-    const workspaces = config && typeof config === 'object' && 'packages' in config ? config.packages : config;
-    if (!Array.isArray(workspaces) || !workspaces.every(pattern => typeof pattern === 'string')) return undefined;
-
-    const relative = path.relative(directory, rootDir).split(path.sep).join('/');
-    // Supply only the known member to npm's synchronous matcher. Membership
-    // uses the current manifest and works before npm has written a lockfile.
-    const members = mapWorkspaces.virtual({
-      cwd: directory,
-      lockfile: {
-        name: path.basename(directory),
-        version: '0.0.0',
-        lockfileVersion: 3,
-        packages: { '': { workspaces, version: '0.0.0' }, [relative]: { version: '0.0.0' } },
-      },
-    });
-    return [...members.values()].includes(rootDir) ? manifest : undefined;
+    const parsed: unknown = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    manifest = parsed as Record<string, unknown>;
   } catch {
     // Unreadable workspace metadata cannot establish membership.
     return undefined;
   }
+  if (manifest.workspaces === undefined) return undefined;
+
+  // The registry's public planner is synchronous. Run npm's filesystem
+  // matcher in a separate Node process to retain its real glob semantics.
+  try {
+    const memberName = execFileSync(process.execPath, ['-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')], {
+      input: JSON.stringify({ directory, member: rootDir, workspaces: manifest.workspaces }),
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    return memberName ? { manifest, memberName } : undefined;
+  } catch (cause) {
+    throw Object.assign(new Error(`Could not determine npm workspace membership from ${path.join(directory, 'package.json')}.`, { cause }), {
+      code: 'UIFN_REGISTRY_WORKSPACE_INVALID',
+    });
+  }
 }
 
-export function findNpmWorkspaceManifest(rootDir: string): Record<string, unknown> | undefined {
+export function findNpmWorkspace(rootDir: string): NpmWorkspace | undefined {
   let directory = rootDir;
   while (true) {
     const parent = path.dirname(directory);
     if (parent === directory) return undefined;
-    const manifest = readNpmWorkspaceManifest(parent, rootDir);
-    if (manifest) return manifest;
+    const workspace = readNpmWorkspace(parent, rootDir);
+    if (workspace) return workspace;
     directory = parent;
   }
 }
