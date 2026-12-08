@@ -1,0 +1,29 @@
+packages/db/src/adapters/sqlite-metadata.ts
+  s_bd5515564c1986::t_1f0be040042c2b 27-32,48,162-164
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_3919b6eea2fdb5::t_8dd464c9e73294 11,86,98-108,142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2c3daa69ca3884be2367b51fc1ae60fae11637cc",
+  "prompts": {},
+  "sessions": {
+    "s_3919b6eea2fdb5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "270fe1a8-a3e9-46e7-b80c-e2a9f35d1a40",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bd5515564c1986": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8338f936-c9d9-48f4-a088-1781780af517",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
