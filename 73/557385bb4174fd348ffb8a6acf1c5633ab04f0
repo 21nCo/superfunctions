@@ -1,0 +1,16 @@
+packages/storage-r2/src/adapter.test.ts
+  h_2d4740d904158b 224-242
+packages/storage-r2/src/adapter.ts
+  h_2d4740d904158b 295-299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "73557385bb4174fd348ffb8a6acf1c5633ab04f0",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
