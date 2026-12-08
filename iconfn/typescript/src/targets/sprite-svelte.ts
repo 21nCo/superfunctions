@@ -34,7 +34,7 @@ ${strokeLookup.replace(/^/gm, "  ")}
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={tokenWidth ?? rest["stroke-width"]}
-  style:${strokeProperty}={tokenWidth}
+  style={tokenWidth ? "${strokeProperty}: " + tokenWidth + "; " + (rest.style ?? "") : rest.style}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}

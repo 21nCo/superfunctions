@@ -31,13 +31,25 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
-const currentColorStyle = /(?:^|;)\s*stroke\s*:\s*currentcolor\s*(?:!\s*important\s*)?(?=;|$)/i;
+const paintedElements = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect", "use"]);
 
 type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean };
 
-function usesCurrentColorStroke([name, value]: [string, string]): boolean {
-  return (name === "stroke" && value.trim().toLowerCase() === "currentcolor")
-    || (name === "style" && currentColorStyle.test(value));
+function usesCurrentColorStroke(attributes: Start["attributes"], inherited: boolean): boolean {
+  const attribute = attributes.find(([name]) => name === "stroke")?.[1];
+  const style = attributes.find(([name]) => name === "style")?.[1] ?? "";
+  let inline: string | undefined;
+  let important = false;
+  for (const declaration of style.split(";")) {
+    const paint = /^\s*stroke\s*:\s*([^!]+?)(\s*!\s*important)?\s*$/i.exec(declaration);
+    if (paint && (!important || paint[2])) {
+      inline = paint[1];
+      important = paint[2] !== undefined;
+    }
+  }
+  const paint = (inline ?? attribute)?.trim().toLowerCase();
+  if (paint === undefined || paint === "inherit" || paint === "unset") return inherited;
+  return paint.replace(localUrl, "").trim() === "currentcolor";
 }
 
 function textXml(value: string): string {
@@ -91,6 +103,8 @@ export function prepareIconBody(
   const chunks: Array<string | Start> = [];
   const ids = new Map<string, string>();
   const parser = new SaxesParser({ xmlns: true });
+  const inheritedStroke = [false];
+  let tokenStroke = false;
   let depth = 0;
 
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
@@ -116,10 +130,17 @@ export function prepareIconBody(
       }
       checked.push([name, value]);
     }
+    if (strokeTokens) {
+      const stroke = usesCurrentColorStroke(checked, inheritedStroke[inheritedStroke.length - 1]);
+      inheritedStroke.push(stroke);
+      tokenStroke ||= stroke && paintedElements.has(tag.local);
+    }
     chunks.push({ element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing });
   });
   parser.on("closetag", (tag) => {
-    if (depth-- > 1 && !tag.isSelfClosing) chunks.push(`</${tag.local}>`);
+    if (depth-- <= 1) return;
+    if (strokeTokens) inheritedStroke.pop();
+    if (!tag.isSelfClosing) chunks.push(`</${tag.local}>`);
   });
   parser.on("text", (text) => chunks.push(textXml(text)));
   parser.on("cdata", (text) => chunks.push(textXml(text)));
@@ -130,7 +151,6 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  const tokenStroke = strokeTokens && chunks.some((chunk) => typeof chunk !== "string" && chunk.attributes.some(usesCurrentColorStroke));
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;

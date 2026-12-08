@@ -26,6 +26,7 @@ fixture:shape | Example fixture | CC-BY-4.0 | Example Author
   function resolveStroke(stroke: string | null | undefined) {
     if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
     if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+    return undefined;
   }
 
   let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, idNamespace, children: _children, ...rest }: IconProps = $props();
@@ -77,6 +78,7 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
   function resolveStroke(stroke: string | null | undefined) {
     if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
     if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+    return undefined;
   }
 
   let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
@@ -94,7 +96,7 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={strokeToken ?? rest["stroke-width"]}
-  style:--iconfn-stroke-width={strokeToken}
+  style={strokeToken ? "--iconfn-stroke-width: " + strokeToken + "; " + (rest.style ?? "") : rest.style}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
@@ -126,6 +128,7 @@ plain:mark | Example plain | MIT | Example Author
   function resolveStroke(stroke: string | null | undefined) {
     if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
     if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+    return undefined;
   }
 
   let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();

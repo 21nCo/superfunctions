@@ -68,7 +68,7 @@ describe("Svelte target", () => {
     const config = join(project, "tsconfig.json");
     writeFileSync(config, JSON.stringify({
       compilerOptions: {
-        strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true,
+        strict: true, noImplicitReturns: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true,
       },
       include: ["**/*"],
       exclude: ["sprite/Icon.tsx"],
@@ -98,8 +98,8 @@ describe("Svelte target", () => {
       'import Icon from "./sprite/Icon.js";',
       'import { render } from "svelte/server";',
       'const titled = render(Icon, { props: {name: "fixture-shape", title: "An <icon>", size: 32, tabindex: 0, className: "alias", class: "example", viewBox: "0 0 48 48"} });',
-      'const decorative = render(Icon, { props: {name: "plain-mark", tabindex: 0} });',
-      'const stroked = render(Icon, { props: {name: "fixture-turned", size: "md", stroke: "strong", width: 10, style: "opacity: .5"} });',
+      'const decorative = render(Icon, { props: {name: "plain-mark", tabindex: 0, style: "stroke-dasharray: 2 /* gap */ 3"} });',
+      'const stroked = render(Icon, { props: {name: "fixture-turned", size: "md", stroke: "strong", width: 10, style: "stroke-dasharray: 2 /* gap */ 3"} });',
       'const filled = render(Icon, { props: {name: "plain-mark", size: "lg", stroke: "regular", height: "2rem"} });',
       'console.log(JSON.stringify([titled.body, decorative.body, stroked.body, filled.body]));',
     ].join("\n")], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
@@ -118,9 +118,10 @@ describe("Svelte target", () => {
     expect(decorative).toContain('focusable="false"');
     expect(decorative).not.toContain('tabindex=');
     expect(decorative).not.toContain('<title>');
+    expect(decorative).toContain('style="stroke-dasharray: 2 /* gap */ 3"');
     expect(stroked).toMatch(/<svg[^>]*width="10"[^>]*height="var\(--uifn-icon-size-md, 1rem\)"/);
     expect(stroked).toContain('--iconfn-stroke-width: var(--uifn-icon-stroke-strong, 2.25)');
-    expect(stroked).toContain('opacity: .5');
+    expect(stroked).toContain('; stroke-dasharray: 2 /* gap */ 3"');
     expect(filled).toContain('width="var(--uifn-icon-size-lg, 1.25rem)"');
     expect(filled).toContain('height="2rem"');
     expect(filled).not.toMatch(/stroke="regular"|stroke-width/);
@@ -150,6 +151,7 @@ describe("Svelte target", () => {
         "<FixtureShape {idNamespace} />",
         "<FixtureShape {idNamespace} />",
         '<FixtureTurned size="sm" width="2rem" stroke="regular" />',
+        '<FixtureTurned style="stroke-dasharray: 2 /* gap */ 3" />',
         '<PlainMark size="2rem" stroke="strong" />',
       ].join("\n");
       const { js, warnings } = compile(app, { filename: "App.svelte", generate: target, dev: true });

@@ -85,7 +85,7 @@ describe("React target", () => {
     ].join("\n"));
     execFileSync(process.execPath, [
       require.resolve("typescript/bin/tsc"),
-      "--strict", "--skipLibCheck", "--noUnusedLocals", "--noUnusedParameters", "--target", "es2022", "--module", "node16", "--jsx", "react-jsx",
+      "--strict", "--skipLibCheck", "--noImplicitReturns", "--noUnusedLocals", "--noUnusedParameters", "--target", "es2022", "--module", "node16", "--jsx", "react-jsx",
       "--outDir", "compiled", "example.tsx",
     ], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
     cpSync(new URL("./fixtures/render-react.cjs", import.meta.url), join(project, "render.cjs"));

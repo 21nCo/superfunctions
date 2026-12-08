@@ -13,4 +13,5 @@ export const sizeLookup = `function resolveSize(size: string | number) {
 export const strokeLookup = `function resolveStroke(stroke: string | null | undefined) {
   if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
   if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+  return undefined;
 }`;

@@ -44,7 +44,7 @@ function component({ name, icon, license, instanceParts, tokenStroke }: Prepared
     "  stroke={strokeToken ? undefined : stroke}",
     ...(tokenStroke ? [
       '  stroke-width={strokeToken ?? rest["stroke-width"]}',
-      `  style:${strokeProperty}={strokeToken}`,
+      `  style={strokeToken ? "${strokeProperty}: " + strokeToken + "; " + (rest.style ?? "") : rest.style}`,
     ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',

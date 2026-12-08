@@ -39,6 +39,10 @@ describe("prepareIconBody", () => {
 
   it.each([
     ['stroke="currentColor" stroke-width="2"', 'stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['stroke="url(#paint) currentColor" stroke-width="2"',
+      'stroke="url(#paint) currentColor" stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['style="stroke:url(#paint) currentColor;stroke-width:2"',
+      'style="stroke:url(#paint) currentColor;stroke-width:var(--iconfn-stroke-width, 2)"'],
     ['style="fill:none;stroke: CURRENTCOLOR; stroke-width: 2px !important"',
       'style="fill:none;stroke: CURRENTCOLOR;stroke-width: var(--iconfn-stroke-width, 2px) !important"'],
   ])("gives authored stroke widths a token fallback in component bodies", (source, expected) => {
@@ -49,10 +53,20 @@ describe("prepareIconBody", () => {
     });
   });
 
-  it("keeps fixed-color stroke bodies independent of stroke tokens", () => {
-    const body = '<path stroke="red" stroke-width="2"/>';
+  it.each([
+    '<path stroke="red" stroke-width="2"/>',
+    '<path stroke="currentColor" style="stroke:red" stroke-width="2"/>',
+    '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
+  ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
       tokenStroke: false, body,
     });
+  });
+
+  it("detects currentColor inherited from a group", () => {
+    const body = '<g style="stroke:currentColor !important; stroke:red"><path stroke="inherit" stroke-width="2"/></g>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.tokenStroke).toBe(true);
+    expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
   });
 });

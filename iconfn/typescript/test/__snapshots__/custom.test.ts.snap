@@ -20,6 +20,7 @@ function resolveSize(size: string | number) {
 function resolveStroke(stroke: string | null | undefined) {
   if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
   if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+  return undefined;
 }
 
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
@@ -72,6 +73,7 @@ brand:mark | brand | LicenseRef-example | Example Brand
   function resolveStroke(stroke: string | null | undefined) {
     if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
     if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+    return undefined;
   }
 
   let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
