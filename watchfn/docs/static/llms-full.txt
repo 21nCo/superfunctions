@@ -118,7 +118,7 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 ## Install
 
-Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then pack and install them together, as the package's own packed-install check does (their current versions are not on npm yet):
+Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then pack and install them together, as the package's own packed-install check does, so every package comes from the same `dev` checkout:
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
