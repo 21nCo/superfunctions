@@ -80,6 +80,24 @@ describe('React Toast.Action and Toast.Close', () => {
     expect(action.hasAttribute('role')).toBe(false);
   });
 
+  it('reads is and href given to the part itself', () => {
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" asChild {...{ is: 'form-action' }}><div>Undo</div></Toast.Action>
+          <Toast.Close value="a" asChild {...{ href: '/inbox' }}><a>Inbox</a></Toast.Close>
+        </Toast.Root>
+      </Toast>,
+    );
+    const action = screen.getByText('Undo');
+    expect(action.getAttribute('type')).toBe('button');
+    expect(action.hasAttribute('role')).toBe(false);
+    const link = screen.getByText('Inbox');
+    expect(link.getAttribute('href')).toBe('/inbox');
+    expect(link.hasAttribute('role')).toBe(false);
+    expect(link.hasAttribute('type')).toBe(false);
+  });
+
   it('gives composed buttons and inputs the part\'s button type', () => {
     render(
       <Toast toasts={toasts}>

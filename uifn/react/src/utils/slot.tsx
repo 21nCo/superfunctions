@@ -91,10 +91,12 @@ function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: 
   // Buttons and inputs take the part's type, so a trigger never submits. A
   // custom element (a tag with a hyphen, or a customized built-in with `is`)
   // may forward `type` to a button it renders, so it keeps the part's type too.
-  const customElement = child.type.includes('-') || typeof child.props.is === 'string';
+  // Both checks read the merged props, so an `is` or `href` given to the part
+  // counts like one on the child.
+  const customElement = child.type.includes('-') || typeof merged.is === 'string';
   if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type) && !customElement) {
     delete merged.type;
-    if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
+    if (merged.role === undefined && !intrinsicRole(child.type, merged)) merged.role = 'button';
   }
   if (merged.disabled === true && !supportsNativeDisabled(child.type)) {
     delete merged.disabled;
