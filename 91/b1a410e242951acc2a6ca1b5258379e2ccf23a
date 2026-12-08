@@ -1,0 +1,20 @@
+packages/db/src/adapters/drizzle/index.ts
+  h_2d4740d904158b 200-205
+packages/db/src/adapters/sqlite-metadata.ts
+  h_2d4740d904158b 9-36,38,40-43,45,59-71,74-82,88-93,95-97,131-178,181-182,184,191
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  h_2d4740d904158b 48-49,115,123-126,130-133,135-150,152-168,200-201
+packages/db/src/testing/sqlite-inspection.test.ts
+  h_2d4740d904158b 32-33,168-172,175,275-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "91b1a410e242951acc2a6ca1b5258379e2ccf23a",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
