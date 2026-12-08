@@ -1,79 +1,62 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { generatedBy } from "./headers.js";
 
-const ownerName = "owner.txt";
-const readyPrefix = "ready-";
-const recordName = /^update-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const readyName = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.ready$/;
 
-function readinessPath(record: string): string {
-  return join(dirname(record), readyPrefix + basename(record));
+interface PendingRecord {
+  owner: string;
+  ready: string;
 }
 
-function owned(directory: string, contents: string): boolean {
-  const path = join(directory, ownerName);
-  return lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true &&
-    lstatSync(path, { throwIfNoEntry: false })?.isFile() === true && readFileSync(path, "utf8") === contents;
+function owned(record: PendingRecord, contents: string): boolean {
+  return lstatSync(record.owner, { throwIfNoEntry: false })?.isFile() === true &&
+    readFileSync(record.owner, "utf8") === contents;
 }
 
-export function pendingUpdate(configDir: string, configName: string) {
+function recordPaths(stem: string): PendingRecord {
+  return { owner: `${stem}.owner`, ready: `${stem}.ready` };
+}
+
+export function pendingUpdate(directory: string, configName: string) {
   const digest = createHash("sha256").update(configName).digest("hex");
-  const path = join(configDir, `.iconfn-${digest}.pending`);
+  const prefix = `.iconfn-${digest}.pending-`;
   const contents = `# ${generatedBy}\n${JSON.stringify(configName)}\n`;
-  const directory = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (directory && !directory.isDirectory()) {
-    throw new Error(`IconFn cannot use the pending-update path ${path}: an unrelated entry already exists.`);
-  }
-  const records = directory ? readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
-    if (!entry.isDirectory() || !entry.name.startsWith(readyPrefix)) return [];
-    const name = entry.name.slice(readyPrefix.length);
-    if (!recordName.test(name)) return [];
-    const record = join(path, name);
+  const records = readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix) || !readyName.test(entry.name.slice(prefix.length))) return [];
+    const record = recordPaths(join(directory, entry.name.slice(0, -".ready".length)));
     return owned(record, contents) ? [record] : [];
-  }) : [];
-  return { path, contents, directory, records };
+  });
+  return { directory, prefix, contents, records };
 }
 
 type PendingUpdate = ReturnType<typeof pendingUpdate>;
 
-function removeEmpty(directory: string): void {
+export function startPendingUpdate({ directory, prefix, contents }: PendingUpdate): PendingRecord {
+  const record = recordPaths(join(directory, prefix + randomUUID()));
+  // The staging file is ignored until an exclusive mkdir publishes readiness.
+  // Both entries live in the project's shared directory so another authorized
+  // writer can retire them without writing inside the first writer's directory.
+  writeFileSync(record.owner, contents, { flag: "wx" });
   try {
-    rmdirSync(directory);
+    mkdirSync(record.ready);
   } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    if (owned(record, contents)) unlinkSync(record.owner);
+    throw error;
   }
+  return record;
 }
 
-export function startPendingUpdate(pending: PendingUpdate) {
-  const { path, contents, directory: previous } = pending;
-  if (previous) {
-    const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    if (!current?.isDirectory() || current.dev !== previous.dev || current.ino !== previous.ino) {
-      throw new Error(`IconFn pending-update directory ${path} changed after preflight. Retry generation.`);
-    }
-  } else {
-    mkdirSync(path);
-  }
-  const directory = join(path, `update-${randomUUID()}`);
-  mkdirSync(directory);
-  const owner = join(directory, ownerName);
-  // Publish readiness next to the staging directory so discovery does not
-  // open abandoned staging directories. Exclusive mkdir works without links.
-  writeFileSync(owner, contents, { flag: "wx" });
-  mkdirSync(readinessPath(directory));
-  return { directory, createdContainer: !previous };
-}
-
-export function clearPendingUpdate(
-  pending: PendingUpdate, records: string[], createdContainer = false,
-): void {
+export function clearPendingUpdate(pending: PendingUpdate, records: PendingRecord[]): void {
   for (const record of records) {
     if (!owned(record, pending.contents)) continue;
-    unlinkSync(join(record, ownerName));
-    removeEmpty(readinessPath(record));
-    removeEmpty(record);
+    unlinkSync(record.owner);
+    try {
+      rmdirSync(record.ready);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    }
   }
-  if (createdContainer) removeEmpty(pending.path);
 }

@@ -126,7 +126,7 @@ function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => v
         try {
           const entry = lookup(lockPath);
           const unchanged = lock.previous === undefined ? !entry : entry?.isFile() && readFileSync(lockPath, "utf8") === lock.previous;
-          if (unchanged) clearPendingUpdate(pending, [started.directory], started.createdContainer);
+          if (unchanged) clearPendingUpdate(pending, [started]);
         } catch {
           // Preserve the recovery record if the previous lock cannot be verified.
         }
@@ -139,7 +139,7 @@ function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => v
       restore();
       throw error;
     }
-    if (started) clearPendingUpdate(pending, [started.directory], started.createdContainer);
+    if (started) clearPendingUpdate(pending, [started]);
   });
   if (lock.previous === undefined) {
     apply(() => rmSync(lockPath));
@@ -170,10 +170,15 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
     }
   }
   const lockPath = join(lock.directory, lock.file.path);
-  for (const [label, path] of [["lock file", lockPath], ["pending update", lock.pending.path]]) {
-    if (destinations.some((output) => mayContainPath(path.split(sep).map(portableName), output))) {
-      throw new Error(`IconFn ${label} ${path} overlaps an output directory`);
-    }
+  const lockParts = lockPath.split(sep).map(portableName);
+  if (destinations.some((output) => mayContainPath(lockParts, output))) {
+    throw new Error(`IconFn lock file ${lockPath} overlaps an output directory`);
+  }
+  const journalDirectory = lock.pending.directory.split(sep).map(portableName);
+  const journalPrefix = portableName(lock.pending.prefix);
+  if (destinations.some((output) => mayContainPath(journalDirectory, output) &&
+    output[journalDirectory.length]?.startsWith(journalPrefix))) {
+    throw new Error("An output directory uses the reserved IconFn pending-update prefix");
   }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
@@ -191,7 +196,7 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
   };
   const lockChanged = lock.previous !== lock.file.contents;
   if (lockChanged) changed.push(lockPath);
-  if (check && lock.pending.records.length) changed.push(lock.pending.path);
+  if (check) changed.push(...lock.pending.records.map(({ ready }) => ready));
   if (check || !lockChanged) applyTargets();
   else applyWithLock(lock, lockPath, applyTargets);
   if (!check && lock.pending.records.length) clearPendingUpdate(lock.pending, lock.pending.records);

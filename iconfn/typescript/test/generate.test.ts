@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
@@ -11,7 +11,7 @@ import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -44,6 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(lstatSync).mockReset();
+  vi.mocked(mkdirSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
@@ -189,7 +190,7 @@ describe("iconfn generate", () => {
     expect(await run("--check")).toBe(accepted ? 1 : 2);
     expect(pending()).toEqual(records);
     expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
-    const unrelated = join(dirname(records[0]), `ready-${basename(records[0])}`, "keep.txt");
+    const unrelated = join(records[0].ready, "keep.txt");
     if (accepted) writeFileSync(unrelated, "hand-written file");
     expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
     expect(pending()).toEqual([]);
@@ -199,26 +200,35 @@ describe("iconfn generate", () => {
     expect(await run("--check")).toBe(0);
   });
 
-  it("does not replace an unrelated file created at the pending path after preflight", async () => {
-    const { path: pendingPath } = pendingUpdate(project, "iconfn.config.json");
-    const { openSync: realOpen } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
-      if (flags === "wx" && dirname(String(path)) === realpathSync.native(project)) {
-        writeFileSync(pendingPath, "hand-written file");
+  it("preserves an unrelated readiness directory created during journal activation", async () => {
+    const { prefix } = pendingUpdate(project, "iconfn.config.json");
+    const { mkdirSync: realMkdir } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let conflict: string | undefined;
+    vi.mocked(mkdirSync).mockImplementation((...args) => {
+      const path = String(args[0]);
+      if (path.includes(prefix) && path.endsWith(".ready")) {
+        conflict = path;
+        realMkdir(path);
       }
-      return realOpen(path, flags, mode);
+      return Reflect.apply(realMkdir, undefined, args);
     });
     expect(await run()).toBe(2);
+    vi.mocked(mkdirSync).mockReset();
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("EEXIST"));
-    expect(readFileSync(pendingPath, "utf8")).toBe("hand-written file");
     expect(existsSync(out)).toBe(false);
     expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
+    expect(pendingUpdate(project, "iconfn.config.json").records).toEqual([]);
+    expect(readdirSync(project).filter((name) => name.startsWith(prefix) && name.endsWith(".owner"))).toEqual([]);
+    expect(await run()).toBe(0);
+    expect(await run("--check")).toBe(0);
+    expect(conflict && existsSync(conflict)).toBe(true);
   });
 
   it("skips inaccessible staging directories interrupted before publication", async () => {
     expect(await run()).toBe(0);
     const pending = () => pendingUpdate(project, "iconfn.config.json");
-    const incomplete = join(pending().path, "update-00000000-0000-4000-8000-000000000001");
+    const { directory, prefix } = pending();
+    const incomplete = join(directory, prefix + "00000000-0000-4000-8000-000000000001.staging");
     mkdirSync(incomplete, { recursive: true });
     const owner = join(incomplete, "owner.txt");
     writeFileSync(owner, "# incomplete");
