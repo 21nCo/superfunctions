@@ -168,10 +168,11 @@ configured set differs from its pin. In CI, `--check` also reports stale
 output or a missing or outdated lock without writing files. Pass
 `--update-lock` on its own to accept a new version after checking the diff.
 
-If an approved update stops before all outputs are written, `diff` reports the
-pending update on stderr. Retry `generate` to finish writing the outputs. If
-the previous lock was restored and the installed sets still differ, check the
-diff and rerun `generate --update-lock`.
+IconFn records an update as pending in the lock until it finishes writing the
+outputs. If generation stops, `diff` reports the pending update on stderr.
+Retry `generate` to finish it. If a write failure restored the previous pins
+and the installed sets still differ, check the diff and rerun
+`generate --update-lock`.
 
 ## Check icon usage in source files
 

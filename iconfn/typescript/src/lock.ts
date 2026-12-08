@@ -19,6 +19,7 @@ interface ConfigLock {
 interface IconLock {
   schemaVersion: 1;
   configs: Record<string, ConfigLock>;
+  pendingOutputs?: string[];
 }
 
 const pinnedSet = {
@@ -71,6 +72,7 @@ const validLock = new Ajv({ ownProperties: true }).compile<IconLock>({
       propertyNames: { minLength: 1 },
       additionalProperties: configLock,
     },
+    pendingOutputs: { type: "array", uniqueItems: true, items: { type: "string", minLength: 1 } },
   },
 });
 
@@ -91,7 +93,7 @@ export function readLock(configDir: string, configName: string) {
       if (unpinned) throw new Error(`invalid lock format: ${JSON.stringify(name)} has no set pin for ${JSON.stringify(unpinned)}`);
     }
     const current = Object.hasOwn(lock.configs, configName) ? lock.configs[configName] : undefined;
-    return { lock, current, contents };
+    return { lock, current, contents, pending: lock.pendingOutputs?.includes(configName) ?? false };
   } catch (error) {
     throw new Error(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
@@ -131,7 +133,7 @@ export function snapshotIcon(icon: ResolvedIcon): LockedIcon {
   return { bodySha256, width, height };
 }
 
-export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock): string {
+export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock) {
   const sets = new Map<string, SetPin>();
   const snapshots = new Map<string, LockedIcon>();
   for (const icon of icons) {
@@ -149,5 +151,12 @@ export function renderLock(icons: ResolvedIcon[], configName: string, old?: Icon
     schemaVersion: 1,
     configs: Object.fromEntries([...configs.keys()].sort().map((name) => [name, configs.get(name)!])),
   };
-  return `${JSON.stringify(lock, null, 2)}\n`;
+  const otherPending = (old?.pendingOutputs ?? []).filter((name) => name !== configName);
+  const pendingOutputs = [...otherPending, configName].sort();
+  const serialize = (snapshot: IconLock) => `${JSON.stringify(snapshot, null, 2)}\n`;
+  return {
+    complete: serialize({ ...lock, ...(otherPending.length ? { pendingOutputs: otherPending.sort() } : {}) }),
+    pending: serialize({ ...lock, pendingOutputs }),
+    rollback: serialize({ schemaVersion: 1, configs: old?.configs ?? {}, pendingOutputs }),
+  };
 }

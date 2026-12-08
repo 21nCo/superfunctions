@@ -1,17 +1,16 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import type { IconFnConfig } from "../src/config.js";
 import { generate } from "../src/generate/core.js";
-import { pendingUpdate } from "../src/generate/pending-update.js";
 import { fixtureSet, setFiles } from "./fixtures/icon-set.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync), openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
 });
 
 let project: string;
@@ -43,8 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.mocked(lstatSync).mockReset();
-  vi.mocked(mkdirSync).mockReset();
+  vi.mocked(readdirSync).mockReset();
   vi.mocked(openSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(renameSync).mockReset();
@@ -151,7 +149,9 @@ describe("iconfn generate", () => {
       realRename(source, destination);
     });
     await expect(generate(configPath)).rejects.toThrow("test replacement failure");
-    expect(readFileSync(lockPath, "utf8")).toBe(beforeLock);
+    const stored = readFileSync(lockPath, "utf8");
+    if (blocked === "lock") expect(stored).toBe(beforeLock);
+    else expect(JSON.parse(stored)).toEqual({ ...JSON.parse(beforeLock), pendingOutputs: ["iconfn.config.json"] });
     expect(readdirSync(out).sort()).toEqual(outputs);
     expect(outputs.map(read)).toEqual(before);
     expect(readdirSync(project).filter((entry) => entry.endsWith(".tmp"))).toEqual([]);
@@ -176,79 +176,70 @@ describe("iconfn generate", () => {
     });
     expect(await run("--update-lock")).toBe(2);
     vi.mocked(renameSync).mockReset();
-    const pending = () => pendingUpdate(project, "iconfn.config.json").records;
-    const records = pending();
-    expect(records).toHaveLength(1);
     const storedLock = readFileSync(lockPath, "utf8");
+    expect(JSON.parse(storedLock).pendingOutputs).toEqual(["iconfn.config.json"]);
     if (accepted) expect(storedLock).toContain('"version": "2.0.0"');
-    else expect(storedLock).toBe(before);
+    else expect(JSON.parse(storedLock).configs).toEqual(JSON.parse(before).configs);
     expect(read("PlainMark.svg")).toContain(accepted ? '<circle r="2"/>' : '<circle r="4"/>');
     expect(read("PlainSecond.svg")).toContain('<rect width="2"/>');
     expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
     expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("pending output update"));
     expect(JSON.parse(io.log.mock.lastCall![0]).changed).toEqual(accepted ? [] : ["plain:mark", "plain:second"]);
     expect(await run("--check")).toBe(accepted ? 1 : 2);
-    expect(pending()).toEqual(records);
     expect(readFileSync(lockPath, "utf8")).toBe(storedLock);
-    const unrelated = join(records[0].ready, "keep.txt");
-    if (accepted) writeFileSync(unrelated, "hand-written file");
     expect(await run(...accepted ? [] : ["--update-lock"])).toBe(0);
-    expect(pending()).toEqual([]);
-    if (accepted) expect(readFileSync(unrelated, "utf8")).toBe("hand-written file");
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
     expect(read("PlainMark.svg")).toContain('<circle r="4"/>');
     expect(read("PlainSecond.svg")).toContain('<rect width="4"/>');
     expect(await run("--check")).toBe(0);
   });
 
-  it("preserves an unrelated readiness directory created during journal activation", async () => {
-    const { prefix } = pendingUpdate(project, "iconfn.config.json");
-    const { mkdirSync: realMkdir } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    let conflict: string | undefined;
-    vi.mocked(mkdirSync).mockImplementation((...args) => {
-      const path = String(args[0]);
-      if (path.includes(prefix) && path.endsWith(".ready")) {
-        conflict = path;
-        realMkdir(path);
+  it("retains the recovery flag if publishing the finished lock fails", async () => {
+    expect(await run()).toBe(0);
+    config(["plain:mark"]);
+    const lockPath = join(project, "iconfn.lock.json");
+    const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let replacements = 0;
+    vi.mocked(renameSync).mockImplementation((source, destination) => {
+      if (String(destination).endsWith("iconfn.lock.json") && ++replacements === 2) {
+        throw new Error("test final lock replacement failure");
       }
-      return Reflect.apply(realMkdir, undefined, args);
+      realRename(source, destination);
     });
     expect(await run()).toBe(2);
-    vi.mocked(mkdirSync).mockReset();
-    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("EEXIST"));
-    expect(existsSync(out)).toBe(false);
-    expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
-    expect(pendingUpdate(project, "iconfn.config.json").records).toEqual([]);
-    expect(readdirSync(project).filter((name) => name.startsWith(prefix) && name.endsWith(".owner"))).toEqual([]);
+    vi.mocked(renameSync).mockReset();
+    expect(readdirSync(out).sort()).toEqual(["ICON-NOTICES.txt", "PlainMark.svg", "iconfn-licenses.json", "index.ts"]);
+    const pendingContents = readFileSync(lockPath, "utf8");
+    expect(JSON.parse(pendingContents).pendingOutputs).toEqual(["iconfn.config.json"]);
+    expect(await run("--check")).toBe(1);
+    expect(readFileSync(lockPath, "utf8")).toBe(pendingContents);
     expect(await run()).toBe(0);
-    expect(await run("--check")).toBe(0);
-    expect(conflict && existsSync(conflict)).toBe(true);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
   });
 
-  it("skips inaccessible staging directories interrupted before publication", async () => {
+  it("recovers the lock when the project directory permits traversal and writes but denies listing", async () => {
     expect(await run()).toBe(0);
-    const pending = () => pendingUpdate(project, "iconfn.config.json");
-    const { directory, prefix } = pending();
-    const incomplete = join(directory, prefix + "00000000-0000-4000-8000-000000000001.staging");
-    mkdirSync(incomplete, { recursive: true });
-    const owner = join(incomplete, "owner.txt");
-    writeFileSync(owner, "# incomplete");
-    const restricted = realpathSync.native(incomplete);
-    const { lstatSync: realStat } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(lstatSync).mockImplementation((...args) => {
-      const path = String(args[0]);
-      if (path === restricted || path.startsWith(restricted + sep)) {
-        throw Object.assign(new Error("test inaccessible staging directory"), { code: "EACCES" });
-      }
-      return Reflect.apply(realStat, undefined, args);
+    const lockPath = join(project, "iconfn.lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+    lock.pendingOutputs = ["iconfn.config.json", "other.json"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const restricted = realpathSync.native(project);
+    const { readdirSync: realReadDir } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(readdirSync).mockImplementation((...args) => {
+      if (String(args[0]) === restricted) throw Object.assign(new Error("test listing denied"), { code: "EACCES" });
+      return Reflect.apply(realReadDir, undefined, args);
     });
-    expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
-    expect(io.error).not.toHaveBeenCalled();
-    expect(await run("--check")).toBe(0);
-    config(["plain:mark"]);
-    expect(await run()).toBe(0);
-    expect(await run("--check")).toBe(0);
-    expect(pending().records).toEqual([]);
-    expect(readFileSync(owner, "utf8")).toBe("# incomplete");
+    if (process.platform !== "win32") chmodSync(project, 0o300);
+    try {
+      expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(0);
+      expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining("pending output update"));
+      expect(await run("--check")).toBe(1);
+      expect(await run()).toBe(0);
+      expect(await run("--check")).toBe(0);
+      expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toEqual(["other.json"]);
+    } finally {
+      if (process.platform !== "win32") chmodSync(project, 0o700);
+    }
   });
 
   it("refuses a hand-written name clash before writing any files", async () => {
@@ -454,9 +445,15 @@ describe("iconfn generate", () => {
     });
     await expect(generate(configPath)).rejects.toThrow("test interruption");
     expect(readdirSync(out)).toEqual(["FixtureShape.svg"]);
-    expect(existsSync(join(project, "iconfn.lock.json"))).toBe(false);
+    const lockPath = join(project, "iconfn.lock.json");
+    expect(JSON.parse(readFileSync(lockPath, "utf8"))).toEqual({
+      schemaVersion: 1, configs: {}, pendingOutputs: ["iconfn.config.json"],
+    });
+    expect(await runCli(["diff", "--json", "--config", configPath], io)).toBe(2);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining("pending output update"));
     vi.mocked(renameSync).mockReset();
     expect(await run()).toBe(0);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pendingOutputs).toBeUndefined();
     expect(await run("--check")).toBe(0);
     expect(readdirSync(out).sort()).toEqual(outputs);
   });

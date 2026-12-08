@@ -7,7 +7,6 @@ import { emitters, type PreparedIcon } from "../targets/index.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
 import { applyOutputs } from "./output.js";
-import { pendingUpdate } from "./pending-update.js";
 
 interface GenerateOptions {
   check?: boolean;
@@ -62,11 +61,11 @@ export async function generate(
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  const contents = renderLock(icons, configName, previous?.lock);
+  const update = renderLock(icons, configName, previous?.lock);
   return applyOutputs(outputs, check, {
     directory: configDir,
-    file: { path: lockName, contents },
+    path: lockName,
     previous: previous?.contents,
-    pending: pendingUpdate(configDir, configName),
+    ...update,
   });
 }

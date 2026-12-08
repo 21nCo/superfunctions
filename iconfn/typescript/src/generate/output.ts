@@ -5,7 +5,6 @@ import { join, sep } from "node:path";
 import { isPortableOutputName } from "../paths.js";
 import type { GeneratedFile } from "../targets/index.js";
 import { isGenerated } from "./headers.js";
-import { clearPendingUpdate, startPendingUpdate, type pendingUpdate } from "./pending-update.js";
 
 export interface OutputTarget {
   directory: string;
@@ -15,9 +14,11 @@ export interface OutputTarget {
 
 interface LockOutput {
   directory: string;
-  file: GeneratedFile;
+  path: string;
   previous?: string;
-  pending: ReturnType<typeof pendingUpdate>;
+  pending: string;
+  complete: string;
+  rollback: string;
 }
 
 type OutputWrite = GeneratedFile & { previousName?: string };
@@ -113,39 +114,41 @@ function atomicWrite(directory: string, { path, contents, previousName }: Output
   });
 }
 
+function assertLockContents(path: string, expected?: string): void {
+  const entry = lookup(path);
+  const matches = expected === undefined ? !entry : entry?.isFile() && readFileSync(path, "utf8") === expected;
+  if (!matches) throw new Error(`IconFn lock file ${path} changed during generation. Retry generation.`);
+}
+
 function applyWithLock(lock: LockOutput, lockPath: string, applyTargets: () => void): void {
-  const { pending } = lock;
-  if (lock.previous !== undefined) accessSync(lockPath, constants.W_OK);
-  const apply = (restore: () => void) => withStagedWrite(lock.directory, lock.file.contents, (staged) => {
-    const started = pending.records.length ? undefined : startPendingUpdate(pending);
-    try {
-      // A failed lock replacement should leave every target untouched.
-      renameSync(staged, lockPath);
-    } catch (error) {
-      if (started) {
-        try {
-          const entry = lookup(lockPath);
-          const unchanged = lock.previous === undefined ? !entry : entry?.isFile() && readFileSync(lockPath, "utf8") === lock.previous;
-          if (unchanged) clearPendingUpdate(pending, [started]);
-        } catch {
-          // Preserve the recovery record if the previous lock cannot be verified.
-        }
+  const { directory, previous, pending, complete, rollback } = lock;
+  if (previous !== undefined) accessSync(lockPath, constants.W_OK);
+
+  withStagedWrite(directory, complete, (finished) => {
+    withStagedWrite(directory, rollback, (before) => {
+      if (previous === pending) {
+        assertLockContents(lockPath, previous);
+      } else {
+        // Publish the new pins and their recovery flag together before touching outputs.
+        withStagedWrite(directory, pending, (staged) => {
+          assertLockContents(lockPath, previous);
+          renameSync(staged, lockPath);
+        });
       }
-      throw error;
-    }
-    try {
-      applyTargets();
-    } catch (error) {
-      restore();
-      throw error;
-    }
-    if (started) clearPendingUpdate(pending, [started]);
+      try {
+        applyTargets();
+      } catch (error) {
+        if (rollback !== pending) {
+          assertLockContents(lockPath, pending);
+          renameSync(before, lockPath);
+        }
+        throw error;
+      }
+      // If publication fails here, the new pins and recovery flag are still available.
+      assertLockContents(lockPath, pending);
+      renameSync(finished, lockPath);
+    });
   });
-  if (lock.previous === undefined) {
-    apply(() => rmSync(lockPath));
-  } else {
-    withStagedWrite(lock.directory, lock.previous, (backup) => apply(() => renameSync(backup, lockPath)));
-  }
 }
 
 export function applyOutputs(targets: OutputTarget[], check: boolean, lock: LockOutput): string[] {
@@ -169,16 +172,10 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
       }
     }
   }
-  const lockPath = join(lock.directory, lock.file.path);
+  const lockPath = join(lock.directory, lock.path);
   const lockParts = lockPath.split(sep).map(portableName);
   if (destinations.some((output) => mayContainPath(lockParts, output))) {
     throw new Error(`IconFn lock file ${lockPath} overlaps an output directory`);
-  }
-  const journalDirectory = lock.pending.directory.split(sep).map(portableName);
-  const journalPrefix = portableName(lock.pending.prefix);
-  if (destinations.some((output) => mayContainPath(journalDirectory, output) &&
-    output[journalDirectory.length]?.startsWith(journalPrefix))) {
-    throw new Error("An output directory uses the reserved IconFn pending-update prefix");
   }
   const operations = targets.map((target) => inspect(target, check));
   const changed: string[] = [];
@@ -194,11 +191,9 @@ export function applyOutputs(targets: OutputTarget[], check: boolean, lock: Lock
       for (const file of notices) atomicWrite(directory, file);
     }
   };
-  const lockChanged = lock.previous !== lock.file.contents;
+  const lockChanged = lock.previous !== lock.complete;
   if (lockChanged) changed.push(lockPath);
-  if (check) changed.push(...lock.pending.records.map(({ ready }) => ready));
   if (check || !lockChanged) applyTargets();
   else applyWithLock(lock, lockPath, applyTargets);
-  if (!check && lock.pending.records.length) clearPendingUpdate(lock.pending, lock.pending.records);
   return changed.sort();
 }
