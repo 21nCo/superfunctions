@@ -1,0 +1,21 @@
+uifn/examples/shared/src/catalog-presentation.ts
+  s_0b69746b0c6e0a::t_b8f5471311227b 1818
+uifn/examples/svelte-workbench/src/App.svelte
+  s_0b69746b0c6e0a::t_c75b6e9257d24f 17,111-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "47c2dc811b448ed44ea15c57ee391bf5cdb576b8",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
