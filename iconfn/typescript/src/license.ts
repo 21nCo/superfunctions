@@ -62,19 +62,21 @@ function licenseIdentifier(value?: string): string | null {
   return value?.trim() ? value : null;
 }
 
-function licenseTerms(spdx: string | null): string[] {
-  return spdx?.split(/[()\s]+/)
-    .filter((term) => term && !operators.has(term))
+function parseLicense(spdx: string | null): { terms: string[]; phraseText: string } {
+  const tokens = spdx?.split(/[()\s]+/)
+    .filter(Boolean)
     .map((term) => term.replace(/^DocumentRef-[A-Za-z0-9.-]+:(?=(?:License|Addition)Ref-)/, "")) ?? [];
+  // Keep operators in the phrase scan so separate terms cannot form a phrase.
+  return { terms: tokens.filter((term) => !operators.has(term)), phraseText: tokens.join(" ") };
 }
 
-function refusalReason(terms: readonly string[]): string | undefined {
+function refusalReason(terms: readonly string[], phraseText: string): string | undefined {
   const identifiers = terms.map((term) => term.replace(/\+$/, "").toLowerCase());
   if (identifiers.length === 0 || identifiers.some((term) => unavailable.has(term))) {
     return "has no known SPDX license";
   }
   if (identifiers.some((term) => nonCommercial.test(term) || term === "ncgl-uk-2.0") ||
-    mentionsNonCommercial(terms.join(" "))) {
+    mentionsNonCommercial(phraseText)) {
     return "uses a non-commercial license";
   }
   return undefined;
@@ -117,8 +119,8 @@ export function checkLicenses(
     const spdx = licenseIdentifier(set.license?.spdx);
     if (spdx && isDeclaredLocalLicense(set, spdx)) continue;
     const subject = `${icon} (set ${JSON.stringify(set.name)}, SPDX ${spdx ? JSON.stringify(spdx) : "missing"})`;
-    const terms = licenseTerms(spdx);
-    const reason = refusalReason(terms);
+    const { terms, phraseText } = parseLicense(spdx);
+    const reason = refusalReason(terms, phraseText);
     let message: string;
     if (!spdx || reason) {
       message = `${subject} ${reason ?? "has no known SPDX license"}.${spdx ? "" : missingMetadataHint(set.license?.title)}`;
@@ -143,9 +145,9 @@ export function buildManifest(
     const category = classifyLicense(spdx ?? undefined);
     // Keep attribution for explicitly allowed licenses without inferring the
     // terms of a custom identifier or choosing a branch of an SPDX expression.
-    const terms = licenseTerms(spdx);
+    const { terms, phraseText } = parseLicense(spdx);
     const needsNotice = spdx !== null && (isDeclaredLocalLicense(set, spdx) ||
-      (allowed.has(spdx) && !refusalReason(terms) && terms.some((term) => !permissive.has(term))));
+      (allowed.has(spdx) && !refusalReason(terms, phraseText) && terms.some((term) => !permissive.has(term))));
     return {
       icon: `${prefix}:${name}`,
       set: set.name,

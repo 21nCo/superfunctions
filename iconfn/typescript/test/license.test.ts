@@ -69,6 +69,8 @@ describe("checkLicenses", () => {
     "GPL-3.0", "AGPL-3.0-only", "MIT OR Apache-2.0", "LicenseRef-example",
     "DocumentRef-NC-Archive:LicenseRef-Permissive", "MIT WITH DocumentRef-NC-Archive:AdditionRef-Example",
     "DocumentRef-Not-For-Commercial-Use:LicenseRef-Example",
+    "LicenseRef-Non AND Commercial-Terms", "LicenseRef-Non OR Commercial-Terms",
+    "LicenseRef-Non WITH Commercial-Terms",
   ])(
     "allows an exact opt-in for %s", (spdx) => {
       const icons = [icon("fixture", spdx)];
