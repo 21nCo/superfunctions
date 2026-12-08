@@ -293,10 +293,9 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       const object = await binding.get(key, options);
       if (!object) throw createNotFoundError();
       const { body } = object;
-      if (!(body instanceof ReadableStream)) {
-        throw new TypeError('R2 binding did not return a ReadableStream');
-      }
-      return body;
+      // The native getter checks the stream brand and preserves its lock state.
+      Reflect.get(ReadableStream.prototype, 'locked', body);
+      return body as ReadableStream;
     },
   };
 }
