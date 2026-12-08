@@ -116,7 +116,34 @@ describe('Select.Native', () => {
     expect(label.htmlFor).toBe(select.id);
     expect(Array.from(select.labels ?? [])).toContain(label);
     cleanup();
-    expect(label.htmlFor).toBe('');
+    expect(label.hasAttribute('for')).toBe(false);
+  });
+
+  it('keeps the live choice when the default option is rendered again', async () => {
+    render(SelectNativeOwnOptionsHarness, { value: 'apple' });
+    await settle();
+    const select = nativeSelect();
+    select.value = 'pear';
+    await fireEvent.change(select);
+    await settle();
+    // The app drops and re-renders the default option (a filter or a reload).
+    const apple = select.querySelector<HTMLOptionElement>('option[value="apple"]')!;
+    apple.remove();
+    await settle();
+    // An option Select does not list leads, and the default comes back last.
+    const lead = document.createElement('option');
+    lead.value = 'banana';
+    lead.textContent = 'Banana';
+    select.insertBefore(lead, select.firstChild);
+    await settle();
+    const again = document.createElement('option');
+    again.value = 'apple';
+    again.textContent = 'Apple';
+    select.append(again);
+    await settle();
+    expect(select.value).toBe('pear');
+    const form = document.querySelector<HTMLFormElement>('[data-testid="form"]')!;
+    expect(new FormData(form).getAll('fruit')).toEqual(['pear']);
   });
 
   it('shows the value Select holds after a form reset of a bound select', async () => {

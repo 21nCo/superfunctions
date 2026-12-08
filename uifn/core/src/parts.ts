@@ -527,9 +527,13 @@ export function syncUIFnNativeSelectOptions(
   const live = nativeSelectedFlags(options, selectedKeys, multiple);
   const reset = resetKeys === selectedKeys ? live : nativeSelectedFlags(options, resetKeys, multiple);
   const { itemChosen, emptyChosen } = live;
+  // Every reset default first, then every live flag: setting defaultSelected
+  // on an option never set through script also selects it (deselecting the
+  // others in a single select), so the live selection must be applied last.
   options.forEach(({ option }, index) => {
-    // defaultSelected first: on some engines it also sets the live state.
     if (option.defaultSelected !== undefined) option.defaultSelected = reset.flags[index]!;
+  });
+  options.forEach(({ option }, index) => {
     option.selected = live.flags[index]!;
   });
   // A single select falls back to its first option when none is selected;
@@ -558,7 +562,7 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
   }
   const Observer = (globalThis as { MutationObserver?: new (callback: () => void) => OptionObserver }).MutationObserver;
   if (!Observer || !element || typeof (element as { nodeType?: unknown }).nodeType !== 'number') return () => {};
-  interface LabelLike { tagName?: string; htmlFor?: string }
+  interface LabelLike { tagName?: string; htmlFor?: string; removeAttribute?(name: string): void }
   const select = element as ListenerTarget & {
     form?: ListenerTarget | null;
     id?: string;
@@ -578,7 +582,12 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
       .find((candidate): candidate is LabelLike => candidate?.tagName === 'LABEL') ?? null : null;
     if (linkedLabel === label && label?.htmlFor === id) return;
     // Clear only a `for` this set, and only while it still names the select.
-    if (linkedLabel && linkedLabel.htmlFor === linkedId) linkedLabel.htmlFor = '';
+    // Removing the attribute (not leaving for="") keeps a wrapping label's
+    // implicit association with whatever control it holds next.
+    if (linkedLabel && linkedLabel.htmlFor === linkedId) {
+      if (linkedLabel.removeAttribute) linkedLabel.removeAttribute('for');
+      else linkedLabel.htmlFor = '';
+    }
     linkedLabel = null;
     if (label && label.htmlFor === '') {
       label.htmlFor = id;
