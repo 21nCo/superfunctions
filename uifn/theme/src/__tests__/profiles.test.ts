@@ -88,7 +88,7 @@ describe('versioned appearance values', () => {
 describe('appearance profile store', () => {
   it('saves, switches, renames and removes profiles across reloads', () => {
     const storage = createMemoryProfileStorage();
-    const createId = vi.fn().mockReturnValueOnce('test-night-id').mockReturnValueOnce('test-day-id');
+    const createId = vi.fn().mockReturnValueOnce('test-night-id').mockReturnValueOnce('test-day-id').mockReturnValueOnce('test-new-id');
     const options = { createId, storageKey: 'test-product-appearance' };
     const store = createProfileStore(storage, options);
     const first = store.save('  Night ', night);
@@ -114,6 +114,9 @@ describe('appearance profile store', () => {
     expect(reloaded.active).toBeUndefined();
     reloaded.remove(first.id);
     expect(storage.get(options.storageKey)).toBeNull();
+    const replacement = reloaded.save('New', defaultAppearance);
+    expect(reloaded.lastPersistenceSucceeded).toBe(true);
+    expect(createProfileStore(storage, options).list()).toEqual([replacement]);
   });
 
   it('compares Unicode case equivalents while keeping accents significant', () => {
@@ -351,6 +354,11 @@ describe('appearance profile store', () => {
     const profile = store.save('Night', night);
     store.select(profile.id);
     expect(createProfileStore(storage).active).toEqual(profile);
+    expect(store.remove(profile.id)).toBe(true);
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBeNull();
+    const replacement = store.save('New', defaultAppearance);
+    expect(store.lastPersistenceSucceeded).toBe(true);
+    expect(createProfileStore(storage).list()).toEqual([replacement]);
   });
 
   it('keeps writes from a stale store in memory after another store saves a profile', () => {
