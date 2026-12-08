@@ -28,8 +28,9 @@ export interface CliAuthOptions {
   /** Defaults to writing the verification URI and user code to stderr. */
   promptDevice?: (prompt: DevicePrompt) => void;
   openBrowser?: (url: string) => void | Promise<void>;
-  /** Report incomplete revocation or native keychain cleanup during login or refresh.
-   * Defaults to stderr. Logout reports failures by throwing. */
+  /** Report incomplete revocation or outstanding native keychain cleanup during login
+   * or token retrieval. Retired keys are saved for retry. Defaults to stderr.
+   * Logout reports failures by throwing. */
   onRevocationWarning?: (warning: CliAuthError) => void;
   /** Resolve account identity with the app's authenticated account API.
    * The login result uses null when no resolver is supplied. */
@@ -60,8 +61,8 @@ export interface CliAuth {
    * Throws revocation_unavailable or revocation_unsupported for incomplete
    * revocation. An unreadable keychain keeps the profile so you can unlock it and retry.
    * A missing keychain entry is cleared. Retryable bearer revocation keeps the profile for cleanup only.
-   * With revoke: false, only remove local credentials. Both modes report a failed native delete as
-   * keychain_cleanup_incomplete, or include it in the revocation error message. */
+   * With revoke: false, only remove local credentials. Both modes retain outstanding native keys
+   * for retry and report keychain_cleanup_incomplete or include it in the revocation error message. */
   logout(options?: { revoke?: boolean }): Promise<void>;
 }
 
@@ -207,10 +208,9 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
 
   async function withSessionWarnings<T>(operation: (reportCleanup: ReportCleanup) => Promise<T>): Promise<T> {
     const warnings: CliAuthError[] = [];
+    const reportCleanup: ReportCleanup = (warning) => { warnings.push(warning); };
     try {
-      return await store.lock(() => operation((warning) => {
-        if (warning) warnings.push(warning);
-      }));
+      return await store.lock(() => operation(reportCleanup), reportCleanup);
     } finally {
       for (const warning of warnings) reportWarning(warning, options.onRevocationWarning);
     }
@@ -230,14 +230,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
   async function revokeSavedSession(
     { profile, session }: { profile: CredentialProfile; session: Session },
     endpoints: OAuthEndpoints,
-    reportCleanup: ReportCleanup,
   ) {
     const pending: Session = { ...session, refreshPending: true };
     // Persist before revocation so an interrupted logout or replacement cannot return a revoked bearer.
-    const pendingProfile = session.refreshPending ? profile : await store.update(profile, pending, reportCleanup);
+    const pendingProfile = session.refreshPending ? profile : await store.update(profile, pending);
     const outcome = await revokeSession(fetcher, endpoints, session);
     if (outcome.warning === "revocation_unavailable" && (session.refreshToken || session.cleanupBearers?.length)) {
-      await store.update(pendingProfile, keepFailedBearers(pending, outcome.failedBearers), reportCleanup);
+      await store.update(pendingProfile, keepFailedBearers(pending, outcome.failedBearers));
     }
     return outcome;
   }
@@ -279,7 +278,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             throw new CliAuthError("account_lookup_failed", "Could not resolve the CLI OAuth account.");
           }
         }
-        await withSessionWarnings(async (reportCleanup) => {
+        await withSessionWarnings(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
           const previous = await loadForSessionChange();
           const previousSession = previous?.session;
@@ -289,11 +288,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
               ? endpoints : await discover(fetcher, previousSession.issuer, signal);
             const { warning, failedBearers } = sameGrant(previousSession, session)
               ? await revokeBearers(fetcher, previousEndpoints, previousSession, false)
-              : await revokeSavedSession({ profile: previous.profile, session: previousSession }, previousEndpoints, reportCleanup);
+              : await revokeSavedSession({ profile: previous.profile, session: previousSession }, previousEndpoints);
             revocation = revocationError(warning);
             if (failedBearers.length) session.cleanupBearers = failedBearers;
           }
-          await store.replace(session, reportCleanup, { forceFile: previous?.keychainUnreadable });
+          await store.replace(session, { forceFile: previous?.keychainUnreadable });
         });
       } catch (error) {
         await revokeInvalidGrant(tokens);
@@ -317,7 +316,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         if (Date.now() < session.refreshAfter && session.accessToken !== rejectedToken) return session.accessToken;
         async function clearUnrenewableSession(currentProfile: CredentialProfile, endpoints?: OAuthEndpoints): Promise<never> {
           const pending: Session = { ...session, refreshToken: undefined, refreshPending: true };
-          const pendingProfile = await store.update(currentProfile, pending, reportCleanup);
+          const pendingProfile = await store.update(currentProfile, pending);
           let outcome: Awaited<ReturnType<typeof revokeSession>>;
           try {
             const resolved = endpoints ?? await discover(fetcher, session.issuer);
@@ -326,10 +325,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             throw loginRequired();
           }
           if (outcome.warning !== "revocation_unavailable") {
-            reportCleanup(await store.clear());
+            await store.clear();
           } else if (pending.cleanupBearers?.length) {
             // The earlier write already preserved the pending session for another attempt.
-            await store.update(pendingProfile, keepFailedBearers(pending, outcome.failedBearers), reportCleanup)
+            await store.update(pendingProfile, keepFailedBearers(pending, outcome.failedBearers))
               .catch(() => undefined);
           }
           throw loginRequired();
@@ -338,7 +337,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         const endpoints = await discover(fetcher, session.issuer);
         // Losing a rotation response is ambiguous. Record that fact before
         // sending the request so a later process cannot replay the old token.
-        const pendingProfile = await store.update(profile, { ...session, refreshPending: true }, reportCleanup);
+        const pendingProfile = await store.update(profile, { ...session, refreshPending: true });
         const requestedAt = Date.now();
         let data: Record<string, unknown>;
         try {
@@ -351,7 +350,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             if (error.code === "invalid_grant" && error.status === 400) return clearUnrenewableSession(pendingProfile, endpoints);
             if (error.code === "temporarily_unavailable" ||
                 (error.status >= 400 && error.status < 500 && error.code !== "http_error" && error.code !== "invalid_grant")) {
-              await store.update(pendingProfile, session, reportCleanup);
+              await store.update(pendingProfile, session);
             }
           }
           throw error;
@@ -370,7 +369,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
               ...session, refreshPending: true,
               refreshToken: failed.refreshToken ?? session.refreshToken,
               cleanupBearers,
-            }, reportCleanup);
+            });
           } catch {
             reportCleanup(new CliAuthError("revocation_unavailable", "The issuer could not revoke the rotated credentials, and they could not be saved for retry."));
           }
@@ -383,7 +382,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           ? session.previousAccessTokenHash : tokenHash(session.accessToken);
         try {
           // Stage a new keychain entry so a failed final write leaves the pending one readable.
-          await store.replace({ ...session, ...tokens, previousAccessTokenHash }, reportCleanup, { preserveBackend: true });
+          await store.replace({ ...session, ...tokens, previousAccessTokenHash }, { preserveBackend: true });
         } catch (error) {
           await cleanUpRotation(tokens);
           throw error;
@@ -392,43 +391,36 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       });
     },
 
-    logout({ revoke = true } = {}) {
-      return store.lock(async () => {
-        let warning: CliAuthError | undefined;
-        let cleanup: CliAuthError | undefined;
-        const reportCleanup: ReportCleanup = (next) => { cleanup ??= next; };
-        if (revoke !== false) {
-          const stored = await loadForSessionChange();
-          if (stored === undefined) return;
-          if (stored.session) {
-            const { session } = stored;
-            const endpoints = await discover(fetcher, session.issuer);
-            try {
-              const outcome = await revokeSavedSession(stored, endpoints, reportCleanup);
+    async logout({ revoke = true } = {}) {
+      let cleanup: CliAuthError | undefined;
+      try {
+        await store.lock(async () => {
+          let warning: CliAuthError | undefined;
+          if (revoke !== false) {
+            const stored = await loadForSessionChange();
+            if (stored === undefined) return;
+            if (stored.session) {
+              const endpoints = await discover(fetcher, stored.session.issuer);
+              const outcome = await revokeSavedSession(stored, endpoints);
               warning = revocationError(outcome.warning);
-            } catch (error) {
-              if (error instanceof CliAuthError) throw withCleanupError(error, cleanup);
-              throw error;
+              if (warning?.code === "revocation_unavailable") throw warning;
+            } else if (stored.keychainUnreadable) {
+              throw new CliAuthError(
+                "revocation_unavailable",
+                "The keychain session could not be read. Unlock the keychain and retry logout, or remove local credentials with logout({ revoke: false }).",
+              );
+            } else {
+              warning = unreadableSession();
             }
-            if (warning?.code === "revocation_unavailable") {
-              throw withCleanupError(warning, cleanup);
-            }
-          } else if (stored.keychainUnreadable) {
-            throw new CliAuthError(
-              "revocation_unavailable",
-              "The keychain session could not be read. Unlock the keychain and retry logout, or remove local credentials with logout({ revoke: false }).",
-            );
-          } else {
-            warning = unreadableSession();
           }
-        }
-        reportCleanup(await store.clear());
-        if (warning) {
-          const message = `The local OAuth profile was removed. ${warning.message}`;
-          throw withCleanupError(new CliAuthError(warning.code, message), cleanup);
-        }
-        if (cleanup) throw cleanup;
-      });
+          await store.clear();
+          if (warning) throw new CliAuthError(warning.code, `The local OAuth session was cleared. ${warning.message}`);
+        }, (warning) => { cleanup = warning; });
+      } catch (error) {
+        if (error instanceof CliAuthError) throw withCleanupError(error, cleanup);
+        throw error;
+      }
+      if (cleanup) throw cleanup;
     },
   };
 }

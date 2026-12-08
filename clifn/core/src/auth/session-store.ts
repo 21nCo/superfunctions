@@ -7,6 +7,12 @@ import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./sessio
 const profileName = "clifn-oauth";
 const fileBackend = "clifn-oauth-file-base64-v1";
 const keychainBackend = "clifn-oauth-keychain-v1";
+const cleanupBackend = "clifn-oauth-keychain-cleanup-v1";
+
+interface StoredProfile {
+  active?: CredentialProfile;
+  retiredKeys: string[];
+}
 
 export interface CliAuthKeychain {
   get(service: string, account: string): Promise<string | null>;
@@ -27,10 +33,32 @@ export interface Session extends OAuthClient, OAuthTokens {
   cleanupBearers?: CleanupBearer[];
 }
 
-export type ReportCleanup = (warning?: CliAuthError) => void;
+export type ReportCleanup = (warning: CliAuthError) => void;
 
 function fileProfile(value: string): CredentialProfile {
   return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
+}
+
+function isActiveProfile(value: unknown): value is CredentialProfile & {
+  backend: typeof fileBackend | typeof keychainBackend;
+} {
+  return value !== null && typeof value === "object" && "backend" in value && "key" in value &&
+    (value.backend === fileBackend || value.backend === keychainBackend) && typeof value.key === "string";
+}
+
+function readCleanupProfile(key: string): StoredProfile {
+  try {
+    const { active, retiredKeys } = requireObject(JSON.parse(Buffer.from(key, "base64url").toString("utf8")));
+    if (active !== undefined && !isActiveProfile(active)) throw storeError();
+    if (Array.isArray(retiredKeys) && retiredKeys.every((entry): entry is string =>
+      typeof entry === "string" && entry.length > 0 &&
+      (active?.backend !== keychainBackend || active.key !== entry))) {
+      return { active, retiredKeys: [...new Set(retiredKeys)] };
+    }
+  } catch {
+    // Do not expose corrupt profile data in parse errors.
+  }
+  throw storeError();
 }
 
 export class KeychainAccessError extends CliAuthError {
@@ -99,39 +127,62 @@ export function createSessionStore(
   const service = `clifn:${appName}`;
   let native: Promise<CliAuthKeychain | undefined> | undefined;
   const resolveKeychain = () => native ??= keychain === undefined ? systemKeychain() : Promise.resolve(keychain || undefined);
+  const cleanupWarning = () => new CliAuthError(
+    "keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`,
+  );
 
-  async function write(profile?: CredentialProfile): Promise<void> {
-    await retryWhileLocked(`${credentials.path}.lock`, () => {
-      try {
-        if (profile) credentials.setProfile(profileName, profile);
-        else credentials.removeProfile(profileName);
-        return true;
-      } catch (error) {
-        if (!(error instanceof Error && error.message === "CLIFN_CREDENTIAL_STORE_BUSY" &&
-          hasCode(error.cause, "EEXIST"))) throw error;
-      }
-    });
+  async function writeState({ active, retiredKeys }: StoredProfile): Promise<void> {
+    const profile = retiredKeys.length ? {
+      backend: cleanupBackend,
+      key: Buffer.from(JSON.stringify({ active, retiredKeys }), "utf8").toString("base64url"),
+    } : active;
+    try {
+      await retryWhileLocked(`${credentials.path}.lock`, () => {
+        try {
+          if (profile) credentials.setProfile(profileName, profile);
+          else credentials.removeProfile(profileName);
+          return true;
+        } catch (error) {
+          if (!(error instanceof Error && error.message === "CLIFN_CREDENTIAL_STORE_BUSY" &&
+            hasCode(error.cause, "EEXIST"))) throw error;
+        }
+      });
+    } catch (error) {
+      // File-lock release can fail after an atomic write has committed.
+      if (!isCurrentProfile(profile)) throw error;
+    }
   }
 
   function readProfile(): CredentialProfile | undefined {
-    let profile: CredentialProfile;
     try {
-      profile = credentials.getProfile(profileName);
+      return credentials.getProfile(profileName);
     } catch (error) {
       if (error instanceof MissingProfileError) return;
       throw storeError();
     }
-    if (profile.backend === fileBackend || profile.backend === keychainBackend) return profile;
+  }
+
+  function readState(): StoredProfile {
+    const profile = readProfile();
+    if (!profile || isActiveProfile(profile)) return { active: profile, retiredKeys: [] };
+    if (profile.backend === cleanupBackend) return readCleanupProfile(profile.key);
     throw new CliAuthError("credential_profile_conflict", 'The "clifn-oauth" profile is reserved for CLI OAuth.');
   }
 
-  function isCurrentProfile(profile: CredentialProfile): boolean {
+  function isCurrentProfile(profile?: CredentialProfile): boolean {
     try {
       const current = readProfile();
-      return current?.backend === profile.backend && current.key === profile.key;
+      return current?.backend === profile?.backend && current?.key === profile?.key;
     } catch {
       return false;
     }
+  }
+
+  async function switchActive(previous: StoredProfile, active?: CredentialProfile): Promise<void> {
+    const retiredKeys = new Set(previous.retiredKeys);
+    if (previous.active?.backend === keychainBackend) retiredKeys.add(previous.active.key);
+    if (active?.backend === keychainBackend) retiredKeys.delete(active.key);
+    await writeState({ active, retiredKeys: [...retiredKeys] });
   }
 
   async function useKeychain<T>(operation: (backend: CliAuthKeychain) => Promise<T>): Promise<T> {
@@ -144,26 +195,53 @@ export function createSessionStore(
     throw new KeychainAccessError();
   }
 
-  async function deleteKeychainEntry(profile?: CredentialProfile, unconfirmedWrite = false): Promise<CliAuthError | undefined> {
-    if (profile?.backend !== keychainBackend) return;
+  async function deleteKeychainEntry(key: string): Promise<boolean> {
     try {
-      await useKeychain((backend) => backend.delete(service, profile.key));
+      await useKeychain((backend) => backend.delete(service, key));
+      return true;
     } catch {
-      if (unconfirmedWrite) {
-        const value = await useKeychain((backend) => backend.get(service, profile.key)).catch(() => null);
-        if (value === null) return;
-      }
-      return new CliAuthError("keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`);
+      return useKeychain(async (backend) => (await backend.get(service, key)) === null).catch(() => false);
     }
+  }
+
+  async function retryKeychainCleanup(reportCleanup: ReportCleanup): Promise<void> {
+    let state: StoredProfile;
+    try {
+      state = readState();
+    } catch {
+      // Do not replace the result of the auth operation with a cleanup read error.
+      return;
+    }
+    const retiredKeys: string[] = [];
+    for (const key of state.retiredKeys) {
+      if (!await deleteKeychainEntry(key)) retiredKeys.push(key);
+    }
+    if (retiredKeys.length < state.retiredKeys.length) {
+      try {
+        await writeState({ active: state.active, retiredKeys });
+      } catch {
+        // If recording progress fails, the old list is safe to retry.
+        reportCleanup(cleanupWarning());
+        return;
+      }
+    }
+    if (retiredKeys.length) reportCleanup(cleanupWarning());
   }
 
   return {
     // CLI-13 locks individual file mutations. OAuth also serializes the
     // complete transaction, including keychain and remote grant operations.
-    lock: <T>(operation: () => Promise<T>) => withSessionLock(`${credentials.path}.oauth.lock`, operation),
-    checkProfile() { readProfile(); },
+    lock: <T>(operation: () => Promise<T>, reportCleanup: ReportCleanup) =>
+      withSessionLock(`${credentials.path}.oauth.lock`, async () => {
+        try {
+          return await operation();
+        } finally {
+          await retryKeychainCleanup(reportCleanup);
+        }
+      }),
+    checkProfile() { readState(); },
     async load() {
-      const profile = readProfile();
+      const { active: profile } = readState();
       if (!profile) return;
       if (profile.backend === fileBackend) {
         return { profile, session: storedSession(Buffer.from(profile.key, "base64url").toString("utf8")) };
@@ -176,34 +254,28 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async replace(session: Session, reportCleanup: ReportCleanup, { forceFile = false, preserveBackend = false } = {}) {
-      const previous = readProfile();
+    async replace(session: Session, { forceFile = false, preserveBackend = false } = {}) {
+      const previous = readState();
       const value = JSON.stringify(session);
-      const useFile = forceFile || (preserveBackend && previous?.backend === fileBackend);
+      const useFile = forceFile || (preserveBackend && previous.active?.backend === fileBackend);
       const backend = useFile ? undefined : await resolveKeychain();
       let profile = fileProfile(value);
       if (backend) {
         const key = randomUUID();
-        const pointer = { backend: keychainBackend, key };
+        // Journal the candidate before calling the keychain. A failed set or
+        // an interrupted pointer switch can leave the candidate in the keychain.
+        previous.retiredKeys.push(key);
+        await writeState(previous);
         try {
           await backend.set(service, key, value);
-          profile = pointer;
+          profile = { backend: keychainBackend, key };
         } catch {
-          reportCleanup(await deleteKeychainEntry(pointer, true));
+          // Keep the candidate in the retirement list and install the file session.
         }
       }
-      try {
-        await write(profile);
-      } catch (error) {
-        // A file-lock release can fail after the atomic pointer write has committed.
-        if (!isCurrentProfile(profile)) {
-          reportCleanup(await deleteKeychainEntry(profile));
-          throw error;
-        }
-      }
-      reportCleanup(await deleteKeychainEntry(previous));
+      await switchActive(previous, profile);
     },
-    async update(profile: CredentialProfile, session: Session, reportCleanup: ReportCleanup): Promise<CredentialProfile> {
+    async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       if (profile.backend === keychainBackend) {
         try {
@@ -215,15 +287,12 @@ export function createSessionStore(
         }
       }
       const fallback = fileProfile(value);
-      await write(fallback);
-      reportCleanup(await deleteKeychainEntry(profile));
+      await switchActive(readState(), fallback);
       return fallback;
     },
     async clear() {
-      const profile = readProfile();
-      if (!profile) return;
-      await write();
-      return deleteKeychainEntry(profile);
+      const state = readState();
+      if (state.active) await switchActive(state);
     },
   };
 }
