@@ -123,7 +123,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the disclosure profile specifically to Accordion; implementation vectors own exact behavior."
@@ -351,6 +356,22 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-shadow-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -601,7 +622,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to AngleSlider; implementation vectors own exact behavior."
@@ -819,7 +845,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Autocomplete; implementation vectors own exact behavior."
@@ -1005,6 +1040,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
@@ -1373,7 +1412,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Carousel; implementation vectors own exact behavior."
@@ -1589,7 +1633,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Checkbox; implementation vectors own exact behavior."
@@ -1786,7 +1835,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to CheckboxGroup; implementation vectors own exact behavior."
@@ -2096,7 +2150,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the disclosure profile specifically to Collapsible; implementation vectors own exact behavior."
@@ -2337,6 +2396,14 @@ const STYLED_COMPONENT_SEEDS = [
     "cssVariables": [
       {
         "name": "--uifn-channel-position",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -2671,7 +2738,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Combobox; implementation vectors own exact behavior."
@@ -2983,7 +3059,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to ContextMenu; implementation vectors own exact behavior."
@@ -3592,7 +3677,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the date-color profile specifically to DatePicker; implementation vectors own exact behavior."
@@ -3890,6 +3980,22 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -4143,6 +4249,22 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-shadow-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -4630,6 +4752,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-color-focus-ring",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -4772,7 +4898,28 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-fieldset-padding",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the forms-input profile specifically to Fieldset; implementation vectors own exact behavior."
@@ -5321,7 +5468,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to FloatingPanel; implementation vectors own exact behavior."
@@ -5635,7 +5787,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to HoverCard; implementation vectors own exact behavior."
@@ -5858,6 +6015,14 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-color-image-cropper-surface",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
         "scope": "shared"
       }
     ],
@@ -6250,7 +6415,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Listbox; implementation vectors own exact behavior."
@@ -6668,7 +6842,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Menu; implementation vectors own exact behavior."
@@ -6949,7 +7132,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Menubar; implementation vectors own exact behavior."
@@ -7179,7 +7371,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the status-feedback profile specifically to Meter; implementation vectors own exact behavior."
@@ -7392,7 +7589,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to NavigationMenu; implementation vectors own exact behavior."
@@ -8612,7 +8818,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to Popover; implementation vectors own exact behavior."
@@ -8790,7 +9001,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the status-feedback profile specifically to Progress; implementation vectors own exact behavior."
@@ -9131,7 +9347,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to RadioGroup; implementation vectors own exact behavior."
@@ -9594,7 +9815,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to ScrollArea; implementation vectors own exact behavior."
@@ -9808,7 +10034,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to SegmentGroup; implementation vectors own exact behavior."
@@ -10119,7 +10350,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Select; implementation vectors own exact behavior."
@@ -10502,7 +10742,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to SignaturePad; implementation vectors own exact behavior."
@@ -10783,7 +11028,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Slider; implementation vectors own exact behavior."
@@ -11028,7 +11278,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Splitter; implementation vectors own exact behavior."
@@ -11223,7 +11478,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Steps; implementation vectors own exact behavior."
@@ -11447,6 +11707,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-motion-duration-fast",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -11636,7 +11900,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Tabs; implementation vectors own exact behavior."
@@ -11900,7 +12169,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to TagsInput; implementation vectors own exact behavior."
@@ -12141,7 +12415,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Timer; implementation vectors own exact behavior."
@@ -12394,7 +12673,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Toast; implementation vectors own exact behavior."
@@ -12672,7 +12956,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to ToggleGroup; implementation vectors own exact behavior."
@@ -12842,7 +13131,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Toolbar; implementation vectors own exact behavior."
@@ -13060,7 +13358,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Content supplies a description relationship and never replaces the trigger accessible name by accident."
@@ -13299,7 +13602,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to Tour; implementation vectors own exact behavior."
@@ -13618,7 +13926,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to TreeView; implementation vectors own exact behavior."
@@ -13766,6 +14079,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-color-success-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
@@ -14012,6 +14329,18 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-card-padding",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
       },
       {
         "name": "--uifn-space-8",
@@ -14342,6 +14671,22 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-command-item-block-size",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -14597,6 +14942,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-color-focus-ring",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -14711,6 +15060,10 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-skeleton-base",
         "scope": "component"
       },
@@ -14823,7 +15176,20 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "Table preserves semantic structure but does not implement sorting, filtering, pagination, selection, or virtualization.",
       "Consumers must provide meaningful headers and a caption or external accessible name.",

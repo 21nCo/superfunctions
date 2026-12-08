@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15
+
+- Update exact UIfn package versions for shape-aware styled components.
+
 ## 0.0.14
 
 - Update exact UIfn package versions for the appearance boot and apply APIs.

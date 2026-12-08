@@ -123,6 +123,9 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-nested-panel-radius` (shared)
+- `--uifn-panel-effective-radius` (shared)
+- `--uifn-shape-panel-radius` (shared)
 - `--uifn-space-8` (shared)
 - `--uifn-space-card` (shared)
 

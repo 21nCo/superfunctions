@@ -77,6 +77,8 @@
   let shellElement: HTMLElement;
   const route = $derived(parseWorkbenchPath(path));
   const theme = $derived(new URLSearchParams(window.location.search).get("theme") || "light");
+  const shapeParam = new URLSearchParams(window.location.search).get("shape");
+  const shape = ["square", "soft", "round"].find((preset) => preset === shapeParam);
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
   const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
   const pageDescription = $derived(catalogPageDescription(path, route, "svelte"));
@@ -186,7 +188,7 @@
   }
 </script>
 
-<div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme}>
+<div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme} data-uifn-shape={shape}>
   <div class="catalog-sidebar-host">{@html sidebarHtml}</div>
 
   <main class="workbench-main" aria-labelledby="route-title" data-catalog-page={pageKind}>

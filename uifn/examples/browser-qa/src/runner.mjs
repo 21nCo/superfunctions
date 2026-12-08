@@ -14,6 +14,9 @@ const viewports = {
   tablet: { width: 768, height: 1024 },
   desktop: { width: 1280, height: 900 },
 };
+const shapeBaselineRoute = "/components/tabs/qa/themes";
+const shapePresets = ["square", "soft", "round"];
+const shapeThemes = ["light", "dark"];
 
 function buildShared() {
   const result = spawnSync("npm", ["--workspace", "@uifn/examples-shared", "run", "build"], {
@@ -241,6 +244,14 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
+  const shapeCells = filters.scope === "visual" && frameworks.includes("svelte") &&
+    (!filters.viewport || filters.viewport === "desktop") && routes.some((route) => route.path === shapeBaselineRoute)
+    ? shapePresets.length * shapeThemes.filter((theme) => !filters.theme || filters.theme === theme).length
+    : 0;
+  const themes = filters.theme ? [filters.theme] :
+    filters.shapeOnly ? shapeThemes : filters.scope === "visual" ? shared.workbenchThemes : ["light"];
+  const viewportIds = filters.viewport ? [filters.viewport] :
+    filters.scope === "visual" ? Object.keys(viewports) : ["desktop"];
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -257,19 +268,12 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       scenarios: shared.workbenchScenarios?.length ?? 0,
     },
     matrix: {
-      themes: filters.scope === "visual"
-        ? (filters.theme ? [filters.theme] : [...shared.workbenchThemes])
-        : [filters.theme ?? "light"],
-      viewports: filters.scope === "visual"
-        ? (filters.viewport ? [filters.viewport] : Object.keys(viewports))
-        : [filters.viewport ?? "desktop"],
+      themes,
+      viewports: viewportIds,
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      executedCells: frameworks.length *
-        routes.length *
-        (filters.scope === "visual" ? (filters.theme ? 1 : shared.workbenchThemes.length) : 1) *
-        (filters.scope === "visual" ? (filters.viewport ? 1 : Object.keys(viewports).length) : 1),
+      executedCells: (filters.shapeOnly ? 0 : frameworks.length * routes.length * themes.length * viewportIds.length) + shapeCells,
     },
     shard,
   };
@@ -1260,11 +1264,14 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId) {
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape) {
   await page.setViewportSize(viewports[viewportId]);
-  const url = `${baseUrl}${route.path}?theme=${encodeURIComponent(theme)}`;
+  const params = new URLSearchParams({ theme });
+  if (shape) params.set("shape", shape);
+  const url = `${baseUrl}${route.path}?${params}`;
   const selector = routeSelector(route);
   await navigateToWorkbenchRoute(page, { url, framework, selector });
+  if (shape) await page.locator(`[data-uifn-workbench="svelte"][data-uifn-shape="${shape}"]`).waitFor();
   await page.locator(selector).first().evaluate((node) => {
     node.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   });
@@ -1288,37 +1295,44 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     state: route.fixtureId ?? "default",
     theme,
     viewport: page.viewportSize(),
+    shape,
     requireBaseline: true,
   });
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, themes, viewportIds) {
+async function runVisualMatrix(page, baseUrl, framework, route, themes, viewportIds, shapeOnly) {
   const entries = [];
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
-      const evidence = await withRouteTimeout(
-        assertVisualVariant(page, baseUrl, framework, route, theme, viewportId),
-        { route, framework, timeoutMs, theme, viewport: viewportId }
-      );
-      entries.push({
-        theme,
-        viewport: viewportId,
-        screenshotBytes: evidence.visual.screenshotBytes,
-        screenshotHash: evidence.visual.screenshotHash,
-        nonblank: evidence.visual.nonblank,
-        clippingOk: evidence.visual.clipping?.ok,
-        textOverlapOk: evidence.visual.textOverlap?.ok,
-        themeTokensOk: evidence.visual.themeTokens?.ok,
-        baselineOk: evidence.visual.baseline?.ok,
-        baselineStatus: evidence.visual.baseline?.status,
-        baseline: evidence.visual.baseline,
-        geometryOk: evidence.geometry.ok,
-        a11yOk: evidence.a11y.ok,
-        a11yViolations: evidence.a11y.violationCount,
-      });
+      const shapes = shapeOnly ? shapePresets : [undefined];
+      if (!shapeOnly && framework === "svelte" && route.path === shapeBaselineRoute &&
+        viewportId === "desktop" && shapeThemes.includes(theme)) shapes.push(...shapePresets);
+      for (const shape of shapes) {
+        const evidence = await withRouteTimeout(
+          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape),
+          { route, framework, timeoutMs, theme, viewport: viewportId }
+        );
+        entries.push({
+          theme,
+          viewport: viewportId,
+          shape,
+          screenshotBytes: evidence.visual.screenshotBytes,
+          screenshotHash: evidence.visual.screenshotHash,
+          nonblank: evidence.visual.nonblank,
+          clippingOk: evidence.visual.clipping?.ok,
+          textOverlapOk: evidence.visual.textOverlap?.ok,
+          themeTokensOk: evidence.visual.themeTokens?.ok,
+          baselineOk: evidence.visual.baseline?.ok,
+          baselineStatus: evidence.visual.baseline?.status,
+          baseline: evidence.visual.baseline,
+          geometryOk: evidence.geometry.ok,
+          a11yOk: evidence.a11y.ok,
+          a11yViolations: evidence.a11y.violationCount,
+        });
+      }
     }
   }
   return entries;
@@ -1342,9 +1356,17 @@ async function newFrameworkBrowserPage(options) {
 }
 
 export async function runBrowserQa({ command, argv }) {
+  const filters = parseFilters(argv);
+  if (filters.shapeOnly) {
+    const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
+    for (const [name, value] of Object.entries(required)) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--shape-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shape-only requires a light or dark theme");
+  }
   buildShared();
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
-  const filters = parseFilters(argv);
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
   let routes = shared.workbenchRoutes.filter((route) => routeMatches(route, filters));
@@ -1449,8 +1471,9 @@ export async function runBrowserQa({ command, argv }) {
                     server.baseUrl,
                     framework,
                     route,
-                    filters.theme ? [filters.theme] : [...shared.workbenchThemes],
-                    filters.viewport ? [filters.viewport] : Object.keys(viewports)
+                    filters.theme ? [filters.theme] : filters.shapeOnly ? shapeThemes : shared.workbenchThemes,
+                    filters.viewport ? [filters.viewport] : Object.keys(viewports),
+                    filters.shapeOnly
                   ),
                 }
               : await withRouteTimeout(

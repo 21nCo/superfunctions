@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Apply the square, soft, and round appearance shapes to styled components.
+
 ## 0.0.10
 
 - Update exact UIfn package versions for the appearance boot and apply APIs.

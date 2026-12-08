@@ -4,6 +4,13 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 
+function declarationsFor(selector: string): string {
+  return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+    .filter(([, selectors]) => selectors.includes(selector))
+    .map(([, , declarations]) => declarations)
+    .join('\n');
+}
+
 describe('styled presentation contract', () => {
   it('publishes the exact source stylesheet', () => {
     expect(publicStyles).toBe(sourceStyles);
@@ -66,5 +73,36 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="bottom"\][\s\S]*?align-items: flex-end/);
     expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: 1px/);
     expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: 1px/);
+  });
+
+  it.each([
+    ['[data-uifn-component][data-uifn-part])', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
+    ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
+    ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
+    ['[data-uifn-component="popover"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="tabs"][data-uifn-part="trigger"]', 'tab', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="segment-group"][data-uifn-part="item"]', 'tab', 'var(--uifn-component-radius-md)'],
+  ])('uses the %s group shape radius with its prior fallback', (selector, group, fallback) => {
+    expect(declarationsFor(selector)).toContain(`border-radius: var(--uifn-shape-${group}-radius, ${fallback});`);
+  });
+
+  it.each([
+    ['square', '0', '0', '0', 'var(--uifn-space-2, .5rem)'],
+    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3, .75rem)'],
+    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4, 1rem)'],
+  ])('publishes the %s shape preference tokens', (shape, control, panel, tab, gap) => {
+    const declarations = declarationsFor(`[data-uifn-shape="${shape}"]`);
+    expect(declarations).toContain(`--uifn-shape-control-radius: ${control};`);
+    expect(declarations).toContain(`--uifn-shape-panel-radius: ${panel};`);
+    expect(declarations).toContain(`--uifn-shape-tab-radius: ${tab};`);
+    expect(declarations).toContain(`--uifn-shape-shell-gap: ${gap};`);
+  });
+
+  it('insets child panel corners by the padding of the enclosing surface', () => {
+    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]')).toContain('--uifn-panel-effective-radius: var(--uifn-shape-panel-radius);');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-card-padding)))');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-shape-panel-radius) - var(--uifn-dialog-content-padding)))');
+    expect(sourceStyles).toContain('--uifn-panel-effective-radius: var(--uifn-nested-panel-radius);');
   });
 });

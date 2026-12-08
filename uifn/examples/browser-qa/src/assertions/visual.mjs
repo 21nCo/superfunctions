@@ -41,6 +41,7 @@ function visualBaselineKey(key = {}) {
     key.state,
     key.theme,
     key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
+    key.shape,
   ].filter(Boolean).join("|");
 }
 
@@ -269,6 +270,11 @@ async function inspectVisualDom(page) {
 
 export async function assertVisual(page, key = {}) {
   const buffer = await page.screenshot({ animations: "disabled" });
+  const screenshotDir = process.env.UIFN_SHAPE_SCREENSHOTS;
+  if (key.shape && screenshotDir) {
+    mkdirSync(screenshotDir, { recursive: true });
+    writeFileSync(path.join(screenshotDir, `${key.theme}-${key.shape}.png`), buffer);
+  }
   const dom = await inspectVisualDom(page);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const robustHashes = createRobustHashes(buffer);
@@ -282,6 +288,7 @@ export async function assertVisual(page, key = {}) {
       state: key.state,
       theme: key.theme,
       viewport: key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
+      shape: key.shape,
     },
     screenshotBytes: buffer.length,
     screenshotHash: hash,

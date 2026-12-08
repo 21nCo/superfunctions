@@ -125,6 +125,11 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-fieldset-padding` (component)
+- `--uifn-nested-panel-radius` (shared)
+- `--uifn-panel-effective-radius` (shared)
+- `--uifn-shape-control-radius` (shared)
+- `--uifn-shape-panel-radius` (shared)
 
 ## Package install
 
