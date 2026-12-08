@@ -515,11 +515,15 @@ export async function generateMigrations(
       for (const lib of plannableLibraries) {
         const version = preflightVersions.get(lib) ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read the adapter's versions in order.
         preflightVersions.set(lib, version);
-        const tables = Array.from(indexPhysicalTables(lib.namespace, lib.tables, version < lib.version),
+        const tables: PostgresMigrationTable[] = Array.from(indexPhysicalTables(lib.namespace, lib.tables, version < lib.version),
           ([name, table]) => ({ name, model: table.modelName, namespace: lib.namespace }));
         if (version >= lib.version) {
+          if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
+            const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
+            markerTables.add(name);
+            tables.push({ name, model: OAUTH_TOKEN_MODEL, namespace: lib.namespace, token: true });
+          }
           (appliedTables ??= []).push(...tables);
-          if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) markerTables.add(resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL));
           continue;
         }
         if (needsPostgresAuthFnMarker(connection.dialect, lib, version)) tokenTargets.push({ lib, ...oauthTokenTable(lib) });

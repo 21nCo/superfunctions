@@ -316,6 +316,7 @@ export interface PostgresMigrationTable {
   name: string;
   model: string;
   namespace: string;
+  token?: boolean;
 }
 
 export async function resolvePostgresMigrationTarget(db: any, names: string[], allowCreationSchema: boolean) {
@@ -352,10 +353,9 @@ export async function introspectPostgresMigrationTables(
   if (targets.length === 0) return [];
   let mappedSchema: string | undefined;
   for (const target of [...appliedTables ?? [], ...targets]) {
-    const mapping = await assertPostgresModelTarget(adapter, target, schema); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    const mapping = await assertPostgresModelTarget(adapter, target, schema, target.token ? { required: false } : undefined); // NOSONAR S9382: Report the first invalid mapping in planning order.
     mappedSchema ??= mapping;
   }
-  // An empty applied-table list can still represent a completed tracker-only migration.
   if (appliedTables && !mappedSchema) {
     const names = targets.map(({ name }) => `${schema}.${name}`).join(', ');
     throw new Error(`Cannot verify PostgreSQL application schema on partial retry for ${names}: ` +
@@ -375,7 +375,8 @@ async function drizzlePostgresModel(
     const table = getTableConfig(definition);
     // Drizzle's factory uses the library namespace "default" when namespacing is enabled.
     for (const [key, entry] of Object.entries(registry)) {
-      if (!isNamespaced(key) || !is(entry, PgTable)) continue;
+      if (!isNamespaced(key)) continue;
+      if (!is(entry, PgTable)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
       const alternative = getTableConfig(entry);
       if ((alternative.schema ?? schema) !== (table.schema ?? schema) || alternative.name !== table.name) {
         throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${model} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);

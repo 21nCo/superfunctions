@@ -821,13 +821,22 @@ describe('generate-migration AuthFn v4 preflight', () => {
       await expectPostgresRefusal(new RegExp(`Drizzle mapping for ${authNamespace}.*candidate keys: ${key}`), { dryRun: true });
     });
 
-    it('checks a legacy token table in a version-only candidate with no modeled tables', async () => {
+    it.each([3, 4])('checks a legacy token table omitted from the AuthFn v%s models', async (version) => {
       connectPostgres(postgresMarkerFixture());
+      authVersion = version;
       authFnCliTables = [];
-      await expectPostgresRefusal(/placement_retired_index_id.*migration would not add a compatible nullable string/);
+      if (version === 4) {
+        plugFnCliTables = [siblingWithIndex(siblingIndex)];
+        postgresAdapter!.drizzle!.schema = {
+          oauth_provider_tokens: pgSchema('test_other_app').table(tokenTable, {}),
+          [plugTable]: pgSchema('Tenant.OAuth').table(plugTable, {}),
+        };
+      }
+      await expectPostgresRefusal(version === 3 ? /placement_retired_index_id.*migration would not add a compatible nullable string/
+        : /AuthFn token table: Drizzle maps to test_other_app.*search_path targets Tenant\.OAuth/);
     });
 
-    it('verifies the active Drizzle token key and ignores an unused shared-registry mapping', async () => {
+    it.each([true, false])('verifies active Drizzle token keys with a table alias = %s', async (tableAlias) => {
       connectPostgres(postgresMarkerFixture());
       postgresAdapter!.drizzle!.schema = {
         oauth_provider_tokens: pgSchema('Tenant.OAuth').table(tokenTable, {}),
@@ -836,8 +845,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
       expect(stderr).toBe('');
       expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" pg_catalog.text`);
-      postgresAdapter!.drizzle!.schema.default_oauth_provider_tokens = pgSchema('test_other_app').table(tokenTable, {});
-      await expectPostgresRefusal(/oauth_provider_tokens maps to Tenant\.OAuth.*default_oauth_provider_tokens maps to test_other_app/);
+      postgresAdapter!.drizzle!.schema.default_oauth_provider_tokens = tableAlias ? pgSchema('test_other_app').table(tokenTable, {}) : {};
+      await expectPostgresRefusal(tableAlias ? /oauth_provider_tokens maps to Tenant\.OAuth.*default_oauth_provider_tokens maps to test_other_app/
+        : /unsupported definition at default_oauth_provider_tokens.*Expected a table at Tenant\.OAuth/);
     });
 
     it.each([plugTable, `default_${plugTable}`])('refuses a conflicting Drizzle sibling mapping at %s', async (key) => {
