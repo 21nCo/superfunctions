@@ -42,6 +42,28 @@ describe('Solid Select.Native', () => {
   });
 
 
+  it('lets a form that submits on change read the choice of a controlled select', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const submitted: string[][] = [];
+    const [value, setValue] = createSignal<string | null>('30');
+    disposers.push(render(() => (
+      <form data-testid="form" onChange={(event) => submitted.push(new FormData(event.currentTarget).getAll('duration') as string[])}>
+        <Select groups={groups} value={value()} onValueChange={(next) => queueMicrotask(() => setValue(typeof next === "string" ? next : null))} name="duration">
+          <Select.Native data-testid="native" />
+        </Select>
+      </form>
+    ), host));
+    await settle();
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="native"]')!;
+    select.value = '60';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(submitted).toEqual([['60']]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+    expect(select.value).toBe('60');
+  });
+
   it('renders options and optgroups and follows the selection', async () => {
     const onValueChange = vi.fn();
     const host = document.createElement('div');

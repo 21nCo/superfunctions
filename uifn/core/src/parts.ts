@@ -514,6 +514,8 @@ export function syncUIFnNativeSelectOptions(
   const select = element as { options?: ArrayLike<UIFnNativeOptionLike>; selectedIndex?: number } | null;
   const list = select?.options;
   if (!select || !list) return;
+  // A change still being dispatched keeps the user's choice on the element.
+  if ((select as Record<symbol, unknown>)[nativeSelectInChange()]) return;
   const lookup = nativeOptionLookup(state);
   const selectedKeys = new Set(Array.isArray(state.selectedKeys)
     ? state.selectedKeys.filter((value): value is string => typeof value === 'string')
@@ -543,6 +545,33 @@ export function syncUIFnNativeSelectOptions(
   if (state.mode !== 'multiple' && !itemChosen && !emptyChosen && select.selectedIndex !== undefined) {
     select.selectedIndex = -1;
   }
+}
+
+// Marks a native select whose change event is still being dispatched. A
+// registered symbol on the element, so every bundle of this module (each
+// entry point carries its own copy) sees the same mark.
+// Looked up on use, so importing this module has no side effects.
+const nativeSelectInChange = (): symbol => Symbol.for('uifn.nativeSelect.inChange');
+
+/**
+ * Hold a native select's option sync while its change event is dispatched,
+ * so every sync in between (a framework effect that runs as the controller
+ * publishes the request) leaves the user's choice on the element. The
+ * returned release ends the hold and runs `sync`: after the event when
+ * `afterEvent` is true (handlers further up, such as a form that submits on
+ * change, then read the choice), otherwise at once.
+ */
+export function holdUIFnNativeSelectSync(element: unknown): (sync: () => void, afterEvent: boolean) => void {
+  const held = element && typeof element === 'object' ? element as Record<symbol, unknown> : undefined;
+  if (held) held[nativeSelectInChange()] = true;
+  return (sync, afterEvent) => {
+    const finish = (): void => {
+      if (held) delete held[nativeSelectInChange()];
+      sync();
+    };
+    if (afterEvent && held) setTimeout(finish, 0);
+    else finish();
+  };
 }
 
 /**

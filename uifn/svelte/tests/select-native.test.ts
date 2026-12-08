@@ -129,12 +129,29 @@ describe('Select.Native', () => {
     expect(label.htmlFor).toBe('duration-select');
   });
 
+  it('lets a form that submits on change read the choice of a bound select', async () => {
+    render(SelectNativeHarness, { value: '30' });
+    await settle();
+    const select = nativeSelect();
+    const form = document.querySelector<HTMLFormElement>('[data-testid="form"]')!;
+    const seen: string[][] = [];
+    form.addEventListener('change', () => seen.push(submitted()));
+    select.value = '60';
+    await fireEvent.change(select);
+    expect(seen).toEqual([['60']]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+    expect(select.value).toBe('60');
+  });
+
   it('keeps the live choice when the default option is rendered again', async () => {
     render(SelectNativeOwnOptionsHarness, { value: 'apple' });
     await settle();
     const select = nativeSelect();
     select.value = 'pear';
     await fireEvent.change(select);
+    // A bound select settles on the app's value once the change event ends.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await settle();
     // The app drops and re-renders the default option (a filter or a reload).
     const apple = select.querySelector<HTMLOptionElement>('option[value="apple"]')!;
