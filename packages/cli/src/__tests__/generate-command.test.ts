@@ -794,8 +794,69 @@ describe('generate-migration AuthFn v4 preflight', () => {
         { authCall: 'authfn({ namespace: "test\\nnamespace" });', dryRun: true });
     });
 
-    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
-      'applies a corrected v3 fixture for %s and generates no migration on retry', async (adapterType) => {
+    it.each([
+      {
+        schema: 'public',
+        diagnostic: /Tenant\.OAuth.*public\.plugfn_test_plug_table.*search_path/,
+      },
+      {
+        schema: 'Tenant.OAuth',
+        diagnostic: /test_sibling_lookup.*plugfn migration plan.*occupied by sequence test_sibling_lookup/,
+      },
+    ])('refuses an unsafe sibling plan in $schema when the token table is absent', async ({ schema, diagnostic }) => {
+      connectPostgres(postgresMarkerFixture({
+        relation: { oid: null, schema: null },
+        siblings: [{ name: plugTable, schema }],
+        objects: [{ kind: 'sequence', name: siblingIndex, schema }],
+      }));
+      authFnCliTables = [authFnApiKeyTable];
+      plugFnCliTables = [siblingWithIndex(siblingIndex)];
+      await expectPostgresRefusal(diagnostic, { dryRun: true });
+      expect(authVersion).toBe(3);
+    });
+
+    it('names the unproven Drizzle registry key even when the conventional token table is absent', async () => {
+      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
+      authFnCliTables = [authFnApiKeyTable];
+      const key = `test__${authNamespace}__oauth_provider_tokens`;
+      postgresAdapter!.drizzle!.schema = { [key]: pgSchema('test_application').table(tokenTable, {}) };
+      await expectPostgresRefusal(new RegExp(`Drizzle mapping for ${authNamespace}.*candidate keys: ${key}`), { dryRun: true });
+      expect(authVersion).toBe(3);
+    });
+
+    it('checks a legacy token table in a version-only candidate with no modeled tables', async () => {
+      connectPostgres(postgresMarkerFixture());
+      authFnCliTables = [];
+      await expectPostgresRefusal(/placement_retired_index_id.*migration would not add a compatible nullable string/);
+      expect(authVersion).toBe(3);
+    });
+
+    it('verifies the active Drizzle token key and ignores an unused shared-registry mapping', async () => {
+      connectPostgres(postgresMarkerFixture());
+      postgresAdapter!.drizzle!.schema = {
+        oauth_provider_tokens: pgSchema('Tenant.OAuth').table(tokenTable, {}),
+        [tokenTable]: pgSchema('test_other_app').table(tokenTable, {}),
+      };
+      const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+      expect(stderr).toBe('');
+      expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" pg_catalog.text`);
+    });
+
+    it('refuses an explicit Drizzle sibling mapping that disagrees with the resolved batch schema', async () => {
+      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
+      authFnCliTables = [];
+      plugFnCliTables = [siblingWithIndex(siblingIndex)];
+      postgresAdapter!.drizzle!.schema = { [plugTable]: pgSchema('test_other_app').table(plugTable, {}) };
+      await expectPostgresRefusal(/table for plugfn.*Drizzle maps to test_other_app.*search_path targets Tenant\.OAuth/);
+    });
+
+    async function withPostgresFixture(run: (fixture: {
+      client: import('pg').Client;
+      schema: string;
+      schemaName: string;
+      sibling: string;
+      version: ReturnType<typeof vi.fn<(namespace: string) => Promise<number>>>;
+    }) => Promise<void>) {
       const { Client } = await import('pg');
       const client = new Client({ connectionString: process.env.AUTHFN_TEST_POSTGRES_URL, connectionTimeoutMillis: 5000, statement_timeout: 5000 });
       await client.connect();
@@ -806,19 +867,88 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const { rows } = await client.query(`SELECT version FROM ${schema}.${trackerName} WHERE namespace = $1`, [namespace]);
         return rows[0]?.version ?? 0;
       });
-      const refuseAtVersionThree = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
-        await expectPostgresRefusal(diagnostic, options);
-        expect(await version(authNamespace)).toBe(3);
-      };
-      const otherAuthTable = 'tenant_auth_marker_fixture_sibling';
       try {
         await client.query(`BEGIN;
           CREATE SCHEMA ${schema}; CREATE SCHEMA ${sibling};
           SET LOCAL search_path TO ${schema}, ${sibling};
-          CREATE TABLE _superfunctions_schema_versions (namespace text PRIMARY KEY, version integer, updated_at timestamptz);
-          INSERT INTO _superfunctions_schema_versions VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
-          CREATE TABLE ${sibling}._superfunctions_schema_versions (LIKE _superfunctions_schema_versions INCLUDING ALL);
-          INSERT INTO ${sibling}._superfunctions_schema_versions VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
+          CREATE TABLE ${trackerName} (namespace text PRIMARY KEY, version integer, updated_at timestamptz);
+          INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3, now()), ('__tenant', 3, now());
+          CREATE TABLE ${sibling}.${trackerName} (LIKE ${trackerName} INCLUDING ALL);
+          INSERT INTO ${sibling}.${trackerName} SELECT * FROM ${trackerName};
+        `);
+        connectPostgres((sql, params) => client.query(sql, params), version);
+        await run({ client, schema, schemaName, sibling, version });
+      } finally {
+        try {
+          await client.query('ROLLBACK');
+        } finally {
+          await client.end();
+        }
+      }
+    }
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)(
+      'applies a batch without a token table only to its resolved schema and tracker', () => withPostgresFixture(async ({
+        client, schema, sibling, version,
+      }) => {
+        const apiKeys = `${authNamespace}_api_keys`;
+        await client.query(`
+          INSERT INTO ${sibling}.${trackerName} VALUES ('plugfn', 1, now());
+          CREATE TABLE ${plugTable} (id text PRIMARY KEY, legacy_id text);
+          CREATE INDEX ${siblingIndex} ON ${plugTable} (legacy_id);
+          CREATE TABLE ${sibling}.${plugTable} (LIKE ${plugTable});
+          CREATE INDEX ${siblingIndex} ON ${sibling}.${plugTable} (legacy_id);
+          CREATE SEQUENCE ${sibling}.idx_authfn_api_keys_user_id_created_at;
+          CREATE SEQUENCE idx_authfn_api_keys_user_id_created_at;
+        `);
+        authFnCliTables = [authFnApiKeyTable];
+        plugFnCliTables = [siblingWithIndex(siblingIndex)];
+        await expectPostgresRefusal(/idx_authfn_api_keys_user_id_created_at.*occupied by sequence/, { dryRun: true });
+        expect(await version(authNamespace)).toBe(3);
+        await client.query('DROP SEQUENCE idx_authfn_api_keys_user_id_created_at');
+        const { stderr } = await runCli({ mixed: true });
+        expect(stderr).toBe('');
+        const files = fs.readdirSync(migrationsDir);
+        expect(files).toHaveLength(2);
+        const authSql = fs.readFileSync(path.join(migrationsDir, files.find((file) => file.includes(`_${authNamespace}_v4`))!), 'utf8');
+
+        await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog;
+          SAVEPOINT before_apply; CREATE TABLE ${schema}.${apiKeys} (id text)`);
+        await expect(client.query(authSql)).rejects.toMatchObject({ code: '42P07' });
+        await client.query('ROLLBACK TO before_apply');
+        expect(await version(authNamespace)).toBe(3);
+        for (const file of files) await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+
+        const { rows: [targets] } = await client.query(`
+          SELECT to_regclass($1)::text AS app_table, to_regclass($2)::text AS shadow_table,
+            pg_get_indexdef($3::regclass, 1, false) AS app_index,
+            pg_get_indexdef($4::regclass, 1, false) AS shadow_index
+        `, [`${schema}.${apiKeys}`, `${sibling}.${apiKeys}`, `${schema}.${siblingIndex}`,
+          `${sibling}.${siblingIndex}`]);
+        expect(targets).toEqual({ app_table: apiKeys, shadow_table: null, app_index: 'id', shadow_index: 'legacy_id' });
+        expect(await version(authNamespace)).toBe(4);
+        expect(await version('plugfn')).toBe(2);
+        const shadow = await client.query(`
+          SELECT version FROM ${sibling}.${trackerName} WHERE namespace IN ($1, 'plugfn') ORDER BY namespace
+        `, [authNamespace]);
+        expect(shadow.rows).toEqual([{ version: 1 }, { version: 3 }]);
+        await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
+        const retry = await runCli({ mixed: true });
+        expect(retry.stderr).toBe('');
+        expect(retry.stdout).toContain('No migrations needed');
+        expect(fs.readdirSync(migrationsDir)).toEqual(files);
+      }), 20_000);
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
+      'applies a corrected v3 fixture for %s and generates no migration on retry', (adapterType) => withPostgresFixture(async ({
+        client, schemaName, schema, sibling, version,
+      }) => {
+        const refuseAtVersionThree = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
+          await expectPostgresRefusal(diagnostic, options);
+          expect(await version(authNamespace)).toBe(3);
+        };
+        const otherAuthTable = 'tenant_auth_marker_fixture_sibling';
+        await client.query(`
           CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text,
             CONSTRAINT test_unrelated_check CHECK (grant_id <> '${markerColumn}'));
           CREATE TABLE ${otherAuthTable} (id text PRIMARY KEY);
@@ -830,7 +960,6 @@ describe('generate-migration AuthFn v4 preflight', () => {
           CREATE SEQUENCE ${sibling}.${tokenIndex};
           CREATE TABLE test_child (parent_id text CONSTRAINT test_token_parent_fk REFERENCES ${tokenTable}(legacy_id));
         `);
-        connectPostgres((sql, params) => client.query(sql, params), version);
         authFnCliTables.push(siblingWithIndex(siblingIndex, otherAuthTable));
 
         await refuseAtVersionThree(/test_token_lookup.*foreign key test_token_parent_fk/);
@@ -974,14 +1103,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(retry.stderr).toBe('');
         expect(retry.stdout).toContain('No migrations needed');
         expect(fs.readdirSync(migrationsDir)).toEqual(files);
-      } finally {
-        try {
-          await client.query('ROLLBACK');
-        } finally {
-          await client.end();
-        }
-      }
-    }, 240_000);
+      }), 240_000);
   });
 });
 

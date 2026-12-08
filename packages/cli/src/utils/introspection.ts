@@ -308,15 +308,23 @@ export async function introspectPostgres(
   return result;
 }
 
-/** Keep the entire upgrade in the resolved token schema, including sibling library plans. */
-export async function introspectPostgresMigrationTables(db: any, schema: string, names: string[]): Promise<DatabaseTable[]> {
-  const tables = await introspectPostgres(db, schema);
+export interface PostgresMigrationTable {
+  name: string;
+  model: string;
+  namespace: string;
+}
+
+/** Keep the upgrade and sibling plans in the resolved application schema. */
+export async function introspectPostgresMigrationTables(
+  db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
+): Promise<DatabaseTable[]> {
+  if (targets.length === 0) return [];
   const { rows } = await postgresQuery(db, `
     SELECT target.name, n.nspname::text AS schema, ${postgresRelationKind} AS kind
     FROM pg_catalog.unnest($1::text[]) AS target(name)
     JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  `, [names]);
+  `, [[...new Set(targets.map(({ name }) => name))]]);
   for (const relation of rows) {
     if (relation.schema !== schema) {
       throw new Error(`Cannot plan the AuthFn upgrade in PostgreSQL schema ${schema}: ` +
@@ -324,30 +332,50 @@ export async function introspectPostgresMigrationTables(db: any, schema: string,
         'Set search_path to the application schema and check table visibility, or generate other libraries separately.');
     }
   }
-  return tables;
+  for (const target of targets) {
+    await assertPostgresModelTarget(adapter, target, schema); // NOSONAR S9382: Report the first invalid mapping in planning order.
+  }
+  return introspectPostgres(db, schema);
 }
 
-async function assertPostgresTokenTarget(adapter: AdapterConfig, namespace: string, name: string, schema: string, required: boolean) {
+async function drizzlePostgresModel(
+  registry: Record<string, unknown>, { name, model, namespace }: PostgresMigrationTable, required: boolean, token: boolean,
+) {
+  const { is } = await import('drizzle-orm');
+  const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
+  const definition = registry[model];
+  if (Object.hasOwn(registry, model) && is(definition, PgTable)) {
+    const table = getTableConfig(definition);
+    return { table: table.name, schema: table.schema };
+  }
+  const candidates = token ? Object.keys(registry).filter((key) => {
+    const entry = registry[key];
+    return key.endsWith(model) || key.endsWith(`${model}es`) || (is(entry, PgTable) && getTableConfig(entry).name === name);
+  }) : [];
+  if (required || Object.hasOwn(registry, model) || candidates.length) {
+    // The CLI config exposes the registry but no runtime namespace manager settings.
+    const keys = candidates.length ? candidates.join(', ') : '(none)';
+    throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: expected the runtime key ${model}, candidate keys: ${keys}. Provide the mapping for the active adapter configuration and retry.`);
+  }
+  return undefined;
+}
+
+async function assertPostgresModelTarget(
+  adapter: AdapterConfig, target: PostgresMigrationTable, schema: string, token?: { required: boolean },
+) {
+  const { model, name, namespace } = target;
+  const label = token ? 'AuthFn token table' : `table for ${namespace}.${model}`;
   const verify = (kind: string, model?: { schema?: string; table: string }) => {
     if (model && model.schema === schema && model.table === name) return;
     const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
-    throw new Error(`Cannot verify PostgreSQL AuthFn token table: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${schema}.${name}. Verify the mapping and search_path before retrying.`);
+    throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${schema}.${name}. Verify the mapping and search_path before retrying.`);
   };
   if (adapter.type === 'prisma' && adapter.prisma) {
-    const delegate = adapter.prisma.modelMap?.oauth_provider_tokens;
-    if (required || delegate) verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
+    const delegate = adapter.prisma.modelMap?.[model];
+    if (token?.required || delegate) verify('Prisma', prismaPostgresModel(adapter.prisma, delegate));
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
-    const registry = adapter.drizzle.schema;
-    const keys = [...new Set(['oauth_provider_tokens', `${namespace}_oauth_provider_tokens`, name])]
-      .filter((key) => Object.hasOwn(registry, key));
-    if (!required && !keys.length) return;
-    const { is } = await import('drizzle-orm');
-    const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
-    for (const key of keys.length ? keys : [undefined]) {
-      const definition = key === undefined ? undefined : registry[key];
-      const table = is(definition, PgTable) ? getTableConfig(definition) : undefined;
-      verify('Drizzle', table && { schema: table.schema ?? schema, table: table.name });
-    }
+    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, token?.required ?? false, Boolean(token));
+    if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
   }
 }
 
@@ -373,7 +401,8 @@ export async function introspectPostgresMarker(
   const target = `${schema}.${name}`;
   const { oid, attnum, encoding, identifier_limit } = relation;
   if (options) {
-    await assertPostgresTokenTarget(options.adapter, options.namespace, name, schema, Boolean(oid) || options.required);
+    await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
+      schema, { required: Boolean(oid) || options.required });
   }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);

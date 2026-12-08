@@ -34,6 +34,7 @@ import {
   mysqlConnectionDatabase,
   introspectSQLite,
   type DatabaseTable,
+  type PostgresMigrationTable,
 } from '../utils/introspection.js';
 import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/parse-library-init.js';
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
@@ -150,9 +151,8 @@ async function preflightPostgresAuthFnMarker(
       'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
   }
   const { name, required } = oauthTokenTable(library);
-  const marker = await introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
+  return introspectPostgresMarker(getRawConnection(connection), name, OAUTH_MARKER_COLUMN,
     required?.indexes?.map((index) => index.name) ?? [], { adapter, namespace: library.namespace, required: Boolean(required) });
-  return required || marker.table ? marker : undefined;
 }
 
 function postgresPlanClaims(library: LibrarySchema, diffs: ReturnType<typeof diffTables>): PostgresPlanClaim[] {
@@ -198,7 +198,8 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
     currentVersion > 0 &&
     library.version >= 2;
   const postgresSchema = input.postgresSchema ?? input.postgresMarker?.schema;
-  const tableDiffs = diffTables(library.tables, currentTables, library.namespace, {
+  const existingTables = postgresSchema && library.tables.length === 0 ? [] : currentTables;
+  const tableDiffs = diffTables(library.tables, existingTables, library.namespace, {
     physicalTables: postgresSchema ? indexPhysicalTables(library.namespace, library.tables, true) : undefined,
     preserveUnboundedMySqlStringColumnLengths: preserveAuthFnV1MySqlText
       ? authFnV1UnboundedMySqlColumnLengths(library.namespace)
@@ -207,7 +208,7 @@ function planPendingMigration(input: PendingMigrationInput): MigrationPlan | nul
   if (postgresSchema) tableDiffs.forEach((diff) => { diff.tableSchema = postgresSchema; });
   if (needsPostgresAuthFnMarker(dialect, library, currentVersion)) {
     const { name, required } = oauthTokenTable(library);
-    if (required || currentTables.some((table) => table.name === name)) {
+    if (required || input.postgresMarker?.table || currentTables.some((table) => table.name === name)) {
       const diff = tableDiffs.find((candidate) => candidate.tableName === name);
       if (!input.postgresMarker) throw new Error(`Cannot verify AuthFn marker on ${name}: missing PostgreSQL catalog metadata.`);
       assertPostgresAuthFnMarker(name, input.postgresMarker, required, diff, library.placementIndexId);
@@ -479,7 +480,7 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
-    let batchMarker: PostgresMarkerCatalog | undefined;
+    let postgresTarget: PostgresMarkerCatalog | undefined;
     for (const lib of librarySchemas) {
       const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
         connection.dialect,
@@ -493,10 +494,10 @@ export async function generateMigrations(
         preflightVersions.set(lib, version);
         const marker = await preflightPostgresAuthFnMarker(connection, lib, version, config.adapter); // NOSONAR S9382: Resolve each namespace before choosing the plan schema.
         if (marker) {
-          if (batchMarker && batchMarker.schema !== marker.schema) {
-            throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${batchMarker.schema}. Generate each namespace separately.`);
+          if (postgresTarget && postgresTarget.schema !== marker.schema) {
+            throw new Error(`AuthFn namespace ${lib.namespace} resolves to PostgreSQL schema ${marker.schema}, outside ${postgresTarget.schema}. Generate each namespace separately.`);
           }
-          batchMarker = marker;
+          postgresTarget = marker;
           markers.set(lib, marker);
         }
       }
@@ -509,12 +510,10 @@ export async function generateMigrations(
 
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
-    const postgresSchema = batchMarker?.schema;
+    const postgresSchema = postgresTarget?.schema;
     const db = getRawConnection(connection);
-    const needsTracker = plannableLibraries.some((lib) =>
-      needsPostgresAuthFnMarker(connection.dialect, lib, preflightVersions.get(lib) ?? lib.version));
-    const tracker = needsTracker ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
-    const plannedTables = new Set<string>();
+    const tracker = postgresTarget ? await resolvePostgresVersionTracker(db, config.adapter) : undefined;
+    const plannedTables: PostgresMigrationTable[] = [];
     if (tracker) {
       for (const lib of plannableLibraries) {
         const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
@@ -522,12 +521,14 @@ export async function generateMigrations(
           throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
         }
         preflightVersions.set(lib, version);
-        if (!postgresSchema || version >= lib.version) continue;
-        for (const name of indexPhysicalTables(lib.namespace, lib.tables, true).keys()) plannedTables.add(name);
+        if (version >= lib.version) continue;
+        for (const [name, table] of indexPhysicalTables(lib.namespace, lib.tables, true)) {
+          plannedTables.push({ name, model: table.modelName, namespace: lib.namespace });
+        }
       }
     }
     const currentTables = postgresSchema
-      ? await introspectPostgresMigrationTables(db, postgresSchema, [...plannedTables])
+      ? await introspectPostgresMigrationTables(db, postgresSchema, plannedTables, config.adapter)
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
@@ -596,11 +597,14 @@ export async function generateMigrations(
     }
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
-    if (batchMarker) {
-      const { schema, identifierLimit } = batchMarker;
+    if (postgresTarget && claims.length) {
+      const { schema, identifierLimit } = postgresTarget;
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column').map(({ name }) => name))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
-      const markerTables = new Set([...markers.keys()].map((lib) => oauthTokenTable(lib).name));
+      const markerTables = new Set([...markers].flatMap(([lib, catalog]) => {
+        const { name, required } = oauthTokenTable(lib);
+        return catalog.table || required ? [name] : [];
+      }));
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }
 
