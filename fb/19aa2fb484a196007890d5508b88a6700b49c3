@@ -1,0 +1,269 @@
+.github/workflows/ci.yml
+  s_130e057c4d9d09::t_06fa4096a74e4b 318-325
+.github/workflows/iconfn-node20.yml
+  s_130e057c4d9d09::t_474684f2210b51 1-34
+.github/workflows/publish-tag.yml
+  s_130e057c4d9d09::t_5db88a82269a95 124,126-127,130
+clifn/core/CHANGELOG.md
+  s_130e057c4d9d09::t_cde2bdcf10460a 3-11
+clifn/core/README.md
+  s_130e057c4d9d09::t_04b9b8486e785c 1,3,5,7,9-15,18,20,22,24,26,28-29,31-32,34-36,38,40-43,45-47,50,52,54,56,58-59,61-67,70,72,74,76,78-82,85,87,89,91,93-101,103-117,120,122,124,126-142,144,146,148,150,152,154-156,158
+clifn/core/package.json
+  s_130e057c4d9d09::t_a583c9c4f051f9 3
+clifn/core/src/openapi/__fixtures__/spec.json
+  s_130e057c4d9d09::t_3d039afd09113a 55-81
+clifn/core/src/openapi/generate.ts
+  s_130e057c4d9d09::t_27ed8ed0995161 2-3,5,9,28,103-108,131-139,363,401,408,410,430-442,456-459,469-473,551-651,690-692,781,808,812-813,822-824,847-848,866-870,899-900,999,1069,1075,1116-1126,1159,1490-1493,1722,1840,1859,1870
+clifn/core/src/openapi/index.ts
+  s_130e057c4d9d09::t_5b9e24abf126e4 2-3
+clifn/core/src/openapi/paging.ts
+  s_130e057c4d9d09::t_9851ad4506582b 1-127
+clifn/core/src/openapi/text-output.ts
+  s_130e057c4d9d09::t_52b9e3d94cc6c3 1-40
+clifn/core/src/output-json.ts
+  s_130e057c4d9d09::t_e01fe87c93852e 1-53
+clifn/core/src/output.ts
+  s_130e057c4d9d09::t_748cdc9eec4f23 1-2,169-173
+clifn/core/tests/fixtures/openapi-paging.mjs
+  s_130e057c4d9d09::t_37a929a5ed48ff 1-220
+clifn/core/tests/openapi.test.ts
+  s_130e057c4d9d09::t_cfacad7cafd5f8 1,8,49,124,2211-2581,2583-2625,2639,2643-2645,2779,2837-2838
+clifn/core/tests/output.test.ts
+  s_130e057c4d9d09::t_d7598c658b7da5 149-159
+clifn/core/tests/readme-examples.test.ts
+  s_130e057c4d9d09::t_5fc2d7e87e6db8 1,3,5,11-126,128-132,135-140,143
+clifn/core/turbo.json
+  s_130e057c4d9d09::t_9d09cc3887c1a9 7-15,23-27
+clifn/docs/content/docs/app-directories.md
+  s_130e057c4d9d09::t_385a4c45089823 1-46
+clifn/docs/content/docs/built-with-clifn.md
+  s_130e057c4d9d09::t_dec45b56284dbb 1-28
+clifn/docs/content/docs/cli-builder.md
+  s_130e057c4d9d09::t_d11d237b37bb3d 10,27,32,34,36
+clifn/docs/content/docs/completion.md
+  s_130e057c4d9d09::t_2a6b608c17b70d 1-61
+clifn/docs/content/docs/configuration.md
+  s_130e057c4d9d09::t_beacaee15ae4f0 51,55
+clifn/docs/content/docs/getting-started.md
+  s_130e057c4d9d09::t_481377b2c7d2bc 3,6-8,11-17,20,22-24,26,28,30-32,34-42,44
+clifn/docs/content/docs/index.md
+  s_130e057c4d9d09::t_92daee09dd85a6 2-3,6,8-10,12,14-19
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_130e057c4d9d09::t_5aef0261738e77 8-10,12-13,15-26,29-31
+clifn/docs/content/docs/json-output.md
+  s_130e057c4d9d09::t_34ad11188953d9 1-54
+clifn/docs/content/docs/meta.json
+  s_130e057c4d9d09::t_606fd04cdb0250 2,7-12,18
+clifn/docs/content/docs/openapi.md
+  s_130e057c4d9d09::t_b1a025eff6fbcf 1-95
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_130e057c4d9d09::t_1ab27d3d4eb6cb 16,37
+clifn/docs/content/docs/reference/core-readme.md
+  s_130e057c4d9d09::t_ce02fd9d44202e 3,6,8,10,12-18,21,23,25,27,29,31-32,34-35,37-39,41,43-46,48-50,53,55,57,59,61-62,64-70,73,75,77,79,81-85,88,90,92,94,96-104,106-120,123,125,127,129-145,147,149,151,153,155,157-159,161
+clifn/docs/content/docs/reference/exports.md
+  s_130e057c4d9d09::t_e44cb7eb3f0a2d 10,22-24,32
+clifn/docs/content/docs/reference/index.md
+  s_130e057c4d9d09::t_4f0434b5407c91 6-8
+clifn/docs/content/docs/terminal.md
+  s_130e057c4d9d09::t_67cee632760f77 1-32
+clifn/docs/content/docs/update-checks.md
+  s_130e057c4d9d09::t_bd661d292fe8b6 1-39
+clifn/docs/src/lib/server/docs-site-source.ts
+  s_130e057c4d9d09::t_63fa8d8384d47b 11-22
+clifn/docs/static/llms-full.txt
+  s_130e057c4d9d09::t_4ddbee098196e6 10-59,96-127,138,155,160-218,220,222,224-229,284,288,337,340-342,345-351,354,356-358,360,362,364-372,374-376,378,383,385,388,390-392,394,396-401,413-415,417-431,434-436,442-598,615,636,655,658,660,662,664-670,673,675,677,679,681,683-684,686-687,689-691,693,695-698,700-702,705,707,709,711,713-714,716-722,725,727,729,731,733-734,736-737,740,742,744,746,748-756,758-772,775,777,779,781-797,799,801,803,805,807,809-811,813,827,839-841,847-849,859-861,866-944
+clifn/docs/static/llms.txt
+  s_130e057c4d9d09::t_31fc72f02b724c 7,9,11,14-15,17-18,21,24-25
+iconfn/README.md
+  s_130e057c4d9d09::t_8f76c158cffdbe 3,5-22
+iconfn/SPEC.md
+  s_130e057c4d9d09::t_6f288e0cc5b324 1-67
+iconfn/bare/README.md
+  s_130e057c4d9d09::t_1943eb9e1d36c4 1-364
+iconfn/bare/bin/cli.mjs
+  s_130e057c4d9d09::t_6335f73ea6c899 1-135
+iconfn/bare/front-door.template.md
+  s_130e057c4d9d09::t_4b628a170b2d43 1-53
+iconfn/bare/index.d.ts
+  s_130e057c4d9d09::t_607e60fcae1501 1
+iconfn/bare/index.js
+  s_130e057c4d9d09::t_242b43ca2a4f7b 1
+iconfn/bare/package.json
+  s_130e057c4d9d09::t_f14dbd20096429 1-31
+iconfn/bare/test/front-door.test.mjs
+  s_130e057c4d9d09::t_bc58d136456c2d 1-35
+iconfn/cli/README.md
+  s_130e057c4d9d09::t_facf1c56fc12b6 1-30
+iconfn/cli/package.json
+  s_130e057c4d9d09::t_819fe604086219 1-43
+iconfn/cli/src/cli.ts
+  s_130e057c4d9d09::t_f7d500c51a3cf2 3-5,7-35
+iconfn/cli/tsconfig.json
+  s_130e057c4d9d09::t_dcc37443fed345 1-4
+iconfn/cli/tsup.config.ts
+  s_130e057c4d9d09::t_e0fe94e2dc6310 1-10
+iconfn/cli/turbo.json
+  s_130e057c4d9d09::t_d7fa766ee1f2fe 1-9
+iconfn/typescript/README.md
+  s_130e057c4d9d09::t_58ba1f8dd6aedb 3,6-9,19-134,136-189,203-240,263-264,272-274,282-303
+iconfn/typescript/examples/README.md
+  s_130e057c4d9d09::t_c40191611e2f09 1-25
+iconfn/typescript/examples/react/example.tsx
+  s_130e057c4d9d09::t_fc615973d8c214 1-8
+iconfn/typescript/examples/react/iconfn.config.json
+  s_130e057c4d9d09::t_edf37a0c3dfc47 1-4
+iconfn/typescript/examples/sprite/Example.svelte
+  s_130e057c4d9d09::t_493ed64874b4f2 1-6
+iconfn/typescript/examples/sprite/example.tsx
+  s_130e057c4d9d09::t_2352a676553b11 1-8
+iconfn/typescript/examples/sprite/iconfn.config.json
+  s_130e057c4d9d09::t_27d0a7c4532088 1-5
+iconfn/typescript/examples/svelte/Example.svelte
+  s_130e057c4d9d09::t_dd9f0f73d790e3 1-6
+iconfn/typescript/examples/svelte/iconfn.config.json
+  s_130e057c4d9d09::t_88c12abaa5e66e 1-4
+iconfn/typescript/examples/svg/example.html
+  s_130e057c4d9d09::t_aaf6c3b62193bf 1-7
+iconfn/typescript/examples/svg/iconfn.config.json
+  s_130e057c4d9d09::t_dbe64993621a41 1-4
+iconfn/typescript/package.json
+  s_130e057c4d9d09::t_6f20cae7224ef6 20,33,79,83,87,93
+iconfn/typescript/schema/cli-output.schema.json
+  s_130e057c4d9d09::t_ad568d96f1898c 1-126
+iconfn/typescript/schema/iconfn.config.schema.json
+  s_130e057c4d9d09::t_eafa547908a4b7 35-36,40-56
+iconfn/typescript/scripts/examples-check.mjs
+  s_130e057c4d9d09::t_510872db4b64ba 1-72
+iconfn/typescript/scripts/packed-consumer.mjs
+  s_130e057c4d9d09::t_f88d38ad36dfb7 2-3,8-9,11,14-15,17,20,26,28,31,33-50,61-72,74-76,78-79,82-88,97,101,104-105,107-118,132-136,138,140-214
+iconfn/typescript/scripts/tree-shake-check.mjs
+  s_130e057c4d9d09::t_1dd26596f2603c 1-40
+iconfn/typescript/src/add.ts
+  s_130e057c4d9d09::t_7f1ca20e88c7ab 1-77
+iconfn/typescript/src/catalog.ts
+  s_130e057c4d9d09::t_65a5bb6b1e4d12 1-171
+iconfn/typescript/src/check-source.ts
+  s_130e057c4d9d09::t_ed9cc07f49bc9a 1-287
+iconfn/typescript/src/check.ts
+  s_130e057c4d9d09::t_5b2579cc45dfd7 1-152
+iconfn/typescript/src/command.ts
+  s_130e057c4d9d09::t_90a5856c22e056 1,3-5,8-15,17-122,124,132-139,142,149-150,155
+iconfn/typescript/src/component-tokens.ts
+  s_130e057c4d9d09::t_3fc0259ac1cc2c 1-23
+iconfn/typescript/src/config.ts
+  s_130e057c4d9d09::t_36b3fd7f59d62e 10,12-13,25,64-66,106-109,113-136,138,142-143,148-151,153-160
+iconfn/typescript/src/custom.ts
+  s_130e057c4d9d09::t_011d63a28623a6 9,32-36,98-102,151-153,178-213,221,223,225,230,232,234,311-335
+iconfn/typescript/src/diff.ts
+  s_130e057c4d9d09::t_bf3d1af3b1f323 1-34
+iconfn/typescript/src/generate/body.ts
+  s_130e057c4d9d09::t_8cea22ed9d88f6 2,34,75-77,80,87-89,115-124,127-129,140-141,144,146-159,161,169
+iconfn/typescript/src/generate/core.ts
+  s_130e057c4d9d09::t_4a70d219f672be 1-3,5-6,13,17-23,27,31-36,47-70
+iconfn/typescript/src/generate/headers.ts
+  s_130e057c4d9d09::t_12819620c02057 9-14
+iconfn/typescript/src/generate/output.ts
+  s_130e057c4d9d09::t_7e17c24487eedc 2,15-23,90,99-106,114-153,156,177-181,184-199
+iconfn/typescript/src/generate/stroke.ts
+  s_130e057c4d9d09::t_b5358b65901d16 1-80
+iconfn/typescript/src/lock.ts
+  s_130e057c4d9d09::t_8fb0136b5ec304 1-162
+iconfn/typescript/src/resolve.ts
+  s_130e057c4d9d09::t_029a1e8b6f59a8 1,41,44-45,68-98,103-110,112-130,132-208,211-241,256,265,278-280,283,285,316,324-325,345,359-360,363-364,367,370-377,381-383,386,390-394,401-421
+iconfn/typescript/src/targets/component-file.ts
+  s_130e057c4d9d09::t_518af3b7bfe42b 1-14
+iconfn/typescript/src/targets/index.ts
+  s_130e057c4d9d09::t_19ab0f32723cb7 7,18,22,25
+iconfn/typescript/src/targets/react.ts
+  s_130e057c4d9d09::t_ba777cd2f9659b 2-3,20,32-34,36,43-44,53-59,76
+iconfn/typescript/src/targets/sprite-react.ts
+  s_130e057c4d9d09::t_f5df4934b91dbf 1-49
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_130e057c4d9d09::t_fd5b2b49cac7cc 1-45
+iconfn/typescript/src/targets/sprite.ts
+  s_130e057c4d9d09::t_9f112070c2687d 1-46
+iconfn/typescript/src/targets/svelte.ts
+  s_130e057c4d9d09::t_2dce3409ca5985 2-3,6,21-26,42-48,61
+iconfn/typescript/src/targets/svg.ts
+  s_130e057c4d9d09::t_454eff16cdfcfb 1-2,7,11
+iconfn/typescript/test/__snapshots__/custom.test.ts.snap
+  s_130e057c4d9d09::t_14bcc8369fc01a 12-25,27,30-31,39-41,65-81,90-92
+iconfn/typescript/test/__snapshots__/react.test.ts.snap
+  s_130e057c4d9d09::t_f2905c2584ab45 12-25,27,32-33,41-43,60-74,77,80-81,89-93,112-125,127,130-131,139-141
+iconfn/typescript/test/__snapshots__/svelte.test.ts.snap
+  s_130e057c4d9d09::t_48016d72c020c7 18-34,47-49,70-87,95-99,120-136,145-147
+iconfn/typescript/test/body.test.ts
+  s_130e057c4d9d09::t_53a6303f6cac8a 37-132
+iconfn/typescript/test/catalog.test.ts
+  s_130e057c4d9d09::t_eac6bc603fd0a9 1-347
+iconfn/typescript/test/check.test.ts
+  s_130e057c4d9d09::t_0609e0b9ef0a26 1-431
+iconfn/typescript/test/custom.test.ts
+  s_130e057c4d9d09::t_dd5cfbb5a19810 3,8,51,82,90-135,137,152,182,213,230,243,256,268,278,288,297,305,314,336,347,365,378
+iconfn/typescript/test/docs.test.ts
+  s_130e057c4d9d09::t_396e6acbddfdb5 1-28
+iconfn/typescript/test/fixtures/icon-set.ts
+  s_130e057c4d9d09::t_8f91746cc1a6a4 1-3,9-11,14,23,27,35-36,54-65
+iconfn/typescript/test/fixtures/render-react.cjs
+  s_130e057c4d9d09::t_aafb48b528f104 5-6,51-96
+iconfn/typescript/test/fixtures/render-svelte.mjs
+  s_130e057c4d9d09::t_b4898961e070ca 41-52,82-83
+iconfn/typescript/test/generate.test.ts
+  s_130e057c4d9d09::t_f4913c3696872b 1,4,13-14,46-48,124-257,382-420,455-458,461-467,469
+iconfn/typescript/test/lock.test.ts
+  s_130e057c4d9d09::t_1011575c83b2f7 1-263
+iconfn/typescript/test/react.test.ts
+  s_130e057c4d9d09::t_727b7e9bedee6e 2,5,8,64,67-68,73-78,88
+iconfn/typescript/test/sprite.test.ts
+  s_130e057c4d9d09::t_93168ff2edac0f 1-139
+iconfn/typescript/test/svelte.test.ts
+  s_130e057c4d9d09::t_a19a08083b7d63 2,7,10,53,55,59-60,62,66,71,73-74,83-129,132,146,153-155
+iconfn/typescript/tsup.config.ts
+  s_130e057c4d9d09::t_c1d162e9d71058 3-11
+iconfn/typescript/turbo.json
+  s_130e057c4d9d09::t_e79284e382b1c3 7
+package-lock.json
+  s_130e057c4d9d09::t_b1c92159526291 23-24,8939,15770-15855,15876,15880,15884,15890,16040-16056,16133-16174,29477,31495-31498,31525-31534,31539,31555,35708-35737,41104,42255,42284,42314,42328,42343,46365-46368,49988,50107-50125,51447,54210,55824,55850,55860,55874,61286,61290,61292,61297,61300-61306,61309-62546
+package.json
+  s_130e057c4d9d09::t_e50d87a0c698b5 18-19
+packages/http-sveltekit/README.md
+  s_130e057c4d9d09::t_63df624bcd5c34 249-251
+packages/http-sveltekit/package.json
+  s_130e057c4d9d09::t_1e62b7f6ed79bb 3,20,28,32,34
+packages/http-sveltekit/src/__tests__/adapter.test.ts
+  s_130e057c4d9d09::t_1e1b1fe3831897 3
+packages/http-sveltekit/src/adapter.ts
+  s_130e057c4d9d09::t_1fe9f2f382fe46 8
+packages/http-sveltekit/src/index.ts
+  s_130e057c4d9d09::t_5fe529ad724b9c 1
+packages/http-sveltekit/test/consumer.mts
+  s_130e057c4d9d09::t_92dc354e7d7de2 1-28
+packages/http-sveltekit/test/packed-package.sh
+  s_130e057c4d9d09::t_1b8188e69033b4 1-35
+packages/http-sveltekit/tsconfig.json
+  s_130e057c4d9d09::t_8f578d4417714d 4,6
+release-packages.json
+  s_130e057c4d9d09::t_34b6c4357979cb 216-218
+superfunctions.owners.json
+  s_130e057c4d9d09::t_816cf742ad4c6c 130-131
+uifn/registry/generated/catalog-signature.json
+  s_130e057c4d9d09::t_8f936c3e97942f 6-7
+uifn/registry/src/generated/signature.ts
+  s_130e057c4d9d09::t_1de89d962f2588 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb19aa2fb484a196007890d5508b88a6700b49c3",
+  "prompts": {},
+  "sessions": {
+    "s_130e057c4d9d09": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2542c-077a-7831-906e-e4ced537ba12",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
