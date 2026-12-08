@@ -5,7 +5,7 @@ import {
   CliAuthError, OAuthRequestError, clientForm, discover, includesCredential, isBearer, isScopes, postForm,
   revokeToken, tokenResponse, type OAuthClient, type OAuthCredentials, type OAuthEndpoints,
 } from "./oauth.js";
-import { createSessionStore, type CliAuthKeychain, type Session } from "./session-store.js";
+import { createSessionStore, KeychainAccessError, type CliAuthKeychain, type Session } from "./session-store.js";
 
 export { CliAuthError } from "./oauth.js";
 export type { DevicePrompt } from "./device.js";
@@ -139,11 +139,12 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
 
   async function loadForSessionChange() {
     try {
-      return await store.load();
+      const stored = await store.load();
+      if (stored) return { session: stored.session, forceFile: false };
     } catch (error) {
-      // null marks a keychain session whose grant cannot be revoked.
-      if (error instanceof CliAuthError && error.code === "keychain_error") return null;
-      throw error;
+      if (!(error instanceof KeychainAccessError)) throw error;
+      // A readable keychain can still hold a replacement for a missing entry.
+      return { session: undefined, forceFile: !error.entryMissing };
     }
   }
 
@@ -181,13 +182,15 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         warnings = await store.lock(async () => {
           if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth login cancelled.");
           const previous = await loadForSessionChange();
-          let revocation: RevocationWarning | undefined = previous === null ? "revocation_unavailable" : undefined;
-          if (previous && !sameGrant(previous.session, session)) {
-            const previousEndpoints = previous.session.issuer === issuer
-              ? endpoints : await discover(fetcher, previous.session.issuer, signal);
-            revocation = await revokeSession(fetcher, previousEndpoints, previous.session);
+          const previousSession = previous?.session;
+          let revocation: RevocationWarning | undefined;
+          if (previous && !previousSession) revocation = "revocation_unavailable";
+          if (previousSession && !sameGrant(previousSession, session)) {
+            const previousEndpoints = previousSession.issuer === issuer
+              ? endpoints : await discover(fetcher, previousSession.issuer, signal);
+            revocation = await revokeSession(fetcher, previousEndpoints, previousSession);
           }
-          const cleanup = await store.replace(session, { forceFile: previous === null });
+          const cleanup = await store.replace(session, { forceFile: previous?.forceFile });
           return { revocation, cleanup };
         });
       } catch (error) {
@@ -248,7 +251,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         if (revoke !== false) {
           const stored = await loadForSessionChange();
           if (stored === undefined) return;
-          if (stored) {
+          if (stored.session) {
             const { session } = stored;
             const endpoints = await discover(fetcher, session.issuer);
             warning = await revokeSession(fetcher, endpoints, session);

@@ -24,8 +24,10 @@ function fileProfile(value: string): CredentialProfile {
   return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
 }
 
-function keychainError(): CliAuthError {
-  return new CliAuthError("keychain_error", "Could not access the CLI OAuth credential in the system keychain.");
+export class KeychainAccessError extends CliAuthError {
+  constructor(readonly entryMissing = false) {
+    super("keychain_error", "Could not access the CLI OAuth credential in the system keychain.");
+  }
 }
 
 function storedSession(value: string): Session {
@@ -113,7 +115,7 @@ export function createSessionStore(
     } catch {
       // Native error descriptions can include credential data.
     }
-    throw keychainError();
+    throw new KeychainAccessError();
   }
 
   async function deleteKeychainEntry(profile?: CredentialProfile): Promise<CliAuthError | undefined> {
@@ -141,7 +143,7 @@ export function createSessionStore(
         return value === null ? undefined : storedSession(value);
       });
       // Keep the pointer until login or logout can report incomplete revocation.
-      if (!session) throw keychainError();
+      if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
     async replace(session: Session, { forceFile = false } = {}) {
