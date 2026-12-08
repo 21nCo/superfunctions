@@ -209,21 +209,17 @@ describe('appearance profile store', () => {
     store.select('test-night-id');
     store.rename('test-night-id', ' Night ');
     expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
-    store.rename('test-night-id', 'Evening');
-    expect(JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!)).toMatchObject({
-      schemaVersion: 2, future: 'test-root-metadata', profiles: [
-        { name: 'Evening', appearance: { typeface: 'test-removed-font', future: true }, future: true },
-        { futureProfile: 'test-opaque-row' },
-      ],
-    });
-    expect(createProfileStore(storage).list()).toHaveLength(1);
+    expect(store.rename('test-night-id', 'Evening').name).toBe('Evening');
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
+    expect(createProfileStore(storage).active?.name).toBe('Night');
   });
 
-  it('preserves an unread selection, row order and IDs when editing a readable profile', () => {
+  it('reserves names and IDs from unreadable newer profiles', () => {
     const storage = createMemoryProfileStorage();
     const opaque = { id: 'test-future-id', name: 'Future Profile', settings: {} };
     const readable = { id: 'test-visible-id', name: 'Visible', appearance: {} };
-    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion: 2, activeId: opaque.id, profiles: [opaque, readable] }));
+    const stored = JSON.stringify({ schemaVersion: 2, activeId: opaque.id, profiles: [opaque, readable] });
+    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
     const createId = vi.fn().mockReturnValueOnce(opaque.id).mockReturnValueOnce('test-new-id');
     const store = createProfileStore(storage, { createId });
     expect(store.active).toBeUndefined();
@@ -231,26 +227,31 @@ describe('appearance profile store', () => {
     expect(() => store.save('Colliding', night)).toThrow('A unique profile ID is required.');
     store.rename(readable.id, 'Renamed');
     const last = store.save('New', night);
-    const readStorage = () => JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!);
-    expect(readStorage()).toMatchObject({
-      activeId: opaque.id, profiles: [opaque, { id: readable.id, name: 'Renamed' }, { id: last.id }],
-    });
+    expect(store.list().map(profile => profile.id)).toEqual([readable.id, last.id]);
     expect(store.select(readable.id)?.name).toBe('Renamed');
-    expect(readStorage().activeId).toBe(readable.id);
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
   });
 
-  it('writes only metadata the user edited in a newer profile collection', () => {
-    const storage = createMemoryProfileStorage();
-    const selected = { id: 'test-selected-id', name: 'Selected', appearance: {}, updatedAt: '2026-01-01T00:00:00.123456Z' };
-    const other = { id: 'test-other-id', name: ' Other ', appearance: {}, updatedAt: 1767225600000 };
-    const profiles = [selected, other];
-    storage.set(APPEARANCE_PROFILE_STORAGE_KEY, JSON.stringify({ schemaVersion: 2, activeId: null, profiles }));
-    const store = createProfileStore(storage);
-    const readStorage = () => JSON.parse(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)!);
-    store.select(selected.id);
-    expect(readStorage()).toEqual({ schemaVersion: 2, activeId: selected.id, profiles });
-    const updated = store.rename(selected.id, 'Renamed');
-    expect(readStorage().profiles).toEqual([{ ...selected, name: 'Renamed', updatedAt: updated.updatedAt }, other]);
+  it.each(['2', '9007199254740993'])('keeps version %s byte-for-byte intact through all edits', version => {
+    const existingId = 'test-existing-id';
+    const stored = `{
+      "schemaVersion": ${version},
+      "profiles": [{ "id": "${existingId}", "name": "Evening", "appearance": { "density": "compact" }, "updatedAt": 1767225600000000001 }]
+    }`;
+    const backing = createMemoryProfileStorage();
+    backing.set(APPEARANCE_PROFILE_STORAGE_KEY, stored);
+    const storage = { ...backing, set: vi.fn(backing.set), remove: vi.fn(backing.remove) };
+    const store = createProfileStore(storage, { createId: () => 'test-session-id' });
+    expect(store.select(existingId)?.appearance.density).toBe('compact');
+    expect(store.rename(existingId, 'Night').name).toBe('Night');
+    const saved = store.save('Session', night);
+    expect(store.select(saved.id)).toBe(saved);
+    expect(store.remove(existingId)).toBe(true);
+    expect(store.remove(saved.id)).toBe(true);
+    expect(store.list()).toEqual([]);
+    expect(storage.set).not.toHaveBeenCalled();
+    expect(storage.remove).not.toHaveBeenCalled();
+    expect(storage.get(APPEARANCE_PROFILE_STORAGE_KEY)).toBe(stored);
   });
 
   it.each([

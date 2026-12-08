@@ -156,7 +156,7 @@ function trimName(value: unknown): string | undefined {
   return name && [...name].length <= 60 ? name : undefined;
 }
 
-type ProfileRow = { profile: AppearanceProfile; original?: Record<string, unknown> } | { opaque: unknown };
+type ProfileRow = { profile: AppearanceProfile; original?: Record<string, unknown> };
 
 export function createProfileStore(
   storage: AppearanceProfileStorage = createMemoryProfileStorage(),
@@ -164,31 +164,27 @@ export function createProfileStore(
 ): AppearanceProfileStore {
   const key = options.storageKey ?? APPEARANCE_PROFILE_STORAGE_KEY;
   const parser = parserOptions(options);
-  const rows = new Map<string | symbol, ProfileRow>();
+  const rows = new Map<string, ProfileRow>();
   const opaqueIds = new Set<string>();
   const opaqueNames: string[] = [];
   const names = new Intl.Collator('en', { usage: 'search', sensitivity: 'accent' });
   const repairs: AppearanceRepair[] = [];
   // Keep a newer schema's unresolved selection until the user explicitly changes it.
   let activeId: unknown = null;
-  let conflictingRows = false;
   let serialized: string | null | undefined;
   try { serialized = storage.get(key); } catch { /* Start with an empty in-memory store. */ }
 
   const parsed = serialized == null ? undefined : readJson(serialized, repairs, 'profiles');
   const stored = record(parsed);
   const version = stored?.schemaVersion;
-  const schemaVersion = typeof version === 'number' && Number.isSafeInteger(version) && version > SCHEMA_VERSION
-    ? version : SCHEMA_VERSION;
-  const futureSchema = schemaVersion > SCHEMA_VERSION;
+  const futureSchema = typeof version === 'number' && version > SCHEMA_VERSION;
 
   function list(): readonly AppearanceProfile[] {
-    return [...rows.values()].flatMap(row => 'profile' in row ? [row.profile] : []);
+    return [...rows.values()].map(row => row.profile);
   }
 
   function getProfile(id: string): AppearanceProfile | undefined {
-    const row = rows.get(id);
-    return row && 'profile' in row ? row.profile : undefined;
+    return rows.get(id)?.profile;
   }
 
   function nameTaken(name: string, except?: string): boolean {
@@ -203,32 +199,23 @@ export function createProfileStore(
     if (version !== SCHEMA_VERSION) repairs.push({ path: 'schemaVersion', reason: 'unsupported-version' });
     reportExtraFields(stored, ['schemaVersion', 'activeId', 'profiles'], '', repairs);
     if (Array.isArray(stored.profiles)) {
-      const seenIds = new Set<string>();
       for (const [index, value] of stored.profiles.entries()) {
         const path = `profiles[${index}]`;
         const entry = record(value);
         const id = entry?.id;
         const name = trimName(entry?.name);
-        const duplicateName = name !== undefined && nameTaken(name);
-        if (duplicateName || (name !== undefined && opaqueNameTaken(name))) conflictingRows = true;
         const savedAppearance = record(entry?.appearance);
         const opaqueAppearance = futureSchema && (!savedAppearance ||
           (Object.keys(savedAppearance).length > 0 && !hasKnownAppearanceChoice(savedAppearance)));
-        if (typeof id === 'string' && id.trim()) {
-          if (seenIds.has(id)) conflictingRows = true;
-          seenIds.add(id);
-        }
         if (!entry || typeof id !== 'string' || !id.trim() || !name || opaqueAppearance) {
           repairs.push({ path, reason: 'invalid-field' });
           if (futureSchema) {
-            rows.set(Symbol(), { opaque: value });
             if (typeof id === 'string') opaqueIds.add(id);
             if (name !== undefined) opaqueNames.push(name);
           }
           continue;
         }
-        if (rows.has(id) || duplicateName) {
-          conflictingRows = true;
+        if (rows.has(id) || nameTaken(name)) {
           repairs.push({ path, reason: 'invalid-field' });
           continue;
         }
@@ -237,7 +224,7 @@ export function createProfileStore(
         if (!Number.isFinite(timestamp)) repairs.push({ path: `${path}.updatedAt`, reason: 'invalid-field' });
         const updatedAt = new Date(Number.isFinite(timestamp) ? timestamp : 0).toISOString();
         const appearance = repairAppearance(entry.appearance, parser, repairs, `${path}.appearance`);
-        rows.set(id, { profile: Object.freeze({ id, name, appearance, updatedAt }), original: entry });
+        rows.set(id, { profile: Object.freeze({ id, name, appearance, updatedAt }), original: futureSchema ? undefined : entry });
       }
     } else repairs.push({ path: 'profiles', reason: 'invalid-field' });
     const activeExists = typeof stored.activeId === 'string' && getProfile(stored.activeId) !== undefined;
@@ -245,20 +232,16 @@ export function createProfileStore(
     if (!activeExists && stored.activeId != null) repairs.push({ path: 'activeId', reason: 'invalid-field' });
   } else if (parsed !== undefined) repairs.push({ path: 'profiles', reason: 'invalid-field' });
 
-  const compatible = !futureSchema || (!conflictingRows && Array.isArray(stored?.profiles) &&
-    (stored.profiles.length === 0 || list().length > 0));
-  const canPersist = serialized !== undefined && compatible;
+  // Rewriting a newer version could lose data even when its known fields are readable.
+  const canPersist = serialized !== undefined && !futureSchema;
 
   function persist() {
     if (!canPersist) return;
     try {
-      if (rows.size === 0 && !futureSchema) storage.remove(key);
+      if (rows.size === 0) storage.remove(key);
       else {
-        const profiles = [...rows.values()].map(row => {
-          if ('opaque' in row) return row.opaque;
-          return row.original ?? row.profile;
-        });
-        storage.set(key, JSON.stringify({ ...stored, schemaVersion, activeId, profiles }));
+        const profiles = [...rows.values()].map(row => row.original ?? row.profile);
+        storage.set(key, JSON.stringify({ ...stored, schemaVersion: SCHEMA_VERSION, activeId, profiles }));
       }
     } catch { /* Keep the session usable when storage is unavailable. */ }
   }
@@ -288,9 +271,8 @@ export function createProfileStore(
 
   function writeProfile(id: string, name: string, appearance: AppearanceValue): AppearanceProfile {
     const profile = Object.freeze({ id, name, appearance, updatedAt: new Date().toISOString() });
-    const previous = rows.get(id);
-    const original = previous && 'profile' in previous ? previous.original : undefined;
-    // Only an edit to this row updates its stored metadata. Keep its appearance and future fields.
+    const original = rows.get(id)?.original;
+    // Only an edit to this row updates its stored metadata. Keep its original appearance.
     rows.set(id, { profile, original: original ? { ...original, name, updatedAt: profile.updatedAt } : undefined });
     persist();
     return profile;
