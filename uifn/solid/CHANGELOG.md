@@ -3,7 +3,7 @@
 ## 0.0.20
 
 - Update exact UIfn package versions for the Toast button fix.
-- A part that asks for `type="button"`, rendered `as` an element without a `type` attribute (a `<span>`), gives it `role="button"` instead. A `render` callback chooses its own element, so its props keep `type="button"`.
+- A part that asks for `type="button"`, rendered `as` an element without a `type` attribute (a `<span>`), gives it `role="button"` instead. A custom element (a tag with a hyphen) keeps `type="button"`, since it may forward it to a button it renders. A `render` callback chooses its own element, so its props keep `type="button"`.
 
 ## 0.0.19
 

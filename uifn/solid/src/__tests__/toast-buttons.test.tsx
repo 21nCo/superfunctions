@@ -67,6 +67,19 @@ describe('Solid Toast.Action and Toast.Close', () => {
     expect(submits).toBe(0);
   });
 
+  it('keep the button type on a custom element, which may forward it', () => {
+    const host = mount(() => (
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" as={'form-action' as never}>Undo</Toast.Action>
+        </Toast.Root>
+      </Toast>
+    ));
+    const action = host.querySelector('form-action');
+    expect(action?.getAttribute('type')).toBe('button');
+    expect(action?.hasAttribute('role')).toBe(false);
+  });
+
   it('leave native roles alone on other elements', () => {
     const host = mount(() => (
       <Toast toasts={toasts}>

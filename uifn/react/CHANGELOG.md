@@ -3,7 +3,7 @@
 ## 0.0.22
 
 - Update exact UIfn package versions for the Toast button fix.
-- `asChild` children keep their own props, such as `role` and `tabIndex`, wherever a part leaves that prop unset. A part that asks for `type="button"` on an element without a `type` attribute (a `<span>`) gives it `role="button"` instead.
+- `asChild` children keep their own props, such as `role` and `tabIndex`, wherever a part leaves that prop unset. A part that asks for `type="button"` on an element without a `type` attribute (a `<span>`) gives it `role="button"` instead. A custom element (a tag with a hyphen) keeps `type="button"`, since it may forward it to a button it renders.
 
 ## 0.0.21
 
