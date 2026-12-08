@@ -11,6 +11,10 @@ import { createSlotIdDigest, redactHarnessOutput, verifyHarnessReferences } from
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
 const context = JSON.parse(readFileSync(new URL("./fixtures/rev37-source-context.json", import.meta.url), "utf8"));
+const knownSources = {
+  source: sourceReferenceChecker(context, DEFAULT_POLICY),
+  sourceContent: id => context.sources.find(source => source.id === id)?.content,
+};
 const maskedIdPattern = /^\[REDACTED\]~[a-f\d]{64}$/;
 const maskedPathPattern = /^\/\[REDACTED\]~[a-f\d]{64}$/;
 const harness = {
@@ -24,6 +28,17 @@ const harness = {
     return output;
   },
 };
+
+async function verifyAndRedact(raw, secrets, checks, { signal, ...known } = {}) {
+  const verified = await verifyHarnessReferences(raw, secrets, checks, signal);
+  return redactHarnessOutput(raw, secrets, { ...known, ...verified });
+}
+
+function assertMaskedInspectionPath(output) {
+  const path = output.evidence[0].code.path;
+  assert.match(path, maskedPathPattern);
+  assert.deepEqual(output.inspectedPaths, [path]);
+}
 
 for (const credential of ["findings", "title", "kind", "data", "sequence", "completed", "new", "high", "inferred", "behavior", "mandatory", "implemented", ...fixture.evidence.map(item => item.kind)]) {
   test(`redacts ${credential} in text and free-form data while preserving structured fields`, async () => {
@@ -91,19 +106,17 @@ test("only verified identity leaves can retain the fixture credential", async ()
   const [{ scope }] = raw.uninspected;
   const secrets = ["fixture"];
   const { signal } = new AbortController();
-  const verified = await verifyHarnessReferences(raw, secrets, {
+  const output = await verifyAndRedact(raw, secrets, {
     anchor: async anchor => anchor.commit === code.commit && anchor.path === code.path && anchor.startLine === 1,
     path: async path => path === inspectedPath,
-  }, signal);
-  assert.deepEqual(getEventListeners(signal, "abort"), []);
-  const output = redactHarnessOutput(raw, secrets, {
-    ...verified,
-    source: sourceReferenceChecker(context, DEFAULT_POLICY),
-    sourceContent: id => id === source.id ? source.content : undefined,
+  }, {
+    ...knownSources,
+    signal,
     scopes: new Set([scope]),
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
+  assert.deepEqual(getEventListeners(signal, "abort"), []);
   const retained = new Map(Object.entries({
     "requirements.0.sources.0.sourceId": source.id,
     "assessments.0.waiverReference.sourceId": source.id,
@@ -137,7 +150,7 @@ test("keeps known references in their typed fields and redacts unknown reference
   const changed = "src/diff.ts";
   const unchanged = "test/value.test.ts";
   const missing = "test/missing.test.ts";
-  const { id: sourceId, content } = context.sources[0];
+  const { id: sourceId } = context.sources[0];
   const anchor = "L12";
   const receiptId = "test-receipt";
   const artifactDigest = "face".repeat(16);
@@ -176,18 +189,15 @@ test("keeps known references in their typed fields and redacts unknown reference
   const verifyAnchor = async ({ commit, path, startLine, endLine, symbol }) => commit === "fixture-head" && files.has(path)
     && (symbol ? files.get(path).includes(symbol) : startLine !== undefined && endLine === undefined);
   assert.equal(await verifyAnchor(code.code), true);
-  const verified = await verifyHarnessReferences(raw, secrets, {
+  const output = await verifyAndRedact(raw, secrets, {
     anchor: verifyAnchor,
     path: async path => files.has(path),
-  });
-  const sourceValid = sourceReferenceChecker(context, DEFAULT_POLICY);
-  const output = redactHarnessOutput(raw, secrets, {
-    ...verified,
-    source: sourceValid,
-    sourceContent: id => id === sourceId ? content : undefined,
+  }, {
+    ...knownSources,
     receiptIds: new Set([receiptId]),
     artifactDigests: new Set([artifactDigest]),
   });
+  const { source: sourceValid } = knownSources;
   const storedAnchor = output.evidence[0].code;
   assert.equal(await verifyAnchor(storedAnchor), false);
   assert.match(storedAnchor.commit, maskedIdPattern);
@@ -299,10 +309,11 @@ test("redaction cannot turn rejected references into verified evidence", async (
     inspectedPaths: [claimedPath],
     uninspected: [{ scope: claimedPath, reason: "Unable to inspect" }],
   };
-  const verified = await verifyHarnessReferences(raw, secrets, { anchor: async item => anchorValid(item), path: async path => pathValid(path) });
-  const output = JSON.parse(JSON.stringify(redactHarnessOutput(raw, secrets, {
-    ...verified, source: sourceValid, scopes: new Set([changedPath]), receiptIds,
-  })));
+  const redacted = await verifyAndRedact(raw, secrets, {
+    anchor: async item => anchorValid(item),
+    path: async path => pathValid(path),
+  }, { source: sourceValid, scopes: new Set([changedPath]), receiptIds });
+  const output = JSON.parse(JSON.stringify(redacted));
   const waiverValid = item => policy.sourceAuthority.waiverAuthorities.includes(item.sourceId) && sourceValid(item);
   assert.ok(waiverValid({ ...ref, excerpt: "Sanitized result: [REDACTED]" }), "the literal replacement is authorized by the fixture");
   assert.equal(sourceValid(ref), false);
@@ -324,13 +335,11 @@ test("does not trust a reference probe that finishes after cancellation", async 
   const raw = structuredClone(fixture);
   const controller = new AbortController();
   const secrets = ["value"];
-  const verified = await verifyHarnessReferences(raw, secrets, {
+  const output = await verifyAndRedact(raw, secrets, {
     anchor: async () => { controller.abort(); return true; },
     path: async () => assert.fail("Cancellation should prevent the next probe"),
-  }, controller.signal);
-  const output = redactHarnessOutput(raw, secrets, verified);
-  assert.match(output.evidence[0].code.path, maskedPathPattern);
-  assert.deepEqual(output.inspectedPaths, [output.evidence[0].code.path]);
+  }, { signal: controller.signal });
+  assertMaskedInspectionPath(output);
 });
 
 for (const pending of ["anchor", "path"]) {
@@ -345,18 +354,16 @@ for (const pending of ["anchor", "path"]) {
       queueMicrotask(() => controller.abort());
       return stalled.promise;
     };
-    const verifying = verifyHarnessReferences(fixture, secrets, {
+    const redacting = verifyAndRedact(fixture, secrets, {
       anchor: () => probe("anchor"),
       path: () => probe("path"),
-    }, controller.signal);
-    const verified = await Promise.race([verifying, setImmediate()]);
-    assert.ok(verified, "reference verification was still pending after abort");
+    }, { signal: controller.signal });
+    const output = await Promise.race([redacting, setImmediate()]);
+    assert.ok(output, "reference verification was still pending after abort");
     // An adapter may still reject after normalization has stopped waiting for it.
     stalled.reject(new Error("Fixture adapter failed after abort"));
     assert.deepEqual(getEventListeners(controller.signal, "abort"), []);
     assert.deepEqual(probes, pending === "anchor" ? ["anchor"] : ["anchor", "path"]);
-    const output = redactHarnessOutput(fixture, secrets, verified);
-    assert.match(output.evidence[0].code.path, maskedPathPattern);
-    assert.deepEqual(output.inspectedPaths, [output.evidence[0].code.path]);
+    assertMaskedInspectionPath(output);
   });
 }
