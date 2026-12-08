@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
 ## 0.0.11
 
 - Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.
