@@ -1365,7 +1365,7 @@ export async function runBrowserQa({ command, argv }) {
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
   let routes = shared.workbenchRoutes.filter((route) => routeMatches(route, filters));
-  if (!routes.length && filters.route) {
+  if (!routes.length && filters.route && !filters.shapeOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;

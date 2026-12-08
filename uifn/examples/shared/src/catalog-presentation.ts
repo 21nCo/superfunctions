@@ -1487,6 +1487,7 @@ export interface CatalogNavigationOptions {
   basePath: string;
   currentPath: string;
   navigate: (internalPath: string) => void;
+  onThemeChange?: (theme: string) => void;
 }
 
 interface CatalogNavigationBinding {
@@ -1591,14 +1592,18 @@ export function activateCatalogUi(
   const themeButton = scope.querySelector<HTMLButtonElement>('[data-catalog-theme-toggle]');
   if (shell && themeButton && themeButton.dataset.catalogThemeActive !== 'true') {
     themeButton.dataset.catalogThemeActive = 'true';
+    const applyTheme = (theme: string) => {
+      applyCatalogTheme(shell, theme);
+      navigation?.onThemeChange?.(shell.dataset.uifnTheme ?? 'light');
+    };
     const requested = new URLSearchParams(window.location.search).get('theme');
     const stored = safeLocalStorageGet('uifn-catalog-theme');
     const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    applyCatalogTheme(shell, requested || stored || preferred);
+    applyTheme(requested || stored || preferred);
     themeButton.addEventListener('click', () => {
       const next = shell.dataset.uifnTheme === 'dark' ? 'light' : 'dark';
       safeLocalStorageSet('uifn-catalog-theme', next);
-      applyCatalogTheme(shell, next);
+      applyTheme(next);
     });
   }
 

@@ -94,6 +94,15 @@
     search = url.search;
   }
 
+  function syncCatalogTheme(activeTheme: string) {
+    if (!shape) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("theme") === activeTheme) return;
+    url.searchParams.set("theme", activeTheme);
+    window.history.replaceState(window.history.state, "", url);
+    search = url.search;
+  }
+
   $effect(() => {
     const syncLocation = () => {
       path = stripCatalogBasePath(window.location.pathname, basePath);
@@ -138,6 +147,7 @@
       basePath,
       currentPath: path,
       navigate,
+      onThemeChange: syncCatalogTheme,
     });
     if (path.startsWith("/hooks")) return undefined;
     return activateWorkbenchRoute(shellElement, route, { framework: "svelte" });

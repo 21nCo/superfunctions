@@ -6200,6 +6200,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-control-padding-inline",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -6409,11 +6413,11 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-shape-control-radius",
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
       {
-        "name": "--uifn-shape-panel-radius",
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
