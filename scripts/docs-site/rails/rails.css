@@ -396,42 +396,43 @@ body {
   background: var(--soft);
   border-left-color: var(--accent);
 }
-.docsfn-main h1 {
+/* Article typography, shared by article pages and the docs home overview. */
+:is(.docsfn-main, .rails-home-body) h1 {
   font-size: clamp(32px, 3.4vw, 44px);
   font-weight: 300;
   letter-spacing: -0.025em;
   line-height: 1.1;
   color: var(--strong);
 }
-.docsfn-main h2 {
+:is(.docsfn-main, .rails-home-body) h2 {
   font-size: 24px;
   font-weight: 500;
   letter-spacing: -0.01em;
   padding-top: 8px;
   color: var(--strong);
 }
-.docsfn-main h3 {
+:is(.docsfn-main, .rails-home-body) h3 {
   font-size: 18px;
   font-weight: 500;
   color: var(--strong);
 }
-.docsfn-main pre {
+:is(.docsfn-main, .rails-home-body) pre {
   border: 1px solid var(--border);
   background: var(--code-bg);
   padding: 18px 20px;
   overflow: auto;
 }
-.docsfn-main :not(pre) > code {
+:is(.docsfn-main, .rails-home-body) :not(pre) > code {
   background: var(--soft);
   border: 1px solid var(--border);
   padding: 0.05em 0.35em;
   font-size: 0.88em;
 }
-.docsfn-main table {
+:is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
 }
-.docsfn-main th,
-.docsfn-main td {
+:is(.docsfn-main, .rails-home-body) th,
+:is(.docsfn-main, .rails-home-body) td {
   border-bottom: 1px solid var(--border);
 }
 .docsfn-main,
@@ -528,7 +529,16 @@ body {
   outline: none;
 }
 
-/* Footer */
+/* Footer, kept at the bottom of short pages. */
+.rails-docs {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+#rails-main {
+  flex: 1 0 auto;
+  min-width: 0;
+}
 .rails-footer {
   border-top: 1px solid var(--border);
 }

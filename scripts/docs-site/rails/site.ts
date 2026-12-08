@@ -84,6 +84,12 @@ export function railsHomeCards(manifest: DocsManifest, sidebarId = "docs", home 
   return cards;
 }
 
+/** Fixed, locale-independent order (UTF-16 code units), so every build emits the same sitemap. */
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value[end - 1] === "/") end--;
@@ -108,7 +114,7 @@ export function docsPaths(manifest: DocsManifest): string[] {
   const paths = new Set<string>();
   for (const page of Object.values(manifest.pages)) paths.add(page.path);
   for (const api of Object.values(manifest.apis)) paths.add(api.path);
-  return [...paths].filter((path) => path === "/docs" || path.startsWith("/docs/")).sort((a, b) => a.localeCompare(b));
+  return [...paths].filter((path) => path === "/docs" || path.startsWith("/docs/")).sort(byCodeUnit);
 }
 
 /** Whether the site has an API reference at /docs/api, for the header's "API reference" link. */
