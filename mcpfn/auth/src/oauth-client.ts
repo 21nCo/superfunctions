@@ -378,16 +378,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            const named = presentedClientIds(init!, this.addClientAuthentication !== undefined);
+            const named = presentedClientId(init!, this.addClientAuthentication !== undefined);
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
             // authorizationProvider(state) fails instead. (A request that
             // names no client, authenticated by an addClientAuthentication
             // hook, is the flow's own.)
-            if (bound && named !== undefined && !named?.includes(bound.client_id)) {
-              throw flowClientMismatch(named && named[named.length - 1], bound.client_id);
-            }
+            if (bound && named !== undefined && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
             // A response that arrives after the abort is cancelled unread.
             return snapshotOf(await untilAborted(cancelLate(send(target, init), signal), signal), signal);
           },
@@ -431,7 +429,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const sendOnce = async () => {
       // Every caller left before it was sent: its claim is released.
       if (signal.aborted) throw new RefreshNotSent(signal.reason);
-      const request = { ...init, body, signal };
+      // Prepared from the frozen own-data copy; if preparing it fails, nothing
+      // was sent, so the claim is released rather than kept.
+      let request: RequestInit;
+      try {
+        request = { ...init, body, signal };
+      } catch (error) {
+        throw new RefreshNotSent(error);
+      }
       control.sent = true;
       // Bounded by the flight's signal even when the fetch ignores it.
       // A response that arrives after the flight stopped is cancelled unread.
@@ -1680,12 +1685,11 @@ function positiveInteger(value: number, name: string): number {
 /**
  * The client_id a token request authenticates as (HTTP Basic or the body),
  * if any. An HTTP Basic user is read in the convention of what built the
- * header: the SDK's own sends it as is; an `addClientAuthentication` hook
- * may send it as is or form-url-encoded (RFC 6749 section 2.3.1), so it
- * names the client either way. A header that cannot be decoded names no
- * registration (`null`), which never matches.
+ * header: the SDK's own sends it as is, and an `addClientAuthentication`
+ * hook form-url-encodes it (RFC 6749 section 2.3.1), so it is decoded; one
+ * that cannot be decoded names no registration (`null`), which never matches.
  */
-function presentedClientIds(init: RequestInit, hooked: boolean): string[] | null | undefined {
+function presentedClientId(init: RequestInit, hooked: boolean): string | null | undefined {
   const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
   if (basic) {
     let user: string;
@@ -1694,15 +1698,14 @@ function presentedClientIds(init: RequestInit, hooked: boolean): string[] | null
     } catch {
       return null;
     }
-    if (!hooked) return [user];
+    if (!hooked) return user;
     try {
-      return [user, decodeURIComponent(user.replace(/\+/g, " "))];
+      return decodeURIComponent(user.replace(/\+/g, " "));
     } catch {
-      return [user];
+      return null;
     }
   }
-  const named = init.body instanceof URLSearchParams ? init.body.get("client_id") : null;
-  return named === null ? undefined : [named];
+  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
 }
 
 function usableClientInformation(
@@ -1776,16 +1779,20 @@ const REQUEST_INIT_OPTIONS = [
  * them (streams) are kept as they are, as are other fetch options.
  */
 function frozenInit(init: RequestInit): RequestInit {
-  // Each option is read once, into a plain object: own and inherited ones,
-  // and the fetch options (with a Node dispatcher and Cloudflare's cf) a
-  // getter provides, so later changes to the caller's objects never reach it.
+  // A plain object of own data properties, with no link to the caller's
+  // init or its prototype: only what was captured here is ever sent. The
+  // names are collected first (own, inherited enumerable, and the fetch
+  // options with Node's dispatcher and Cloudflare's cf), then each is read
+  // exactly once. Each is defined, not assigned, so no setter runs, and a
+  // name that was absent stays absent.
+  const listed = new Set<PropertyKey>(Reflect.ownKeys(init));
+  for (const key in init) listed.add(key);
   const copy: Record<PropertyKey, unknown> = {};
   const source = init as Record<PropertyKey, unknown>;
-  for (const key in init) copy[key] = source[key];
-  for (const key of Reflect.ownKeys(init)) copy[key] = source[key];
-  for (const option of REQUEST_INIT_OPTIONS) {
-    const value = (init as Record<string, unknown>)[option];
-    if (value !== undefined) copy[option] = value;
+  for (const name of new Set<PropertyKey>([...listed, ...REQUEST_INIT_OPTIONS])) {
+    const value = source[name];
+    if (value === undefined && !listed.has(name)) continue;
+    Object.defineProperty(copy, name, { value, enumerable: true, writable: true, configurable: true });
   }
   const { headers, body } = copy as RequestInit;
   if (headers instanceof Headers) copy.headers = new Headers(headers);
@@ -2007,30 +2014,40 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** RFC 6749 section 5.2: the characters of an error code. */
-const OAUTH_ERROR_CODE = /^[\x20\x21\x23-\x5B\x5D-\x7E]+$/;
 /**
- * Servers do send quotes, backslashes and other languages in a description,
- * so only what cannot be in one is refused: control characters, and in a URI
- * also whitespace.
+ * RFC 6749 section 5.2: an error code is one or more of %x20-21 / %x23-5B /
+ * %x5D-7E, a description any number of them, and an error URI any number of
+ * them without the space. Checked by one linear scan, so no input can make
+ * the check throw.
  */
-const OAUTH_ERROR_DESCRIPTION = /^[^\x00-\x1F\x7F]*$/;
-const OAUTH_ERROR_URI = /^[^\x00-\x20\x7F]*$/;
+function ofOAuthErrorCharacters(value: string, space: boolean): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x20 ? !space : code < 0x21 || code === 0x22 || code === 0x5c || code > 0x7e) return false;
+  }
+  return true;
+}
 
 /**
  * A well-formed OAuth error response from the token endpoint (RFC 6749
  * section 5.2: status 400, or 401 with `invalid_client`, each field of its
  * characters): the server refused the request. A redirect, a gateway's error
- * or another 401 is not one, whatever its body.
+ * or another 401 is not one, whatever its body. Anything this cannot
+ * verify, including a check that fails, counts as not one, so the
+ * dispatched claim is kept.
  */
-
 function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
-  const error = oauthErrorOf(snapshot);
-  // RFC 6749 section 5.2: an error code is one or more of its printable characters.
-  if (!error || !OAUTH_ERROR_CODE.test(error) || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
-  const body = parseBody(snapshot)!;
-  const valid = (value: unknown, pattern: RegExp) => value === undefined || (typeof value === "string" && pattern.test(value));
-  return valid(body.error_description, OAUTH_ERROR_DESCRIPTION) && valid(body.error_uri, OAUTH_ERROR_URI);
+  try {
+    const error = oauthErrorOf(snapshot);
+    if (!error || !ofOAuthErrorCharacters(error, true) ||
+        !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
+    const body = parseBody(snapshot)!;
+    const valid = (value: unknown, space: boolean) =>
+      value === undefined || (typeof value === "string" && ofOAuthErrorCharacters(value, space));
+    return valid(body.error_description, true) && valid(body.error_uri, false);
+  } catch {
+    return false;
+  }
 }
 
 function oauthErrorSnapshot(error: string, description: string): TokenResponseSnapshot {
