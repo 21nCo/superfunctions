@@ -89,12 +89,21 @@ describe('coarse control sizes', () => {
     }
   });
 
-  it('leaves the root untouched when pointer listener registration fails', () => {
+  it.each(['current', 'legacy'])('cleans up a partially registered %s pointer listener', listenerAPI => {
     const failure = new Error('test-cannot-subscribe');
+    const listeners = new Set<() => void>();
+    const register = (listener: () => void) => {
+      listeners.add(listener);
+      throw failure;
+    };
     vi.stubGlobal('matchMedia', () => ({
       matches: true,
-      addEventListener: () => { throw failure; },
-      removeEventListener: () => {},
+      ...(listenerAPI === 'current'
+        ? {
+            addEventListener: (_type: string, listener: () => void) => register(listener),
+            removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+          }
+        : { addListener: register, removeListener: (listener: () => void) => listeners.delete(listener) }),
     }));
     const setProperty = vi.fn();
     const setAttribute = vi.fn();
@@ -102,6 +111,66 @@ describe('coarse control sizes', () => {
       expect(() => mountTheme(touchTheme(), { root: { style: { setProperty }, setAttribute } })).toThrow(failure);
       expect(setProperty).not.toHaveBeenCalled();
       expect(setAttribute).not.toHaveBeenCalled();
+      expect(listeners.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears a coarse-only size on targets that implement only setProperty', () => {
+    const pointer = new EventTarget() as EventTarget & { matches: boolean };
+    pointer.matches = true;
+    vi.stubGlobal('matchMedia', () => pointer);
+    const original = touchTheme();
+    const theme = { ...original, tokens: { ...original.tokens, control: { coarseSize: original.tokens.control.coarseSize } } };
+    const inline = new Map<string, string>();
+    const key = '--uifn-control-size-md';
+    try {
+      const mounted = mountTheme(theme, { root: { style: { setProperty: (name, value) => inline.set(name, value) } } });
+      expect(inline.get(key)).toBe('2.75rem');
+      pointer.matches = false;
+      pointer.dispatchEvent(new Event('change'));
+      expect(inline.get(key)).toBe('');
+      pointer.matches = true;
+      pointer.dispatchEvent(new Event('change'));
+      mounted.unmount();
+      expect(inline.get(key)).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores the root and removes the pointer listener when stylesheet adoption fails', () => {
+    const pointer = new EventTarget() as EventTarget & { matches: boolean };
+    pointer.matches = true;
+    const removeListener = vi.spyOn(pointer, 'removeEventListener');
+    vi.stubGlobal('matchMedia', () => pointer);
+    const key = '--uifn-control-size-md';
+    const inline = new Map([[key, '1rem']]);
+    const root = {
+      style: {
+        setProperty: (name: string, value: string) => inline.set(name, value),
+        getPropertyValue: (name: string) => inline.get(name) ?? '',
+        removeProperty: (name: string) => inline.delete(name),
+      },
+      getAttribute: () => 'test-original-theme',
+      setAttribute: vi.fn(),
+    };
+    const failure = new Error('test-adoption-failure');
+    let sheets: ThemeStyleSheet[] = [];
+    const shadowRoot = {
+      get adoptedStyleSheets() { return sheets; },
+      set adoptedStyleSheets(next) {
+        sheets = next;
+        if (next.length) throw failure;
+      },
+    };
+    try {
+      expect(() => mountTheme(touchTheme(), { root, shadowRoot })).toThrow(failure);
+      expect(root.setAttribute).toHaveBeenLastCalledWith('data-uifn-theme', 'test-original-theme');
+      expect(inline.get(key)).toBe('1rem');
+      expect(removeListener).toHaveBeenCalledWith('change', expect.any(Function));
+      expect(sheets).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }

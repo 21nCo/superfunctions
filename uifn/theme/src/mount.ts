@@ -127,8 +127,9 @@ export function mountTheme(
   assertSafeThemeScope(scope);
   const vars = themeToVars(resolvedTheme);
   const css = themeCss(vars, scope);
-  const previousSheets = options.shadowRoot?.adoptedStyleSheets;
-  const mountedSheet = options.shadowRoot ? createThemeStyleSheet(css) : undefined;
+  const shadowRoot = options.shadowRoot;
+  const previousSheets = shadowRoot?.adoptedStyleSheets;
+  const mountedSheet = shadowRoot ? createThemeStyleSheet(css) : undefined;
   const root = options.root;
   const previousThemeName = root?.getAttribute?.('data-uifn-theme') ?? null;
   const hadThemeName = root?.hasAttribute?.('data-uifn-theme') ?? previousThemeName !== null;
@@ -138,23 +139,35 @@ export function mountTheme(
     root.ownerDocument?.defaultView ?? globalThis,
     () => root.setAttribute?.('data-uifn-theme', resolvedTheme.name),
   );
-  if (mountedSheet && previousSheets) {
-    options.shadowRoot!.adoptedStyleSheets = [...previousSheets, mountedSheet];
+  function unmount() {
+    try {
+      restoreVars?.();
+    } finally {
+      if (hadThemeName) root?.setAttribute?.('data-uifn-theme', previousThemeName ?? '');
+      else root?.removeAttribute?.('data-uifn-theme');
+      if (shadowRoot && mountedSheet && shadowRoot.adoptedStyleSheets.includes(mountedSheet)) {
+        shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter(sheet => sheet !== mountedSheet);
+      }
+    }
+  }
+
+  try {
+    if (shadowRoot && mountedSheet && previousSheets) {
+      shadowRoot.adoptedStyleSheets = [...previousSheets, mountedSheet];
+    }
+  } catch (error) {
+    try {
+      unmount();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'UIfn theme mount failed');
+    }
+    throw error;
   }
 
   return {
     theme: resolvedTheme,
     vars,
     css,
-    unmount() {
-      restoreVars?.();
-      if (hadThemeName) root?.setAttribute?.('data-uifn-theme', previousThemeName ?? '');
-      else root?.removeAttribute?.('data-uifn-theme');
-      if (mountedSheet && previousSheets) {
-        options.shadowRoot!.adoptedStyleSheets = options.shadowRoot!.adoptedStyleSheets.filter(
-          (sheet) => sheet !== mountedSheet
-        );
-      }
-    },
+    unmount,
   };
 }

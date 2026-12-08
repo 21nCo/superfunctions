@@ -25,7 +25,7 @@ function readDeclaration(style: StyleTarget, name: ThemeVariable): Declaration {
 }
 
 function writeDeclaration(style: StyleTarget, name: ThemeVariable, declaration: Declaration) {
-  if (declaration.value === '') style.removeProperty?.(name);
+  if (declaration.value === '' && style.removeProperty) style.removeProperty(name);
   else style.setProperty(name, declaration.value, declaration.priority);
 }
 
@@ -41,15 +41,28 @@ function renderControl(style: StyleTarget, name: ThemeVariable, stack: ControlSt
 }
 
 function listenForPointerChanges(pointer: MediaQueryList | undefined, refresh: () => void): () => void {
+  let register: () => void;
+  let remove: () => void;
   if (pointer?.addEventListener && pointer.removeEventListener) {
-    pointer.addEventListener('change', refresh);
-    return () => pointer.removeEventListener('change', refresh);
+    register = () => pointer.addEventListener('change', refresh);
+    remove = () => pointer.removeEventListener('change', refresh);
+  } else if (pointer?.addListener && pointer.removeListener) {
+    register = () => pointer.addListener(refresh);
+    remove = () => pointer.removeListener(refresh);
+  } else {
+    return () => {};
   }
-  if (pointer?.addListener && pointer.removeListener) {
-    pointer.addListener(refresh);
-    return () => pointer.removeListener(refresh);
+  try {
+    register();
+  } catch (error) {
+    try {
+      remove();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'UIfn pointer listener registration failed');
+    }
+    throw error;
   }
-  return () => {};
+  return remove;
 }
 
 /** Mount the inline values that would otherwise win over the scoped media rule. */
