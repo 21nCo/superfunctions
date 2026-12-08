@@ -32,15 +32,19 @@ export function parseFrontmatter(raw) {
     const field = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(lines[index]);
     if (!field) continue;
     let value = field[2].trim();
-    const block = /^([>|])[+-]?$/.exec(value);
+    // A YAML block scalar header: style, optional indentation and chomping indicators, optional comment.
+    const block = /^([>|])(?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?$/.exec(value);
     if (block) {
-      // A YAML block scalar: the indented lines that follow are the value.
+      // The indented lines that follow are the value.
       const parts = [];
       while (index + 1 < lines.length && (/^\s+\S/.test(lines[index + 1]) || lines[index + 1].trim() === "")) {
         index += 1;
         parts.push(lines[index].trim());
       }
-      value = block[1] === ">" ? parts.filter(Boolean).join(" ") : parts.join("\n").trim();
+      value = block[1] === ">"
+        // Folded: lines join with spaces, blank lines stay paragraph breaks.
+        ? parts.join("\n").trim().split(/\n{2,}/).map((paragraph) => paragraph.split("\n").join(" ")).join("\n\n")
+        : parts.join("\n").trim();
     } else if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
       value = value.slice(1, -1);
     }
@@ -128,8 +132,9 @@ export function mdxToMarkdown(body) {
   const out = [];
   let fence = null;
   let inStatement = false;
-  // A module statement ends on a line closing a string, a statement or a block.
-  const endsStatement = (line) => /(['"`;}\])])\s*$/.test(line);
+  // A module statement continues only while a line ends inside an open brace, bracket,
+  // parenthesis or list (`{`, `[`, `(`, `,`); any other line ends it.
+  const endsStatement = (line) => !/[{[(,]\s*$/.test(line.replace(/\s*\/\/.*$/, ""));
   for (const line of convertComponents(body).split(/\r?\n/)) {
     if (inStatement) {
       if (endsStatement(line)) inStatement = false;
@@ -155,7 +160,9 @@ export function pageMarkdown(page) {
   const body = mdxToMarkdown(page.body);
   const head = [];
   if (!/^#\s/.test(body) && page.title) head.push(`# ${page.title}`);
-  if (page.description && !body.includes(page.description)) head.push(`> ${page.description}`);
+  if (page.description && !body.includes(page.description)) {
+    head.push(page.description.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n"));
+  }
   return head.length ? `${head.join("\n\n")}\n\n${body}` : body;
 }
 
@@ -181,6 +188,11 @@ export function collectPages(contentDir) {
     }
   };
   walk(contentDir);
+  // Like fumadocs, when `a.mdx` and `a/index.mdx` both exist the folder index is served at /a/index.
+  const pageRoutes = new Set(pages.filter((page) => !/(^|\/)index\.mdx?$/.test(page.file)).map((page) => page.route));
+  for (const page of pages) {
+    if (/(^|\/)index\.mdx?$/.test(page.file) && page.route !== "/docs" && pageRoutes.has(page.route)) page.route += "/index";
+  }
   const seen = new Map();
   for (const page of pages) {
     const other = seen.get(page.route);

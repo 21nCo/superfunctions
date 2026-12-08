@@ -59,6 +59,8 @@ describe("fumadocs-static-seo", () => {
   it("reads folded and literal YAML descriptions, and drops route groups", () => {
     assert.equal(parseFrontmatter("---\ndescription: >-\n  One\n  two.\ntitle: T\n---\nB").data.description, "One two.");
     assert.equal(parseFrontmatter("---\ndescription: |\n  One\n  two.\n---\nB").data.description, "One\ntwo.");
+    assert.equal(parseFrontmatter("---\ndescription: |2- # literal\n  One\n---\nB").data.description, "One");
+    assert.equal(parseFrontmatter("---\ndescription: >\n  One\n  two.\n\n  Three.\n---\nB").data.description, "One two.\n\nThree.");
     assert.equal(routeForFile("(guides)/setup.mdx"), "/docs/setup");
   });
 
@@ -100,12 +102,24 @@ describe("fumadocs-static-seo", () => {
     assert.ok(fs.existsSync(path.join(dir, "public/docs/guides/setup.md")));
   });
 
-  it("refuses two files that map to one route", () => {
+  it("serves a folder index next to a same-named page at /index, and refuses real collisions", () => {
     const dir = app({
       "content/docs/guide.mdx": "---\ntitle: A\n---\nA.\n",
       "content/docs/guide/index.mdx": "---\ntitle: B\n---\nB.\n",
     });
-    assert.throws(() => writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev" }), /both map to \/docs\/guide/);
+    writeStaticSeo({ appDir: dir, name: "TestFn", origin: "https://testfn.dev" });
+    assert.equal(read(dir, "public/docs/guide.md"), "# A\n\nA.\n");
+    assert.equal(read(dir, "public/docs/guide/index.md"), "# B\n\nB.\n");
+    const clash = app({
+      "content/docs/setup.mdx": "---\ntitle: A\n---\nA.\n",
+      "content/docs/(group)/setup.mdx": "---\ntitle: B\n---\nB.\n",
+    });
+    assert.throws(() => writeStaticSeo({ appDir: clash, name: "TestFn", origin: "https://testfn.dev" }), /both map to \/docs\/setup/);
+  });
+
+  it("keeps the page after a one-line export or a commented import", () => {
+    assert.equal(mdxToMarkdown("export const label = 1\n\n## Heading\n\nProse.\n"), "## Heading\n\nProse.\n");
+    assert.equal(mdxToMarkdown("import x from 'y' // note\n\nProse.\n"), "Prose.\n");
   });
 
   it("turns cards, tabs and callouts into Markdown", () => {
