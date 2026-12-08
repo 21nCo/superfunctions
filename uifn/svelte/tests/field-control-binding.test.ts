@@ -106,6 +106,12 @@ describe('Field labels the Input or Textarea inside it', () => {
     expect(byTestId('label').getAttribute('for')).toBe('custom-control');
   });
 
+  it('keeps an app-supplied for on the label', async () => {
+    render(FieldControlHarness, { props: { fieldControl: 'before', fieldControlId: 'wrapper-id', labelFor: 'native-id' } });
+    await settle();
+    expect(byTestId('label').getAttribute('for')).toBe('native-id');
+  });
+
   it('warns on the console in development mode', async () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     render(FieldControlHarness, { props: { fieldControl: 'after', environment: { mode: 'development' } } });

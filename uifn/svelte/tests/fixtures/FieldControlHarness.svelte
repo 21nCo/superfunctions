@@ -17,6 +17,7 @@
     withHiddenInput?: boolean;
     hiddenType?: string;
     fieldControlId?: string;
+    labelFor?: string;
   }
 
   let {
@@ -34,11 +35,12 @@
     withHiddenInput = false,
     hiddenType = 'hidden',
     fieldControlId,
+    labelFor,
   }: Props = $props();
 </script>
 
 <Field.Root {invalid} {required} {readOnly} {environment}>
-  <Field.Label data-testid="label">Name</Field.Label>
+  <Field.Label data-testid="label" for={labelFor}>Name</Field.Label>
   {#if fieldControl === 'before'}
     <Field.Control data-testid="field-control" id={fieldControlId} />
   {/if}

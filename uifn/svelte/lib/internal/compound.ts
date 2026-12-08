@@ -513,7 +513,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       project = (props) => (value === undefined ? controllerPart.getProps(props) : controllerPart.getProps(value, props));
     }
     let projected = project(userProps);
-    if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, source);
+    if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, userProps, source);
     return this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
   }
 
@@ -591,8 +591,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * describing references belong to the claimed control: a Field.Control that
    * lost the claim renders without them, so no id is duplicated.
    */
-  private projectFieldControlClaim(part: string, props: UIFnPartProps, source: object | undefined): UIFnPartProps {
-    if (part === 'label' && this.fieldControlId !== null) {
+  private projectFieldControlClaim(part: string, props: UIFnPartProps, userProps: UIFnPartProps, source: object | undefined): UIFnPartProps {
+    // An app's own `for` on the label wins; only the generated target follows the control.
+    const ownFor = (userProps.attributes as Record<string, unknown> | undefined)?.for;
+    if (part === 'label' && this.fieldControlId !== null && (ownFor === undefined || ownFor === null)) {
       return { ...props, attributes: { ...props.attributes, for: this.fieldControlId } };
     }
     const owner = this.fieldClaimants[0]?.owner;
