@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
 import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout } from "@superfunctions/docs-theme";
+import { DocsRootLayout, docsRobots } from "@superfunctions/docs-theme";
 import type { Metadata } from "next";
 
 const defaultSiteUrl =
@@ -21,6 +21,8 @@ const siteUrl = rawSiteUrl.match(/^https?:\/\//i)
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  // Only live builds are indexable; previews and local builds are noindex.
+  robots: docsRobots(process.env),
   title: {
     default: "HostFn Docs",
     template: "%s | HostFn Docs",

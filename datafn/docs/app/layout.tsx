@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
 import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout } from "@superfunctions/docs-theme";
+import { DocsRootLayout, docsRobots } from "@superfunctions/docs-theme";
 import type { Metadata } from "next";
 
 let defaultSiteUrl = "https://datafn.dev";
@@ -15,6 +15,8 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? defaultSiteUrl;
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  // Only live builds are indexable; previews and local builds are noindex.
+  robots: docsRobots(process.env),
   title: {
     default: "DataFn Docs",
     template: "%s | DataFn Docs",

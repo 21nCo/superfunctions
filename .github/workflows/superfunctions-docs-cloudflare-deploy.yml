@@ -84,6 +84,7 @@ on:
       - packages/docs-theme/**
       - scripts/cloudflare-docs/**
       - scripts/docs-site/**
+      - scripts/fumadocs-static-seo.mjs
       - package.json
       - package-lock.json
       - turbo.json
