@@ -213,5 +213,7 @@
   { "slug": "uifn-sf", "path": "uifn/sf", "name": "@uifn/sf" },
   { "slug": "langfn", "path": "langfn/typescript", "name": "langfn" },
   { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
-  { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" }
+  { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
+  { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
+  { "slug": "iconfn", "path": "iconfn/bare", "name": "iconfn", "kind": "bare", "core": "iconfn-core", "cli": "iconfn-cli" }
 ]
