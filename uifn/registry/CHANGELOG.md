@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
+
 ## 0.0.15
 
 - Regenerate the catalog for the appearance boot and apply APIs.
