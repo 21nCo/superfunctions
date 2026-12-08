@@ -44,17 +44,20 @@ export async function generate(
     { path: "iconfn-licenses.json", contents: `${JSON.stringify({ generatedBy, icons: manifest }, null, 2)}\n` },
     { path: "ICON-NOTICES.txt", contents: `# ${generatedBy}\n${renderNotices(manifest)}` },
   ];
-  const prepared = new Map<boolean, PreparedIcon[]>();
+  const prepared = new Map<"sprite" | "svg" | "component", PreparedIcon[]>();
   const outputs = targets.map(({ framework, emit, directory }) => {
-    const namespaceMissingReferences = framework === "sprite";
-    let preparedIcons = prepared.get(namespaceMissingReferences);
+    const mode = framework === "sprite" || framework === "svg" ? framework : "component";
+    let preparedIcons = prepared.get(mode);
     if (!preparedIcons) {
       preparedIcons = resolved.map(({ name, icon }) => {
         const ref = `${icon.prefix}:${icon.name}`;
-        const { body, instanceParts } = prepareIconBody(icon.body, ref, name, { namespaceMissingReferences });
-        return { name, icon: { ...icon, body }, instanceParts, license: byRef.get(ref)! };
+        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, name, {
+          namespaceMissingReferences: mode === "sprite",
+          strokeTokens: mode !== "svg",
+        });
+        return { name, icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
       }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
-      prepared.set(namespaceMissingReferences, preparedIcons);
+      prepared.set(mode, preparedIcons);
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });

@@ -36,4 +36,23 @@ describe("prepareIconBody", () => {
     const body = '<animate id="first" attributeName="opacity"/><animate attributeName="opacity" begin="first.repeat(2)"/>';
     expect(prepare(body)).toContain('begin="iconfn-FixtureIcon-1.repeat(2)"');
   });
+
+  it.each([
+    ['stroke="currentColor" stroke-width="2"', 'stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"'],
+    ['style="fill:none;stroke: CURRENTCOLOR; stroke-width: 2px !important"',
+      'style="fill:none;stroke: CURRENTCOLOR;stroke-width: var(--iconfn-stroke-width, 2px) !important"'],
+  ])("gives authored stroke widths a token fallback in component bodies", (source, expected) => {
+    const markup = `<path ${source}/>`;
+    expect(prepare(markup)).toBe(markup);
+    expect(prepareIconBody(markup, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: true, body: `<path ${expected}/>`,
+    });
+  });
+
+  it("keeps fixed-color stroke bodies independent of stroke tokens", () => {
+    const body = '<path stroke="red" stroke-width="2"/>';
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: false, body,
+    });
+  });
 });

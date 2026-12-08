@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { strokeProperty } from "../component-tokens.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -30,8 +31,14 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
+const currentColorStyle = /(?:^|;)\s*stroke\s*:\s*currentcolor\s*(?:!\s*important\s*)?(?=;|$)/i;
 
 type Start = { element: string; attributes: Array<[string, string]>; selfClosing: boolean };
+
+function usesCurrentColorStroke([name, value]: [string, string]): boolean {
+  return (name === "stroke" && value.trim().toLowerCase() === "currentcolor")
+    || (name === "style" && currentColorStyle.test(value));
+}
 
 function textXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -73,10 +80,11 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
 
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
 export function prepareIconBody(
-  body: string, ref: string, component: string, { namespaceMissingReferences = false } = {},
+  body: string, ref: string, component: string, { namespaceMissingReferences = false, strokeTokens = false } = {},
 ): {
   body: string;
   instanceParts: string[];
+  tokenStroke: boolean;
 } {
   // XML disallows this character, so it can only appear at a rewritten ID.
   const instanceMarker = "\uFFFF";
@@ -122,6 +130,7 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
+  const tokenStroke = strokeTokens && chunks.some((chunk) => typeof chunk !== "string" && chunk.attributes.some(usesCurrentColorStroke));
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
@@ -132,10 +141,17 @@ export function prepareIconBody(
         return id ? `${separator}${id}.` : match;
       });
     }
-    return value.replace(localUrl, (match, _quote: string, original: string) => {
+    const rewritten = value.replace(localUrl, (match, _quote: string, original: string) => {
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
+    if (tokenStroke && name === "stroke-width") return `var(${strokeProperty}, ${rewritten})`;
+    if (tokenStroke && name === "style") {
+      return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
+        (_match, separator: string, property: string, width: string, suffix: string) =>
+          `${separator}${property}var(${strokeProperty}, ${width})${suffix}`);
+    }
+    return rewritten;
   };
 
   const instanceParts = chunks.map((chunk) => {
@@ -143,5 +159,5 @@ export function prepareIconBody(
     const attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts };
+  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke };
 }

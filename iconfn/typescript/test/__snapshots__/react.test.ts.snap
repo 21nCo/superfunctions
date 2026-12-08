@@ -9,12 +9,27 @@ import type { IconProps } from "./types.js";
 
 const bodyParts = ["<defs><path id=\\"","1\\"/></defs><use href=\\"#","1\\" fill=\\"url(#","1)\\"/>"];
 
+function resolveSize(size: string | number) {
+  switch (size) {
+    case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+    case "md": return "var(--uifn-icon-size-md, 1rem)";
+    case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+    default: return size;
+  }
+}
+function resolveStroke(stroke: string | null | undefined) {
+  if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+  if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+}
+
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
+  { size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },
   ref,
 ) {
   const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");
   const body = bodyParts.join("iconfn-FixtureShape-" + instance + "-");
+  const iconSize = resolveSize(size);
+  const strokeToken = resolveStroke(stroke);
   const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return (
     <svg
@@ -22,8 +37,9 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
       viewBox={props.viewBox ?? "0 0 16 24"}
-      width={width}
-      height={height}
+      width={width === undefined ? iconSize : width}
+      height={height === undefined ? iconSize : height}
+      stroke={strokeToken ? undefined : stroke}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
@@ -40,12 +56,27 @@ export { Component as FixtureShape };
 import * as React from "react";
 import type { IconProps } from "./types.js";
 
-const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0\\"/></g>";
+const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0h8\\" stroke=\\"currentColor\\" stroke-width=\\"var(--iconfn-stroke-width, 2)\\"/></g>";
+
+function resolveSize(size: string | number) {
+  switch (size) {
+    case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+    case "md": return "var(--uifn-icon-size-md, 1rem)";
+    case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+    default: return size;
+  }
+}
+function resolveStroke(stroke: string | null | undefined) {
+  if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+  if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+}
 
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
+  { size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },
   ref,
 ) {
+  const iconSize = resolveSize(size);
+  const strokeToken = resolveStroke(stroke);
   const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return (
     <svg
@@ -53,8 +84,11 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
       viewBox={props.viewBox ?? "0 0 24 16"}
-      width={width}
-      height={height}
+      width={width === undefined ? iconSize : width}
+      height={height === undefined ? iconSize : height}
+      stroke={strokeToken ? undefined : stroke}
+      strokeWidth={strokeToken ?? props.strokeWidth}
+      style={strokeToken ? { ...props.style, "--iconfn-stroke-width": strokeToken } as React.CSSProperties : props.style}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
@@ -73,10 +107,25 @@ import type { IconProps } from "./types.js";
 
 const body = "<circle/>";
 
+function resolveSize(size: string | number) {
+  switch (size) {
+    case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+    case "md": return "var(--uifn-icon-size-md, 1rem)";
+    case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+    default: return size;
+  }
+}
+function resolveStroke(stroke: string | null | undefined) {
+  if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+  if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+}
+
 const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(
-  { size = "1em", width = size, height = size, title, tabIndex, children: _children, ...props },
+  { size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },
   ref,
 ) {
+  const iconSize = resolveSize(size);
+  const strokeToken = resolveStroke(stroke);
   const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return (
     <svg
@@ -84,8 +133,9 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
       viewBox={props.viewBox ?? "0 0 16 24"}
-      width={width}
-      height={height}
+      width={width === undefined ? iconSize : width}
+      height={height === undefined ? iconSize : height}
+      stroke={strokeToken ? undefined : stroke}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}

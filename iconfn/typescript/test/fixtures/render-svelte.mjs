@@ -38,6 +38,15 @@ assert.equal(plain.getAttribute("tabindex"), null);
 assert.equal(plain.getAttribute("class"), "native");
 assert.equal(plain.hasAttribute("classname"), false);
 
+const [stroked, filled] = Array.from(app.querySelectorAll("svg")).slice(-2);
+assert.equal(stroked.getAttribute("width"), "2rem");
+assert.equal(stroked.getAttribute("height"), "var(--uifn-icon-size-sm, 0.875rem)");
+assert.equal(stroked.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-regular, 1.75)");
+assert.equal(stroked.querySelector("path").getAttribute("stroke-width"), "var(--iconfn-stroke-width, 2)");
+assert.equal(filled.getAttribute("width"), "2rem");
+assert.equal(filled.getAttribute("stroke"), null);
+assert.equal(filled.getAttribute("style"), null);
+
 function readReferences() {
   return Array.from(document.querySelectorAll("svg:has(defs)"), (icon) => {
     const id = icon.querySelector("defs path").id;

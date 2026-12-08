@@ -15,7 +15,22 @@ fixture:shape | Example fixture | CC-BY-4.0 | Example Author
     children?: never;
   };
 
-  let { size = "1em", title, class: classValue, className, width, height, tabindex, idNamespace, children: _children, ...rest }: IconProps = $props();
+  function resolveSize(size: string | number) {
+    switch (size) {
+      case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+      case "md": return "var(--uifn-icon-size-md, 1rem)";
+      case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+      default: return size;
+    }
+  }
+  function resolveStroke(stroke: string | null | undefined) {
+    if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+    if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+  }
+
+  let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, idNamespace, children: _children, ...rest }: IconProps = $props();
+  const iconSize = $derived(resolveSize(size));
+  const strokeToken = $derived(resolveStroke(stroke));
   const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");
   const instanceId = $props.id();
   const instance = encode(instanceId);
@@ -28,8 +43,9 @@ fixture:shape | Example fixture | CC-BY-4.0 | Example Author
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 16 24"}
-  width={width ?? size}
-  height={height ?? size}
+  width={width ?? iconSize}
+  height={height ?? iconSize}
+  stroke={strokeToken ? undefined : stroke}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
@@ -50,8 +66,23 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
     children?: never;
   };
 
-  let { size = "1em", title, class: classValue, className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
-  const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0\\"/></g>";
+  function resolveSize(size: string | number) {
+    switch (size) {
+      case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+      case "md": return "var(--uifn-icon-size-md, 1rem)";
+      case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+      default: return size;
+    }
+  }
+  function resolveStroke(stroke: string | null | undefined) {
+    if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+    if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+  }
+
+  let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
+  const iconSize = $derived(resolveSize(size));
+  const strokeToken = $derived(resolveStroke(stroke));
+  const body = "<g transform=\\"rotate(90 12 12)\\"><path d=\\"M0 0h8\\" stroke=\\"currentColor\\" stroke-width=\\"var(--iconfn-stroke-width, 2)\\"/></g>";
 </script>
 
 <svg
@@ -59,8 +90,11 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 24 16"}
-  width={width ?? size}
-  height={height ?? size}
+  width={width ?? iconSize}
+  height={height ?? iconSize}
+  stroke={strokeToken ? undefined : stroke}
+  stroke-width={strokeToken ?? rest["stroke-width"]}
+  style:--iconfn-stroke-width={strokeToken}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
@@ -81,7 +115,22 @@ plain:mark | Example plain | MIT | Example Author
     children?: never;
   };
 
-  let { size = "1em", title, class: classValue, className, width, height, tabindex, children: _children, ...rest }: IconProps = $props();
+  function resolveSize(size: string | number) {
+    switch (size) {
+      case "sm": return "var(--uifn-icon-size-sm, 0.875rem)";
+      case "md": return "var(--uifn-icon-size-md, 1rem)";
+      case "lg": return "var(--uifn-icon-size-lg, 1.25rem)";
+      default: return size;
+    }
+  }
+  function resolveStroke(stroke: string | null | undefined) {
+    if (stroke === "regular") return "var(--uifn-icon-stroke-regular, 1.75)";
+    if (stroke === "strong") return "var(--uifn-icon-stroke-strong, 2.25)";
+  }
+
+  let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
+  const iconSize = $derived(resolveSize(size));
+  const strokeToken = $derived(resolveStroke(stroke));
   const body = "<circle/>";
 </script>
 
@@ -90,8 +139,9 @@ plain:mark | Example plain | MIT | Example Author
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
   viewBox={rest.viewBox ?? "0 0 16 24"}
-  width={width ?? size}
-  height={height ?? size}
+  width={width ?? iconSize}
+  height={height ?? iconSize}
+  stroke={strokeToken ? undefined : stroke}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
