@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
 ## 0.0.10
 
 - Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
