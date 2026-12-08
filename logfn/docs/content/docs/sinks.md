@@ -36,8 +36,8 @@ Posts `{"events": [...]}` to `url` in batches.
   accepted before it. `stats()` returns
   `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
   and `onError(error)` report losses. `reason` is `queue_full` (the queue was
-  over its limit), `delivery_failed` (a batch could not be delivered: retries ran out, or the
-  collector gave a response that is not retried, such as 401),
+  over its limit), `delivery_failed` (a batch could not be delivered: its retries ran out, or the
+  failure is permanent, such as a 401 response or no `fetch` to send with),
   `closed` (logged after `close()` started) or
   `redaction_failed` (the event could not be redacted).
 - Background timers are unref'd so they do not keep a Node process alive;
