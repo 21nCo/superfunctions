@@ -37,6 +37,7 @@ function isNonEmptyString(value: unknown): value is string {
  * Include every grant upsert, even if some other grant already covers its level:
  * a new inheritance path can outlive the existing grant.
  * A link upsert that also edits existing join metadata needs both decisions.
+ * A link that also removes grants needs a separate unlink decision.
  * The executor must derive the plan, check both endpoints and all grant
  * authority, and apply the relation and grant writes in one transaction.
  * Serialize that transaction with every cooperating writer that can change
@@ -89,9 +90,12 @@ export async function decideRelationAuthorization(
     ) {
       return { ...denied };
     }
-    if (change.level === null) continue;
-
     const level = change.level;
+    if (level === null) {
+      if (operation !== "unlink") return { ...denied };
+      continue;
+    }
+
     if (operation !== "link" || (level !== "viewer" && level !== "editor" && level !== "owner")) {
       return { ...denied };
     }

@@ -168,6 +168,7 @@ describe("relation authorization decisions", () => {
     }, allowed);
   });
 
+  const removal = { ...expansion, principalId: "datafn:former-reader", level: null } as const;
   it.each([
     ["absent actor", { actorId: undefined }, {}],
     ["unsupported transactions", { db: { capabilities: { transactions: { supported: false } } } }, {}],
@@ -177,8 +178,13 @@ describe("relation authorization decisions", () => {
     }, { operation: "constructor" }],
     ["omitted grant plan", {}, { grantChanges: undefined }],
     ["an expansion without an endpoint", {}, { grantChanges: [{ ...expansion, endpoint: undefined }] }],
+    ["a link removal when the target disallows unlink", {}, { grantChanges: [removal] }],
+    ["a link removal even with unlink permission at both endpoints", {
+      target: { ...alice.target, permissions: { ...alice.target.permissions, unlink: true } },
+    }, { grantChanges: [removal] }],
+    ["a link removal mixed with an authorized expansion", {}, { grantChanges: [expansion, removal] }],
     ["a grant removal bundled with metadata edits", {}, {
-      operation: "editJoinMetadata", grantChanges: [{ ...expansion, level: null }],
+      operation: "editJoinMetadata", grantChanges: [removal],
     }],
   ] as const)("denies %s", async (_label, contextOverrides, inputOverrides) => {
     await seedOwnerGrant(db);
