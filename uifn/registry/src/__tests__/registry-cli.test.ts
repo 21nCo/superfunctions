@@ -227,7 +227,9 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       if (shape === 'plain' || shape === 'matching') {
         expect(planned).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('npm override') }] });
       } else {
-        expect(planned.ok).toBe(true);
+        expect(planned).toMatchObject({ ok: true, plan: { dependencies: expect.arrayContaining([
+          expect.objectContaining({ name, operation: 'update', resolvedVersion: current }),
+        ]) } });
       }
       expect(snapshot(rootDir)).toBe(before);
     });
@@ -369,6 +371,43 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       expect(updateInstalled({ rootDir }).ok).toBe(true);
       expect(readProjectPreset(rootDir)).toMatchObject({ ok: true, state: { files: { 'package.json': checksumContent(readFileSync(packagePath)) } } });
       expect(applyPreset({ rootDir, preset }).ok).toBe(true);
+    });
+  });
+
+  it('preserves the project if its preset ownership metadata cannot be read', () => {
+    withProject((rootDir) => {
+      const preset = encodePreset({ installMode: 'source' });
+      expect(initProject({ rootDir, preset }).ok).toBe(true);
+      previousPin(rootDir, '@uifn/recipes');
+      writeFileSync(path.join(rootDir, PRESET_STATE_PATH), 'test-invalid-preset-json');
+      const before = snapshot(rootDir);
+      expect(updateInstalled({ rootDir })).toMatchObject({ ok: false, errors: [{ code: 'UIFN_PRESET_INVALID_JSON' }] });
+      expect(snapshot(rootDir)).toBe(before);
+    });
+  });
+
+  it('reports an unsafe tracked path alongside the other source files and blocks updating it', async () => {
+    await withProjectAsync(async (rootDir) => {
+      for (const artifact of ['button', 'badge']) {
+        expect(addArtifact({ rootDir, artifact, framework: 'react' }).ok).toBe(true);
+      }
+      const lock = readLockFile(rootDir);
+      const unsafePath = 'components/uifn/../test-unsafe-source.ts';
+      lock.items['component:button'].files[0].path = unsafePath;
+      writeFileSync(lockfilePath(rootDir), serializeLockFile(lock));
+      const before = snapshot(rootDir);
+      const conflict = expect.objectContaining({ lockKey: 'component:button', path: unsafePath, status: 'unsafe-path' });
+      const diff = diffInstalled(rootDir);
+      expect(diff).toMatchObject({
+        ok: false,
+        entries: expect.arrayContaining([conflict, expect.objectContaining({ lockKey: 'component:badge', status: 'unchanged' })]),
+      });
+      const doctor = await runCli(['doctor', '--json'], { cwd: rootDir, stderr: () => {} });
+      expect(doctor).toMatchObject({ exitCode: 1, result: { ok: false, changed: expect.arrayContaining([conflict]) } });
+      expect(updateInstalled({ rootDir })).toMatchObject({
+        ok: false, errors: [{ code: 'UIFN_REGISTRY_DIRTY_CONFLICT', conflicts: expect.arrayContaining([conflict]) }],
+      });
+      expect(snapshot(rootDir)).toBe(before);
     });
   });
 

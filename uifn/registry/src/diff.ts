@@ -3,7 +3,7 @@ import { buildRegistry, type BuiltRegistry } from './build-registry';
 import { checksumFile, readLockFile, type UifnLockFile } from './lockfile';
 import { assertContainedPath } from './transaction';
 
-export type DiffStatus = 'unchanged' | 'locally-modified' | 'registry-update-available' | 'checksum-mismatch' | 'missing-file' | 'catalog-mismatch';
+export type DiffStatus = 'unchanged' | 'locally-modified' | 'registry-update-available' | 'checksum-mismatch' | 'missing-file' | 'catalog-mismatch' | 'unsafe-path';
 
 export interface DiffEntry {
   lockKey: string;
@@ -38,9 +38,18 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
     if (keys && !keys.has(lockKey)) return [];
     const manifest = registry.byLockKey[lockKey];
     const incomingFiles = new Map(manifest?.frameworks?.[entry.framework]?.files.map((file) => [file.destination, file.outputSha256]) ?? []);
-    return entry.files.map((file) => {
-      const absolute = assertContainedPath(rootDir, file.path);
+    return entry.files.map((file): DiffEntry => {
       const incomingSha256 = incomingFiles.get(file.path);
+      const baseSha256 = file.installedSha256;
+      const identity = { lockKey, path: file.path, installedVersion: entry.version, registryVersion: manifest?.version };
+      let absolute: string;
+      try {
+        absolute = assertContainedPath(rootDir, file.path);
+      } catch (cause) {
+        const code = cause instanceof Error && 'code' in cause ? cause.code : undefined;
+        if (code !== 'UIFN_REGISTRY_PATH_ESCAPE' && code !== 'UIFN_REGISTRY_SYMLINK_ESCAPE') throw cause;
+        return { ...identity, status: 'unsafe-path', threeWay: { baseSha256, incomingSha256 } };
+      }
       let localSha256: string | undefined;
       let status: DiffStatus;
       if (file.installedSha256 !== file.outputSha256 || file.sourceSha256 !== file.outputSha256) status = 'checksum-mismatch';
@@ -52,7 +61,7 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
         else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version) status = 'registry-update-available';
         else status = 'unchanged';
       }
-      return { lockKey, path: file.path, status, installedVersion: entry.version, registryVersion: manifest?.version, threeWay: { baseSha256: file.installedSha256, localSha256, incomingSha256 } };
+      return { ...identity, status, threeWay: { baseSha256, localSha256, incomingSha256 } };
     });
   });
   const changed = entries.filter((entry) => entry.status !== 'unchanged');
