@@ -314,19 +314,19 @@ export interface PostgresMigrationTable {
   namespace: string;
 }
 
-export async function resolvePostgresMigrationTarget(db: any, names: string[]) {
+export async function resolvePostgresMigrationTarget(db: any, names: string[], allowCreationSchema: boolean) {
   const { rows } = await postgresQuery(db, `
-    SELECT target.name, n.nspname::text AS schema, ${postgresRelationKind} AS kind,
-      pg_catalog.current_schema()::text AS creation_schema,
-      pg_catalog.current_setting('max_identifier_length')::integer AS identifier_limit
+    SELECT target.name, n.nspname::pg_catalog.text AS schema, ${postgresRelationKind} AS kind,
+      pg_catalog.current_schema()::pg_catalog.text AS creation_schema,
+      pg_catalog.current_setting('max_identifier_length')::pg_catalog.int4 AS identifier_limit
     FROM (SELECT 1) settings
-    LEFT JOIN pg_catalog.unnest($1::text[]) WITH ORDINALITY AS target(name, position) ON true
+    LEFT JOIN pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS target(name, position) ON true
     LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(target.name))
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     ORDER BY target.position
   `, [[...new Set(names)]]);
   const firstTable = rows.find(({ kind }) => kind === 'table' || kind === 'partitioned table');
-  const schema: string | undefined = firstTable?.schema ?? rows[0]?.creation_schema;
+  const schema: string | undefined = firstTable?.schema ?? (allowCreationSchema ? rows[0]?.creation_schema : undefined);
   if (!schema) throw new Error(`Cannot resolve a PostgreSQL application schema for the AuthFn upgrade (${names.join(', ')}). Check search_path and retry.`);
   if (schema.startsWith('pg_temp_')) {
     throw new Error(`Cannot plan the AuthFn upgrade in temporary PostgreSQL schema ${schema} (${names.join(', ')}). Set search_path to a persistent application schema and retry.`);
@@ -341,7 +341,6 @@ export async function resolvePostgresMigrationTarget(db: any, names: string[]) {
   return { schema, identifierLimit: Number(rows[0].identifier_limit) };
 }
 
-/** Keep the upgrade and sibling plans in the resolved application schema. */
 export async function introspectPostgresMigrationTables(
   db: any, schema: string, targets: PostgresMigrationTable[], adapter: AdapterConfig,
 ): Promise<DatabaseTable[]> {
@@ -357,12 +356,13 @@ async function drizzlePostgresModel(
 ) {
   const { is } = await import('drizzle-orm');
   const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
+  const isNamespaced = (key: string) => key.endsWith(model) && key.slice(0, -model.length).includes('default');
   const definition = registry[model];
   if (Object.hasOwn(registry, model) && is(definition, PgTable)) {
     const table = getTableConfig(definition);
     // Drizzle's factory uses the library namespace "default" when namespacing is enabled.
     for (const [key, entry] of Object.entries(registry)) {
-      if (!key.endsWith(model) || !key.slice(0, -model.length).includes('default') || !is(entry, PgTable)) continue;
+      if (!isNamespaced(key) || !is(entry, PgTable)) continue;
       const alternative = getTableConfig(entry);
       if ((alternative.schema ?? schema) !== (table.schema ?? schema) || alternative.name !== table.name) {
         throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${model} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);
@@ -370,10 +370,11 @@ async function drizzlePostgresModel(
     }
     return { table: table.name, schema: table.schema };
   }
-  const candidates = token ? Object.keys(registry).filter((key) => {
-    const entry = registry[key];
-    return key.endsWith(model) || key.endsWith(`${model}es`) || (is(entry, PgTable) && getTableConfig(entry).name === name);
-  }) : [];
+  const candidates = Object.entries(registry).flatMap(([key, entry]) => {
+    const table = is(entry, PgTable) ? getTableConfig(entry) : undefined;
+    if (!isNamespaced(key) && !(token && (key.endsWith(model) || key.endsWith(`${model}es`) || table?.name === name))) return [];
+    return [table ? `${key} (${table.schema ?? 'search_path'}.${table.name})` : key];
+  });
   if (required || Object.hasOwn(registry, model) || candidates.length) {
     // The CLI config exposes the registry but no runtime namespace manager settings.
     const keys = candidates.length ? candidates.join(', ') : '(none)';
@@ -478,9 +479,9 @@ export async function introspectPostgresMarker(
 export async function introspectPostgresSchemaObjects(db: any, schema: string, names: string[]): Promise<PostgresSchemaObject[]> {
   if (!names.length) return [];
   const { rows } = await postgresQuery(db, `
-    SELECT c.relname::text AS name, ${postgresRelationKind} AS kind,
-      owner.relname::text AS owner_table, con.conname::text AS constraint_name,
-      con.contype::text AS constraint_type, con.conrelid::regclass::text AS constraint_table,
+    SELECT c.relname::pg_catalog.text AS name, ${postgresRelationKind} AS kind,
+      owner.relname::pg_catalog.text AS owner_table, con.conname::pg_catalog.text AS constraint_name,
+      con.contype::pg_catalog.text AS constraint_type, con.conrelid::pg_catalog.regclass::pg_catalog.text AS constraint_table,
       i.indexprs IS NOT NULL OR i.indpred IS NOT NULL OR NOT i.indisvalid
         OR i.indnkeyatts <> i.indnatts OR am.amname <> 'btree' OR EXISTS (
         SELECT FROM pg_catalog.generate_subscripts(i.indkey, 1) AS k
@@ -500,19 +501,19 @@ export async function introspectPostgresSchemaObjects(db: any, schema: string, n
     LEFT JOIN pg_catalog.pg_inherits inherited ON inherited.inhrelid = i.indexrelid
     LEFT JOIN pg_catalog.pg_class parent ON parent.oid = inherited.inhparent
     LEFT JOIN pg_catalog.pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace
-    WHERE n.nspname = $1 AND c.relname::text = ANY($2::text[])
+    WHERE n.nspname = $1 AND c.relname::pg_catalog.text = ANY($2::pg_catalog.text[])
     UNION ALL
-    SELECT t.tgname::text, 'trigger', c.relname::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
+    SELECT t.tgname::pg_catalog.text, 'trigger', c.relname::pg_catalog.text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1 AND t.tgname::text = ANY($2::text[]) AND NOT t.tgisinternal
+    WHERE n.nspname = $1 AND t.tgname::pg_catalog.text = ANY($2::pg_catalog.text[]) AND NOT t.tgisinternal
     UNION ALL
-    SELECT t.typname::text, CASE t.typtype
+    SELECT t.typname::pg_catalog.text, CASE t.typtype
         WHEN 'd' THEN 'domain' WHEN 'e' THEN 'enum type' WHEN 'r' THEN 'range type'
         WHEN 'm' THEN 'multirange type' WHEN 'b' THEN 'base type' ELSE 'type' END,
       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true
     FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = $1 AND t.typname::text = ANY($2::text[]) AND t.typrelid = 0
+    WHERE n.nspname = $1 AND t.typname::pg_catalog.text = ANY($2::pg_catalog.text[]) AND t.typrelid = 0
   `, [schema, names]);
   return rows;
 }

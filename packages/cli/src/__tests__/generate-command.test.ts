@@ -834,21 +834,14 @@ describe('generate-migration AuthFn v4 preflight', () => {
       await expectPostgresRefusal(/oauth_provider_tokens maps to Tenant\.OAuth.*default_oauth_provider_tokens maps to test_other_app/);
     });
 
-    it('refuses an explicit Drizzle sibling mapping that disagrees with the resolved batch schema', async () => {
+    it.each([plugTable, `default_${plugTable}`])('refuses a conflicting Drizzle sibling mapping at %s', async (key) => {
       connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
       authFnCliTables = [];
       plugFnCliTables = [siblingWithIndex(siblingIndex)];
-      postgresAdapter!.drizzle!.schema = { [plugTable]: pgSchema('test_other_app').table(plugTable, {}) };
-      await expectPostgresRefusal(/table for plugfn.*Drizzle maps to test_other_app.*search_path targets Tenant\.OAuth/);
-    });
-
-    it('refuses a temporary sibling schema when the token table is absent', async () => {
-      connectPostgres(postgresMarkerFixture({
-        relation: { oid: null, schema: null }, siblings: [{ name: plugTable, schema: 'pg_temp_42' }],
-      }));
-      authFnCliTables = [];
-      plugFnCliTables = [siblingSchema];
-      await expectPostgresRefusal(/temporary PostgreSQL schema pg_temp_42.*plugfn_test_plug_table/);
+      postgresAdapter!.drizzle!.schema = { [key]: pgSchema('test_other_app').table(plugTable, {}) };
+      await expectPostgresRefusal(key === plugTable
+        ? /table for plugfn.*Drizzle maps to test_other_app.*search_path targets Tenant\.OAuth/
+        : /Drizzle mapping for plugfn.*candidate keys: default_plugfn_test_plug_table \(test_other_app\.plugfn_test_plug_table\)/);
     });
 
     async function withPostgresFixture(run: (fixture: {
@@ -888,24 +881,28 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     }
 
-    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)(
-      'applies a batch without a token table only to its resolved schema and tracker', () => withPostgresFixture(async ({
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])(
+      'applies a batch without a token table to its resolved targets with existing sibling = %s', (existingSibling) => withPostgresFixture(async ({
         client, schema, sibling, version,
       }) => {
         const apiKeys = `${authNamespace}_api_keys`;
+        const authAnchor = `${authNamespace}_test_anchor`;
+        const planningPath = `SET LOCAL search_path TO public, ${schema}, ${sibling}, pg_catalog`;
         await client.query(`
           INSERT INTO ${trackerName} VALUES ('plugfn', 1, now());
           INSERT INTO ${sibling}.${trackerName} VALUES ('plugfn', 1, now());
           CREATE TABLE ${plugTable} (id text PRIMARY KEY, legacy_id text);
-          CREATE INDEX ${siblingIndex} ON ${plugTable} (legacy_id);
+          ${existingSibling ? `CREATE INDEX ${siblingIndex} ON ${plugTable} (legacy_id);` : ''}
+          CREATE TABLE ${authAnchor} (id text PRIMARY KEY);
           CREATE TABLE ${sibling}.${plugTable} (LIKE ${plugTable});
           CREATE INDEX ${siblingIndex} ON ${sibling}.${plugTable} (legacy_id);
           CREATE SEQUENCE ${sibling}.idx_authfn_api_keys_user_id_created_at;
           CREATE SEQUENCE idx_authfn_api_keys_user_id_created_at;
+          CREATE DOMAIN ${sibling}.text AS pg_catalog.text CHECK (VALUE <> '${plugTable}');
         `);
-        authFnCliTables = [authFnApiKeyTable];
-        plugFnCliTables = [siblingWithIndex(siblingIndex)];
-        await client.query(`SET LOCAL search_path TO public, ${schema}, ${sibling}`);
+        authFnCliTables = [authFnApiKeyTable, { ...siblingSchema, modelName: authAnchor }];
+        plugFnCliTables = [siblingWithIndex(siblingIndex, existingSibling ? plugTable : newPlugTable)];
+        await client.query(planningPath);
         await expectPostgresRefusal(/idx_authfn_api_keys_user_id_created_at.*occupied by sequence/, { dryRun: true });
         expect(await version(authNamespace)).toBe(3);
         await client.query('DROP SEQUENCE idx_authfn_api_keys_user_id_created_at');
@@ -922,13 +919,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await version(authNamespace)).toBe(3);
         await client.query(authSql);
         expect(await version('plugfn')).toBe(1);
-        await client.query(`SET LOCAL search_path TO public, ${schema}, ${sibling}`);
+        await client.query(planningPath);
         const partialRetry = await runCli({ mixed: true });
         expect(partialRetry.stderr).toBe('');
         const retryFiles = fs.readdirSync(migrationsDir).filter((file) => !files.includes(file));
         expect(retryFiles).toEqual([expect.stringMatching(/_plugfn_v2\.sql$/)]);
         const siblingSql = fs.readFileSync(path.join(migrationsDir, retryFiles[0]), 'utf8');
-        expect(siblingSql).toContain(`DROP INDEX ${schema}."${siblingIndex}"`);
+        expect(siblingSql).toContain(existingSibling
+          ? `DROP INDEX ${schema}."${siblingIndex}"`
+          : `CREATE TABLE ${schema}."${newPlugTable}"`);
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
         await client.query(siblingSql);
 
