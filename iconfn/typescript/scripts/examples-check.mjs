@@ -6,8 +6,28 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
+const svgFiles = { "LucideHouse.svg": "house", "LucideArrowRight.svg": "arrow-right" };
 
-export function verifyExamples(project, invoke) {
+function svgPaths(markup) {
+  const { JSDOM } = require("jsdom");
+  const { window } = new JSDOM(markup, { contentType: "image/svg+xml" });
+  try {
+    const paths = Array.from(window.document.querySelectorAll("svg path"), (path) => path.getAttribute("d")?.trim());
+    assert.ok(paths.length > 0 && paths.every(Boolean), "expected nonempty SVG path data");
+    return paths;
+  } finally {
+    window.close();
+  }
+}
+
+export function verifySvgAssets(directory, icons) {
+  for (const [file, name] of Object.entries(svgFiles)) {
+    const expected = svgPaths(`<svg xmlns="http://www.w3.org/2000/svg">${icons[name].body}</svg>`);
+    assert.deepEqual(svgPaths(readFileSync(join(directory, file), "utf8")), expected, file);
+  }
+}
+
+export function verifyExamples(project, invoke, icons) {
   const examples = join(project, "examples");
   cpSync(fileURLToPath(new URL("../examples", import.meta.url)), examples, { recursive: true });
   for (const framework of ["react", "svelte", "svg", "sprite"]) {
@@ -38,19 +58,11 @@ export function verifyExamples(project, invoke) {
   const svgExample = join(examples, "svg");
   const { window } = new JSDOM(readFileSync(join(svgExample, "example.html"), "utf8"));
   try {
-    const images = Array.from(window.document.querySelectorAll("img"));
-    assert.equal(images.length, 2);
-    for (const image of images) {
-      const svg = readFileSync(join(svgExample, image.getAttribute("src")), "utf8");
-      const document = new JSDOM(svg, { contentType: "image/svg+xml" }).window;
-      try {
-        assert.ok(document.document.querySelector("svg path"), "expected an SVG with path data");
-      } finally {
-        document.close();
-      }
-    }
+    const sources = Array.from(window.document.querySelectorAll("img"), (image) => image.getAttribute("src"));
+    assert.deepEqual(sources, Object.keys(svgFiles).map((file) => `./generated/${file}`));
   } finally {
     window.close();
   }
+  verifySvgAssets(join(svgExample, "generated"), icons);
   console.log("Generated and checked the React, Svelte, SVG and sprite examples.");
 }

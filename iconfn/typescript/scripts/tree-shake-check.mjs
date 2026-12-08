@@ -22,13 +22,19 @@ export async function verifyTreeShaking(project, icons, invoke) {
     targets: [{ framework: "react", outDir: "generated" }],
   }));
   invoke("generate", "--config", config);
-  const result = await build({
-    stdin: { contents: 'import { Sample0 } from "./generated/index.js"; export const Icon = Sample0;', resolveDir: directory },
-    bundle: true, format: "esm", external: ["react"], minify: true, treeShaking: true, write: false,
-  });
-  const bundle = result.outputFiles[0].text;
+  async function bundle(contents) {
+    const result = await build({
+      stdin: { contents, resolveDir: directory },
+      bundle: true, format: "esm", external: ["react"], minify: true, treeShaking: true, write: false,
+    });
+    return result.outputFiles[0].text;
+  }
+  const names = samples.map(({ name }) => name).join(", ");
+  const control = await bundle(`export { ${names} } from "./generated/index.js";`);
+  const single = await bundle('import { Sample0 } from "./generated/index.js"; export const Icon = Sample0;');
   for (const { name, path } of samples) {
-    assert.equal(bundle.includes(path), name === "Sample0", `unexpected path data result for ${name}`);
+    assert.ok(control.includes(path), `missing path data for ${name} in the control bundle`);
+    assert.equal(single.includes(path), name === "Sample0", `unexpected path data result for ${name}`);
   }
   console.log("Tree-shaking check: the React bundle contains 1 of 50 generated icons.");
 }

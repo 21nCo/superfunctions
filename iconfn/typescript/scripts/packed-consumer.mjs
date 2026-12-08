@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyExamples } from "./examples-check.mjs";
+import { verifyExamples, verifySvgAssets } from "./examples-check.mjs";
 import { verifyTreeShaking } from "./tree-shake-check.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -179,7 +179,8 @@ try {
     for (const flags of [[], ["--check"]]) {
       runNpm(["exec", "--offline", "--", "iconfn", "generate", ...flags], temp, env);
     }
-    assert.match(readFileSync(join(temp, "generated/svg/LucideHouse.svg"), "utf8"), /<path\b[^>]*\bd=/);
+    const { icons } = JSON.parse(readFileSync(join(temp, lucide.installed, "icons.json"), "utf8"));
+    verifySvgAssets(join(temp, "generated/svg"), icons);
     assert.match(readFileSync(join(temp, "generated/react/LucideHouse.tsx"), "utf8"), /forwardRef/);
     assert.match(readFileSync(join(temp, "generated/svelte/LucideHouse.svelte"), "utf8"), /<svg\b/);
     assert.match(readFileSync(join(temp, "generated/sprite/sprite.svg"), "utf8"), /<symbol id="lucide-house"\s/);
@@ -196,9 +197,8 @@ try {
     assert.deepEqual(JSON.parse(check.stdout).missing, [
       { file: "src/app.tsx", line: 1, kind: "import", name: "MissingIcon" },
     ]);
-    const { icons } = JSON.parse(readFileSync(join(temp, lucide.installed, "icons.json"), "utf8"));
     await verifyTreeShaking(temp, icons, invoke);
-    verifyExamples(temp, invoke);
+    verifyExamples(temp, invoke, icons);
     const oldCli = pack("iconfn/cli", ["README.md"], true, "0.0.0-test-only");
     install([core, bare, oldCli]);
     const command = `npx @iconfn/cli@${version}`;

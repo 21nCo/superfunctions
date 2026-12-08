@@ -35,8 +35,6 @@ describes the options for selecting icon sets and generating files.
 
 <!-- include ../cli/README.md#commands -->
 
-## Icon generation and licenses
-
 <!-- include ../typescript/README.md#pipeline -->
 
 ## Documentation
