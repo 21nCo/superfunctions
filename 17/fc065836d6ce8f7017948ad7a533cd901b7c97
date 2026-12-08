@@ -1,0 +1,74 @@
+uifn/core/src/primitives/foundation-extensions.ts
+  h_bdc5b81c173ee9 4,300-301,316-317,329-331,334,345
+uifn/core/src/primitives/index.ts
+  h_bdc5b81c173ee9 212-221
+uifn/core/src/primitives/input.ts
+  h_bdc5b81c173ee9 4,9-10,17-18,22-24,26,35
+uifn/core/src/primitives/field.ts
+  h_bdc5b81c173ee9 63-129
+uifn/core/CHANGELOG.md
+  s_c5bd4567b9b647::t_662068f9f30d24 5
+uifn/svelte/CHANGELOG.md
+  s_c5bd4567b9b647::t_d2ca8ae9963b39 5
+uifn/svelte/README.md
+  s_c5bd4567b9b647::t_46c3f00461c14a 66-83
+scripts/generate-uifn-phase-12.mjs
+  s_596a61c5a2f123::t_f0ca12fdb67517 46-48,66-67,84
+uifn/core/scripts/build.mjs
+  s_596a61c5a2f123::t_ef1d0ff6a0835d 33-37,44-46,50,73
+uifn/evidence/generated/phase-12/phase-12-svelte-compounds.json
+  s_596a61c5a2f123::t_048b988920a77d 7
+uifn/svelte/lib/generated/field/definition.ts
+  s_596a61c5a2f123::t_d45620d333033f 12
+uifn/svelte/lib/generated/input/definition.ts
+  s_596a61c5a2f123::t_90d2c3e4349392 12
+uifn/svelte/lib/generated/textarea/definition.ts
+  s_596a61c5a2f123::t_aaf22a19738b56 12
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_596a61c5a2f123::t_03ebd3e00b7029 55-58
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  s_596a61c5a2f123::t_27ca0e5504b01a 2-3,6,41-54,63-64,69-74,111-126
+uifn/svelte/tests/aria-references-ssr.test.ts
+  s_596a61c5a2f123::t_2eabe51cc9a992 1-2,4,6
+uifn/svelte/tests/field-control-binding.test.ts
+  s_596a61c5a2f123::t_f625758c616ba2 1-123
+uifn/svelte/tests/field-control-ssr-entry.ts
+  s_596a61c5a2f123::t_7fffd07d6fc2d6 1-6
+uifn/svelte/tests/fixtures/FieldControlHarness.svelte
+  s_596a61c5a2f123::t_6ee150d88b489d 1-47
+uifn/svelte/tests/ssr-support.ts
+  s_596a61c5a2f123::t_a4f22798317e95 1-83
+uifn/core/src/primitives/field-control-binding.test.ts
+  s_c5bd4567b9b647::t_e84b12c7a640c2 1-74
+uifn/svelte/lib/internal/compound.ts
+  s_c5bd4567b9b647::t_b7f51c2e330119 54-59,62-64,301-305,511-575
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "17fc065836d6ce8f7017948ad7a533cd901b7c97",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_596a61c5a2f123": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25316-e975-7802-a33c-9772fff70c4f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c5bd4567b9b647": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "35bdbdcc-7d36-4d8c-bb7b-1f54232766b4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

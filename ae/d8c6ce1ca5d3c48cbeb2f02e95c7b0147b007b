@@ -1,0 +1,35 @@
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  s_596a61c5a2f123::t_b3d9729268b7d6 44-45
+uifn/svelte/lib/internal/compound.ts
+  s_596a61c5a2f123::t_d83d46d10c5dcf 531-534,564,568-576
+uifn/svelte/tests/field-control-binding.test.ts
+  s_596a61c5a2f123::t_348a3fb5e764e9 149-166
+uifn/svelte/tests/fixtures/FieldControlHarness.svelte
+  s_596a61c5a2f123::t_8e74ae61af2af8 17,32,41-43
+uifn/svelte/README.md
+  s_da18b680317319::t_36b084a59b8c4d 82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aed8c6ce1ca5d3c48cbeb2f02e95c7b0147b007b",
+  "prompts": {},
+  "sessions": {
+    "s_596a61c5a2f123": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25316-e975-7802-a33c-9772fff70c4f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_da18b680317319": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1799f1f5-4dac-4563-8df3-8c8d0de5baaf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
