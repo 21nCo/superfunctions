@@ -119,7 +119,7 @@ describe('TV-SOLID-001-P: catalog-complete native Solid compounds', () => {
     const host = mount(() => <AllRootsHarness />);
     await settle();
     expect(manifest.primitiveCount).toBe(69);
-    expect(manifest.anatomyCount).toBe(465);
+    expect(manifest.anatomyCount).toBe(466);
     expect(manifest.primitives.map((primitive) => primitive.id)).toEqual(catalog.primitives.map((primitive) => primitive.id));
     for (const primitive of catalog.primitives) {
       expect(host.querySelector(`[data-testid="${primitive.id}-root"]`) ?? document.body.querySelector(`[data-testid="${primitive.id}-root"]`)).not.toBeNull();

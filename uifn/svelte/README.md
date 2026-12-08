@@ -1,6 +1,6 @@
 # @uifn/svelte
 
-Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 stable primitives and all 465 catalog anatomy parts as concrete typed Svelte components.
+Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 stable primitives and all 466 catalog anatomy parts as concrete typed Svelte components.
 
 This package never ships visual CSS, tokens, themes, or component styling. Use
 it to build a design system; use `@uifn/components-svelte` plus
@@ -54,6 +54,21 @@ Every catalog part is also a named export, such as `AccordionRoot` and `Accordio
 The npm package exports only `dist` entries. JavaScript helpers and declarations are compiled, component sources are preprocessed by the standard Svelte library packager, and no repository TypeScript path is an npm entrypoint.
 
 SSR renders deterministic semantic HTML. Hydration activates the live controller and DOM services once, preserves server IDs, and synchronously tears down controller subscriptions, actions, portals, and DOM leases on unmount.
+
+## Native select
+
+`Select.Native` renders Select as the platform's own `<select>`, which phones show as the system picker:
+
+```svelte
+<Select.Root {items} bind:value name="duration">
+  <Select.Label>Duration</Select.Label>
+  <Select.Native />
+</Select.Root>
+```
+
+Render it in place of `Select.Trigger` and `Select.Content`; Select never switches to it on its own, so an app that wants the native picker on touch devices decides that itself. It shares Select's items, value, `multiple`, `name`, `form`, `required`, `disabled` and invalid state. `Select.Label` names it and points at it with `for` once it mounts, so tapping the label opens the picker. On a form reset, the element first returns to the selection it first showed, then, on the next task, shows Select's own reset result: the same reset `Select.Root` applies with a custom trigger, reported through `onValueChange` for a bound select, which shows whatever value the app keeps. Without children it renders one `<option>` per item and an `<optgroup>` per group; a single select leads with an empty option while nothing is chosen or while the value can be cleared (`nullable`). The element takes part in the form itself, so do not render `Select.HiddenInput` beside it. Typeahead, clear, item indicators and custom item rendering do not apply in native mode.
+
+To render the options yourself, pass `<option>` children whose `value` is each item's serialized value. Select puts them on the current selection once mounted, including options added later. Server-rendered HTML carries the selection for the options Select renders itself; Select puts your own options on the selection only once mounted, so mark the selected `<option>` yourself when the page must show it before hydration.
 
 ## ARIA id references
 

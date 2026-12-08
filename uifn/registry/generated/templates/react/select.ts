@@ -15,7 +15,8 @@ import {
   SelectItemIndicator as HeadlessSelectItemIndicator,
   SelectGroup as HeadlessSelectGroup,
   SelectGroupLabel as HeadlessSelectGroupLabel,
-  SelectHiddenInput as HeadlessSelectHiddenInput
+  SelectHiddenInput as HeadlessSelectHiddenInput,
+  SelectNative as HeadlessSelectNative
 } from '@uifn/react/select';
 import type {
   SelectRootProps as HeadlessSelectRootProps,
@@ -31,7 +32,8 @@ import type {
   SelectItemIndicatorProps as HeadlessSelectItemIndicatorProps,
   SelectGroupProps as HeadlessSelectGroupProps,
   SelectGroupLabelProps as HeadlessSelectGroupLabelProps,
-  SelectHiddenInputProps as HeadlessSelectHiddenInputProps
+  SelectHiddenInputProps as HeadlessSelectHiddenInputProps,
+  SelectNativeProps as HeadlessSelectNativeProps
 } from '@uifn/react/select';
 
 function styleReactPart<T extends React.ElementType>(Component: T, primitive: string, part: string): React.ComponentType<React.ComponentProps<T> & StyledComponentProps> {
@@ -82,5 +84,7 @@ export type SelectGroupLabelProps = HeadlessSelectGroupLabelProps & StyledCompon
 export const SelectGroupLabel: React.ComponentType<SelectGroupLabelProps> = styleReactPart(HeadlessSelectGroupLabel, 'select', 'groupLabel');
 export type SelectHiddenInputProps = HeadlessSelectHiddenInputProps & StyledComponentProps & { className?: string };
 export const SelectHiddenInput: React.ComponentType<SelectHiddenInputProps> = styleReactPart(HeadlessSelectHiddenInput, 'select', 'hiddenInput');
+export type SelectNativeProps = HeadlessSelectNativeProps & StyledComponentProps & { className?: string };
+export const SelectNative: React.ComponentType<SelectNativeProps> = styleReactPart(HeadlessSelectNative, 'select', 'native');
 
-export const Select: typeof SelectRoot & { Root: typeof SelectRoot; Label: typeof SelectLabel; Control: typeof SelectControl; Trigger: typeof SelectTrigger; ValueText: typeof SelectValueText; Clear: typeof SelectClear; Positioner: typeof SelectPositioner; Content: typeof SelectContent; Item: typeof SelectItem; ItemText: typeof SelectItemText; ItemIndicator: typeof SelectItemIndicator; Group: typeof SelectGroup; GroupLabel: typeof SelectGroupLabel; HiddenInput: typeof SelectHiddenInput } = /* @__PURE__ */ Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput });
+export const Select: typeof SelectRoot & { Root: typeof SelectRoot; Label: typeof SelectLabel; Control: typeof SelectControl; Trigger: typeof SelectTrigger; ValueText: typeof SelectValueText; Clear: typeof SelectClear; Positioner: typeof SelectPositioner; Content: typeof SelectContent; Item: typeof SelectItem; ItemText: typeof SelectItemText; ItemIndicator: typeof SelectItemIndicator; Group: typeof SelectGroup; GroupLabel: typeof SelectGroupLabel; HiddenInput: typeof SelectHiddenInput; Native: typeof SelectNative } = /* @__PURE__ */ Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput, Native: SelectNative });
