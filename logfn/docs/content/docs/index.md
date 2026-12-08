@@ -1,0 +1,31 @@
+---
+title: "LogFn"
+description: "Structured logs for browser and server, with redaction and sampling."
+---
+
+Structured logging for browser and server with redaction, enrichment, sampling
+and bounded transports. No runtime dependencies.
+
+This is the reusable LogFn event pipeline on `dev`, ported from
+`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
+(`logfn/typescript`). The HTTP framework middleware (`http/express`,
+`http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
+part of this package.
+
+## Install
+
+```sh
+npm install @logfn/core
+```
+
+## Pages
+
+- [Entry points](/docs/entry-points)
+- [Quick start](/docs/quick-start)
+- [Logger](/docs/logger)
+- [Redaction](/docs/redaction)
+- [Sinks](/docs/sinks)
+- [Other stages](/docs/other-stages)
+- [Development](/docs/development)
+
+Source: [logfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn).

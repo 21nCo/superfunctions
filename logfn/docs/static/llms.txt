@@ -1,0 +1,14 @@
+# LogFn
+
+> Structured logs for browser and server, with redaction and sampling.
+
+## Documentation
+
+- [Development](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/development.md) — npm test runs the unit and conformance tests and then scripts/verify-packed.mjs, which packs the package, installs the tarball offline into a clean project outside the repository and runs ESM, CommonJ
+- [Entry points](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/entry-points.md) — Each entry ships ESM (.js), CommonJS (.cjs) and type declarations.
+- [LogFn](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md) — Structured logs for browser and server, with redaction and sampling.
+- [Logger](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/logger.md) — Logger in LogFn.
+- [Other stages](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/other-stages.md) — Other stages in LogFn.
+- [Quick start](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/quick-start.md) — // Without sinks a logger writes to the local console only.
+- [Redaction](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/redaction.md) — redactSecFn(options) (stage) and redactEvent(event, options) redact the message, context (recursively, including error name, message, stack and cause) and every other event field, object keys and top-
+- [Sinks](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/sinks.md) — Writes synchronously to the console; error and fatal go to console.error, warn to console.warn.
