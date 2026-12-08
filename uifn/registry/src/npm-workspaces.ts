@@ -9,7 +9,7 @@ const npmWorkspaceProbe = `
   const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   mapWorkspaces({ cwd: input.directory, pkg: { workspaces: input.workspaces } }).then(members => {
     const member = [...members].find(([, directory]) => directory === input.member);
-    process.stdout.write(member?.[0] ?? '');
+    process.stdout.write(JSON.stringify(member?.[0] ?? null));
   }, error => {
     process.stderr.write(error.message);
     process.exitCode = 1;
@@ -36,12 +36,16 @@ export function readNpmWorkspace(directory: string, rootDir: string): NpmWorkspa
   // The registry's public planner is synchronous. Run npm's filesystem
   // matcher in a separate Node process to retain its real glob semantics.
   try {
-    const memberName = execFileSync(process.execPath, ['-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')], {
+    const probeArgs = ['--input-type=commonjs', '-e', npmWorkspaceProbe, resolveWorkspaceMatcher.resolve('@npmcli/map-workspaces')];
+    const output = execFileSync(process.execPath, probeArgs, {
       input: JSON.stringify({ directory, member: rootDir, workspaces: manifest.workspaces }),
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    return memberName ? { manifest, memberName } : undefined;
+    const memberName: unknown = JSON.parse(output);
+    if (memberName === null) return undefined;
+    if (typeof memberName !== 'string') throw new Error('Invalid npm workspace response.');
+    return { manifest, memberName };
   } catch (cause) {
     throw Object.assign(new Error(`Could not determine npm workspace membership from ${path.join(directory, 'package.json')}.`, { cause }), {
       code: 'UIFN_REGISTRY_WORKSPACE_INVALID',

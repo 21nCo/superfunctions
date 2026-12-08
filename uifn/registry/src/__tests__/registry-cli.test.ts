@@ -237,7 +237,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
 
   it.each([
     'root', 'workspace-scoped', 'unnamed-member', 'member-only', 'excluded-member', 'reintroduced-sibling',
-    'overlapping-exclusions', 'trailing-slash', 'backslash',
+    'overlapping-exclusions', 'trailing-slash', 'backslash', 'esm-default',
   ] as const)('uses npm workspace override precedence (%s)', (shape) => {
     withProject((workspaceRoot) => {
       const member = 'test-workspace-ui';
@@ -249,6 +249,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       writeFileSync(packagePath, JSON.stringify({ name: shape === 'unnamed-member' ? undefined : member, version: '0.0.0' }));
       expect(addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
       const { current, previous } = previousPin(rootDir, name);
+      const allowsUpgrade = shape === 'member-only' || shape === 'excluded-member' || shape === 'esm-default';
       const workspaces: Partial<Record<typeof shape, string[]>> = {
         'excluded-member': ['apps/*', '!apps/ui'],
         'reintroduced-sibling': ['apps/**', '!apps/legacy/**', 'apps/legacy/ui'],
@@ -262,7 +263,7 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
         workspaces: workspaces[shape] ?? ['apps/*'],
         overrides: shape === 'workspace-scoped' || shape === 'unnamed-member'
           ? { [name]: current, [shape === 'unnamed-member' ? 'ui' : member]: { [name]: previous } }
-          : shape === 'member-only' || shape === 'overlapping-exclusions' ? {} : { [name]: previous },
+          : shape === 'member-only' || shape === 'overlapping-exclusions' || shape === 'esm-default' ? {} : { [name]: previous },
       };
       const rootPackagePath = path.join(workspaceRoot, 'package.json');
       const rootSource = JSON.stringify(rootManifest);
@@ -272,10 +273,20 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
         writeFileSync(packagePath, JSON.stringify({ ...manifest, overrides: { [name]: previous } }));
       }
       const before = snapshot(workspaceRoot);
-      const dry = updateInstalled({ rootDir, dryRun: true });
-      expect(snapshot(workspaceRoot)).toBe(before);
-      const applied = updateInstalled({ rootDir });
-      if (shape !== 'member-only' && shape !== 'excluded-member') {
+      const useEsmDefault = shape === 'esm-default' && process.allowedNodeEnvironmentFlags.has('--experimental-default-type');
+      if (useEsmDefault) {
+        vi.stubEnv('NODE_OPTIONS', [process.env.NODE_OPTIONS, '--experimental-default-type=module'].filter(Boolean).join(' '));
+      }
+      let dry: ReturnType<typeof updateInstalled>;
+      let applied: ReturnType<typeof updateInstalled>;
+      try {
+        dry = updateInstalled({ rootDir, dryRun: true });
+        expect(snapshot(workspaceRoot)).toBe(before);
+        applied = updateInstalled({ rootDir });
+      } finally {
+        if (useEsmDefault) vi.unstubAllEnvs();
+      }
+      if (!allowsUpgrade) {
         for (const result of [dry, applied]) {
           const message = shape === 'overlapping-exclusions' ? 'npm override' : 'npm workspace root override';
           expect(result).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining(message) }] });
