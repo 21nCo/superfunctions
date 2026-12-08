@@ -53,7 +53,8 @@ export function postgresMarkerFixture({
       const names = params[0].length ? params[0] : [null];
       return { rows: names.map((name) => {
         const table = tables.find((entry) => entry.name === name);
-        return { name, schema: table?.schema, kind: table ? 'table' : null, creation_schema: target.creation_schema, identifier_limit: target.identifier_limit };
+        return { name, schema: table?.schema, kind: table ? 'table' : null, creation_schema: target.creation_schema,
+          creation_schemas: [target.creation_schema], identifier_limit: target.identifier_limit };
       }) };
     }
     if (sql.includes('pg_catalog.to_regclass')) {

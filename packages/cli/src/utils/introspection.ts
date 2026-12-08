@@ -445,8 +445,10 @@ export async function resolvePostgresMigrationTarget(
   const ambiguousTables = new Map<string, string[]>(rows.filter((row) => row.candidate_schemas?.length > 1)
     .map((row) => [row.name, row.candidate_schemas]));
   // An existing sibling table can be a shadow even when its name is unique on search_path.
-  const creationCandidates: string[] = requireBatchAnchor && !recordedSchema ? rows[0].creation_schemas ?? [] : [];
-  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables, creationCandidates };
+  const freshBatch = requireBatchAnchor && !recordedSchema
+    ? { creationCandidates: rows[0].creation_schemas as string[], hasPlannedTable: Boolean(firstTable) }
+    : undefined;
+  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables, freshBatch };
 }
 
 export async function introspectPostgresMigrationTables(
@@ -460,9 +462,13 @@ export async function introspectPostgresMigrationTables(
     const mapped = await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
     mappedSchema ||= mapped;
   }
-  if (!mappedSchema && resolution.creationCandidates.length > 1) {
-    throw new Error(`Cannot verify the PostgreSQL application schema for the mixed migration: ` +
-      `${resolution.creationCandidates.join(', ')} are possible creation schemas. Set search_path to one application schema or supply a qualified model mapping.`);
+  const freshBatch = resolution.freshBatch;
+  if (!mappedSchema && freshBatch && (freshBatch.creationCandidates.length > 1 || !freshBatch.hasPlannedTable)) {
+    const reason = freshBatch.creationCandidates.length > 1
+      ? `${freshBatch.creationCandidates.join(', ')} are possible creation schemas`
+      : `no planned table exists in ${schema}`;
+    throw new Error(`Cannot verify the PostgreSQL application schema for the mixed migration: ${reason}. ` +
+      'Set search_path to the schema containing the application tables or supply a qualified model mapping.');
   }
   return targets.length ? introspectPostgres(db, schema) : [];
 }

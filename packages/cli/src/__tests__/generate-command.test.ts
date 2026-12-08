@@ -807,8 +807,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it('refuses a multiline namespace in a version-only PostgreSQL plan', async () => {
-      connectPostgres(postgresMarkerFixture({ relation: { oid: null, schema: null } }));
+      connectPostgres(postgresMarkerFixture({
+        relation: { oid: null, schema: null }, siblings: [{ name: plugTable, schema: 'Tenant.OAuth' }],
+      }));
       authFnCliTables = [];
+      plugFnCliTables = [siblingSchema];
       await expectPostgresRefusal(/namespace "test\\nnamespace" contains a line break/,
         { authCall: 'authfn({ namespace: "test\\nnamespace" });', dryRun: true });
     });
@@ -933,6 +936,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     }
 
+    async function generateMixedFiles(authFirst = false) {
+      expect((await runCli({ mixed: true, authFirst })).stderr).toBe('');
+      return fs.readdirSync(migrationsDir);
+    }
+
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])(
       'applies a batch without a token table to its resolved targets with existing sibling = %s', (existingSibling) => withPostgresFixture(async ({
         client, schema, schemaName, sibling, version,
@@ -984,9 +992,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(await versions()).toEqual([3, 1]);
         }
         plugFnCliTables = [siblingWithIndex(siblingIndex, existingSibling ? plugTable : newPlugTable)];
-        const { stderr } = await runCli({ mixed: true, authFirst });
-        expect(stderr).toBe('');
-        const files = fs.readdirSync(migrationsDir);
+        const files = await generateMixedFiles(authFirst);
         expect(files).toHaveLength(2);
         const authSql = fs.readFileSync(path.join(migrationsDir, files.find((file) => file.includes(`_${authNamespace}_v4`))!), 'utf8');
 
@@ -1009,6 +1015,19 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await versions()).toEqual(afterFirst);
         const [record] = await records();
         expect(record).toBeDefined();
+        await client.query(`SAVEPOINT current_shadow; UPDATE ${sibling}.${trackerName}
+          SET version = CASE WHEN namespace = 'plugfn' THEN 2 ELSE 4 END WHERE namespace IN ('${authNamespace}', 'plugfn')`);
+        const readVersion = version.getMockImplementation()!;
+        version.mockImplementation(async (namespace) => (await client.query(
+          `SELECT version FROM ${trackerName} WHERE namespace = $1`, [namespace],
+        )).rows[0]?.version ?? 0);
+        useAdapter('kysely');
+        await expectPostgresRefusal(/Cannot verify PostgreSQL schema version tracker.*table AuthFn Sibling.*other tracker candidates: AuthFn Fixture/);
+        expect(await versions()).toEqual([4, 2]);
+        version.mockImplementation(readVersion);
+        expect(await versions()).toEqual(afterFirst);
+        await client.query('ROLLBACK TO current_shadow; RELEASE current_shadow');
+        postgresAdapter = drizzleConfig;
         const filtered = await runCli({ mixed: true, args: ['plugfn', '--dry-run'] });
         expect(filtered.stderr).toMatch(/Cannot resume PostgreSQL migration batch.*library filter plugfn/);
         expect(filtered.stdout).not.toContain('File:');
@@ -1146,6 +1165,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query(`SET search_path TO pg_catalog, ${schema}`);
         await expectPostgresRefusal(/PostgreSQL system schema pg_catalog/);
         expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
+        await client.query(`SET search_path TO ${schema}, pg_catalog`);
+        await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*no planned table exists in AuthFn Fixture/, { dryRun: authFirst });
+        expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
         plugFnCliTables.push(siblingSchema);
         await client.query(`
           CREATE TABLE ${sibling}.${plugTable} (id text PRIMARY KEY);
@@ -1165,8 +1187,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*AuthFn Fixture.*AuthFn Sibling.*match/);
         expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
         await client.query(`SET search_path TO ${schema}, pg_catalog`);
-        expect((await runCli({ mixed: true })).stderr).toBe('');
-        const files = fs.readdirSync(migrationsDir);
+        const files = await generateMixedFiles();
         expect(files).toHaveLength(2);
         const names = namespaces.map((namespace, index) => {
           const file = files.find((name) => name.includes(`_${namespace}_v`))!;
@@ -1252,9 +1273,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await version('plugfn')).toBe(1);
         expect(await version(authNamespace)).toBe(3);
         await client.query(`DROP SEQUENCE "${boundedKey}"`);
-        expect((await runCli({ mixed: true })).stderr).toBe('');
+        const files = await generateMixedFiles();
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`);
-        const sql = fs.readdirSync(migrationsDir).map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8')).join('\n');
+        const sql = files.map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8')).join('\n');
         expect(sql).toContain('"payload" pg_catalog.jsonb');
         expect(sql.includes(`ADD COLUMN "${markerColumn}"`)).toBe(!existingMarker);
         await client.query(sql);
@@ -1284,9 +1305,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await version(authNamespace)).toBe(3);
         expect(await version('plugfn')).toBe(1);
         await client.query(authFirst ? `SET LOCAL search_path TO ${schema}, ${sibling}` : `SET LOCAL search_path TO ${schema}`);
-        const initial = await runCli({ mixed: true });
-        expect(initial.stderr).toBe('');
-        const files = fs.readdirSync(migrationsDir);
+        const files = await generateMixedFiles();
         const applied = files.find((file) => file.includes(authFirst ? `_${authNamespace}_v4` : '_plugfn_v2'))!;
         await client.query(fs.readFileSync(path.join(migrationsDir, applied), 'utf8'));
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);

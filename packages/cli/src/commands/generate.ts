@@ -154,6 +154,7 @@ function verifyPostgresBatch(batch: PostgresMigrationBatch, versions: Map<Librar
   const matches = [...versions].filter(([lib, version]) => version < lib.version ||
     batch.members.some(({ namespace }) => namespace === lib.namespace));
   if (matches.length !== batch.members.length || !matches.some(([lib, version]) => version === lib.version) ||
+    !matches.some(([lib, version]) => version < lib.version) ||
     !batch.members.every(({ namespace, fromVersion, toVersion, schemaDigest }) =>
     matches.some(([lib, version]) => lib.namespace === namespace && lib.version === toVersion &&
       schemaDigest === postgresLibrarySchemaDigest(lib) && (version === fromVersion || version === toVersion)))) {
@@ -561,10 +562,13 @@ export async function generateMigrations(
         plannedTables.push(...tables);
       }
       const pendingCount = plannableLibraries.filter((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version).length;
+      const selectedTracker = pendingCount > 0
+        ? await resolvePostgresVersionTracker(db, config.adapter)
+        : await resolvePostgresVersionTracker(db, config.adapter, false);
+      batch = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
+      if (batch) verifyPostgresBatch(batch, preflightVersions);
       if (pendingCount > 0) {
-        tracker = await resolvePostgresVersionTracker(db, config.adapter);
-        batch = await readPostgresMigrationBatch(db, tracker);
-        if (batch) verifyPostgresBatch(batch, preflightVersions);
+        tracker = selectedTracker;
         const markerUpgrade = tokenTargets.length > 0;
         postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name), ...markerTables,
           ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, markerUpgrade && pendingCount > 1);
