@@ -37,14 +37,26 @@ function memoryKeychain() {
   return { entries, keychain };
 }
 
+async function submitCallback(callback: URL) {
+  return (await fetch(callback)).status;
+}
+
+function captureOutput() {
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  return { stderr, expectNoStdout: () => expect(stdout).not.toHaveBeenCalled() };
+}
+
 describe("CLI OAuth authentication", () => {
   let provider: Awaited<ReturnType<typeof startAuthProvider>>;
   let homedir: string;
   let paths: NonNullable<CliAuthOptions["paths"]>;
   let options: CliAuthOptions;
   let login: CliLoginOptions;
+  let defaultBrowserCallback: Promise<number> | undefined;
 
   beforeEach(async () => {
+    defaultBrowserCallback = undefined;
     provider = await startAuthProvider();
     homedir = mkdtempSync(join(tmpdir(), "clifn-auth-"));
     paths = { homedir, env: {} };
@@ -54,17 +66,21 @@ describe("CLI OAuth authentication", () => {
       keychain: false,
       promptDevice: () => undefined,
       openBrowser: async (url) => {
-        const response = await fetch(await provider.callbackFor(url));
-        expect(response.status).toBe(200);
+        defaultBrowserCallback = provider.callbackFor(url).then(submitCallback);
+        await defaultBrowserCallback;
       },
     };
     login = { issuer: provider.issuer, clientId, resource, scopes, flow: "browser" };
   });
 
   afterEach(async () => {
-    vi.restoreAllMocks();
-    await provider.close();
-    rmSync(homedir, { recursive: true, force: true });
+    try {
+      if (defaultBrowserCallback) expect(await defaultBrowserCallback).toBe(200);
+    } finally {
+      vi.restoreAllMocks();
+      await provider.close();
+      rmSync(homedir, { recursive: true, force: true });
+    }
   });
 
   const credentials = () => createCredentialStore({ appName: options.appName, ...paths });
@@ -237,22 +253,31 @@ describe("CLI OAuth authentication", () => {
   });
 
   it("exchanges the S256-bound authorization code after rejecting callbacks with the wrong state or issuer", async () => {
-    let callback!: URL;
+    async function submitCallbacks(url: string) {
+      const callback = await provider.callbackFor(url);
+      const statuses: number[] = [];
+      for (const [name, value] of [["state", "test-wrong-state"], ["iss", "https://wrong.example.test"]]) {
+        const incorrect = new URL(callback);
+        incorrect.searchParams.set(name, value);
+        statuses.push(await submitCallback(incorrect));
+      }
+      statuses.push(await submitCallback(callback));
+      return { callback, statuses };
+    }
+
+    let submission!: ReturnType<typeof submitCallbacks>;
     const auth = createCliAuth({
       ...options,
       openBrowser: async (url) => {
-        callback = await provider.callbackFor(url);
-        expect(callback.hostname).toBe("127.0.0.1");
-        expect(callback.pathname).toBe(loopbackPath);
-        for (const [name, value] of [["state", "test-wrong-state"], ["iss", "https://wrong.example.test"]]) {
-          const incorrect = new URL(callback);
-          incorrect.searchParams.set(name, value);
-          expect((await fetch(incorrect)).status).toBe(400);
-        }
-        expect((await fetch(callback)).status).toBe(200);
+        submission = submitCallbacks(url);
+        await submission;
       },
     });
     expect(await auth.login(login)).toEqual({ account: null, scopes: ["memotron:read"] });
+    const { callback, statuses } = await submission;
+    expect(callback.hostname).toBe("127.0.0.1");
+    expect(callback.pathname).toBe(loopbackPath);
+    expect(statuses).toEqual([400, 400, 200]);
     expect(provider.state.codeExchanges).toBe(1);
     await expect(fetch(callback)).rejects.toThrow();
   });
@@ -273,7 +298,7 @@ describe("CLI OAuth authentication", () => {
   });
 
   it("prints a manual sign-in URL and accepts its callback after the browser launcher fails", async () => {
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const { stderr } = captureOutput();
     const openBrowser = vi.fn(async (_url: string) => { throw new Error("test-launcher-unavailable"); });
     const auth = createCliAuth({ ...options, openBrowser });
     const signedIn = auth.login({ ...login, signal: AbortSignal.timeout(3000) });
@@ -282,8 +307,7 @@ describe("CLI OAuth authentication", () => {
     await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledOnce());
     const [[url]] = openBrowser.mock.calls;
     expect(stderr).toHaveBeenCalledWith(`Open ${url} to sign in.\n`);
-    const callback = await provider.callbackFor(url);
-    expect((await fetch(callback)).status).toBe(200);
+    expect(await submitCallback(await provider.callbackFor(url))).toBe(200);
     await expect(signedIn).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
   });
 
@@ -298,10 +322,10 @@ describe("CLI OAuth authentication", () => {
     provider.state.responseScope = `memotron:read ${scope}`;
     const { keychain } = memoryKeychain();
     const auth = createCliAuth({ ...options, keychain });
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { expectNoStdout } = captureOutput();
     await expectUninstalledGrant(auth.login({ ...login, flow }), "invalid_response", [refreshToken, initialAccessToken]);
     expect(keychain.set).not.toHaveBeenCalled();
-    expect(stdout).not.toHaveBeenCalled();
+    expectNoStdout();
   });
 
   it.each([initialAccessToken, initialRefreshToken])(
@@ -328,7 +352,7 @@ describe("CLI OAuth authentication", () => {
     file.setProfile("existing", { backend: "https://example.test", key: "test-existing-profile" });
     const unavailable = vi.fn(async () => { throw new Error("test-keychain-unavailable"); });
     const onRevocationWarning = vi.fn();
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const { stderr } = captureOutput();
     const account = String.raw`CORP\alice; # = "example"`;
     provider.state.firstRefreshToken = String.raw`test-refresh-\;#="example"`;
     const auth = createCliAuth({
@@ -405,12 +429,12 @@ describe("CLI OAuth authentication", () => {
     const { auth, entries, keychain, onRevocationWarning } = await loggedInWithKeychain();
     const file = credentials();
     const previous = file.getProfile("clifn-oauth");
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { expectNoStdout } = captureOutput();
     failKeychainDelete(keychain);
 
     await expectReplacementLogin(auth);
     expectKeychainCleanupWarning(onRevocationWarning);
-    expect(stdout).not.toHaveBeenCalled();
+    expectNoStdout();
     expect(file.getProfile("clifn-oauth").key).not.toBe(previous.key);
     expect(entries.size).toBe(2);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
@@ -439,8 +463,7 @@ describe("CLI OAuth authentication", () => {
   describe.each(["disabled", "locked", "missing"] as const)("with a %s keychain session", (failure) => {
     it("reports incomplete revocation and stores the replacement using the available backend", async () => {
       const { auth, keychain } = await unavailableKeychainAuth(failure);
-      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-      const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const { stderr, expectNoStdout } = captureOutput();
       await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "keychain_error" });
 
       const inKeychain = failure === "missing";
@@ -452,7 +475,7 @@ describe("CLI OAuth authentication", () => {
       if (failure === "disabled") {
         expect(stderr).toHaveBeenCalledWith(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.\n`);
       }
-      expect(stdout).not.toHaveBeenCalled();
+      expectNoStdout();
       const file = credentials();
       const profile = file.getProfile("clifn-oauth");
       expect(profile.backend).toBe(inKeychain ? "clifn-oauth-keychain-v1" : "clifn-oauth-file-base64-v1");
@@ -468,17 +491,47 @@ describe("CLI OAuth authentication", () => {
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
       await expectLoggedOutAndRevoked(auth, replacementAccessToken);
     });
+  });
 
-    it("clears the local pointer and reports that it could not revoke the grant", async () => {
-      const { auth } = await unavailableKeychainAuth(failure);
+  it("clears the local pointer and reports incomplete revocation for a missing keychain entry", async () => {
+    const { auth } = await unavailableKeychainAuth("missing");
+    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(provider.state.revocations).toEqual([]);
+    await expect(auth.logout()).resolves.toBeUndefined();
+  });
+
+  describe.each(["locked", "disabled"] as const)("with a %s keychain", (failure) => {
+    it("keeps the profile for revocation after access to the keychain is restored", async () => {
+      const { auth, keychain } = await unavailableKeychainAuth(failure);
+      const file = credentials();
+      const previous = file.getProfile("clifn-oauth");
       const logout = auth.logout();
       await expect(logout).rejects.toMatchObject({ code: "revocation_unavailable" });
+      expect(file.getProfile("clifn-oauth")).toEqual(previous);
+      await expect(logout).rejects.toThrow(
+        "The keychain session could not be read. Unlock the keychain and retry logout, or remove local credentials with logout({ revoke: false }).",
+      );
+      expect(provider.state.revocations).toEqual([]);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+
+      keychain.get.mockReset();
+      const unlocked = createCliAuth({ ...options, keychain });
+      await expectLoggedOutAndRevoked(unlocked, initialAccessToken);
+      expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
+      expect(file.listProfiles()).toEqual([]);
+    });
+
+    it("allows local-only logout when the keychain cannot be read", async () => {
+      const { auth } = await unavailableKeychainAuth(failure);
+      const logout = auth.logout({ revoke: false });
       if (failure === "disabled") {
-        await expect(logout).rejects.toThrow(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.`);
+        await expect(logout).rejects.toMatchObject({ code: "keychain_cleanup_incomplete" });
+      } else {
+        await expect(logout).resolves.toBeUndefined();
       }
       expect(credentials().listProfiles()).toEqual([]);
       expect(provider.state.revocations).toEqual([]);
-      await expect(auth.logout()).resolves.toBeUndefined();
     });
   });
 
@@ -530,7 +583,7 @@ describe("CLI OAuth authentication", () => {
     const file = credentials();
     provider.state.responseScope = `memotron:read ${scope}`;
     provider.state.rotateRefreshToken = rotate;
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { expectNoStdout } = captureOutput();
 
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "invalid_response" });
     const profile = file.getProfile("clifn-oauth");
@@ -541,7 +594,7 @@ describe("CLI OAuth authentication", () => {
       scopes: ["memotron:read"],
     });
     expect(await provider.tokenStatus(rotatedAccessToken)).toBe(401);
-    expect(stdout).not.toHaveBeenCalled();
+    expectNoStdout();
     await expectRefreshRequiresLogin();
   });
 
@@ -587,12 +640,12 @@ describe("CLI OAuth authentication", () => {
   it("warns if clearing an invalid refresh grant leaves a native credential behind", async () => {
     const { auth, entries, keychain, onRevocationWarning } = await loggedInWithKeychain();
     provider.state.refreshError = "expired";
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { expectNoStdout } = captureOutput();
     failKeychainDelete(keychain);
 
     await expectRenewalClearsSession(auth);
     expectKeychainCleanupWarning(onRevocationWarning);
-    expect(stdout).not.toHaveBeenCalled();
+    expectNoStdout();
     expect(entries.size).toBe(1);
   });
 

@@ -56,7 +56,8 @@ export interface CliAuth {
   getAccessToken(options?: { rejectedToken?: string }): Promise<string>;
   /** Revoke the grant and clear its saved credentials. Safe to call again.
    * Throws revocation_unavailable or revocation_unsupported for incomplete
-   * revocation. Retryable bearer revocation keeps the profile for cleanup only.
+   * revocation. An unreadable keychain keeps the profile so you can unlock it and retry.
+   * A missing keychain entry is cleared. Retryable bearer revocation keeps the profile for cleanup only.
    * With revoke: false, only remove local credentials. Both modes report a failed native delete as
    * keychain_cleanup_incomplete, or include it in the revocation error message. */
   logout(options?: { revoke?: boolean }): Promise<void>;
@@ -180,11 +181,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
   async function loadForSessionChange() {
     try {
       const stored = await store.load();
-      if (stored) return { ...stored, forceFile: false };
+      if (stored) return { ...stored, keychainUnreadable: false };
     } catch (error) {
       if (!(error instanceof KeychainAccessError)) throw error;
       // A readable keychain can still hold a replacement for a missing entry.
-      return { session: undefined, profile: undefined, forceFile: !error.entryMissing };
+      return { session: undefined, profile: undefined, keychainUnreadable: !error.entryMissing };
     }
   }
 
@@ -243,7 +244,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
               ? endpoints : await discover(fetcher, previousSession.issuer, signal);
             revocation = await revokeSavedSession({ profile: previous.profile, session: previousSession }, previousEndpoints, reportCleanup);
           }
-          await store.replace(session, reportCleanup, { forceFile: previous?.forceFile });
+          await store.replace(session, reportCleanup, { forceFile: previous?.keychainUnreadable });
         });
       } catch (error) {
         await revokeInvalidGrant(tokens);
@@ -354,6 +355,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             if (warning?.code === "revocation_unavailable") {
               throw withCleanupError(warning, cleanup);
             }
+          } else if (stored.keychainUnreadable) {
+            throw new CliAuthError(
+              "revocation_unavailable",
+              "The keychain session could not be read. Unlock the keychain and retry logout, or remove local credentials with logout({ revoke: false }).",
+            );
           } else {
             warning = unreadableSession();
           }
