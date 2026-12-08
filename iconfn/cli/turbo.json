@@ -1,0 +1,9 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/package-lock.json", "$TURBO_ROOT$/iconfn/typescript/scripts/packed-consumer.mjs", "$TURBO_ROOT$/iconfn/bare/{package.json,README.md,index.js,index.d.ts,bin/**}"]
+    }
+  }
+}
