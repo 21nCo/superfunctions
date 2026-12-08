@@ -36,11 +36,14 @@ export function parseFrontmatter(raw) {
     const block = /^([>|])(?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?$/.exec(value);
     if (block) {
       // The indented lines that follow are the value.
-      const parts = [];
+      const raw = [];
       while (index + 1 < lines.length && (/^\s+\S/.test(lines[index + 1]) || lines[index + 1].trim() === "")) {
         index += 1;
-        parts.push(lines[index].trim());
+        raw.push(lines[index]);
       }
+      // Remove the block's own indentation and keep any deeper, relative indentation.
+      const indent = Math.min(...raw.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)[0].length));
+      const parts = raw.map((line) => (line.trim() ? line.slice(indent).trimEnd() : ""));
       value = block[1] === ">"
         // Folded: lines join with spaces, blank lines stay paragraph breaks.
         ? parts.join("\n").trim().split(/\n{2,}/).map((paragraph) => paragraph.split("\n").join(" ")).join("\n\n")
@@ -131,13 +134,19 @@ export function convertComponents(body) {
 export function mdxToMarkdown(body) {
   const out = [];
   let fence = null;
+  // A module statement continues while its braces, brackets or parentheses are open, or
+  // while a line ends in an opener or a comma.
+  let depth = 0;
   let inStatement = false;
-  // A module statement continues only while a line ends inside an open brace, bracket,
-  // parenthesis or list (`{`, `[`, `(`, `,`); any other line ends it.
-  const endsStatement = (line) => !/[{[(,]\s*$/.test(line.replace(/\s*\/\/.*$/, ""));
+  const code = (line) => line.replace(/\/\/.*$/, "").replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
+  const step = (line) => {
+    const text = code(line);
+    depth += (text.match(/[{[(]/g) ?? []).length - (text.match(/[}\])]/g) ?? []).length;
+    return depth > 0 || /[{[(,]\s*$/.test(text);
+  };
   for (const line of convertComponents(body).split(/\r?\n/)) {
     if (inStatement) {
-      if (endsStatement(line)) inStatement = false;
+      inStatement = step(line);
       continue;
     }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
@@ -148,7 +157,8 @@ export function mdxToMarkdown(body) {
       continue;
     }
     if (!fence && /^(import|export)\s/.test(line)) {
-      inStatement = !endsStatement(line);
+      depth = 0;
+      inStatement = step(line);
       continue;
     }
     out.push(line);
@@ -176,7 +186,7 @@ export function collectPages(contentDir) {
       else if (entry.isFile() && /\.mdx?$/.test(entry.name)) {
         // Every page is listed: these sites publish every content file (no drafts).
         const { data, body } = parseFrontmatter(fs.readFileSync(full, "utf8"));
-        const relPath = path.relative(contentDir, full);
+        const relPath = path.relative(contentDir, full).replaceAll("\\", "/");
         pages.push({
           route: routeForFile(relPath),
           file: relPath,
