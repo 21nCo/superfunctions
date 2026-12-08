@@ -40,25 +40,20 @@ describe('React Toast.Action and Toast.Close', () => {
     expect(screen.getByText('Undo').getAttribute('role')).toBe('button');
   });
 
-  it('keeps the native type of an asChild input and gives a plain element the button role', () => {
+  it('gives a plain asChild element the button role instead of a type', () => {
     render(
       <Toast toasts={toasts}>
         <Toast.Root value="a">
-          <Toast.Action value="a" asChild><input type="checkbox" aria-label="Do not show again" /></Toast.Action>
           <Toast.Close value="a" asChild><span tabIndex={0}>Close</span></Toast.Close>
         </Toast.Root>
       </Toast>,
     );
-    const checkbox = screen.getByLabelText('Do not show again') as HTMLInputElement;
-    expect(checkbox.type).toBe('checkbox');
-    fireEvent.click(checkbox);
-    expect(checkbox.checked).toBe(true);
     const close = screen.getByText('Close');
     expect(close.getAttribute('role')).toBe('button');
     expect(close.hasAttribute('type')).toBe(false);
   });
 
-  it('keeps a required button type on a submit button child', () => {
+  it('gives composed buttons and inputs the part\'s button type', () => {
     render(
       <Toast toasts={toasts}>
         <Toast.Root value="a">
@@ -69,6 +64,17 @@ describe('React Toast.Action and Toast.Close', () => {
     );
     expect(screen.getByText('Undo').getAttribute('type')).toBe('button');
     expect(screen.getByDisplayValue('Close').getAttribute('type')).toBe('button');
+  });
+
+  it('keeps the button type on an asChild checkbox, as other button-like parts do', () => {
+    render(
+      <Toast toasts={toasts}>
+        <Toast.Root value="a">
+          <Toast.Action value="a" asChild><input type="checkbox" aria-label="Do not show again" /></Toast.Action>
+        </Toast.Root>
+      </Toast>,
+    );
+    expect(screen.getByLabelText('Do not show again').getAttribute('type')).toBe('button');
   });
 
   it('leaves the generated input type of other parts to the part', () => {

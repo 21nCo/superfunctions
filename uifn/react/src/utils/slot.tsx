@@ -81,27 +81,17 @@ function supportsNativeDisabled(type: string): boolean {
 }
 
 const TYPED_ELEMENTS = new Set(['button', 'input']);
-const FORM_ACTION_INPUT_TYPES = new Set(['submit', 'reset', 'image']);
 
 function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: AnyProps): AnyProps {
   if (typeof child.type !== 'string') return props;
   const merged = { ...props };
   if (child.props.role === undefined && intrinsicRole(child.type, child.props)) delete merged.role;
-  // The element decides what a button-like part means: an `<input>` keeps its
-  // own kind (`type="checkbox"`), and an element with no `type` attribute (a
-  // `<span>`) is given the button role instead of a dead `type`. A `<button>`
-  // child, or an input that would submit or reset a form, still takes the
-  // part's type, so a trigger never submits.
-  // Only a button-like part's `type="button"` gives way; a part's other input
-  // types (a hidden checkbox) are its own contract.
-  if (merged.type === 'button') {
-    const childType = child.props.type === undefined ? undefined : String(child.props.type).toLowerCase();
-    if (child.type === 'input') {
-      if (childType !== undefined && !FORM_ACTION_INPUT_TYPES.has(childType)) merged.type = child.props.type;
-    } else if (!TYPED_ELEMENTS.has(child.type)) {
-      delete merged.type;
-      if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
-    }
+  // A button-like part composed onto an element with no `type` attribute (a
+  // `<span>`) gives it the button role instead of a dead `type="button"`.
+  // Buttons and inputs take the part's type, so a trigger never submits.
+  if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type)) {
+    delete merged.type;
+    if (merged.role === undefined && !intrinsicRole(child.type, child.props)) merged.role = 'button';
   }
   if (merged.disabled === true && !supportsNativeDisabled(child.type)) {
     delete merged.disabled;
