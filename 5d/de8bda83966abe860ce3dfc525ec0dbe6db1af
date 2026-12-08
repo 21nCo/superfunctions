@@ -1,0 +1,19 @@
+.github/workflows/ci.yml
+  s_3e1553e01c2c8e::t_f614f8ac256fdc 303,309,311,329,331,375,377
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5dde8bda83966abe860ce3dfc525ec0dbe6db1af",
+  "prompts": {},
+  "sessions": {
+    "s_3e1553e01c2c8e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255a1-071c-79c2-b8cd-ed0757dd6628",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
