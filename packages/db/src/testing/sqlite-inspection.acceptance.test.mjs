@@ -163,6 +163,25 @@ test('uses native SQLite lookup for case-variant table and catalog names', async
   assertNoCollation(statements);
 });
 
+test('bounds the SQLite catalog entries returned when confirming table absence', async (t) => {
+  const { query } = openNodeSqlite(t, [`
+    CREATE TABLE zzz_unrelated (id INTEGER PRIMARY KEY);
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.zzz_unrelated (id INTEGER PRIMARY KEY);
+  `]);
+  const checkedCatalogs = [];
+  const captureAbsence = async (sql, params) => {
+    const rows = await query(sql, params);
+    const { checkedCatalogs: catalogs } = JSON.parse(rows[0].metadata);
+    if (catalogs) checkedCatalogs.push(...catalogs);
+    return rows;
+  };
+  assert.deepEqual(await readSqliteModel(captureAbsence, { table: 'Missing', columns: {} }), {
+    status: 'missing-table',
+  });
+  assert.deepEqual(checkedCatalogs, [[], [], []]);
+});
+
 test('fails if a temp table shadows the selected table between metadata reads', async (t) => {
   const { db, query } = openNodeSqlite(t, ['CREATE TABLE entry (id INTEGER PRIMARY KEY)']);
   const addTempTable = async (sql, params) => {

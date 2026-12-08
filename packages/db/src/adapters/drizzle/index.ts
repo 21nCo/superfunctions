@@ -34,9 +34,14 @@ import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
-import { createSqliteModelInspector } from '../sqlite-inspection.js';
+import { createSqliteModelInspector, isIdentifier } from '../sqlite-inspection.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
+
+function isRenderableSqliteIdentifier(value: unknown): boolean {
+  // Drizzle wraps identifiers in quotes without escaping embedded quotes.
+  return isIdentifier(value) && !value.includes('"');
+}
 
 export interface DrizzleAdapterConfig {
   db: any; // Drizzle database instance
@@ -194,9 +199,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const columnNames = Object.fromEntries(Object.entries(drizzleOps.getTableColumns(table)).map(([field, column]) =>
           [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name]));
         const tableName = drizzleOps.getTableName(table);
-        // Drizzle's SQLite dialect wraps identifiers in quotes without escaping embedded quotes.
-        if (tableName.includes('"') || Object.values(columnNames).some((name) => name.includes('"'))) {
-          throw new Error('Drizzle SQLite cannot render identifiers containing double quotes');
+        if (!isRenderableSqliteIdentifier(tableName) || !Object.values(columnNames).every(isRenderableSqliteIdentifier)) {
+          throw new Error('Drizzle SQLite cannot render an empty identifier or one containing a NUL or double quote');
         }
         const columns = Object.fromEntries(fields.map((field) => {
           if (!Object.hasOwn(columnNames, field)) throw new Error(`No Drizzle column for field "${field}"`);

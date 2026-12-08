@@ -24,6 +24,7 @@ function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, 
   const catalogs = platform === 'd1'
     ? "json_array(json_array('main', 0), json_array('temp', 1))"
     : '(SELECT json_group_array(json_array(name, seq)) FROM pragma_database_list())';
+  const nameBounds = checkedSchemas.length > 0 ? ', CAST(? AS BLOB) AS lower_bound, CAST(? AS BLOB) AS upper_bound' : '';
   const details = selected ? `
     'ddl', (SELECT sql FROM ${sqliteCatalog(selected.schema)}
       WHERE CAST(name AS BLOB) = CAST(s.name AS BLOB) AND CAST(type AS BLOB) = CAST('table' AS BLOB)),
@@ -32,10 +33,11 @@ function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, 
       FROM pragma_foreign_key_list(s.name, s.schema) AS f))
   ` : `
     'checkedCatalogs', json_array(${checkedSchemas.map((schema) =>
-      `json((SELECT json_group_array(json_array(name, type)) FROM ${sqliteCatalog(schema)}))`).join(', ')})
+      `json((SELECT json_group_array(json_array(name, type)) FROM ${sqliteCatalog(schema)}
+        WHERE name IS NULL OR CAST(name AS BLOB) BETWEEN r.lower_bound AND r.upper_bound))`).join(', ')})
   `;
   return `
-  WITH requested AS (SELECT ? AS name)${selected ? ', selected AS (SELECT ? AS name, ? AS schema)' : ''}
+  WITH requested AS (SELECT ? AS name${nameBounds})${selected ? ', selected AS (SELECT ? AS name, ? AS schema)' : ''}
   SELECT ' ' || json_object(
     'catalogs', json(${catalogs}),
     'tables', json((SELECT json_group_array(json_array(t.schema, t.name, t.type, t.ncol))
@@ -64,14 +66,19 @@ export async function readSqliteModel(
 
     // table_list can be hidden by an authorizer. Check the same search set
     // against sqlite_schema before reporting a table absent.
-    const absence = await readMetadata(query, snapshotStatement(platform, undefined, schemas), [mapping.table]);
+    // The ASCII uppercase and lowercase spellings give the tightest single
+    // byte range covering every case variant, independent of collations.
+    // Keep redacted (NULL) names so they prevent a confirmed absence.
+    const uppercaseName = mapping.table.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+    const requestedName = foldIdentifier(mapping.table);
+    const absence = await readMetadata(query, snapshotStatement(platform, undefined, schemas),
+      [mapping.table, uppercaseName, requestedName]);
     const current = resolveTable(absence, mapping);
     const checked = absence.checkedCatalogs;
     if (current.table !== undefined || !Array.isArray(checked) || checked.length !== schemas.length ||
       current.schemas.some((schema) => !schemas.includes(schema))) {
       throw new Error('Could not confirm absence in the SQLite catalogs');
     }
-    const requestedName = foldIdentifier(mapping.table);
     for (const schema of current.schemas) {
       const entries = checked[schemas.indexOf(schema)];
       if (!Array.isArray(entries) || entries.some((entry) => !Array.isArray(entry) || entry.length !== 2 ||

@@ -31,6 +31,7 @@ const drizzleSchema = {
   default_missing: sqliteTable('missing_table', { id: integer('entry_id').primaryKey() }),
   default_quotedTable: sqliteTable('x"."entry', { id: integer('entry_id').primaryKey() }),
   default_quotedColumn: sqliteTable(table, { id: integer('entry"id').primaryKey() }),
+  default_nulColumn: sqliteTable(table, { id: integer('entry_id').primaryKey(), invalid: integer('bad\0name') }),
 };
 const namespacedSqlite = { dialect: 'sqlite', namespace: { enabled: true } } as const;
 const driverSeedStatements = [...seedStatements, virtualTableStatement];
@@ -272,12 +273,16 @@ it('keeps wrapped Kysely inspection on the transaction connection and scopes CRU
   expect(await adapter.count({ model })).toBe(1);
 });
 
-const unrenderableIdentifier = 'Drizzle SQLite cannot render identifiers containing double quotes';
+const unrenderableIdentifier = 'Drizzle SQLite cannot render an empty identifier or one containing a NUL or double quote';
 it.each([
   ['NUL in a Kysely table name', openKysely, { model: 'invalid', fields: [] }, 'Invalid mapped SQLite identifier'],
   ['a quote in a Drizzle table name', openDrizzleLocal, { model: 'quotedTable', fields: [] }, unrenderableIdentifier],
   ['a quote in a Drizzle column name', openDrizzleLocal, { model: 'quotedColumn', fields: ['id'] }, unrenderableIdentifier],
   ['a quote in an unrequested Drizzle column name', openDrizzleLocal, { model: 'quotedColumn', fields: [] },
+    unrenderableIdentifier],
+  ['a NUL in a Drizzle column name with no fields requested', openDrizzleLocal, { model: 'nulColumn', fields: [] },
+    unrenderableIdentifier],
+  ['a NUL in an unrequested Drizzle column name', openDrizzleLocal, { model: 'nulColumn', fields: ['id'] },
     unrenderableIdentifier],
 ] as const)('rejects %s before querying', async (_name, open, params, message) => {
   const { adapter, statements } = await open();
