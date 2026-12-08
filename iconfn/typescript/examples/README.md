@@ -1,7 +1,8 @@
 # IconFn examples
 
 Each directory has a configuration and a small entry that uses two Lucide icons.
-Copy an example into your project and install the generator and icon set.
+Copy an example directory into your project and run these commands from the
+copied directory.
 
 ```sh
 npm install iconfn @iconify-json/lucide
