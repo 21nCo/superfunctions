@@ -10,6 +10,10 @@
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
 </script>
 
-<RailsShell site={railsSite} pathname={$page.url.pathname} hasApi={data.hasApi} search={DocsSiteSearch}>
+<RailsShell site={railsSite} pathname={$page.url.pathname} hasApi={data.hasApi}
+  search={DocsSiteSearch}
+  topNav={data.source.config.navigation?.topNav}
+  showFooter={data.source.config.site.showFooter !== false}
+>
   {@render children()}
 </RailsShell>

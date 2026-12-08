@@ -139,7 +139,9 @@ export function docsSitemapXml(site: RailsSite, source: Pick<DocsSiteSource, "ma
 export function docsPageMarkdown(manifest: DocsManifest, pathname: string): string | undefined {
   if (!pathname.endsWith(".md")) return undefined;
   let path = pathname.slice(0, -".md".length);
+  // `<section>/index.md` is the section page itself.
   if (path === "/docs/index") path = "/docs";
+  else if (path.endsWith("/index")) path = path.slice(0, -"/index".length);
   const page = pageByPath(manifest, path);
   if (!page) return undefined;
   let body = absoluteLinks(page.body, sourceDirectory(page.id)).replace(/^\s+/, "").trimEnd();
@@ -156,9 +158,12 @@ export function docsPageMarkdown(manifest: DocsManifest, pathname: string): stri
 
 /** "docs:quickstart/index.md" -> "/docs/quickstart/" (the URL folder relative links resolve from). */
 function sourceDirectory(id: string): string {
-  const file = id.replace(/^[^:]*:/, "");
+  const colon = id.indexOf(":");
+  const collection = colon === -1 ? "docs" : id.slice(0, colon);
+  const file = id.slice(colon + 1);
   const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
-  return `/docs/${dir}`;
+  // Docs entries live under /docs; pages entries carry their own path (pages:docs/api/index.md).
+  return collection === "docs" ? `/docs/${dir}` : `/${dir}`;
 }
 
 /**

@@ -6,6 +6,4 @@
   let { data }: { data: PageData } = $props();
 </script>
 
-{#key data.rails.route}
-  <RailsDocsPage site={railsSite} {data} />
-{/key}
+<RailsDocsPage site={railsSite} {data} />

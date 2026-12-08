@@ -48,6 +48,13 @@ for (const productId of products) {
     // A failed build must not leave an earlier build's marker behind.
     fs.rmSync(environmentMarker(product, docsDir), { force: true });
     buildDocs(product, docsDir, environment);
+  } else {
+    // The build bakes in the indexing policy, so never upload one built for another environment.
+    const marker = environmentMarker(product, docsDir);
+    const built = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim() : "";
+    if (built !== environment) {
+      throw new Error(`${productId} docs were built for ${built || "an unknown environment"}, not ${environment}; rebuild without --skip-build.`);
+    }
   }
   if (product.kind === "sveltekit-cloudflare" && !dryRun) {
     // Exercise the generated SvelteKit server before uploading it, including its
@@ -57,16 +64,7 @@ for (const productId of products) {
       env: { DOCS_SITE_ENVIRONMENT: environment },
     });
   }
-  if (!skipBuild) {
-    fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
-  } else {
-    // The build bakes in the indexing policy, so never upload one built for another environment.
-    const marker = environmentMarker(product, docsDir);
-    const built = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim() : "";
-    if (built !== environment) {
-      throw new Error(`${productId} docs were built for ${built || "an unknown environment"}, not ${environment}; rebuild without --skip-build.`);
-    }
-  }
+  if (!skipBuild) fs.writeFileSync(environmentMarker(product, docsDir), `${environment}\n`);
 
   if (product.kind === "next-static") {
     deployNextStatic(productId, docsDir, name);

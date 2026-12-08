@@ -20,13 +20,14 @@ const results = [];
 for (const [route, status] of [["/", 200], ["/docs", 200], ["/docs/__missing_docs_contract__", 404]]) {
   const response = await server.respond(new Request(`http://localhost${route}`), { getClientAddress: () => "127.0.0.1" });
   const html = await response.text();
-  // Rails sites send the bare root to the docs home.
+  // A site may send the bare root to its docs home (every Rails site does).
   if (route === "/" && isDocsRedirect(response)) {
     results.push({ route, status: response.status, location: "/docs" });
     continue;
   }
   assert.equal(response.status, status, route);
   // Rails sites bake the indexing policy into the build; make sure it is this environment's.
+  // (BotFn and ReviewFn have not moved to Rails and carry no policy yet.)
   if (route === "/docs" && expectedEnvironment && html.includes('class="rails-docs')) {
     assert.equal(
       response.headers.get("x-robots-tag"),

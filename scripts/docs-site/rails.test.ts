@@ -39,6 +39,7 @@ function runtime() {
     "../../../guide/guides/index.md": "---\ntitle: Guides\ndescription: Task guides.\n---\n# Guides\n\nAll guides: [One](./one), [up](../getting-started \"Start\"), [site](https://example.com/x), [top](#guides), `[raw](./raw)`.\n\n```md\n[fenced](./fenced)\n```",
     "../../../guide/guides/one.md": "---\ntitle: One\n---\nFirst.",
     "../../../guide/guides/two.md": "---\ntitle: Two\n---\nSecond.",
+    "../../../pages/docs/extra/index.md": "---\ntitle: Extra & more\n---\nSee [next](./next.md).",
   }, {});
 }
 
@@ -89,6 +90,12 @@ describe("Rails docs helpers", () => {
     expect(docsPageMarkdown(manifest, "/docs/getting-started")).toBeUndefined();
   });
 
+  it("resolves links on pages-collection entries and serves nested index.md URLs", async () => {
+    const { manifest } = await runtime().loadDocsSiteSource();
+    expect(docsPageMarkdown(manifest, "/docs/extra.md")).toContain("[next](/docs/extra/next)");
+    expect(docsPageMarkdown(manifest, "/docs/guides/index.md")?.startsWith("# Guides\n")).toBe(true);
+  });
+
   it("resolves angle-bracket destinations and reference definitions", () => {
     expect(absoluteLinks("[A](<./a b>) and [B][b]\n\n[b]: ../top.md \"Top\"", "/docs/guides/")).toBe(
       "[A](</docs/guides/a%20b>) and [B][b]\n\n[b]: /docs/top \"Top\"",
@@ -100,8 +107,13 @@ describe("Rails docs helpers", () => {
   it("lists every page in the sitemap, escaped, under the build's origin", async () => {
     const source = await runtime().loadDocsSiteSource();
     const xml = docsSitemapXml(site, source);
-    expect(xml).toContain("<loc>https://example.21n.site/docs</loc>");
-    expect(xml).toContain("<loc>https://example.21n.site/docs/guides/two</loc>");
+    const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((match) => match[1]);
+    expect(locs).toEqual(
+      ["/docs", "/docs/extra", "/docs/getting-started", "/docs/guides", "/docs/guides/one", "/docs/guides/two"].map(
+        (path) => `https://example.21n.site${path}`,
+      ),
+    );
+    expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
     expect(docsHasApi(source.manifest)).toBe(false);
     expect(canonicalUrl(site, "/docs/guides")).toBe("https://example.com/docs/guides");
   });

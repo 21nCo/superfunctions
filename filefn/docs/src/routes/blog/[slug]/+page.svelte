@@ -16,7 +16,8 @@
   {/if}
 </svelte:head>
 
-<article class="blog-post docsfn-layout" id="rails-content" tabindex="-1">
+<main id="rails-content" tabindex="-1">
+<article class="blog-post docsfn-layout">
   <header class="blog-post-header">
     <h1>{data.post.title}</h1>
     <div class="blog-post-meta">
@@ -38,6 +39,7 @@
     <DocsContent compiled={data.compiled} />
   </div>
 </article>
+</main>
 
 <style>
   .blog-post {

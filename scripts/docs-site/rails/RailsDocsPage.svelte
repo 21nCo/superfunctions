@@ -84,6 +84,16 @@
       </div>
       <div class="sf-rail" aria-hidden="true"></div>
     </section>
+    {#if data.compiled}
+      <!-- The site's own docs home page (content/docs/index.md), under the section cards. -->
+      <section class="sf-frame sf-row" aria-label="Overview">
+        <div class="sf-rail"><span class="sf-num">02</span></div>
+        <div class="sf-body rails-home-body">
+          {#key rails.route}<DocsContent compiled={data.compiled} />{/key}
+        </div>
+        <div class="sf-rail" aria-hidden="true"></div>
+      </section>
+    {/if}
   </main>
 {:else}
   <div class="sf-frame sf-row">
@@ -94,6 +104,8 @@
           <Breadcrumbs surface={data.surface} />
           {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath} data-sveltekit-reload>View as Markdown</a>{/if}
         </div>
+        <!-- Remount the article per page so DocsContent starts fresh; the sidebar stays mounted. -->
+        {#key rails.route}
         {#if data.routeEntry.kind === "page" && data.compiled}
           <article id="rails-content" tabindex="-1">
             {#if rails.showTitle}
@@ -107,6 +119,7 @@
         {:else if data.routeEntry.kind === "api"}
           <article id="rails-content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
         {/if}
+        {/key}
         <Pagination surface={data.surface} />
       </DocsLayout>
     </div>
@@ -115,6 +128,16 @@
 {/if}
 
 <style>
+  .rails-home-body {
+    padding: 48px 24px 64px;
+  }
+  .rails-home-body > :global(*) {
+    max-width: 46rem;
+  }
+  /* The hero already shows the page title. */
+  .rails-home-body :global(.docsfn-content > h1:first-child) {
+    display: none;
+  }
   .rails-hero {
     padding: 96px 24px 80px;
     position: relative;

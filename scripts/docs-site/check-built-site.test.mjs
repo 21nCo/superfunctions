@@ -86,3 +86,15 @@ test("rejects a Rails build whose indexing policy belongs to another environment
     assert.equal(asLive.status, 0, asLive.stderr);
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test("rejects a noindex build for live and accepts it for dev", () => {
+  const dir = mkdtempSync(join(tmpdir(), "docs-built-env-noindex-"));
+  try {
+    fakeBuiltSite(dir, { rootRedirect: true, childTitle: "Start: Example docs", robots: "noindex, nofollow" });
+    const asLive = spawnSync(process.execPath, [checker], { cwd: dir, encoding: "utf8", env: { ...process.env, DOCS_SITE_ENVIRONMENT: "live" } });
+    assert.notEqual(asLive.status, 0);
+    assert.match(asLive.stderr, /indexing policy does not match a live build/);
+    const asDev = spawnSync(process.execPath, [checker], { cwd: dir, encoding: "utf8", env: { ...process.env, DOCS_SITE_ENVIRONMENT: "dev" } });
+    assert.equal(asDev.status, 0, asDev.stderr);
+  } finally { rmSync(dir, { recursive: true }); }
+});

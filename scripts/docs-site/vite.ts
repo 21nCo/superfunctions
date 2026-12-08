@@ -47,7 +47,7 @@ export function docsSiteCorePlugin(configUrl: string) {
           optimizeDeps: { include: ["gray-matter"] },
           // Shared source's bare imports have no standalone parent install.
           // Keep ESM adapters in Vite so its consumer resolver stays in charge.
-          noExternal: ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/sveltekit", "@sveltejs/kit"],
+          noExternal: ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/svelte", "@docsfn/sveltekit", "@sveltejs/kit"],
         } };
       }
     },

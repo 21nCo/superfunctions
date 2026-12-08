@@ -9,11 +9,26 @@
     /** Whether the site has an API reference under /docs/api. */
     hasApi?: boolean;
     search?: Component;
+    /** The site's DocsFn `navigation.topNav`; its on-site links become the header links. */
+    topNav?: readonly { label: string; href: string; external?: boolean }[];
+    /** DocsFn `site.showFooter`: false hides the "Built at 21n.co" footer. */
+    showFooter?: boolean;
     children: Snippet;
   }
 
-  const { site, pathname, hasApi = false, search: Search, children }: Props = $props();
-  const inApi = $derived(pathname === "/docs/api" || pathname.startsWith("/docs/api/"));
+  const { site, pathname, hasApi = false, search: Search, topNav = [], showFooter = true, children }: Props = $props();
+  const fallbackLinks = $derived([
+    { label: "Guides", href: "/docs" },
+    ...(hasApi ? [{ label: "API reference", href: "/docs/api" }] : []),
+  ]);
+  const configured = $derived(topNav.filter((item) => !item.external && item.href.startsWith("/")));
+  const links = $derived(configured.length > 0 ? configured : fallbackLinks);
+  // The current section is the longest link the path sits under.
+  const current = $derived(
+    links
+      .filter((link) => pathname === link.href || pathname.startsWith(`${link.href}/`))
+      .sort((a, b) => b.href.length - a.href.length)[0]?.href,
+  );
   const indexable = docsSiteIndexable();
 
   // Keep docsfn's sticky sidebar and contents below the header, which wraps on phones.
@@ -51,10 +66,9 @@
           <span>{site.name}</span><span class="rails-brand-family">Docs</span>
         </a>
         <nav aria-label="Docs navigation">
-          <a href="/docs" aria-current={pathname.startsWith("/docs") && !inApi ? "page" : undefined}>Guides</a>
-          {#if hasApi}
-            <a href="/docs/api" aria-current={inApi ? "page" : undefined}>API reference</a>
-          {/if}
+          {#each links as link (link.href)}
+            <a href={link.href} aria-current={current === link.href ? "page" : undefined}>{link.label}</a>
+          {/each}
           <a href={site.source} rel="noreferrer noopener">GitHub</a>
           {#if Search}<Search />{/if}
           <ThemeSwitcher />
@@ -67,4 +81,13 @@
   <div id="rails-main">
     {@render children()}
   </div>
+  {#if showFooter}
+    <footer class="rails-footer">
+      <div class="sf-frame sf-row">
+        <div class="sf-rail" aria-hidden="true"></div>
+        <div class="sf-body"><p>Built at <a href="https://21n.co" rel="noreferrer noopener">21n.co</a></p></div>
+        <div class="sf-rail" aria-hidden="true"></div>
+      </div>
+    </footer>
+  {/if}
 </div>

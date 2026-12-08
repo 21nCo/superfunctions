@@ -527,3 +527,24 @@ body {
 #rails-content:focus {
   outline: none;
 }
+
+/* Footer */
+.rails-footer {
+  border-top: 1px solid var(--border);
+}
+.rails-footer .sf-body {
+  padding: 1.25rem 1.5rem;
+}
+.rails-footer p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.rails-footer a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rails-footer a:hover {
+  color: var(--strong);
+}
