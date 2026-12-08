@@ -1044,22 +1044,24 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
             // framework may sync right then), so handlers further up, such
             // as a form that submits on change, read the user's choice.
             const release = holdUIFnNativeSelectSync(writable && current.controlled ? target : undefined);
-            if (writable) {
-              const chosen: UIFnNativeOptionLike[] = target?.options
-                ? Array.from(target.options).filter((option) => option.selected)
-                : event?.value !== undefined ? [{ value: event.value, selected: true }] : [];
-              const keys = resolveUIFnNativeOptionKeys(chosen, current as unknown as Readonly<Record<string, unknown>>);
-              actions.setValue(mode === 'multiple' ? keys : keys[0] ?? null);
+            try {
+              if (writable) {
+                const chosen: UIFnNativeOptionLike[] = target?.options
+                  ? Array.from(target.options).filter((option) => option.selected)
+                  : event?.value !== undefined ? [{ value: event.value, selected: true }] : [];
+                const keys = resolveUIFnNativeOptionKeys(chosen, current as unknown as Readonly<Record<string, unknown>>);
+                actions.setValue(mode === 'multiple' ? keys : keys[0] ?? null);
+              }
+            } finally {
+              // Then put the element on the committed selection (also when
+              // an app callback threw): after the event while a controlled
+              // request waits on the app, otherwise (an uncontrolled commit,
+              // read-only, disabled, a refused change) at once.
+              release(
+                () => syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>),
+                store.getState().pendingSequence !== current.pendingSequence,
+              );
             }
-            const pending = store.getState().pendingSequence !== current.pendingSequence;
-            // Then put the element on the committed selection: after the
-            // event while a controlled request waits on the app, otherwise
-            // (an uncontrolled commit, read-only, disabled, a refused change)
-            // at once.
-            release(
-              () => syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>),
-              pending,
-            );
           },
         },
       };

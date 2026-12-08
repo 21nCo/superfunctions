@@ -100,6 +100,21 @@ describe('Select native part', () => {
     }
   });
 
+  it('ends the hold on the element when an app callback throws during a controlled change', () => {
+    vi.useFakeTimers();
+    try {
+      const select = createSelectController({ items: durations, value: '15', onValueChange: () => { throw new Error('app failure'); } }, { scopeId: 'sel-t' });
+      const target = nativeSelect(['15', '30', '60'], ['30']);
+      expect(() => select.parts.native.getProps().on?.change?.(changeEvent(target) as never)).toThrow('app failure');
+      vi.runAllTimers();
+      expect(target.options.map((option) => option.selected)).toEqual([true, false, false]);
+      // Later syncs reach the element again.
+      expect((target as unknown as Record<symbol, unknown>)[Symbol.for('uifn.nativeSelect.inChange')]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lists one option per item, an optgroup per group and an empty option while nothing is chosen', () => {
     const select = createSelectController({
       groups: [
