@@ -37,12 +37,15 @@ function isNonEmptyString(value: unknown): value is string {
  * Include every grant upsert, even if some other grant already covers its level:
  * a new inheritance path can outlive the existing grant.
  * A link upsert that also edits existing join metadata needs both decisions.
- * The executor must derive the plan and check both endpoints and all grant
- * authority against one consistent snapshot in the transaction that performs
- * the writes. Use isolation that provides a stable snapshot (such as Postgres
- * REPEATABLE READ) or lock the relevant authorization state. Recompute the
- * entire plan on retry. Adapter transaction support alone does not ensure
- * this consistency.
+ * The executor must derive the plan, check both endpoints and all grant
+ * authority, and apply the relation and grant writes in one transaction.
+ * Serialize that transaction with every cooperating writer that can change
+ * the relevant authorization or inherited grants, including revocation and
+ * its derived-grant cleanup. Run all of those transactions at SERIALIZABLE
+ * isolation or use a shared locking protocol that serializes those operations.
+ * With locking, read current state under the relevant locks and hold the locks
+ * through commit. Recompute the entire plan and recheck authority on retry.
+ * DATA-73 owns executor adoption. DATA-74 covers writers outside this protocol.
  */
 export async function decideRelationAuthorization(
   context: {
