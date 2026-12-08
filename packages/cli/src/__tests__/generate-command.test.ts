@@ -803,14 +803,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it.each(['public', 'Tenant.OAuth'])('refuses an unsafe sibling plan in %s when the token table is absent', async (schema) => {
+      const partitioned = schema === 'Tenant.OAuth';
       connectPostgres(postgresMarkerFixture({
         relation: { oid: null, schema: null },
         siblings: [{ name: plugTable, schema }],
-        objects: [{ kind: 'sequence', name: siblingIndex, schema }],
+        objects: [partitioned ? { kind: 'partitioned table', name: plugTable, schema } : { kind: 'sequence', name: siblingIndex, schema }],
       }));
       authFnCliTables = [authFnApiKeyTable];
       plugFnCliTables = [siblingWithIndex(siblingIndex)];
-      await expectPostgresRefusal(/test_sibling_lookup.*plugfn migration plan.*occupied by sequence test_sibling_lookup/, { dryRun: true });
+      await expectPostgresRefusal(partitioned ? /test_sibling_lookup.*cannot verify generated indexes for partitioned table/
+        : /test_sibling_lookup.*plugfn migration plan.*occupied by sequence test_sibling_lookup/, { dryRun: true });
     });
 
     it('names the unproven Drizzle registry key even when the conventional token table is absent', async () => {
@@ -845,8 +847,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
       expect(stderr).toBe('');
       expect(stdout).toContain(`ALTER TABLE "Tenant.OAuth"."${tokenTable}" ADD COLUMN "${markerColumn}" pg_catalog.text`);
-      postgresAdapter!.drizzle!.schema.default_oauth_provider_tokens = tableAlias ? pgSchema('test_other_app').table(tokenTable, {}) : {};
-      await expectPostgresRefusal(tableAlias ? /oauth_provider_tokens maps to Tenant\.OAuth.*default_oauth_provider_tokens maps to test_other_app/
+      postgresAdapter!.drizzle!.schema.default_oauth_provider_tokens = tableAlias ? pgTable(tokenTable, {}) : {};
+      await expectPostgresRefusal(tableAlias ? /oauth_provider_tokens maps to Tenant\.OAuth.*default_oauth_provider_tokens maps to search_path/
         : /unsupported definition at default_oauth_provider_tokens.*Expected a table at Tenant\.OAuth/);
     });
 
@@ -954,13 +956,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query(authFirst ? authSql :
           fs.readFileSync(path.join(migrationsDir, files.find((file) => file.includes('_plugfn_v2'))!), 'utf8'));
         const afterFirst = authFirst ? [4, 1] : [3, 2];
-        useAdapter('kysely', `${schemaName}.${trackerName}`);
+        const pendingModel = authFirst ? plugTable : authAnchor;
+        postgresAdapter!.drizzle!.schema = { [pendingModel]: pgSchema(schemaName).table(pendingModel, {}) };
         for (const searchPath of [planningPath, reversedPath]) {
           await client.query(searchPath);
           await expectPostgresRefusal(/Cannot (?:verify PostgreSQL application schema on partial retry|plan the AuthFn upgrade.*resolves outside)/);
           expect([await version(authNamespace), await version('plugfn')]).toEqual(afterFirst);
         }
-        postgresAdapter = drizzleConfig;
         const appliedModel = authFirst ? authAnchor : newPlugTable;
         postgresAdapter!.drizzle!.schema = { [appliedModel]: pgSchema(schemaName).table(appliedModel, {}) };
         await client.query(planningPath);

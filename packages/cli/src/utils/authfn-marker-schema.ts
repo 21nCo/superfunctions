@@ -126,8 +126,8 @@ export function assertPostgresPlanClaims(
     if (previous) refuse(`name is also claimed by ${describe(previous)}`);
     reserved.set(key, claim);
     if (claim.kind === 'column') return;
-    if (claim.constraint && byName.get(table)?.some(({ kind }) => kind === 'partitioned table')) {
-      refuse(`cannot verify generated constraint indexes for partitioned table ${schema}.${table}`);
+    if (claim.kind === 'index' && byName.get(table)?.some(({ kind }) => kind === 'partitioned table')) {
+      refuse(`cannot verify generated indexes for partitioned table ${schema}.${table}`);
     }
     if (claim.kind === 'index' && markerTables.has(table) && claim.columns?.includes(OAUTH_MARKER_COLUMN)) {
       refuse(`index would depend on the AuthFn retirement marker ${schema}.${table}.${OAUTH_MARKER_COLUMN}`);

@@ -354,7 +354,7 @@ export async function introspectPostgresMigrationTables(
   let mappedSchema: string | undefined;
   for (const target of [...appliedTables ?? [], ...targets]) {
     const mapping = await assertPostgresModelTarget(adapter, target, schema, target.token ? { required: false } : undefined); // NOSONAR S9382: Report the first invalid mapping in planning order.
-    mappedSchema ??= mapping;
+    if (appliedTables?.includes(target)) mappedSchema ??= mapping;
   }
   if (appliedTables && !mappedSchema) {
     const names = targets.map(({ name }) => `${schema}.${name}`).join(', ');
@@ -378,7 +378,7 @@ async function drizzlePostgresModel(
       if (!isNamespaced(key)) continue;
       if (!is(entry, PgTable)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
       const alternative = getTableConfig(entry);
-      if ((alternative.schema ?? schema) !== (table.schema ?? schema) || alternative.name !== table.name) {
+      if (alternative.schema !== table.schema || alternative.name !== table.name) {
         throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${model} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);
       }
     }

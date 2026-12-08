@@ -631,7 +631,7 @@ export async function generateMigrations(
     if (postgresTarget && claims.length) {
       const { schema, identifierLimit } = postgresTarget;
       const names = [...new Set(claims.filter(({ kind }) => kind !== 'column')
-        .flatMap(({ name, table, constraint }) => constraint ? [name, table] : [name]))];
+        .flatMap(({ kind, name, table }) => kind === 'index' ? [name, table] : [name]))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
     }
