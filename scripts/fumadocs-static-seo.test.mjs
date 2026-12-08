@@ -51,6 +51,17 @@ describe("fumadocs-static-seo", () => {
     assert.equal(mdxToMarkdown(body), "Text\n\n````ts\n```\nimport a from 'b';\n````\n");
   });
 
+  it("keeps fence lines with an info string inside a fence, and drops multi-line imports", () => {
+    const body = "import {\n  A,\n  B,\n} from 'x';\n\nText\n\n```md\n```js\nimport a from 'b';\n```\n";
+    assert.equal(mdxToMarkdown(body), "Text\n\n```md\n```js\nimport a from 'b';\n```\n");
+  });
+
+  it("reads folded and literal YAML descriptions, and drops route groups", () => {
+    assert.equal(parseFrontmatter("---\ndescription: >-\n  One\n  two.\ntitle: T\n---\nB").data.description, "One two.");
+    assert.equal(parseFrontmatter("---\ndescription: |\n  One\n  two.\n---\nB").data.description, "One\ntwo.");
+    assert.equal(routeForFile("(guides)/setup.mdx"), "/docs/setup");
+  });
+
   it("adds the title and description when the body lacks them", () => {
     assert.equal(
       pageMarkdown({ title: "Setup", description: "Install it.", body: "Run it.\n" }),

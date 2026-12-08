@@ -62,7 +62,8 @@ article h1,
 }
 
 /* Active sidebar item: hairline accent instead of a filled pill. */
-#nd-sidebar a[data-active="true"] {
+#nd-sidebar a[data-active="true"],
+#nd-sidebar-mobile a[data-active="true"] {
   background: var(--color-fd-muted);
   color: var(--color-fd-foreground);
   box-shadow: inset 2px 0 0 var(--color-fd-ring);

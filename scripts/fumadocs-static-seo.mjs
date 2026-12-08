@@ -27,11 +27,21 @@ export function parseFrontmatter(raw) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
   if (!match) return { data: {}, body: raw };
   const data = {};
-  for (const line of match[1].split(/\r?\n/)) {
-    const field = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(line);
+  const lines = match[1].split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const field = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(lines[index]);
     if (!field) continue;
     let value = field[2].trim();
-    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+    const block = /^([>|])[+-]?$/.exec(value);
+    if (block) {
+      // A YAML block scalar: the indented lines that follow are the value.
+      const parts = [];
+      while (index + 1 < lines.length && (/^\s+\S/.test(lines[index + 1]) || lines[index + 1].trim() === "")) {
+        index += 1;
+        parts.push(lines[index].trim());
+      }
+      value = block[1] === ">" ? parts.filter(Boolean).join(" ") : parts.join("\n").trim();
+    } else if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
       value = value.slice(1, -1);
     }
     data[field[1]] = value;
@@ -39,9 +49,19 @@ export function parseFrontmatter(raw) {
   return { data, body: raw.slice(match[0].length) };
 }
 
-/** content/docs/a/index.mdx -> /docs/a ; content/docs/index.mdx -> /docs */
+/** A fence line closes the open fence only with the same character, at least as long, and no info string. */
+const closesFence = (line, fence) => {
+  const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return Boolean(closing && closing[1][0] === fence[0] && closing[1].length >= fence.length);
+};
+
+/** content/docs/a/index.mdx -> /docs/a ; content/docs/index.mdx -> /docs ; (group) folders are not in the URL. */
 export function routeForFile(relPath) {
-  const parts = relPath.replaceAll("\\", "/").replace(/\.mdx?$/, "").split("/");
+  const parts = relPath
+    .replaceAll("\\", "/")
+    .replace(/\.mdx?$/, "")
+    .split("/")
+    .filter((part) => !/^\(.+\)$/.test(part));
   if (parts.at(-1) === "index") parts.pop();
   return parts.length ? `/docs/${parts.join("/")}` : "/docs";
 }
@@ -66,9 +86,8 @@ export function convertComponents(body) {
     if (inTab && tabIndent) line = line.slice(Math.min(tabIndent, /^\s*/.exec(line)[0].length));
     const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!fence) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      if (!fence) fence = fenceMatch[1];
+      else if (closesFence(line, fence)) fence = null;
     } else if (!fence) {
       const trimmed = line.trim();
       if (/^<\/?(Cards|Tabs)(\s[^>]*)?>$/.test(trimmed)) continue;
@@ -108,16 +127,25 @@ export function convertComponents(body) {
 export function mdxToMarkdown(body) {
   const out = [];
   let fence = null;
+  let inStatement = false;
+  // A module statement ends on a line closing a string, a statement or a block.
+  const endsStatement = (line) => /(['"`;}\])])\s*$/.test(line);
   for (const line of convertComponents(body).split(/\r?\n/)) {
+    if (inStatement) {
+      if (endsStatement(line)) inStatement = false;
+      continue;
+    }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!fence) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      if (!fence) fence = fenceMatch[1];
+      else if (closesFence(line, fence)) fence = null;
       out.push(line);
       continue;
     }
-    if (!fence && /^(import|export)\s/.test(line)) continue;
+    if (!fence && /^(import|export)\s/.test(line)) {
+      inStatement = !endsStatement(line);
+      continue;
+    }
     out.push(line);
   }
   return `${out.join("\n").trim()}\n`;

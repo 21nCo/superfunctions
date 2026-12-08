@@ -85,6 +85,8 @@ export async function generateMetadata(props: {
       canonical: docsPath,
     },
     openGraph: {
+      type: "website",
+      siteName: "DataFn Docs",
       title: data.title,
       description: data.description,
       url: docsPath,

@@ -54,6 +54,12 @@ function productsFromChangedFiles() {
       continue;
     }
     if (/^(apifn\/docsfn|docsfn)\//.test(file)) return existingProductIds();
+    // The fumadocs sites (datafn, searchfn) run this generator in their prebuild.
+    if (file === "scripts/fumadocs-static-seo.mjs") {
+      selectExisting("datafn");
+      selectExisting("searchfn");
+      continue;
+    }
     if (/^datafn\/docs\//.test(file)) selectExisting("datafn");
     if (/^extfn\/docs\//.test(file)) selectExisting("extfn");
     if (/^reviewfn\/docs\//.test(file)) selectExisting("reviewfn");
