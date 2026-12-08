@@ -42,7 +42,7 @@ function extractExamples(file: string, source: string) {
   return blocks.map(([, network, code], index) => {
     const line = source.slice(0, markers[index].index).split("\n").length;
     const name = file.replace(/\.md$/, "").replaceAll("/", "-");
-    return { name: `${name}-L${line}`, code, network: network !== undefined };
+    return { file, name: `${name}-L${line}`, code, network: network !== undefined };
   });
 }
 
@@ -89,11 +89,15 @@ describe("published documentation", () => {
       }
 
       const offline = examples.filter(({ network }) => !network);
-      for (const { name } of offline) {
-        await run(process.execPath, [path.join(scratch, `${name}.mjs`)], {
+      for (const { file, name } of offline) {
+        const { stdout, stderr } = await run(process.execPath, [path.join(scratch, `${name}.mjs`)], {
           cwd: scratch,
           timeout: 5_000,
         });
+        if (file === "interaction-and-stdio.md") {
+          expect(stdout).toBe('{"ok":true,"data":{"target":"local"}}\n');
+          expect(stderr).toBe('{"level":"success","message":"selected local"}\n');
+        }
       }
       console.log(`cliFn documentation: ${examples.length} examples type-checked, ${offline.length} run offline.`);
     } finally {
@@ -108,6 +112,7 @@ describe("published documentation", () => {
       const prose = source.replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, "");
       const links = prose.matchAll(/\]\(([^\s)]+)\)/g);
       for (const [, href] of links) {
+        expect(href, `${file}: guide links must work from their GitHub source`).not.toMatch(/^\/docs(?:\/|$)/);
         const repositoryLink = href.match(/^https:\/\/github\.com\/21nCo\/superfunctions\/(blob|tree)\/dev\/([^?#]+)/);
         if (repositoryLink) {
           const [, kind, target] = repositoryLink;
@@ -124,10 +129,7 @@ describe("published documentation", () => {
 
     const mirror = pages.find(({ file }) => file === mirrorPath)?.source;
     expect(mirror?.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\r?\n/, "")).toBe(
-      readme.replace(/^# cliFn\r?\n\r?\n/, "").replace(
-        /\]\(https:\/\/github\.com\/21nCo\/superfunctions\/blob\/dev\/clifn\/docs\/content\/docs\/([^\s)]+)\.md\)/g,
-        "](/docs/$1)",
-      ),
+      readme.replace(/^# cliFn\r?\n\r?\n/, ""),
     );
 
     const { exports } = JSON.parse(await fs.readFile(path.join(coreDir, "package.json"), "utf8")) as {

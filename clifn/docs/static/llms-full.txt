@@ -27,7 +27,7 @@ Empty or relative overrides fall back to the home-based paths. Windows roots can
 
 ## Save a setting
 
-`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/configuration.md) describes the explicit-path and project-local forms.
+`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/configuration.md) describes the explicit-path and project-local forms.
 
 This example redirects the settings store to a disposable config directory on each platform.
 
@@ -157,11 +157,11 @@ if (positionals[0] === "greet") {
 }
 ```
 
-In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
+In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
 
 Return an `exitCode` to tell the shell about a handled result. The runner normalizes a negative or invalid returned exit code to zero. In document mode, throw a typed error to produce `ok: false`. The JSON guide describes failure codes and how to handle parse errors before an action starts.
 
-For Commander and cac, use the parser's command tree to [generate shell completions](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/completion.md). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.
+For Commander and cac, use the parser's command tree to [generate shell completions](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.
 
 ---
 
@@ -281,11 +281,11 @@ Catch `CLIFN_CONFIG_UNTRUSTED` to name your CLI's trust flag in the message you 
 
 ## Store project settings
 
-`createProjectConfig(path?)` provides a JSON store with `read`, `write`, `get`, and `set`. Pass `{ appName: "my-cli", fileName? }` for `<config>/config.json` from `resolveAppPaths` (`@clifn/core/paths`), `{ cwd?, fileName }` for a project-local file, or a product-specific path (`{ path }` is the same as the string); `fileName` must stay inside its directory, and malformed options raise `InvalidStoreOptionsError`. The legacy default is `conduct.config.json` in `process.cwd()`, resolved once when the module is first loaded. Invalid JSON or a non-object shape raises `InvalidConfigError`. It is separate from the discovered module loader. See [app directories](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md) for platform paths and an example.
+`createProjectConfig(path?)` provides a JSON store with `read`, `write`, `get`, and `set`. Pass `{ appName: "my-cli", fileName? }` for `<config>/config.json` from `resolveAppPaths` (`@clifn/core/paths`), `{ cwd?, fileName }` for a project-local file, or a product-specific path (`{ path }` is the same as the string); `fileName` must stay inside its directory, and malformed options raise `InvalidStoreOptionsError`. The legacy default is `conduct.config.json` in `process.cwd()`, resolved once when the module is first loaded. Invalid JSON or a non-object shape raises `InvalidConfigError`. It is separate from the discovered module loader. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md) for platform paths and an example.
 
 ## Read environment values
 
-`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. Errors have `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` codes. See the [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
+`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. Errors have `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` codes. See the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
 
 ---
 
@@ -365,9 +365,9 @@ Use `src/commands/hello.ts` as a template. Put the action in `src/commands/`, re
 
 The starter also includes:
 
-- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md).
-- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/completion.md).
-- An [npm update check](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
+- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
+- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md).
+- An [npm update check](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
 
 ## Add cliFn to an existing CLI
 
@@ -375,7 +375,7 @@ The starter also includes:
 npm install @clifn/core
 ```
 
-Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/cli-builder.md) shows this with Node's built-in parser.
+Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/cli-builder.md) shows this with Node's built-in parser.
 
 ---
 
@@ -393,12 +393,12 @@ npm create @clifn@latest my-cli -- --yes
 
 The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
 
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/getting-started.md) shows how to build the starter and add a command.
-- [JSON output](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
-- [App directories](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md), [update checks](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/update-checks.md) and [shell completion](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/completion.md) cover common CLI features.
-- [OpenAPI commands](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/openapi.md) shows how to generate Commander commands from an API contract.
-- [Built with cliFn](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to production CLI source.
-- [Public exports](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the package and subpath imports.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) shows how to build the starter and add a command.
+- [JSON output](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
+- [App directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md), [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) and [shell completion](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) cover common CLI features.
+- [OpenAPI commands](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) shows how to generate Commander commands from an API contract.
+- [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to production CLI source.
+- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the package and subpath imports.
 
 ---
 
@@ -410,17 +410,14 @@ The starter includes a runnable command, tests, global output flags and a CI wor
 
 `@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
 
-This example uses a parsed `--target` value in JSON mode and captures the runner's stdout and stderr for its assertions.
+In JSON mode this example uses a parsed `--target` value. It writes the selected target as one JSON document on stdout and logs the selection on stderr.
 
 <!-- example -->
 ```ts
-import assert from "node:assert/strict";
 import { resolveRunnerOptions, runAction } from "@clifn/core";
 import { createPrompt } from "@clifn/core/prompt";
 
-let stdout = "";
-let stderr = "";
-const exitCode = await runAction(async ({ targetFlag }, ctx) => {
+process.exitCode = await runAction(async ({ targetFlag }, ctx) => {
   const prompt = createPrompt({ output: process.stderr, nonInteractive: ctx.nonInteractive });
   const targets = ["local", "staging"];
   const target = ctx.nonInteractive
@@ -431,20 +428,12 @@ const exitCode = await runAction(async ({ targetFlag }, ctx) => {
     ctx.output.success(`selected ${target}`);
     return { data: { target } };
   }
-}, { targetFlag: "local" }, {
-  ...resolveRunnerOptions({ json: true }),
-  stdout: (text) => { stdout += text; },
-  stderr: (text) => { stderr += text; },
-});
-
-assert.equal(exitCode, 0);
-assert.equal(stdout, '{"ok":true,"data":{"target":"local"}}\n');
-assert.equal(stderr, '{"level":"success","message":"selected local"}\n');
+}, { targetFlag: "local" }, resolveRunnerOptions({ json: true }));
 ```
 
-The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/terminal.md).
+The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md).
 
-`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
+`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
 
 `@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
 
@@ -491,7 +480,7 @@ A thrown failure has shape `{ ok: false, error: { code, message, details? }, dia
 
 Use `ctx.output` for logs, which go to stderr as JSON lines in document mode. Put data in the return value. Direct writes, including `console.log` and parser help, go around the runner. If a parser failure or `--help` or `--version` ends the command before its action, handle that in the parser adapter. The starter routes these exits through the same document writer, using `USAGE_ERROR` for parse failures and successful data for help and version.
 
-Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) covers building reports.
+Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) covers building reports.
 
 ## Failure codes
 
@@ -577,7 +566,7 @@ Generate commands at setup and run one parse at a time per program tree. An over
 
 ## Results and failures
 
-Generated commands use the program's declared global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` flags. A flag given on the command line takes precedence over `runnerOptions`. The action sets `process.exitCode`. In text mode it prints object lists as tables, nonempty records as one line per field and other values on a single `value:` line. A response with no body produces no text. In JSON mode the action writes one [result document](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md).
+Generated commands use the program's declared global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` flags. A flag given on the command line takes precedence over `runnerOptions`. The action sets `process.exitCode`. In text mode it prints object lists as tables, nonempty records as one line per field and other values on a single `value:` line. A response with no body produces no text. In JSON mode the action writes one [result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md).
 
 HTTP responses with status 400 or higher use the codes below. In JSON mode the error includes `code`, `message`, `status` and `detail`. The detail comes from the problem body's `detail` or `title`, with a default for the status. Text mode writes one error line to stderr with the same code and status and escapes control characters in the detail.
 
@@ -595,7 +584,7 @@ HTTP responses with status 400 or higher use the codes below. In JSON mode the e
 
 Usage failures handled by the generated action exit 2 before the API call. Extra operands use `CLIFN_OPENAPI_UNEXPECTED_ARGUMENT`, missing required query flags use `CLIFN_OPENAPI_MISSING_QUERY`, and missing or malformed bodies use `CLIFN_OPENAPI_MISSING_DATA` or `CLIFN_OPENAPI_INVALID_DATA`.
 
-Commander handles unknown options, missing positional arguments and invalid typed flag values such as `--limit nope` before the action runs. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. If your CLI promises one document on stdout for every JSON invocation, configure `exitOverride()` and `configureOutput()` before registering commands. Catch Commander's error and emit a JSON failure as the [starter](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/getting-started.md) does with `USAGE_ERROR`.
+Commander handles unknown options, missing positional arguments and invalid typed flag values such as `--limit nope` before the action runs. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. If your CLI promises one document on stdout for every JSON invocation, configure `exitOverride()` and `configureOutput()` before registering commands. Catch Commander's error and emit a JSON failure as the [starter](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) does with `USAGE_ERROR`.
 
 ## Cursor paging
 
@@ -623,7 +612,7 @@ output.info("loading");
 output.json({ ok: true, count: 3 });
 ```
 
-In text mode, messages have stable level prefixes; errors go to stderr. With standalone `createOutput({ mode: "json" })`, messages become one JSON record per line and spinners do nothing. For a command that promises a single stdout result, use [runner document mode](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md). `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
+In text mode, messages have stable level prefixes; errors go to stderr. With standalone `createOutput({ mode: "json" })`, messages become one JSON record per line and spinners do nothing. For a command that promises a single stdout result, use [runner document mode](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
 
 ## Diagnostics
 
@@ -644,7 +633,7 @@ const diagnostics = [createDiagnostic({
 process.stdout.write(formatDiagnosticsJson(redactDiagnostics(diagnostics)));
 ```
 
-Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
+Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
 
 ---
 
@@ -713,7 +702,7 @@ assert.equal(stdout.join(""), '{"ok":true,"data":{"message":"Hello, Ada!"}}\n');
 assert.equal(stderr.join(""), '{"level":"info","message":"Preparing greeting"}\n');
 ```
 
-Use the [JSON output guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/json-output.md) to wire parse failures, failure codes and diagnostics into the same document format.
+Use the [JSON output guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) to wire parse failures, failure codes and diagnostics into the same document format.
 
 ## Resolve terminal behavior
 
@@ -733,7 +722,7 @@ assert.equal(options.color, false);
 assert.equal(options.nonInteractive, true);
 ```
 
-See the [terminal guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/terminal.md) for precedence and piped output.
+See the [terminal guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) for precedence and piped output.
 
 ## Find per-app directories
 
@@ -748,7 +737,7 @@ const paths = resolveAppPaths("my-cli", { platform: "linux", env: {}, homedir: "
 assert.equal(paths.config, "/home/ada/.config/my-cli");
 ```
 
-Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md).
+Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
 
 ## Start an update check
 
@@ -783,7 +772,7 @@ assert.equal(stdout, '{"ok":true,"data":{"ready":true}}\n');
 assert.equal(stderr, "");
 ```
 
-In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/update-checks.md) for opt-outs, cache behavior and timeouts.
+In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) for opt-outs, cache behavior and timeouts.
 
 ## Generate completion
 
@@ -807,21 +796,21 @@ process.stdout.write(script);
 process.stderr.write(instructions);
 ```
 
-See the [completion guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/completion.md) for bash, zsh and fish setup.
+See the [completion guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) for bash, zsh and fish setup.
 
 ## Generate commands from OpenAPI
 
-Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/openapi.md) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
+Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
 
 ## Compatibility notes
 
-Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the supported entry points.
+Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the supported entry points.
 
 - `runAction` with `{ mode: "json" }` keeps the original line-oriented output. Use `jsonStyle: "document"` for one result. `resolveRunnerOptions({ json: true })` selects it for new CLIs.
 - `createCredentialStore()` defaults to `~/.conduct/credentials` and `createProjectConfig()` to `conduct.config.json` in the working directory. Pass `{ appName }` to use your own per-user location, or supply a path explicitly.
 - Legacy `ui` and `prompt` imports remain supported. The default prompt writes questions to stdout. Use `createPrompt({ output: process.stderr, nonInteractive })` to keep stdout available for command results.
 
-See [Built with cliFn](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) for production examples. Guides also cover [config loading and environment variables](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/configuration.md), [diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md), [credentials and HTTP retries](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/credentials-and-client.md), and [subprocesses and scaffolding](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/automation.md).
+See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) for production examples. Guides also cover [config loading and environment variables](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/configuration.md), [diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md), [credentials and HTTP retries](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/credentials-and-client.md), and [subprocesses and scaffolding](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/automation.md).
 
 ---
 
@@ -849,7 +838,7 @@ See [Built with cliFn](https://github.com/21nCo/super-functions/blob/dev/clifn/d
 | `/terminal` | `resolveTerminal`, `resolveRunnerOptions`, `TerminalState`, `RunnerFlags`, `ResolvedRunnerOptions` | Colour, interactivity and CI rules; global flags to runner options |
 | `/update-check` | `startUpdateCheck`, `UpdateCheck`, `UpdateCheckOptions`, `UpdateCheckFetch`, `updateCheckOptOutVariable` | Cached, non-blocking npm `latest` check with a stderr notice |
 | `/completion` | `renderCompletion`, `fromCommander`, `fromCac`, `completionInstructions`, `CompletionSpec`, `CompletionResult`, `CompletionShell`, `CompletionError` | bash, zsh and fish completion scripts from a commander or cac program or a hand-written spec |
-| `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallInput`, `OpenApiCallResponse`, `OpenApiProgram`, `OpenApiGenerationError`, `OpenApiCommandError`, `OpenApiErrorCode` | [Generate Commander commands from an OpenAPI 3.1 contract](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/openapi.md) and call them through your API client |
+| `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallInput`, `OpenApiCallResponse`, `OpenApiProgram`, `OpenApiGenerationError`, `OpenApiCommandError`, `OpenApiErrorCode` | [Generate Commander commands from an OpenAPI 3.1 contract](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) and call them through your API client |
 | `/client` | `createApiClient`, `ApiClient`, `ApiClientConfig`, `ApiRequestOptions`, `ApiResponse`, HTTP errors | Authenticated HTTP requests |
 | `/ui` | `ui`, `Spinner` | Compatibility terminal helpers |
 | `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError` | One-document JSON pipes |
@@ -867,9 +856,9 @@ See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/cl
 > Public CliFn entry points, exports, and source-aligned package documentation.
 
 
-- [Public exports](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its principal functions, types, and errors.
-- [Package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) mirrors the npm package guide and its examples.
-- [Admin capability](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
+- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its principal functions, types, and errors.
+- [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) mirrors the npm package guide and its examples.
+- [Admin capability](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
 
 The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/super-functions/tree/dev/clifn/core/src) as of the time the site was prepared.
 
@@ -907,7 +896,7 @@ assert.equal(options.stderrColor, true);
 assert.equal(options.nonInteractive, false);
 ```
 
-Wire `--yes` to `yes` and `--non-interactive` to `nonInteractive`. Either sets `ctx.nonInteractive`, just as JSON mode does. Have your handler use a flag or a documented default when input is unavailable. [Prompts and JSON pipes](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) shows how to pass the decision to the prompt service.
+Wire `--yes` to `yes` and `--non-interactive` to `nonInteractive`. Either sets `ctx.nonInteractive`, just as JSON mode does. Have your handler use a flag or a documented default when input is unavailable. [Prompts and JSON pipes](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) shows how to pass the decision to the prompt service.
 
 ---
 
@@ -950,6 +939,6 @@ process.exitCode = await runAction(
 - Keep the check off commands used by shell startup or scripts, such as `completion`. If you want `--quiet` to avoid the request as well as the notice, skip calling `startUpdateCheck`. The runner suppresses the notice for quiet runs.
 - The check requests the package's npm dist-tags and compares the `latest` release. An explicit `registryUrl` can use HTTP or HTTPS. Otherwise, the check uses an HTTPS URL from `npm_config_registry` or `NPM_CONFIG_REGISTRY`, in that order, then falls back to the public npm registry. The check only produces a suggested command. Installation remains up to the user.
 
-The check has a 1,500 ms default deadline measured from when it starts. Registry failures, malformed responses and timeouts are advisory and can be cached, as are successful lookups. The cache lives at `<state>/update-check.json`. Repeated runs reuse fresh results for 24 hours by default. A notice is normally claimed once in that interval, with a race possible when two processes read before either claim is saved. See [app directories](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/app-directories.md) for the state path.
+The check has a 1,500 ms default deadline measured from when it starts. Registry failures, malformed responses and timeouts are advisory and can be cached, as are successful lookups. The cache lives at `<state>/update-check.json`. Repeated runs reuse fresh results for 24 hours by default. A notice is normally claimed once in that interval, with a race possible when two processes read before either claim is saved. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md) for the state path.
 
 ---

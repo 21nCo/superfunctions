@@ -5,17 +5,14 @@ description: Interactive input, terminal feedback, and machine-readable pipes.
 
 `@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
 
-This example uses a parsed `--target` value in JSON mode and captures the runner's stdout and stderr for its assertions.
+In JSON mode this example uses a parsed `--target` value. It writes the selected target as one JSON document on stdout and logs the selection on stderr.
 
 <!-- example -->
 ```ts
-import assert from "node:assert/strict";
 import { resolveRunnerOptions, runAction } from "@clifn/core";
 import { createPrompt } from "@clifn/core/prompt";
 
-let stdout = "";
-let stderr = "";
-const exitCode = await runAction(async ({ targetFlag }, ctx) => {
+process.exitCode = await runAction(async ({ targetFlag }, ctx) => {
   const prompt = createPrompt({ output: process.stderr, nonInteractive: ctx.nonInteractive });
   const targets = ["local", "staging"];
   const target = ctx.nonInteractive
@@ -26,19 +23,11 @@ const exitCode = await runAction(async ({ targetFlag }, ctx) => {
     ctx.output.success(`selected ${target}`);
     return { data: { target } };
   }
-}, { targetFlag: "local" }, {
-  ...resolveRunnerOptions({ json: true }),
-  stdout: (text) => { stdout += text; },
-  stderr: (text) => { stderr += text; },
-});
-
-assert.equal(exitCode, 0);
-assert.equal(stdout, '{"ok":true,"data":{"target":"local"}}\n');
-assert.equal(stderr, '{"level":"success","message":"selected local"}\n');
+}, { targetFlag: "local" }, resolveRunnerOptions({ json: true }));
 ```
 
-The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](/docs/terminal).
+The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md).
 
-`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](/docs/output-and-diagnostics).
+`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
 
 `@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
