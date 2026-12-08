@@ -112,9 +112,17 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="listbox"][data-uifn-part="content"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));');
   });
 
-  it.each(['popover', 'select'])('uses the enclosing panel radius for inline %s content', (component) => {
+  it.each([
+    ['popover', 'md'],
+    ['select', 'md'],
+    ['navigation-menu', 'lg'],
+    ['color-picker', 'lg'],
+    ['date-picker', 'lg'],
+    ['floating-panel', 'lg'],
+    ['tour', 'lg'],
+  ])('uses the enclosing panel radius for inline %s content', (component, fallback) => {
     expect(declarationsFor(`[data-uifn-component="${component}"][data-uifn-part="content"]`))
-      .toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
+      .toContain(`border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-${fallback}));`);
   });
 
   it('preserves the QR image and the geometry of the crop region', () => {

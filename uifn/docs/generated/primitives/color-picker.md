@@ -139,6 +139,7 @@ CSS variables:
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
+- `--uifn-component-panel-radius` (shared)
 - `--uifn-component-radius-lg` (shared)
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
@@ -146,7 +147,6 @@ CSS variables:
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
 - `--uifn-shape-control-radius` (shared)
-- `--uifn-shape-panel-radius` (shared)
 
 ## Package install
 

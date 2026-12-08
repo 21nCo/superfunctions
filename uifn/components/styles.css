@@ -1299,7 +1299,7 @@
     [data-uifn-component="floating-panel"][data-uifn-part="content"],
     [data-uifn-component="tour"][data-uifn-part="content"]
   ) {
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     min-inline-size: 18rem;
     border: 1px solid var(--uifn-component-border);
     background: var(--uifn-component-bg);
@@ -1424,7 +1424,6 @@
     inline-size: min(20rem, calc(100vw - 2rem));
     min-inline-size: 18rem;
     gap: .75rem;
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
   }
 
   :where([data-uifn-component="color-picker"][data-uifn-part="area"]) {
@@ -2164,7 +2163,7 @@
     inline-size: min(20rem, calc(100vw - 2rem));
     gap: .25rem;
     margin-block-start: .5rem;
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
+    border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     padding: .5rem;
   }
 
@@ -2488,7 +2487,6 @@
   :where([data-uifn-component="floating-panel"][data-uifn-part="content"]) {
     display: grid;
     gap: .75rem;
-    border-radius: var(--uifn-shape-panel-radius, var(--uifn-component-radius-lg));
   }
 
   :where(
