@@ -35,11 +35,12 @@
     "prepack": "npm run generate:check && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "minimatch": "^9.0.5",
+    "@npmcli/map-workspaces": "^3.0.6",
     "semver": "^7.8.5"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "@types/npmcli__map-workspaces": "^3.0.4",
     "@types/semver": "^7.7.1",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",

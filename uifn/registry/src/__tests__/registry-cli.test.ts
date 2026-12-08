@@ -235,11 +235,12 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
     });
   });
 
-  it.each(['root', 'workspace-scoped', 'member-only', 'excluded-member', 'reintroduced-sibling'] as const)('uses npm workspace override precedence (%s)', (shape) => {
+  it.each(['root', 'workspace-scoped', 'member-only', 'excluded-member', 'reintroduced-sibling', 'overlapping-exclusions'] as const)('uses npm workspace override precedence (%s)', (shape) => {
     withProject((workspaceRoot) => {
       const member = 'test-workspace-ui';
       const name = '@uifn/recipes';
-      const rootDir = path.join(workspaceRoot, shape === 'reintroduced-sibling' ? 'apps/legacy/admin' : 'apps/ui');
+      const isLegacy = shape === 'reintroduced-sibling' || shape === 'overlapping-exclusions';
+      const rootDir = path.join(workspaceRoot, isLegacy ? 'apps/legacy/admin' : 'apps/ui');
       mkdirSync(rootDir, { recursive: true });
       const packagePath = path.join(rootDir, 'package.json');
       writeFileSync(packagePath, JSON.stringify({ name: member, version: '0.0.0' }));
@@ -248,18 +249,19 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const workspaces: Partial<Record<typeof shape, string[]>> = {
         'excluded-member': ['apps/*', '!apps/ui'],
         'reintroduced-sibling': ['apps/**', '!apps/legacy/**', 'apps/legacy/ui'],
+        'overlapping-exclusions': ['apps/**', '!apps/legacy/**', '!apps/legacy/*', 'apps/legacy/ui'],
       };
       const rootManifest = {
         name: 'test-workspace-root',
         private: true,
         workspaces: workspaces[shape] ?? ['apps/*'],
         overrides: shape === 'workspace-scoped' ? { [name]: current, [member]: { [name]: previous } }
-          : shape === 'member-only' ? {} : { [name]: previous },
+          : shape === 'member-only' || shape === 'overlapping-exclusions' ? {} : { [name]: previous },
       };
       const rootPackagePath = path.join(workspaceRoot, 'package.json');
       const rootSource = JSON.stringify(rootManifest);
       writeFileSync(rootPackagePath, rootSource);
-      if (shape === 'member-only') {
+      if (shape === 'member-only' || shape === 'overlapping-exclusions') {
         const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
         writeFileSync(packagePath, JSON.stringify({ ...manifest, overrides: { [name]: previous } }));
       }
@@ -267,9 +269,10 @@ describe('TV-REG-001-P/N transaction-safe registry', () => {
       const dry = updateInstalled({ rootDir, dryRun: true });
       expect(snapshot(workspaceRoot)).toBe(before);
       const applied = updateInstalled({ rootDir });
-      if (shape === 'root' || shape === 'workspace-scoped' || shape === 'reintroduced-sibling') {
+      if (shape === 'root' || shape === 'workspace-scoped' || shape === 'reintroduced-sibling' || shape === 'overlapping-exclusions') {
         for (const result of [dry, applied]) {
-          expect(result).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining('npm workspace root override') }] });
+          const message = shape === 'overlapping-exclusions' ? 'npm override' : 'npm workspace root override';
+          expect(result).toMatchObject({ ok: false, errors: [{ code: 'UIFN_REGISTRY_DEPENDENCY_CONFLICT', message: expect.stringContaining(message) }] });
         }
         expect(snapshot(workspaceRoot)).toBe(before);
       } else {

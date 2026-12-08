@@ -1,32 +1,27 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { minimatch } from 'minimatch';
+import mapWorkspaces from '@npmcli/map-workspaces';
 
 export function readNpmWorkspaceManifest(directory: string, rootDir: string): Record<string, unknown> | undefined {
   try {
     const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8')) as Record<string, unknown>;
     const config = manifest.workspaces;
     const workspaces = config && typeof config === 'object' && 'packages' in config ? config.packages : config;
-    if (!Array.isArray(workspaces)) return undefined;
+    if (!Array.isArray(workspaces) || !workspaces.every(pattern => typeof pattern === 'string')) return undefined;
 
     const relative = path.relative(directory, rootDir).split(path.sep).join('/');
-    if (relative.split('/').includes('node_modules')) return undefined;
-    const inclusions: string[] = [];
-    let exclusions: string[] = [];
-    for (const pattern of workspaces) {
-      if (typeof pattern !== 'string') continue;
-      const prefix = /^!*/.exec(pattern)![0].length;
-      const glob = pattern.slice(prefix).replace(/^(?:\.\/|\/)+/, '').replace(/\/$/, '');
-      if (prefix % 2) exclusions.push(glob);
-      else {
-        // npm clears earlier exclusion patterns that match a later inclusion.
-        exclusions = exclusions.filter(exclusion => !minimatch(glob, exclusion));
-        inclusions.push(glob);
-      }
-    }
-    const excluded = (value: string) => exclusions.some(pattern => minimatch(value, pattern));
-    const included = !excluded(relative) && inclusions.some(pattern => !excluded(pattern) && minimatch(relative, pattern));
-    return included ? manifest : undefined;
+    // Supply only the known member to npm's synchronous matcher. Membership
+    // uses the current manifest and works before npm has written a lockfile.
+    const members = mapWorkspaces.virtual({
+      cwd: directory,
+      lockfile: {
+        name: path.basename(directory),
+        version: '0.0.0',
+        lockfileVersion: 3,
+        packages: { '': { workspaces, version: '0.0.0' }, [relative]: { version: '0.0.0' } },
+      },
+    });
+    return [...members.values()].includes(rootDir) ? manifest : undefined;
   } catch {
     // Unreadable workspace metadata cannot establish membership.
     return undefined;
