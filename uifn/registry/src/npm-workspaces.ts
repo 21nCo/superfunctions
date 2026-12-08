@@ -10,13 +10,22 @@ export function readNpmWorkspaceManifest(directory: string, rootDir: string): Re
     if (!Array.isArray(workspaces)) return undefined;
 
     const relative = path.relative(directory, rootDir).split(path.sep).join('/');
-    let included = false;
+    if (relative.split('/').includes('node_modules')) return undefined;
+    const inclusions: string[] = [];
+    let exclusions: string[] = [];
     for (const pattern of workspaces) {
       if (typeof pattern !== 'string') continue;
       const prefix = /^!*/.exec(pattern)![0].length;
       const glob = pattern.slice(prefix).replace(/^(?:\.\/|\/)+/, '').replace(/\/$/, '');
-      if (minimatch(relative, glob)) included = prefix % 2 === 0;
+      if (prefix % 2) exclusions.push(glob);
+      else {
+        // npm clears earlier exclusion patterns that match a later inclusion.
+        exclusions = exclusions.filter(exclusion => !minimatch(glob, exclusion));
+        inclusions.push(glob);
+      }
     }
+    const excluded = (value: string) => exclusions.some(pattern => minimatch(value, pattern));
+    const included = !excluded(relative) && inclusions.some(pattern => !excluded(pattern) && minimatch(relative, pattern));
     return included ? manifest : undefined;
   } catch {
     // Unreadable workspace metadata cannot establish membership.
