@@ -1,15 +1,21 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import Ajv from "ajv";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../schema/cli-output.schema.json";
 import { runCli } from "../src/command.js";
+import * as svgBody from "../src/generate/body.js";
 import { aggregateFixtureSet, fixtureSet, linkIconifyTools, setFiles } from "./fixtures/icon-set.js";
 
 const validateOutput = new Ajv({ allErrors: true }).compile(schema);
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync) };
+});
+
 const io = { log: vi.fn(), error: vi.fn() };
 const shape = { body: '<circle cx="4" cy="4" r="2"/>' };
 let project: string;
@@ -37,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(readdirSync).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -91,6 +98,43 @@ describe("search and list", () => {
     expect(output().results).toHaveLength(20);
   });
 
+  it("validates a broad search in rank order until it fills the limit", async () => {
+    const icons = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`mark-${i + 1}`, shape]));
+    icons["aaa-broken"] = { body: "<filter/>" };
+    fixtureSet(project, "bulk", "ISC", { icons, categories: { "Fixture shapes": Object.keys(icons) } });
+    const validate = vi.spyOn(svgBody, "prepareIconBody");
+    expect(await run("search", "Fixture shapes", "--set", "bulk", "--limit", "1", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["bulk:mark-1"]);
+    expect(validate.mock.calls.map(([, ref]) => ref)).toEqual(["bulk:aaa-broken", "bulk:mark-1"]);
+  });
+
+  it("keeps full-reference ordering when tied set prefixes share a stem", async () => {
+    for (const prefix of ["set", "set-addon"]) fixtureSet(project, prefix, "ISC", { icons: { mark: shape } });
+    const validate = vi.spyOn(svgBody, "prepareIconBody");
+    expect(await run("search", "mark", "--limit", "1", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["set-addon:mark"]);
+    expect(validate.mock.calls.map(([, ref]) => ref)).toEqual(["set-addon:mark"]);
+  });
+
+  it("scans the catalog only once more when many ranked matches have unsupported bodies", async () => {
+    const icons = Object.fromEntries(Array.from({ length: 128 }, (_, i) => [`mark-${i + 1}`, { body: "<filter/>" }]));
+    fixtureSet(project, "bulk", "ISC", { icons: { ...icons, "mark-final": shape } });
+    expect(await run("search", "mark", "--limit", "1", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["bulk:mark-final"]);
+    const scope = join(realpathSync.native(project), "node_modules", "@iconify-json");
+    expect(vi.mocked(readdirSync).mock.calls.filter(([path]) => path === scope)).toHaveLength(2);
+  });
+
+  it("ranks a narrow result through a long alias chain", async () => {
+    const aliases = Object.fromEntries(Array.from({ length: 512 }, (_, i) => {
+      const name = `alias-${String(i).padStart(3, "0")}`;
+      return [name, { parent: i === 511 ? "base" : `alias-${String(i + 1).padStart(3, "0")}` }];
+    }));
+    fixtureSet(project, "chain", "MIT", { icons: { base: shape }, aliases });
+    expect(await run("search", "alias", "--set", "chain", "--limit", "1", "--json")).toBe(0);
+    expect(output().results.map((entry: { icon: string }) => entry.icon)).toEqual(["chain:alias-000"]);
+  });
+
   it("lists dedicated and aggregate sets, resolving dedicated packages first", async () => {
     aggregateFixtureSet(project, "bundle", { icons: { moon: shape }, categories: { Space: ["moon"] } });
     const aggregate = join(project, "node_modules", "@iconify", "json");
@@ -139,6 +183,38 @@ describe("search and list", () => {
     expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipping @iconify\/json: Cannot read Iconify JSON.*collections\.json/));
     expect(await run("search", "moon", "--set", "bundle", "--json")).toBe(2);
     expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/Cannot read Iconify JSON.*collections\.json/));
+  });
+
+  it("reports an incomplete dedicated package and skips unrelated directories quietly", async () => {
+    const incomplete = setFiles(project, "incomplete");
+    mkdirSync(incomplete);
+    writeFileSync(join(incomplete, "package.json"), JSON.stringify({ name: "@iconify-json/incomplete", version: "1.0.0" }));
+    const unrelated = setFiles(project, "unrelated");
+    mkdirSync(unrelated);
+    writeFileSync(join(unrelated, "icons.json"), "{}");
+    expect(await run("list", "--json")).toBe(0);
+    expect(output().sets.map((set: { prefix: string }) => set.prefix)).toEqual(["locked", "sample"]);
+    expect(io.error.mock.calls).toEqual([[expect.stringMatching(/Skipping Iconify set "incomplete".*icons\.json/)]]);
+    expect(await run("search", "mark", "--set", "incomplete", "--json")).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringContaining('Icon set "incomplete" was not found'));
+  });
+
+  it("continues discovery through readable ancestors of a protected scope", async () => {
+    const child = join(project, "child");
+    mkdirSync(child);
+    config = join(child, "iconfn.config.json");
+    writeConfig([]);
+    const denied = join(realpathSync.native(child), "node_modules", "@iconify-json");
+    const { readdirSync: realRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(readdirSync).mockImplementation((path, options) => {
+      if (resolve(String(path)) === resolve(denied)) {
+        throw Object.assign(new Error("test permission denied"), { code: "EACCES" });
+      }
+      return realRead(path, options);
+    });
+    expect(await run("list", "--json")).toBe(0);
+    expect(output().sets.map((set: { prefix: string }) => set.prefix)).toEqual(["locked", "sample"]);
+    expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Skipping Iconify directory.*test permission denied/));
   });
 
   it("skips an invalid aggregate entry and preserves the other installed sets", async () => {

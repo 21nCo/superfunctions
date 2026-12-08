@@ -34,7 +34,16 @@ describe("prepareIconBody", () => {
 
   it("rewrites SMIL timing references without treating repeat as a CSS function", () => {
     const body = '<animate id="first" attributeName="opacity"/><animate attributeName="opacity" begin="first.repeat(2)"/>';
-    expect(prepare(body)).toContain('begin="iconfn-FixtureIcon-1.repeat(2)"');
+    expect(prepare(body)).toBe('<animate id="iconfn-FixtureIcon-1" attributeName="opacity"/>'
+      + '<animate attributeName="opacity" begin="iconfn-FixtureIcon-1.repeat(2)"/>');
+  });
+
+  it("preserves external-to-the-icon fragments in standalone SVG and isolates them for sprites", () => {
+    const body = '<defs><path id="shape"/></defs><use href="#shape"/><use href="#host" fill="url(#host-paint)"/>';
+    const known = '<defs><path id="iconfn-FixtureIcon-1"/></defs><use href="#iconfn-FixtureIcon-1"/>';
+    expect(prepare(body)).toBe(known + '<use href="#host" fill="url(#host-paint)"/>');
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { namespaceMissingReferences: true }).body)
+      .toBe(known + '<use href="#iconfn-FixtureIcon-missing-host" fill="url(#iconfn-FixtureIcon-missing-host-paint)"/>');
   });
 
   it.each([
@@ -59,6 +68,13 @@ describe("prepareIconBody", () => {
     '<g stroke="currentColor"><path style="stroke:red !important; stroke:currentColor" stroke-width="2"/></g><line/>',
     '<defs><path id="shape" stroke="red" stroke-width="2"/></defs><use href="#shape" stroke="currentColor"/>',
     '<defs><path stroke="currentColor"/></defs><path stroke="red" stroke-width="2"/>',
+    '<g display="none"><path stroke="currentColor"/></g><path stroke="red" stroke-width="6"/>',
+    '<use display="none" href="#host-shape" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
+    '<path display="none" stroke="currentColor" stroke-width="2"><set attributeName="display" to="inline"/></path>',
+    '<path style="display:none !important; display:inline" stroke="currentColor"/><path stroke="red" stroke-width="2"/>',
+    '<path class="revealed" style="display:none !important" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
+    '<defs><g id="shape"><path display="none" stroke="currentColor"/><path stroke="red"/></g></defs><use href="#shape"/>',
+    '<g display="none" stroke-width="calc(1px + 2px)"><path stroke="currentColor"/><path stroke="currentColor" stroke-width="inherit"/></g>',
     '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs><path stroke="url(#paint) currentColor"/>',
   ])("keeps fixed-color stroke bodies independent of stroke tokens: %s", (body) => {
     expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
@@ -78,6 +94,36 @@ describe("prepareIconBody", () => {
     const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
     expect(prepared.tokenStroke).toBe(true);
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
+  it.each(["2dvw", "1cqw", "1.25rch", "2px"])("applies stroke tokens with a %s fallback", (width) => {
+    const body = `<path stroke="currentColor" stroke-width="${width}" style="stroke:12px"/>`;
+    expect(prepare(body)).toBe(body);
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      body: body.replace(`stroke-width="${width}"`, `stroke-width="var(--iconfn-stroke-width, ${width})"`),
+      tokenStroke: true,
+    });
+  });
+
+  it("finds visible geometry referenced from a display-none parent", () => {
+    const body = '<g display="none"><path id="shape" stroke-width="2"/></g><use href="#shape" stroke="currentColor"/>';
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: true,
+      body: '<g display="none"><path id="iconfn-FixtureIcon-1" stroke-width="var(--iconfn-stroke-width, 2)"/></g>'
+        + '<use href="#iconfn-FixtureIcon-1" stroke="currentColor"/>',
+    });
+  });
+
+  it("applies stroke tokens to host-provided geometry only in the standalone target", () => {
+    const body = '<use href="#host-shape" stroke="currentColor" stroke-width="2"/>';
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true })).toMatchObject({
+      tokenStroke: true,
+      body: '<use href="#host-shape" stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"/>',
+    });
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, namespaceMissingReferences: true })).toMatchObject({
+      tokenStroke: false,
+      body: '<use href="#iconfn-FixtureIcon-missing-host-shape" stroke="currentColor" stroke-width="2"/>',
+    });
   });
 
   it.each(["bogus", "calc(1px + 1px)"])("preserves the authored inline width %s", (width) => {

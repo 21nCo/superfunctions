@@ -87,6 +87,52 @@ describe("local SVG sets", () => {
     expect(read("svg/BrandMark.svg")).not.toContain("currentColor");
   });
 
+  it.each([
+    ["referenced line", '<defs><line id="shape" stroke="red" x2="10" y2="10"/></defs><use href="#shape" fill="blue"/>', true],
+    ["referenced rectangle", '<defs><rect id="shape" stroke="red" width="10" height="10"/></defs><use href="#shape" fill="blue"/>', false],
+    ["straight segment", '<path stroke="red" d="M1 1L10 10"/>', true],
+    ["open triangle", '<path stroke="red" d="M1 1L10 10L6 1"/>', false],
+    ["animated segment", '<path id="shape" stroke="red" d="M1 1L10 10"/><set href="#shape" attributeName="d" to="M1 1L10 10L6 1"/>', false],
+  ])("accounts for the painted fill of a %s", async (_label, artwork, monochrome) => {
+    linkIconifyTools(project);
+    source("mark.svg", artwork);
+    config({ custom: { brand: { ...definition, monochrome: true } } });
+    expect(await run()).toBe(0);
+    const svg = read("svg/BrandMark.svg");
+    expect(svg).toContain(monochrome ? 'stroke="currentColor"' : 'stroke="red"');
+    if (artwork.includes("<use")) {
+      expect(svg).toContain('href="#iconfn-BrandMark-1"');
+      expect(svg).toContain('fill="blue"');
+    }
+  });
+
+  it("rejects inline CSS whose lowercase form shifts token offsets before output", async () => {
+    linkIconifyTools(project);
+    config();
+    source("mark.svg", '<path style="/* İ */ fill:red;" d="M0 0h10v10z"/>');
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/mark\.svg.*changes length when lowercased/));
+    expect(existsSync(join(project, "svg"))).toBe(false);
+    source("mark.svg", '<path style="/* red */ fill:red;" d="M0 0h10v10z"/>');
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('fill="red"');
+  });
+
+  it("rejects non-default source fitting before generating any target", async () => {
+    linkIconifyTools(project);
+    config({ targets: (["svg", "react", "svelte", "sprite"] as const).map((framework) => ({ framework, outDir: framework })) });
+    const artwork = '<rect x="1" y="1" width="22" height="10" fill="red"/><path fill="blue" d="M1 1L8 1L8 6z"/>';
+    source("mark.svg", artwork, 'width="24" height="24" preserveAspectRatio="none"', "0 0 24 12");
+    expect(await run()).toBe(2);
+    expect(io.error).toHaveBeenLastCalledWith(expect.stringMatching(/mark\.svg.*non-default root preserveAspectRatio/));
+    for (const target of ["svg", "react", "svelte", "sprite"]) expect(existsSync(join(project, target))).toBe(false);
+    source("mark.svg", artwork, 'width="24" height="24" preserveAspectRatio="xMidYMid meet"', "0 0 24 12");
+    expect(await run()).toBe(0);
+    expect(read("svg/BrandMark.svg")).toContain('viewBox="0 0 24 12"');
+    expect(read("svg/BrandMark.svg")).toContain(artwork);
+    expect(await run("--check")).toBe(0);
+  });
+
   it("uses currentColor throughout a single-color icon and preserves a gradient", async () => {
     linkIconifyTools(project);
     source("Mark.svg", '<path fill="#5368ff" stroke="#5368ff" d="M0 0h10v10z"/>');

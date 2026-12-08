@@ -96,7 +96,7 @@ fixture:turned | Example fixture | CC-BY-4.0 | Example Author
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={strokeToken ?? rest["stroke-width"]}
-  style={strokeToken ? "--iconfn-stroke-width: " + strokeToken + "; " + (rest.style ?? "") : rest.style}
+  style={strokeToken ? (rest.style ? rest.style + "; " : "") + "--iconfn-stroke-width: " + strokeToken + " !important;" : rest.style}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
