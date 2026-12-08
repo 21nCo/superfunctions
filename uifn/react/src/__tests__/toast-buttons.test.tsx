@@ -63,7 +63,7 @@ describe('React Toast.Action and Toast.Close', () => {
       <Toast toasts={toasts}>
         <Toast.Root value="a">
           <Toast.Action value="a" asChild><button type="submit">Undo</button></Toast.Action>
-          <Toast.Close value="a" asChild><input type="submit" value="Close" /></Toast.Close>
+          <Toast.Close value="a" asChild><input type="SUBMIT" value="Close" /></Toast.Close>
         </Toast.Root>
       </Toast>,
     );

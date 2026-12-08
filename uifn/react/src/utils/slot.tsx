@@ -92,7 +92,7 @@ function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: 
   // `<span>`) is given the button role instead of a dead `type`. A `<button>`
   // child, or an input that would submit or reset a form, still takes the
   // part's type, so a trigger never submits.
-  if (child.type === 'input' && child.props.type !== undefined && !FORM_ACTION_INPUT_TYPES.has(String(child.props.type))) {
+  if (child.type === 'input' && child.props.type !== undefined && !FORM_ACTION_INPUT_TYPES.has(String(child.props.type).toLowerCase())) {
     merged.type = child.props.type;
   }
   else if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type)) {
