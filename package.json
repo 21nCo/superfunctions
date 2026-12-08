@@ -15,7 +15,6 @@
     "searchfn/*",
     "botfn/*",
     "hostfn/*",
-    "iconfn/bare",
     "iconfn/cli",
     "authfn/*",
     "uifn/*",
