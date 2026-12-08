@@ -15,14 +15,19 @@ const visibility: SearchSourceVisibility = {
   fields: {
     readable: ["id", "title", "status"],
     searchable: ["title", "internalNotes"],
+    vectorSearchable: ["status", "internalNotes"],
   },
 };
 
 describe("search field policy", () => {
-  it("allows only explicit readable fields for a schemaless source", () => {
+  it.each([
+    { mode: undefined, match: "title" },
+    { mode: "semantic", match: "status" },
+  ] as const)("requires explicit readable fields in a schemaless source for mode $mode", ({ mode, match }) => {
     const policy = buildSearchPolicy({
       visibility: [visibility],
-      fields: ["title", "internalNotes"],
+      mode,
+      fields: [match, "internalNotes"],
       select: ["id", "title", "internalNotes", "extra"],
     });
 
@@ -30,43 +35,49 @@ describe("search field policy", () => {
       resource: "notes",
       namespace: "home",
       records: { kind: "all" },
-      matchFields: ["title"],
-      rankFields: ["title"],
+      matchFields: [match],
+      rankFields: [match],
       filterFields: ["id", "title", "status"],
       sortFields: ["id", "title", "status"],
       projection: ["id", "title"],
     }]);
   });
 
-  it("intersects server visibility with schema permissions, capability fields and search indices", () => {
+  it.each([
+    { mode: "fullText", match: "title" },
+    { mode: "semantic", match: "body" },
+  ] as const)("intersects $mode indices with server visibility and schema permissions", ({ mode, match }) => {
     const schema: DatafnSchema = {
       defaultPermissions: "allResourceFields",
       resources: [{
         name: "notes",
         version: 1,
         capabilities: ["timestamps"],
-        fields: ["title", "status", "internalNotes"].map((name) => ({ name, type: "string", required: false })),
-        indices: { search: ["title", "internalNotes"] },
-        permissions: { read: { fields: ["title", "status"] } },
+        fields: ["title", "body", "status", "internalNotes"].map((name) => ({ name, type: "string", required: false })),
+        indices: { search: ["title", "internalNotes"], vector: ["body", "status", "internalNotes"] },
+        permissions: { read: { fields: ["title", "body", "status"] } },
       }],
     };
     const policy = buildSearchPolicy({
       schema,
+      mode,
       visibility: [{
         ...visibility,
         fields: {
-          readable: ["id", "title", "internalNotes", "createdAt"],
+          readable: ["id", "title", "body", "internalNotes", "createdAt"],
           searchable: ["title", "status", "internalNotes"],
+          vectorSearchable: ["body", "status", "internalNotes"],
         },
       }],
     });
 
+    expect(policy.mode).toBe(mode);
     expect(policy.sources).toEqual([expect.objectContaining({
-      matchFields: ["title"],
-      rankFields: ["title"],
-      filterFields: ["id", "title", "createdAt"],
-      sortFields: ["id", "title", "createdAt"],
-      projection: ["id", "title", "createdAt"],
+      matchFields: [match],
+      rankFields: [match],
+      filterFields: ["id", "title", "body", "createdAt"],
+      sortFields: ["id", "title", "body", "createdAt"],
+      projection: ["id", "title", "body", "createdAt"],
     })]);
   });
 
@@ -100,6 +111,8 @@ describe("search field policy", () => {
     expect(buildSearchPolicy(options).sources).toEqual([]);
     expect(buildSearchPolicy({ ...options, allowUnknownResources: true }).sources)
       .toEqual([expect.objectContaining({ matchFields: ["title"], projection: ["id", "title"] })]);
+    expect(selectSearchPolicyBackend(buildSearchPolicy({ ...options, allowUnknownResources: true, mode: "semantic" })))
+      .toBe("empty");
   });
 
   it.each([
@@ -107,6 +120,8 @@ describe("search field policy", () => {
     { name: "empty record scope", input: { visibility: [{ ...visibility, records: { kind: "ids", ids: [] } }] } },
     { name: "conflicting descriptors", input: { visibility: [visibility, { ...visibility, fields: undefined }] } },
     { name: "unreadable match request", input: { visibility: [visibility], fields: ["internalNotes"] } },
+    { name: "unreadable vector match request", input: { visibility: [visibility], mode: "semantic", fields: ["internalNotes"] } },
+    { name: "unsupported mode", input: { visibility: [visibility], mode: "hybrid" as unknown as "semantic" } },
     { name: "explicit empty match request", input: { visibility: [visibility], fields: [] } },
     { name: "malformed match request", input: { visibility: [visibility], fields: "title" as unknown as string[] } },
   ] satisfies Array<{ name: string; input: Parameters<typeof buildSearchPolicy>[0] }>)(
@@ -120,7 +135,8 @@ describe("search field policy", () => {
 });
 
 describe("search policy backend selection", () => {
-  const capabilities = {
+  const textCapabilities = {
+    fullText: true,
     resources: true,
     sourceNamespaces: true,
     sourceRegion: true,
@@ -131,51 +147,52 @@ describe("search policy backend selection", () => {
     rankFields: true,
     projection: true,
   } as const satisfies SearchPolicyCapabilities;
-  const policy = buildSearchPolicy({
+  const capabilities = { ...textCapabilities, semantic: true } as const;
+  const options = {
     visibility: [{ ...visibility, records: { kind: "ids", ids: ["note-1"] } }],
     region: "test-region",
-  });
+  } as const;
+  const policy = buildSearchPolicy(options);
 
-  it.each(Object.keys(capabilities))("requires %s when the policy restricts it", (missing) => {
-    const provider = {
-      searchWithPolicy: vi.fn(),
-      policyCapabilities: { ...capabilities, [missing]: undefined },
+  function makeProvider(missing?: keyof SearchPolicyCapabilities | "all", hasMethod = true) {
+    return {
+      search: vi.fn(),
+      searchAll: vi.fn(),
+      searchWithPolicy: hasMethod ? vi.fn() : undefined,
+      policyCapabilities: missing === "all"
+        ? undefined
+        : { ...capabilities, ...(missing ? { [missing]: undefined } : {}) },
     };
-    expect(selectSearchPolicyBackend(policy, provider)).toBe("unavailable");
+  }
+
+  it.each(Object.keys(textCapabilities) as (keyof typeof textCapabilities)[])("requires %s for this full-text policy", (missing) => {
+    expect(selectSearchPolicyBackend(policy, makeProvider(missing))).toBe("unavailable");
   });
 
   it.each([
-    { missing: undefined, hasMethod: true, fallback: undefined, backend: "provider" },
-    { missing: undefined, hasMethod: false, fallback: capabilities, backend: "native" },
-    { missing: "rankFields", hasMethod: true, fallback: capabilities, backend: "native" },
-    { missing: "recordIds", hasMethod: true, fallback: { matchFields: true }, backend: "unavailable" },
-    { missing: "all", hasMethod: true, fallback: undefined, backend: "unavailable" },
-  ] as const)("selects $backend with capability $missing missing and method=$hasMethod", ({
-    missing, hasMethod, fallback, backend,
+    { mode: "fullText", missing: "semantic", hasMethod: true, fallback: undefined, backend: "provider" },
+    { mode: "fullText", missing: undefined, hasMethod: false, fallback: capabilities, backend: "native" },
+    { mode: "fullText", missing: "rankFields", hasMethod: true, fallback: capabilities, backend: "native" },
+    { mode: "fullText", missing: "recordIds", hasMethod: true, fallback: { matchFields: true }, backend: "unavailable" },
+    { mode: "fullText", missing: "all", hasMethod: true, fallback: undefined, backend: "unavailable" },
+    { mode: "semantic", missing: "fullText", hasMethod: true, fallback: undefined, backend: "provider" },
+    { mode: "semantic", missing: "semantic", hasMethod: true, fallback: capabilities, backend: "native" },
+    { mode: "semantic", missing: "semantic", hasMethod: true, fallback: textCapabilities, backend: "unavailable" },
+  ] as const)("selects $backend for $mode with $missing missing and method=$hasMethod", ({
+    mode, missing, hasMethod, fallback, backend,
   }) => {
-    const providerCapabilities: SearchPolicyCapabilities | undefined = missing === "all"
-      ? undefined
-      : { ...capabilities, ...(missing ? { [missing]: undefined } : {}) };
-    const policySearch = vi.fn();
-    const provider = {
-      search: vi.fn(),
-      searchAll: vi.fn(),
-      searchWithPolicy: hasMethod ? policySearch : undefined,
-      policyCapabilities: providerCapabilities,
-    };
+    const provider = makeProvider(missing, hasMethod);
+    const policy = buildSearchPolicy({ ...options, mode });
 
     expect(selectSearchPolicyBackend(policy, provider, fallback && { policyCapabilities: fallback })).toBe(backend);
     expect(provider.search).not.toHaveBeenCalled();
     expect(provider.searchAll).not.toHaveBeenCalled();
-    expect(policySearch).not.toHaveBeenCalled();
+    if (provider.searchWithPolicy) expect(provider.searchWithPolicy).not.toHaveBeenCalled();
   });
 
   it("does not require record-ID enforcement when every source permits all its records", () => {
     const policy = buildSearchPolicy({ visibility: [visibility] });
-    expect(selectSearchPolicyBackend(policy, {
-      searchWithPolicy: vi.fn(),
-      policyCapabilities: { ...capabilities, recordIds: undefined },
-    })).toBe("provider");
+    expect(selectSearchPolicyBackend(policy, makeProvider("recordIds"))).toBe("provider");
   });
 
   it("budgets zero adapter reads during planning even with native full-text support", () => {

@@ -164,6 +164,7 @@ export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/pe
 export type {
   PolicySearchCandidate,
   PolicySearchRequest,
+  SearchMode,
   SearchPolicyCapabilities,
   SearchProvider,
 } from "./search-provider.js";

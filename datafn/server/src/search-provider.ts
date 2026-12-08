@@ -2,8 +2,12 @@ import type { SearchIndexUpdate } from "@datafn/core";
 import type { SortTerm } from "./core-types.js";
 import type { SearchPolicy } from "./execution/search/search-policy.js";
 
-/** Each flag attests to enforcement of that restriction for every policy source. */
+export type SearchMode = "fullText" | "semantic";
+
+/** Each flag attests to support for that mode or restriction across all policy sources. */
 export interface SearchPolicyCapabilities {
+  readonly fullText?: true;
+  readonly semantic?: true;
   readonly resources?: true;
   readonly sourceNamespaces?: true;
   readonly sourceRegion?: true;
@@ -38,6 +42,7 @@ export interface PolicySearchCandidate {
 export interface SearchProviderPolicy {
   readonly policyCapabilities?: SearchPolicyCapabilities;
   /**
+   * Execute using the exact policy mode.
    * Apply source and row restrictions before matching, scoring and limiting.
    * Match and rank only on their respective fields, including query syntax,
    * boosts and derived index statistics. Reject filters or sorts that cannot
@@ -57,7 +62,7 @@ export interface SearchProvider extends SearchProviderPolicy {
   search(params: {
     resource: string;
     query: string;
-    type?: "fullText" | "semantic";
+    type?: SearchMode;
     fields?: string[];
     limit?: number;
     prefix?: boolean;

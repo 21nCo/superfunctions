@@ -4,7 +4,7 @@ import {
   resolveCapabilities,
 } from "@datafn/core";
 import type { DatafnResourceSchema, DatafnSchema } from "../../core-types.js";
-import type { SearchPolicyCapabilities, SearchProviderPolicy } from "../../search-provider.js";
+import type { SearchMode, SearchPolicyCapabilities, SearchProviderPolicy } from "../../search-provider.js";
 import { getReadableRelationFields } from "../../validation/authz.js";
 
 export type SearchRecordScope =
@@ -19,7 +19,10 @@ export interface SearchSourceVisibility {
   /** Required without a schema. With a schema these lists can only narrow its rules. */
   readonly fields?: {
     readonly readable: readonly string[];
+    /** Fields permitted to participate in full-text matching and ranking. */
     readonly searchable: readonly string[];
+    /** Fields permitted to participate in semantic matching and ranking. Defaults to none. */
+    readonly vectorSearchable?: readonly string[];
   };
 }
 
@@ -36,6 +39,7 @@ export interface SearchSourcePolicy {
 }
 
 export interface SearchPolicy {
+  readonly mode: SearchMode;
   /** The source region selected by the server in a regional deployment. */
   readonly region?: string;
   /** Resource, namespace and record ID together identify a candidate. */
@@ -44,6 +48,7 @@ export interface SearchPolicy {
 
 interface SearchPolicyOptions {
   readonly visibility: readonly SearchSourceVisibility[];
+  readonly mode?: SearchMode;
   readonly schema?: DatafnSchema;
   readonly allowUnknownResources?: boolean;
   readonly region?: string;
@@ -83,6 +88,7 @@ function resolveSchemaFields(
     searchable: indexed?.length
       ? indexed
       : resource.fields.filter((field) => field.type === "string").map((field) => field.name),
+    vectorSearchable: indices && "vector" in indices ? indices.vector : undefined,
   };
 }
 
@@ -98,10 +104,11 @@ function isStringList(value: unknown): value is readonly string[] {
 }
 
 export function buildSearchPolicy(options: SearchPolicyOptions): SearchPolicy {
-  const { schema, region, resources, fields, select } = options;
-  if (region !== undefined && (typeof region !== "string" || !region)) return { sources: [] };
+  const { schema, mode = "fullText", region, resources, fields, select } = options;
+  if (mode !== "fullText" && mode !== "semantic") return { mode: "fullText", sources: [] };
+  if (region !== undefined && (typeof region !== "string" || !region)) return { mode, sources: [] };
   if ([resources, fields, select].some((list) => list !== undefined && !isStringList(list))) {
-    return { sources: [] };
+    return { mode, sources: [] };
   }
   const requestedResources = resources && new Set(resources);
   const requestedFields = fields && new Set(fields);
@@ -126,21 +133,25 @@ export function buildSearchPolicy(options: SearchPolicyOptions): SearchPolicy {
     const declared = schemaResources.get(resource);
     if (schema && !declared) continue;
     const limits = entry.fields;
-    if (limits !== undefined && (!isStringList(limits?.readable) || !isStringList(limits.searchable))) continue;
+    if (limits !== undefined && (
+      !isStringList(limits?.readable) || !isStringList(limits.searchable) ||
+      (limits.vectorSearchable !== undefined && !isStringList(limits.vectorSearchable))
+    )) continue;
     const available = schema && declared
       ? resolveSchemaFields(schema, declared, options.allowUnknownResources === true)
       : limits;
     if (!available) continue;
 
     const readableLimit = limits && new Set(limits.readable);
-    const searchableLimit = limits && new Set(limits.searchable);
+    const matchable = mode === "semantic" ? available.vectorSearchable : available.searchable;
+    const searchableLimit = limits && new Set(mode === "semantic" ? limits.vectorSearchable : limits.searchable);
     const readable = [...new Set(available.readable)].filter(
       (name) => isDirectField(name) && (!readableLimit || readableLimit.has(name)),
     );
     // The provider always returns an ID, so the ID must be visible as well.
     if (!readable.includes("id")) continue;
     const readableSet = new Set(readable);
-    const matchFields = [...new Set(available.searchable)].filter(
+    const matchFields = [...new Set(matchable)].filter(
       (name) => readableSet.has(name) && (!searchableLimit || searchableLimit.has(name)) &&
         (!requestedFields || requestedFields.has(name)),
     );
@@ -158,11 +169,11 @@ export function buildSearchPolicy(options: SearchPolicyOptions): SearchPolicy {
     });
   }
 
-  return { region, sources: [...sources.values()].filter((source) => source !== undefined) };
+  return { mode, region, sources: [...sources.values()].filter((source) => source !== undefined) };
 }
 
 function coversSearchPolicy(policy: SearchPolicy, capabilities?: SearchPolicyCapabilities): boolean {
-  return capabilities?.resources === true &&
+  return capabilities?.[policy.mode] === true && capabilities.resources === true &&
     capabilities.sourceNamespaces === true &&
     (policy.region === undefined || capabilities.sourceRegion === true) &&
     capabilities.matchFields === true &&
