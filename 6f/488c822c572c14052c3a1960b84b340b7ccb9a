@@ -1,0 +1,23 @@
+iconfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_c170eef06a21fa 335-336
+logfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_1ced7d407716ef 319-320
+watchfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_3a84d2db4bf96a 121,128,130-132,195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f488c822c572c14052c3a1960b84b340b7ccb9a",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
