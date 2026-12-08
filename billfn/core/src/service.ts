@@ -229,8 +229,8 @@ type ServiceDeps = {
 };
 type CatalogSelection = { plan: ReturnType<typeof requirePlan>; price: BillFnPriceDefinition };
 type ProviderStateReference = 'providerSubscriptionId' | 'providerChargeId';
-/** An event inside a committed mutation's window: its lifecycle key and the catalog price it names. */
-type WindowEvent = { providerEventId?: string; selection?: CatalogSelection };
+/** The event's lifecycle key, catalog selection and reference required for revocation. */
+type WindowEvent = { providerEventId?: string; selection?: CatalogSelection; requiredReference?: ProviderStateReference };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -630,7 +630,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         reason: 'read_failed',
         error: error_ instanceof Error ? error_.message : String(error_)
       });
-      if (!deps.queue || !event.selection) {
+      // Keep an unconfirmed Apple refund with its original receipt and charge.
+      if (!deps.queue || !event.selection || (subscription.provider === 'apple' && event.requiredReference === 'providerChargeId')) {
         throw windowReadFailed(error_);
       }
       await scheduleSubscriptionSync(subscription, event.selection);
@@ -642,11 +643,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
-      if (applied) {
-        await closeMutationWindow(deps, subscription.id, readMutationStartedAt(subscription), read.price ? undefined : read.subscription);
-      }
+      await closeMutationWindow(deps, subscription, read, applied);
     } catch (error) {
-      if (read.price || isReconciliationLeaseConflict(error)) throw error;
+      if ((read.price && !read.requiredReference) || isWindowReadFailure(error) || isReconciliationLeaseConflict(error)) throw error;
       throw windowReadFailed(error);
     }
   }
@@ -2812,11 +2811,7 @@ async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubs
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
-    // StoreKit expiry and billing holds describe the original subscription. Revocations and
-    // observations that preserve access must cover the bound charge before advancing its order.
-    const subscriptionReduction = reducesAccess(state) && state.subscriptionStatus !== 'canceled';
-    const checkCharge = subscription.provider === 'apple' && !subscriptionReduction &&
-      (Boolean(subscription.providerChargeId) || state.subscriptionStatus === 'canceled');
+    const checkCharge = appleReadRequiresCharge(subscription, state);
     const chargeUnconfirmed = checkCharge && !matchesProviderStateReference(subscription, state, 'providerChargeId');
     const requiredReference = checkCharge && !chargeUnconfirmed
       ? 'providerChargeId' as const
@@ -2836,7 +2831,16 @@ async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubs
         : null;
       // A read for another price counts only when the provider confirms that price.
       if (state && (live || selection === stored)) {
-        return { ...(live ?? selection), state, liveStateObservedAt };
+        const requiredReference = readMutationStartedAt(subscription) && appleReadRequiresCharge(subscription, state)
+          ? 'providerChargeId' as const
+          : undefined;
+        if (requiredReference && (
+          !matchesProviderStateReference(subscription, state, requiredReference) ||
+          !matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
+        )) {
+          throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
+        }
+        return { ...(live ?? selection), state, liveStateObservedAt, requiredReference };
       }
       if (state) {
         failures.push(
@@ -4010,7 +4014,7 @@ async function applyVerificationState(
       input.requiredReference &&
       (!baseSubscription || baseSubscription.provider !== input.subscription?.provider ||
         !matchesProviderStateReference(baseSubscription, input.state, input.requiredReference, Boolean(input.price)) ||
-        (!input.price && baseSubscription.providerSubscriptionId !== input.subscription.providerSubscriptionId))
+        ((!input.price || input.liveStateObservedAt) && baseSubscription.providerSubscriptionId !== input.subscription?.providerSubscriptionId))
     ) {
       // Retry only while this row still holds the reference that authorized revocation.
       return null;
@@ -6749,6 +6753,12 @@ function reducesAccess(state: VerifiedBillingState) {
   return state.subscriptionStatus !== 'pending' && entitlementStatus(state.subscriptionStatus) === 'inactive';
 }
 
+/** StoreKit revocations and access-preserving observations must describe the bound charge. */
+function appleReadRequiresCharge(subscription: BillFnSubscription, state: VerifiedBillingState) {
+  return subscription.provider === 'apple' &&
+    (state.subscriptionStatus === 'canceled' || (Boolean(subscription.providerChargeId) && !reducesAccess(state)));
+}
+
 function matchesProviderStateReference(
   subscription: BillFnSubscription,
   state: VerifiedBillingState,
@@ -7658,19 +7668,22 @@ async function applyLiveProviderState(
   input: (ApplyVerificationStateInput | RetiredPriceStateInput) & { occurredAt?: undefined; liveStateObservedAt: string },
   options: { onReplayDeferred?: (subscription: BillFnSubscription) => Promise<void> } = {}
 ): Promise<ProjectionResult> {
-  if (!input.price) {
-    if (input.chargeUnconfirmed) {
+  if (!input.price || (input.requiredReference && input.subscription)) {
+    const binding = input.subscription!;
+    if (!input.price && input.chargeUnconfirmed) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
     }
     const applied = await applyVerificationState(deps, { ...input, keepMutationWindow: true });
+    const read = { subscription: binding, requiredReference: input.requiredReference };
     if (applied) {
-      await closeMutationWindow(deps, input.subscription.id, readMutationStartedAt(input.subscription), input.subscription);
+      await closeMutationWindow(deps, binding, read, applied);
     }
-    const subscription = applied?.subscription ?? await getSubscriptionById(deps, input.subscription.id);
+    const subscription = applied?.subscription ?? await getSubscriptionById(deps, binding.id);
     if (!subscription || subscription.billingAccountId !== input.billingAccount.id) {
       throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Subscription changed during linked provider sync' });
     }
     await replayUnlinkedWebhookEventsOrThrow(deps, subscription);
+    if (!applied) await closeMutationWindow(deps, binding, read, applied);
     return refreshProjectionAfterReplay(deps, applied ?? {
       subscription,
       checkoutSession: undefined,
@@ -8242,6 +8255,7 @@ async function reconcileMutationWindowEvent(
   if (readable) {
     await deps.reconcileProviderState?.(linked, {
       providerEventId: input.providerEventId,
+      requiredReference: input.requiredReference,
       selection: input.price ? { plan: input.plan, price: input.price } : undefined
     });
   } else if (!input.price) {
@@ -8253,17 +8267,28 @@ async function reconcileMutationWindowEvent(
  * Closes the committed mutation window a reconcile read covered, once its
  * effects are recorded; a newer mutation's window is left open.
  */
-async function closeMutationWindow(deps: ServiceDeps, subscriptionId: string, startedAt: string | null, binding?: BillFnSubscription) {
+async function closeMutationWindow(
+  deps: ServiceDeps,
+  window: BillFnSubscription,
+  read: { subscription: BillFnSubscription; requiredReference?: ProviderStateReference },
+  applied: ProjectionResult | null
+) {
+  const startedAt = readMutationStartedAt(window);
+  if (!startedAt) return;
+  const { subscription: binding, requiredReference } = read;
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    const current = await getSubscriptionById(deps, subscriptionId);
+    const current = await getSubscriptionById(deps, window.id);
     const metadata = asRecord(current?.metadata);
-    if (!current || !metadata || !startedAt || readMutationStartedAt(current) !== startedAt) {
+    if (!current || !metadata || readMutationStartedAt(current) !== startedAt) {
       return;
     }
-    if (binding && (
+    if (!applied || (requiredReference && (
       current.provider !== binding.provider || current.billingAccountId !== binding.billingAccountId ||
-      current.providerSubscriptionId !== binding.providerSubscriptionId || current.providerChargeId !== binding.providerChargeId
-    )) return;
+      current.providerSubscriptionId !== binding.providerSubscriptionId ||
+      (requiredReference === 'providerChargeId' && current.providerChargeId !== binding.providerChargeId)
+    ))) {
+      throw windowReadFailed('Provider read did not settle the current mutation window');
+    }
     const closed = {
       ...current,
       metadata: withoutMutationWindow(metadata),

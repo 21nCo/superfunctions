@@ -510,6 +510,21 @@ describe('fetchSubscription -> GET /subscriptions/{id}', () => {
     await expect(provider(api.fetchMock).fetchSubscription!({ subscription: charge }))
       .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
   });
+
+  it.each([undefined, 'test-subscription'])('checks a verified one-time refund with subscription ID %s', async (subscriptionId) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: {
+        payment_id: PAYMENT_ID, status: 'succeeded', refund_status: 'full', subscription_id: subscriptionId
+      }
+    });
+    const charge = subscription({ providerSubscriptionId: undefined, providerChargeId: PAYMENT_ID });
+    const read = provider(api.fetchMock).fetchSubscription!({ subscription: charge, priceKind: 'one_time' });
+    if (subscriptionId) {
+      await expect(read).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    } else {
+      await expect(read).resolves.toMatchObject({ providerChargeId: PAYMENT_ID, subscriptionStatus: 'canceled' });
+    }
+  });
 });
 
 describe('cancelSubscription and resumeSubscription -> PATCH /subscriptions/{id}', () => {

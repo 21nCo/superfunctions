@@ -180,6 +180,50 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'inactive' });
   });
 
+  it.each([
+    [5, false], [1, false], [5, true]
+  ] as const)('retries a configured window refund on charge drift (StoreKit status %s, during write: %s)', async (status, rebind) => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock });
+    const { id, metadata, billingAccountId } = env.verified.subscription;
+    const startedAt = clock.current;
+    clock.current += 3000;
+    const where = [{ field: 'id', operator: 'eq' as const, value: id }];
+    await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: { metadata: {
+      ...metadata,
+      billfnProviderMutationStartedAt: new Date(startedAt).toISOString(),
+      billfnProviderEventOccurredAt: new Date(startedAt + 2000).toISOString()
+    } } });
+    const deliver = () => env.deliver('notif_window_refund', 'REFUND', undefined, undefined, { signedDate: startedAt + 1000 });
+    env.live.status = status;
+    if (rebind) {
+      const updateMany = env.db.updateMany.bind(env.db);
+      const spy = vi.spyOn(env.db, 'updateMany').mockImplementation(async (params) => {
+        if (params.model === 'subscriptions' && params.data.status === 'canceled') {
+          spy.mockRestore();
+          await updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: {
+            providerChargeId: 'txn_replacement', updatedAt: new Date(clock.current).toISOString()
+          } });
+        }
+        return updateMany(params);
+      });
+    } else {
+      env.live.transactionId = 'txn_previous';
+    }
+
+    await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    const stored = () => env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where });
+    expect(await stored()).toMatchObject({ status: 'active', providerChargeId: rebind ? 'txn_replacement' : 'txn_refund' });
+    expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'active' });
+
+    if (rebind) return;
+    env.live.status = 5;
+    env.live.transactionId = undefined;
+    expect((await deliver()).ok).toBe(true);
+    expect(await stored()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_refund' });
+    expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
+  });
+
   it('uses the linked StoreKit record after price retirement and still validates its account token', async () => {
     const env = await subscribed({ retirePrice: true });
     env.live.status = 5;

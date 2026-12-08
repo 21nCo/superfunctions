@@ -2706,6 +2706,22 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
   });
 
+  it('closes a retired Dodo mutation window after an older notice fills its missing charge', async () => {
+    const name = 'charge_enriched';
+    const chargeId = 'pay_charge_enriched';
+    const env: Awaited<ReturnType<typeof committedMutation>> = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: async ({ subscription }) => {
+        await deliver(env.billfn, [at(name, 'older', 'active', '00.500', { chargeId })]);
+        return { subscriptionStatus: 'paused', checkoutStatus: 'succeeded', providerSubscriptionId: subscription.providerSubscriptionId };
+      }
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'paused', '02.000')]);
+    const stored = await env.stored();
+    expect(stored).toMatchObject({ status: 'paused', providerChargeId: chargeId });
+    expect(stored.metadata?.billfnProviderMutationStartedAt).toBeUndefined();
+    expect(await env.processed(`evt_${name}_inside`)).toBe(true);
+  });
+
   it('keeps the committed state over events inside its window when the provider cannot be read', async () => {
     const env = await committedMutation('unread');
 

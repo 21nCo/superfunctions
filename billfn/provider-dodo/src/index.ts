@@ -449,7 +449,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       if (!providerSubscriptionId) {
         if (!input.price && input.subscription.providerChargeId) {
           const payment = await getPayment(input.subscription.providerChargeId);
-          if (classifyDodoPayment(payment) !== 'one_time') {
+          const kind = classifyDodoPayment(payment);
+          if (kind === 'subscription' || (kind === 'unknown' && input.priceKind !== 'one_time')) {
             throw unusableDodoRead(`payment ${input.subscription.providerChargeId}`);
           }
           const state = mapDodoPaymentState(payment, 'one_time');
