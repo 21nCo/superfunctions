@@ -181,7 +181,7 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # Use Depot (8 vCPU) for pull requests until January 1, 2027, because the Blacksmith monthly quota is exhausted.
+    # The Blacksmith monthly quota is exhausted. Switch pull requests back from Depot (8 vCPU) on January 1, 2027.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
     runs-on: ${{ github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
@@ -267,9 +267,9 @@ jobs:
       # replays nothing, because the release CI gate needs every task run on the release commit: it sets the restored
       # entries aside, runs every selected task while Turbo writes the cache, then merges back the set-aside entries for
       # current hashes the run did not rewrite. It saves only when every step passed, so a failed run leaves the last
-      # complete entry in place. Each runner provider serves actions/cache from its own store, so Blacksmith pull
-      # requests can reuse entries from earlier runs of the same pull request. `--cache=local:w` would make each step
-      # rebuild every `^build` instead of reading the Build step's results. The Node major and the job are in the key,
+      # complete entry in place. Each runner provider serves actions/cache from its own store, so a pull request can
+      # reuse entries from earlier runs on the same provider. `--cache=local:w` would make each step rebuild every
+      # `^build` instead of reading the Build step's results. The Node major and the job are in the key,
       # so another Node version or job never reuses an entry.
       - name: Turbo cache key
         id: turbo-cache-key
