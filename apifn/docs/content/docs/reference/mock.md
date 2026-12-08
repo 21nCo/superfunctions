@@ -13,7 +13,7 @@ npm install @apifn/mock
 
 ## Features
 
-- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead). A path that references a Path Item (`$ref` to `components.pathItems`) registers no methods and returns `404`, so dereference those before mocking
+- **Instant mock server** — Serve the operations in an OpenAPI spec with no framework (every `OPTIONS` request gets `204` instead). A path that references a Path Item (`$ref` to `components.pathItems`) registers no methods: its requests fall through to another matching route or a `404`, so dereference those before mocking
 - **Three response modes** — Deterministic from schema, from examples, or randomized
 - **Request validation** — Optionally validate JSON bodies against their schemas. Query and path parameters are checked only for presence when required and, for `integer` and `number`, for numeric coercion (so `1.5` passes as an integer). Header and cookie parameters are never read, so a required one declared inline is always reported missing and the request gets `400`. A parameter declared through `$ref` is skipped entirely, so it is never checked
 - **Latency simulation** — Add a fixed response delay
