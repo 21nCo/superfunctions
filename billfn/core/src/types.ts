@@ -901,14 +901,12 @@ export type BillFnLifecycleEventType =
   | 'grant.expiring';
 
 /** What changed an account's entitlements. */
-export type BillFnEntitlementChangeCause = 'subscription' | 'grant.started' | 'grant.revoked' | 'grant.expired';
+export type BillFnEntitlementChangeCause = 'subscription' | 'projection' | 'grant.started' | 'grant.revoked' | 'grant.expired';
 
 export interface BillFnLifecycleEventDataMap {
   /**
-   * The paid entitlements of a subscription write, or a grant that started or
-   * ended, changed. `planKey` and `status` are those of the change's source; a
-   * paid subscription that is not `inactive` supersedes a grant, so read
-   * `getEntitlements` for the account's effective entitlements.
+   * A subscription write changed effective entitlements, or a grant started or ended.
+   * Read `getEntitlements` for the account's current effective entitlements.
    */
   'entitlement.changed': {
     cause: BillFnEntitlementChangeCause;
@@ -916,7 +914,7 @@ export interface BillFnLifecycleEventDataMap {
     status: EntitlementStatus;
     subscriptionId?: string;
     grantId?: string;
-    /** The paid snapshot's features and limits after a subscription write (cause `subscription`). */
+    /** The features and limits after a subscription write (cause `subscription` or `projection`). */
     features?: Record<string, boolean>;
     limits?: Record<string, number>;
     previousPlanKey?: string | null;

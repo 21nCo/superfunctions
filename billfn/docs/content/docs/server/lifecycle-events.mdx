@@ -31,9 +31,11 @@ Without `onEvent`, BillFn records no events. Configure the handler in every proc
 
 ## Events
 
+When a subscription write needs grants to prepare a notice, it waits up to 500 ms for the grant read. The grant query can continue after the deadline. If the read fails or times out, the notice uses the previous and next paid values. The paid snapshot commit still needs a free adapter connection. A grant created, revoked, or expired during the write can change access before that notice arrives. Use `getEntitlements` to read the current state after the grant store recovers.
+
 | Type | When | `data` |
 | --- | --- | --- |
-| `entitlement.changed` | A subscription write changes the account's paid plan, status, features or limits; a grant starts or is revoked; a grant expired (from the `lifecycle-events` job) | `cause` (`subscription`, `grant.started`, `grant.revoked`, `grant.expired`), `planKey`, `status`, `subscriptionId` or `grantId`; for a subscription, `features`, `limits`, `previousPlanKey` and `previousStatus` |
+| `entitlement.changed` | A subscription write changes the account's effective entitlements, or a grant starts, is revoked, or expires | `cause` (`subscription` when the paid snapshot applies, `projection` when the subscription write makes a grant effective, or `grant.started`, `grant.revoked`, `grant.expired` for grant lifecycle events), `planKey`, `status`, and the applicable `subscriptionId` or `grantId`. Subscription writes also include `features`, `limits`, `previousPlanKey` and `previousStatus`. |
 | `checkout.completed` | A checkout session moved to succeeded (verification or webhook); once per checkout session. A later write of a succeeded session (a renewal webhook, a restore, a repeated verification) adds none | `checkoutSessionId`, `subscriptionId`, `provider`, `planKey`, `priceId` |
 | `subscription.renewed` | An `active` subscription's period end moved later, including a trial converting to a paid period; once per period end | `subscriptionId`, `provider`, `planKey`, `priceId`, `currentPeriodStart`, `currentPeriodEnd`, `previousPeriodEnd` |
 | `subscription.canceled` | A subscription that intended to renew (`autoRenew` on, live or held by a payment problem or pause) stopped renewing: canceled now (`status: "canceled"`) or set to end at `currentPeriodEnd` (`autoRenew: false`, as for a Dodo cancel at the next billing date), also during a hold. Reported once: a later hold, resume, expiry or final cancellation adds none. A hold alone (`past_due`, `paused`), `pending`, an expiry or a failure is not a cancellation | `subscriptionId`, `provider`, `planKey`, `priceId`, `status`, `autoRenew`, `currentPeriodEnd` |
@@ -42,7 +44,7 @@ Without `onEvent`, BillFn records no events. Configure the handler in every proc
 
 Every event also has `billingAccountId`, `occurredAt` and `attempt` (the delivery attempt, from 1).
 
-`entitlement.changed` describes the source that changed. A paid subscription that is not `inactive` supersedes a grant, so a grant event can leave the account's effective entitlements unchanged; read `getEntitlements` (or `subscriptionProvider.getEntitlementSnapshot`) for the current state rather than applying the payload.
+`entitlement.changed` from a subscription write describes the resulting entitlements, which can come from a grant. Eligible paid access supersedes a grant, so a grant lifecycle event can leave the account's effective entitlements unchanged. Read `getEntitlements` or `subscriptionProvider.getEntitlementSnapshot` for the current state.
 
 ## Delivery
 
