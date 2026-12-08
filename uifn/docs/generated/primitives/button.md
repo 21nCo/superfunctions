@@ -137,6 +137,7 @@ CSS variables:
 - `--uifn-elevation-shadow-sm` (shared)
 - `--uifn-motion-duration-fast` (shared)
 - `--uifn-motion-easing-standard` (shared)
+- `--uifn-shape-control-radius` (shared)
 - `--uifn-typography-weight-semibold` (shared)
 
 ## Package install

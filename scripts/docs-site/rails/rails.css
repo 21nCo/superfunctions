@@ -431,6 +431,17 @@ body {
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
 }
+/* Wide overview tables scroll inside the column instead of widening the page on phones. */
+.rails-home-body {
+  min-width: 0;
+  max-width: 100%;
+}
+/* The server wraps each home overview table (rails/scroll-tables.ts) in a focusable region
+   that scrolls; the table keeps its native display. */
+.rails-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
 :is(.docsfn-main, .rails-home-body) th,
 :is(.docsfn-main, .rails-home-body) td {
   border-bottom: 1px solid var(--border);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Accept optional control.coarseSize dimension tokens.
+
 ## 0.0.6
 
 - Compare text contrast against its budget before rounding the reported ratio.

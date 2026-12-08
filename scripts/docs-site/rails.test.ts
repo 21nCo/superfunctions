@@ -6,6 +6,7 @@ import { resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { createDocsSiteRuntime } from "./runtime";
 import { railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
+import { wrapTables } from "./rails/scroll-tables";
 import {
   absoluteLinks,
   canonicalUrl,
@@ -134,6 +135,24 @@ describe("Rails docs helpers", () => {
     expect(start.rails).toMatchObject({ isHome: false, showTitle: true, markdownPath: "/docs/getting-started.md", cards: [] });
     const guides = await load("guides");
     expect(guides.rails.showTitle).toBe(false);
+  });
+
+  it("wraps tables in a focusable scroll region labelled by the heading before them", () => {
+    const compiled = {
+      blocks: [
+        { type: "table", html: "<table><tr><td>a</td></tr></table>" },
+        { type: "heading", level: 2, text: `SDK "matrix" & <more>`, html: "SDK", slug: "sdk" },
+        { type: "paragraph", html: "Text." },
+        { type: "table", html: "<table><tr><td>b</td></tr></table>" },
+      ],
+    };
+    const wrapped = wrapTables(compiled);
+    expect(wrapped.blocks[0].html).toBe('<div class="rails-table-scroll" tabindex="0" role="region" aria-label="Table"><table><tr><td>a</td></tr></table></div>');
+    expect(wrapped.blocks[3].html).toBe('<div class="rails-table-scroll" tabindex="0" role="region" aria-label="SDK &quot;matrix&quot; &amp; &lt;more&gt; table"><table><tr><td>b</td></tr></table></div>');
+    expect(wrapped.blocks[2]).toBe(compiled.blocks[2]);
+    expect(compiled.blocks[0].html).toBe("<table><tr><td>a</td></tr></table>");
+    const plain = { blocks: [{ type: "paragraph", html: "x" }] };
+    expect(wrapTables(plain)).toBe(plain);
   });
 });
 

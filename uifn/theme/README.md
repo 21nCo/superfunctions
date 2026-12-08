@@ -10,6 +10,8 @@ Use `createBrandTheme` with `scrim`, `focusRing`, and `info` to override the mod
 
 The first-party themes and the default brand generator set `color.focus.ring` to CSS `initial`, so component variants keep their own focus accent. Set the token to a CSS color to use a single focus ring color across variants.
 
+Custom themes can set dimension tokens under `control.coarseSize.sm`, `control.coarseSize.md`, or `control.coarseSize.lg`. For example, set `control.coarseSize.md` to `2.75rem` so components using the medium control size get a larger hit area when the primary pointer is coarse. `themeToCSS` emits the overrides under the theme's selector in a `(pointer: coarse)` media query. `mountTheme` and `applyAppearance` apply the same overrides at runtime. Use the returned cleanup before replacing an inline mount. Sizes without a coarse override use their ordinary control size.
+
 ## Build a theme from a brand palette
 
 `createThemeFromPalette` returns light and dark themes from explicit brand colors. Each palette requires `canvas`, `text`, and `accent`. The other roles are optional. Supplied colors keep their original CSS spelling. Use opaque hex, OKLCH, `color(srgb …)` or `color(srgb-linear …)` values. Scrim and focus can use browser CSS color expressions.
@@ -81,6 +83,10 @@ const active = profiles.active;
 ```
 
 `save` trims names and accepts 1–60 characters. Names are unique regardless of case. `select` makes a saved profile active, `select(null)` clears the selection, and `remove` clears it when the active profile is deleted. IDs use the platform's `crypto.randomUUID()` when available or secure random bytes. Pass `createId` to provide your own IDs. Pass `storageKey` to keep different products' profiles separate. The default key is `APPEARANCE_PROFILE_STORAGE_KEY` (`uifn.appearance.profiles`). Its JSON contains `schemaVersion`, `activeId` and `profiles`.
+
+After a change, `lastPersistenceSucceeded === false` means the change is available in memory for this session. `true` means the configured adapter accepted the latest snapshot. The lifetime of that snapshot depends on the adapter. The value starts as `undefined`, and actions that make no change leave it as it was. Storage adapters can report a failed write or removal by returning `false` or throwing.
+
+Before writing, the store compares the current storage bytes with the snapshot it last loaded or saved. If another tab wrote a different snapshot, the store keeps the local change in memory and reports `lastPersistenceSucceeded === false`. Create a new store to load the latest saved profiles. The comparison and the write use separate synchronous calls to the storage adapter.
 
 `serializeAppearance` writes one appearance as `{ schemaVersion: 1, appearance }`. `parseAppearance` restores known choices, falls back to defaults for invalid or removed choices, and reports repairs with their field paths. Extra fields from newer versions are ignored and reported. The store exposes repairs from loading and preserves the stored appearance when you rename or select a profile. The store loads readable profiles from newer versions and keeps their stored JSON intact. Changes to a newer collection or made after a failed initial read last for the current session. A custom storage adapter returns `null` for a missing key and `undefined` when a read fails. Apply your product policy with `resolveAppearance` before using a profile's appearance.
 

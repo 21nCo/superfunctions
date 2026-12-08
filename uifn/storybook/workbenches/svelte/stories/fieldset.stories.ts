@@ -9,7 +9,7 @@ const meta = {
   component: StoryHarness,
   tags: ['autodocs'],
   args: { Root: FieldsetRoot, parts, primitive: "fieldset", scenario: 'default', rootId: "root", rootElement: "fieldset", rootProps: {}, rootVoid: false },
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"fieldset","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"1b706f83638df7c26a479b547071eaf1a30e5bceca33a93bd3c5680746c6cc64","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"fieldset","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"c8384c4c49923a1ef5ccfe89c76748da6dace8b98cc6213e7ac26a227ff472bb","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

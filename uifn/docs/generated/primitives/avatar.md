@@ -126,6 +126,7 @@ CSS variables:
 - `--uifn-control-size-lg` (shared)
 - `--uifn-control-size-md` (shared)
 - `--uifn-control-size-sm` (shared)
+- `--uifn-shape-control-radius` (shared)
 
 ## Package install
 
