@@ -11,6 +11,7 @@ import type {
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
   BillFnProviderAdapter,
+  BillFnSubscription,
   BillingInterval,
   SubscriptionStatus
 } from '../types.js';
@@ -396,24 +397,29 @@ describe('account paid entitlements', () => {
     expect(await env.snapshot()).toMatchObject(monthly);
   });
 
-  it('rechecks the refunded charge after a subscription compare-and-set loses', async () => {
+  it.each(['providerChargeId', 'providerSubscriptionId'] as const)('rechecks %s after a compare-and-set loses', async (reference) => {
     const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
     const prices = paidCatalog();
     const env = setup({ db, catalog: prices });
     const purchase = await env.subscribe('nucleus', 'lifetime');
-    prices.plans[1]!.prices.pop();
+    const refund = reference === 'providerChargeId';
+    if (refund) prices.plans[1]!.prices.pop();
     env.advance(MINUTE);
+    const where = [{ field: 'id', operator: 'eq' as const, value: purchase.subscriptionId }];
     faults.raceSubscription = async () => {
       await db.updateMany({
-        model: 'subscriptions', namespace: 'billfn',
-        where: [{ field: 'id', operator: 'eq', value: purchase.subscriptionId }],
-        data: { providerChargeId: 'charge_replacement', updatedAt: env.clock.current.toISOString() }
+        model: 'subscriptions', namespace: 'billfn', where,
+        data: { [reference]: 'test-replacement', updatedAt: env.clock.current.toISOString() }
       });
     };
 
-    await expect(env.providerEvent('event_raced_refund', purchase.providerSubscriptionId, 'canceled', 'refund.succeeded'))
-      .resolves.toMatchObject({ ok: true });
+    await expect(env.providerEvent(
+      'event_raced_reduction', purchase.providerSubscriptionId, refund ? 'canceled' : 'paused',
+      refund ? 'refund.succeeded' : 'subscription.updated'
+    )).resolves.toMatchObject({ ok: true });
     expect(faults.raceSubscription).toBeNull();
+    expect(await db.findOne<BillFnSubscription>({ model: 'subscriptions', namespace: 'billfn', where }))
+      .toMatchObject({ [reference]: 'test-replacement', status: 'active' });
     expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject({ planKey: 'nucleus', status: 'active' });
   });
 

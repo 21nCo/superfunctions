@@ -2619,7 +2619,7 @@ describe('mutation windows, replaced references and regained references (PR #308
       const name = mode === 'throws' ? 'window_throw' : 'window_null';
       const env = await committedMutation(name, { read: recoveringRead(failing, mode, 'canceled', { product_id: 'pdt_team_month' }), queued: true, retirePrice });
 
-      await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000', { productId: 'pdt_team_month' })]);
+      await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { productId: 'pdt_team_month' })]);
       expect(await env.worker?.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
 
       expect(await env.stored()).toMatchObject({ status: 'active' });
@@ -2641,16 +2641,30 @@ describe('mutation windows, replaced references and regained references (PR #308
     const failing = { value: true };
     const env = await committedMutation('unqueued', { read: recoveringRead(failing, 'throws', 'canceled'), retirePrice });
 
-    await expect(deliver(env.billfn, [at('unqueued', 'inside', 'canceled', '02.000')])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    const notice = at('unqueued', 'inside', 'active', '02.000');
+    await expect(deliver(env.billfn, [notice])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
 
     expect(await env.processed('evt_unqueued_inside')).toBe(false);
     expect(await env.stored()).toMatchObject({ status: 'active' });
     expect(await env.watermark()).toBe(COMMITTED_AT);
     failing.value = false;
-    expect((await deliver(env.billfn, [at('unqueued', 'inside', 'canceled', '02.000')])).ok).toBe(true);
+    expect((await deliver(env.billfn, [notice])).ok).toBe(true);
     expect(await env.stored()).toMatchObject({ status: 'canceled' });
     expect(await env.processed('evt_unqueued_inside')).toBe(true);
     expect(await entitlementStatus(env.billfn, 'unqueued_user')).toBe('inactive');
+  });
+
+  it.each([false, true])('keeps the authoritative timestamp after an active read (price retired: %s)', async (retirePrice) => {
+    const name = 'window_watermark';
+    const env = await committedMutation(name, { read: recoveringRead({ value: false }, 'throws', 'active'), retirePrice });
+    env.clock.current = new Date('2026-11-01T00:00:05.000Z');
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')]);
+    expect(await env.watermark()).toBe('2026-11-01T00:00:05.000Z');
+
+    env.clock.current = new Date('2026-11-01T00:00:06.000Z');
+    await deliver(env.billfn, [at(name, 'delayed', 'canceled', '04.000')]);
+    expect(await env.stored()).toMatchObject({ status: 'active', autoRenew: retirePrice });
+    expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
   });
 
   it('keeps the committed state over events inside its window when the provider cannot be read', async () => {

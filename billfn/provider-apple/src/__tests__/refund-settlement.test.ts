@@ -17,6 +17,7 @@ interface SubscribedOptions {
   /** Answers Advanced Commerce revokes; without it Apple refunds through its own support flow. */
   revoke?: () => Promise<Response>;
   advancedCommerceToken?: () => Promise<string>;
+  oneTime?: boolean;
 }
 
 async function subscribed(options: SubscribedOptions = {}) {
@@ -28,13 +29,22 @@ async function subscribed(options: SubscribedOptions = {}) {
     productId: 'apple.pro.month',
     appAccountToken,
     purchaseDate: Date.now() - DAY_MS,
-    expiresDate: Date.now() + 29 * DAY_MS
+    ...(options.oneTime ? {} : { expiresDate: Date.now() + 29 * DAY_MS })
   });
   const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
-    if (options.revoke && new URL(String(url)).pathname === '/advancedCommerce/v1/subscription/revoke/txn_refund') {
+    const path = new URL(String(url)).pathname;
+    if (options.revoke && path === '/advancedCommerce/v1/subscription/revoke/txn_refund') {
       return options.revoke();
     }
-    if (new URL(String(url)).pathname === '/inApps/v1/subscriptions/orig_refund') {
+    if (options.oneTime && path === '/inApps/v2/history/orig_refund') {
+      return Response.json({ signedTransactions: [encodePayload(transaction())] });
+    }
+    if (options.oneTime && path === '/inApps/v1/transactions/txn_refund') {
+      return Response.json({
+        signedTransactionInfo: encodePayload({ ...transaction(), revocationDate: live.status === 5 ? Date.now() : undefined })
+      });
+    }
+    if (!options.oneTime && path === '/inApps/v1/subscriptions/orig_refund') {
       return Response.json({
         data: [
           {
@@ -63,8 +73,8 @@ async function subscribed(options: SubscribedOptions = {}) {
     providerProductId: 'apple.pro.month',
     currency: 'USD',
     amount: 1200,
-    kind: 'subscription',
-    interval: 'month'
+    kind: options.oneTime ? 'one_time' : 'subscription',
+    interval: options.oneTime ? 'lifetime' : 'month'
   }];
   const billfn = createBillFn({
     db,
@@ -97,7 +107,7 @@ async function subscribed(options: SubscribedOptions = {}) {
     }
   });
   const subject = { principalId: 'apple_user' };
-  const created = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'apple', interval: 'month' });
+  const created = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'apple', interval: options.oneTime ? 'lifetime' : 'month' });
   if (!created.ok) {
     throw new Error('expected a checkout');
   }
@@ -184,6 +194,23 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.syncSubscription(request)).toMatchObject({
       ok: true, data: { subscription: { status: 'canceled' }, entitlements: { status: 'inactive' } }
     });
+  });
+
+  it.each([false, true])('reads a retired lifetime purchase by exact charge (legacy: %s)', async (legacy) => {
+    const env = await subscribed({ oneTime: true });
+    env.prices.length = 0;
+    env.live.status = 5;
+    const { id, billingAccountId } = env.verified.subscription;
+    if (legacy) {
+      await env.db.updateMany({ model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: id }], data: { metadata: {} }, namespace: 'billfn' });
+    }
+    const response = await env.billfn.syncSubscription({ subject: env.subject, subscriptionId: id });
+    expect(response).toMatchObject({ ok: true, data: { subscription: { status: 'canceled' }, entitlements: { status: 'inactive' } } });
+    const current = await env.billfn.getEntitlements(env.subject);
+    const recomputed = await env.billfn.recomputeEntitlements(billingAccountId);
+    expect(response.ok && response.data.entitlements?.expiresAt).toBeUndefined();
+    expect(current.ok && current.data.entitlements?.expiresAt).toBeUndefined();
+    expect(recomputed?.expiresAt).toBeUndefined();
   });
 
   it('settles the refund Apple left to the customer when its REFUND notification arrives', async () => {

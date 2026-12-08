@@ -285,6 +285,7 @@ type RetiredPriceStateInput = Omit<ApplyVerificationStateInput, 'plan' | 'price'
   price?: undefined;
   subscription: BillFnSubscription;
   requiredReference: ProviderStateReference;
+  observationOnly?: boolean;
 };
 type ProjectionResult = {
   checkoutSession: BillFnCheckoutSession | undefined;
@@ -2786,10 +2787,12 @@ async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubs
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
     // StoreKit's revoked status belongs to its transaction, not every renewal on the original ID.
-    const requiredReference = subscription.provider === 'apple' && state.subscriptionStatus === 'canceled'
+    const transactionRevoked = subscription.provider === 'apple' && state.subscriptionStatus === 'canceled';
+    const observationOnly = transactionRevoked && !matchesProviderStateReference(subscription, state, 'providerChargeId');
+    const requiredReference = transactionRevoked && !observationOnly
       ? 'providerChargeId' as const
       : lookupReference;
-    return { state, liveStateObservedAt, requiredReference } as const;
+    return { state, liveStateObservedAt, requiredReference, observationOnly } as const;
   }
   const stored: CatalogSelection = { plan, price };
   const provider = requireProvider(deps, subscription.provider, 'fetchSubscription');
@@ -3700,12 +3703,18 @@ async function findCheckoutSessionByProviderRef(
   return null;
 }
 
-async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string) {
-  return deps.db.findOne<BillFnEntitlementSnapshot>({
+async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
+  const snapshot = await deps.db.findOne<BillFnEntitlementSnapshot>({
     model: TABLES.entitlementSnapshots,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
     namespace: deps.namespace
   });
+  // Storage uses null to clear columns. All projections expose absent optional fields the same way.
+  return snapshot && {
+    ...snapshot,
+    expiresAt: snapshot.expiresAt ?? undefined,
+    sourceEventId: snapshot.sourceEventId ?? undefined
+  };
 }
 
 async function findUsageMeter(deps: ServiceDeps, billingAccountId: string, resource: string) {
@@ -3944,9 +3953,7 @@ async function applyVerificationState(
   deps: ServiceDeps,
   input: ApplyVerificationStateInput | RetiredPriceStateInput
 ): Promise<ProjectionResult | null> {
-  if (!input.price && !reducesAccess(input.state)) {
-    return null;
-  }
+  const observing = !input.price && (input.observationOnly || !reducesAccess(input.state));
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -3972,7 +3979,7 @@ async function applyVerificationState(
     if (
       input.requiredReference &&
       (!baseSubscription || baseSubscription.provider !== input.subscription?.provider ||
-        !matchesProviderStateReference(baseSubscription, input.state, input.requiredReference) ||
+        !matchesProviderStateReference(baseSubscription, input.state, input.requiredReference, Boolean(input.price)) ||
         (!input.price && baseSubscription.providerSubscriptionId !== input.subscription.providerSubscriptionId))
     ) {
       // Retry only while this row still holds the reference that authorized revocation.
@@ -4004,6 +4011,9 @@ async function applyVerificationState(
     if (baseSubscription && order === 'reconcile') {
       // Never applied over the committed mutation; without a queue a failed read fails this call, so it is retried.
       await reconcileMutationWindowEvent(deps, baseSubscription, input);
+      return null;
+    }
+    if (observing && !input.liveStateObservedAt) {
       return null;
     }
 
@@ -4077,7 +4087,7 @@ async function applyVerificationState(
     };
 
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
-    const record: BillFnSubscription = {
+    const nextState: BillFnSubscription = {
       id: subscriptionId,
       billingAccountId: input.billingAccount.id,
       planKey,
@@ -4097,6 +4107,8 @@ async function applyVerificationState(
       canceledAt: input.state.subscriptionStatus === 'canceled' ? timestamp : baseSubscription?.canceledAt,
       trialEnd: baseSubscription?.trialEnd
     };
+    // A linked read may supersede a notice without changing the state that grants access.
+    const record = observing && baseSubscription ? { ...baseSubscription, metadata, updatedAt: timestamp } : nextState;
 
     if (baseSubscription) {
       // A reference this write drops is recorded as replaced before it, so no failure or interruption
@@ -4166,7 +4178,7 @@ async function applyVerificationState(
     });
   }
   // Whether this call records the row's lifecycle event (an import that accepts another run's state records it).
-  let recordLifecycle = !liveStateSuperseded;
+  let recordLifecycle = !liveStateSuperseded && !observing;
   if (input.importReference) {
     const settled = await settleImportBinding(deps, subscription, input.importReference, input.billingAccount.id, input.importAudit);
     subscription = settled.subscription;
@@ -6632,28 +6644,24 @@ async function applyParsedWebhookEvent(
 ) {
   const { subscription, billingAccount } = projection;
   const state = event.billingState;
+  const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt) : 'apply';
   const accessReduced = reducesAccess(state);
   const transactionScoped = accessReduced && (
     event.refund?.scope === 'transaction' || /^(REFUND|REFUND_DECLINED_RENEWAL|REVOKE)(\.|$)/.test(event.type) ||
     event.type.startsWith('refund.') || event.type.startsWith('dispute.')
   );
-  if (subscription && transactionScoped && !matchesProviderStateReference(subscription, state, 'providerChargeId')) {
+  const retired = subscription && !projection.price && event.signatureVerified;
+  const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
+  const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
+  if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
     return null;
   }
-  if (subscription && !projection.price && event.signatureVerified && accessReduced) {
-    const requiredReference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
-    if (!matchesProviderStateReference(subscription, state, requiredReference)) {
-      return null;
-    }
+  if (subscription && retired && requiredReference) {
     return applyVerificationState(deps, {
       billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId
     });
   }
-  if (
-    subscription &&
-    event.occurredAt &&
-    orderProviderEvent(subscription, event.occurredAt) === 'skip'
-  ) {
+  if (subscription && order === 'skip') {
     if (projection.price) await linkSkippedEventReferences(deps, subscription, state);
     deps.metrics.track('reconciliation.event.skipped', {
       provider: providerName,
@@ -6670,7 +6678,7 @@ async function applyParsedWebhookEvent(
     checkoutSession: projection.checkoutSession ?? undefined,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
-    requiredReference: subscription && transactionScoped ? 'providerChargeId' : undefined,
+    requiredReference: subscription ? requiredReference : undefined,
     occurredAt: event.occurredAt,
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId
@@ -6694,8 +6702,18 @@ function reducesAccess(state: VerifiedBillingState) {
   return state.subscriptionStatus !== 'pending' && entitlementStatus(state.subscriptionStatus) === 'inactive';
 }
 
-function matchesProviderStateReference(subscription: BillFnSubscription, state: VerifiedBillingState, field: ProviderStateReference) {
-  return Boolean(state[field] && state[field] === subscription[field]);
+function matchesProviderStateReference(
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState,
+  field: ProviderStateReference,
+  allowChargeLink = false
+) {
+  return Boolean(state[field] && (
+    state[field] === subscription[field] ||
+    // A configured-price event can complete a charge-only binding, as long as the charge still matches.
+    (allowChargeLink && field === 'providerSubscriptionId' && !subscription.providerSubscriptionId &&
+      state.providerChargeId && state.providerChargeId === subscription.providerChargeId)
+  ));
 }
 
 /**
