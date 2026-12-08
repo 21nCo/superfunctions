@@ -60,6 +60,7 @@ const HOUR_MS = 60 * MINUTE;
 const DAY = 24 * HOUR_MS;
 
 type ProviderState = { status: SubscriptionStatus; periodEnd: string; autoRenew: boolean; periodStart?: string; raw?: Record<string, unknown> };
+type FixtureEventType = 'subscription.updated' | 'refund.succeeded';
 
 function createProvider(state: ProviderState): BillFnProviderAdapter {
   const billingState = (providerSubscriptionId: string, status = state.status) => ({
@@ -102,14 +103,24 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
         providerSubscriptionId: string;
         status: SubscriptionStatus;
         occurredAt: string;
+        type: FixtureEventType;
       };
+      const state = billingState(event.providerSubscriptionId, event.status);
       return [{
         providerEventId: event.id,
-        type: 'subscription.updated',
+        type: event.type,
         signatureVerified: true,
         occurredAt: event.occurredAt,
-        providerSubscriptionId: event.providerSubscriptionId,
-        billingState: billingState(event.providerSubscriptionId, event.status),
+        ...(event.type === 'refund.succeeded' ? {
+          providerChargeId: state.providerChargeId,
+          refund: { scope: 'transaction' as const, outcome: 'succeeded' as const },
+          billingState: {
+            subscriptionStatus: event.status,
+            checkoutStatus: 'succeeded' as const,
+            providerChargeId: state.providerChargeId,
+            autoRenew: false
+          }
+        } : { providerSubscriptionId: event.providerSubscriptionId, billingState: state }),
         raw: event
       }];
     }
@@ -162,11 +173,11 @@ function setup(options: {
       const subscription = verified.data.subscription;
       return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
     },
-    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus) {
+    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus, type: FixtureEventType = 'subscription.updated') {
       return billfn.handleWebhook({
         provider: 'dodo',
         headers: new Headers(),
-        rawBody: JSON.stringify({ id, providerSubscriptionId, status, occurredAt: clock.current.toISOString() })
+        rawBody: JSON.stringify({ id, providerSubscriptionId, status, type, occurredAt: clock.current.toISOString() })
       });
     },
     snapshot() {
@@ -348,6 +359,30 @@ describe('account paid entitlements', () => {
     await Promise.all([1, 2].map(() => env.providerEvent('event_monthly_expired', monthly.providerSubscriptionId, 'expired')));
     expect(await env.snapshot()).toMatchObject(paid);
     expect(env.ofType('entitlement.changed')).toHaveLength(count);
+  });
+
+  it('revokes a linked lifetime purchase after its price is retired and projects the remaining paid source', async () => {
+    const prices = paidCatalog();
+    const env = setup({ catalog: prices });
+    const lifetime = await env.subscribe('nucleus', 'lifetime');
+    await env.subscribe('premium');
+    expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+
+    prices.plans[1]!.prices.pop();
+    env.advance(MINUTE);
+    await expect(env.providerEvent('event_full_refund', lifetime.providerSubscriptionId, 'canceled', 'refund.succeeded'))
+      .resolves.toMatchObject({ ok: true });
+    const monthly = {
+      planKey: 'premium', status: 'active', features: { premium: true },
+      limits: { storage: 9000 }, expiresAt: env.providerState.periodEnd
+    };
+    expect(await env.snapshot()).toMatchObject(monthly);
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(monthly);
+
+    env.advance(MINUTE);
+    await expect(env.providerEvent('event_later_activation', lifetime.providerSubscriptionId, 'active'))
+      .rejects.toMatchObject({ code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' });
+    expect(await env.snapshot()).toMatchObject(monthly);
   });
 
   it.each([['premium', 'nucleus'], ['nucleus', 'premium']])('uses catalog priority when %s activates before %s', async (first, second) => {

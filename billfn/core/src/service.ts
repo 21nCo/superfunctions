@@ -229,7 +229,7 @@ type ServiceDeps = {
 };
 type CatalogSelection = { plan: ReturnType<typeof requirePlan>; price: BillFnPriceDefinition };
 /** An event inside a committed mutation's window: its lifecycle key and the catalog price it names. */
-type WindowEvent = { providerEventId?: string; selection: CatalogSelection };
+type WindowEvent = { providerEventId?: string; selection?: CatalogSelection };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -277,6 +277,11 @@ type ApplyVerificationStateInput = {
    * leaves the row usable (`updateSubscriptionAfterImportAudit`).
    */
   importAudit?: (subscription: BillFnSubscription) => BillFnBillingEvent;
+};
+type RetiredPriceWebhookInput = Omit<ApplyVerificationStateInput, 'plan' | 'price' | 'subscription'> & {
+  plan?: undefined;
+  price?: undefined;
+  subscription: BillFnSubscription;
 };
 type ProjectionResult = {
   checkoutSession: BillFnCheckoutSession | undefined;
@@ -1777,7 +1782,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         const applied = await applyLiveProviderState(deps, {
           billingAccount: projection.billingAccount,
           plan: projection.plan,
-          price: projection.price,
+          price: projection.price ?? requirePriceById(projection.plan, projection.priceId),
           checkoutSession: projection.checkoutSession ?? undefined,
           subscription: projection.subscription ?? undefined,
           state,
@@ -3907,21 +3912,23 @@ function applyVerificationState(
 ): Promise<ProjectionResult>;
 function applyVerificationState(
   deps: ServiceDeps,
-  input: ApplyVerificationStateInput
+  input: ApplyVerificationStateInput | RetiredPriceWebhookInput
 ): Promise<ProjectionResult | null>;
 async function applyVerificationState(
   deps: ServiceDeps,
-  input: ApplyVerificationStateInput
+  input: ApplyVerificationStateInput | RetiredPriceWebhookInput
 ): Promise<ProjectionResult | null> {
   let baseSubscription =
     input.subscription ??
-    (await findSubscriptionByProviderRef(
-      deps,
-      input.price.provider,
-      input.state.providerSubscriptionId,
-      input.state.providerChargeId,
-      input.checkoutSession?.checkoutSessionId
-    ));
+    (input.price
+      ? await findSubscriptionByProviderRef(
+          deps,
+          input.price.provider,
+          input.state.providerSubscriptionId,
+          input.state.providerChargeId,
+          input.checkoutSession?.checkoutSessionId
+        )
+      : null);
   let subscription: BillFnSubscription | null = null;
   let timestamp = toIsoString(deps.now());
   let liveStateSuperseded = false;
@@ -3933,6 +3940,14 @@ async function applyVerificationState(
     input.providerEventId ?? input.committedAt ?? input.liveStateObservedAt ?? input.occurredAt ?? timestamp;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (
+      !input.price &&
+      (!baseSubscription || baseSubscription.provider !== input.subscription.provider ||
+        !matchesProviderStateReference(baseSubscription, input.state))
+    ) {
+      // Retry only while this row still holds the reference that authorized revocation.
+      return null;
+    }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
       throw importPendingConflict();
@@ -3953,7 +3968,7 @@ async function applyVerificationState(
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
-      await linkSkippedEventReferences(deps, baseSubscription, input.state);
+      if (input.price) await linkSkippedEventReferences(deps, baseSubscription, input.state);
       return null;
     }
     if (baseSubscription && order === 'reconcile') {
@@ -4005,16 +4020,20 @@ async function applyVerificationState(
     const merged = mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw);
     const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
+    // Catalog-free revocation keeps the current row's selection, including after a lost write.
+    const { planKey, priceId, provider } = input.price
+      ? { planKey: input.plan.planKey, priceId: input.price.priceId, provider: input.price.provider }
+      : baseSubscription ?? input.subscription;
     const previousKind = baseSubscription &&
-      baseSubscription.priceId === input.price.priceId &&
-      baseSubscription.provider === input.price.provider &&
-      baseSubscription.planKey === input.plan.planKey
+      baseSubscription.priceId === priceId &&
+      baseSubscription.provider === provider &&
+      baseSubscription.planKey === planKey
       ? storedPriceKind(baseSubscription)
       : undefined;
     const metadata = {
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
-      [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price.kind,
+      [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price?.kind,
       ...(providerStateAt
         ? {
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
@@ -4029,12 +4048,12 @@ async function applyVerificationState(
     const record: BillFnSubscription = {
       id: subscriptionId,
       billingAccountId: input.billingAccount.id,
-      planKey: input.plan.planKey,
-      priceId: input.price.priceId,
-      provider: input.price.provider,
-      providerSubscriptionId: input.state.providerSubscriptionId ?? baseSubscription?.providerSubscriptionId,
+      planKey,
+      priceId,
+      provider,
+      providerSubscriptionId: (input.price && input.state.providerSubscriptionId) ?? baseSubscription?.providerSubscriptionId,
       providerCheckoutId: input.checkoutSession?.providerCheckoutId ?? baseSubscription?.providerCheckoutId,
-      providerChargeId: input.state.providerChargeId ?? baseSubscription?.providerChargeId,
+      providerChargeId: (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId,
       status: input.state.subscriptionStatus,
       currentPeriodStart: input.state.currentPeriodStart ?? baseSubscription?.currentPeriodStart,
       currentPeriodEnd: input.state.currentPeriodEnd ?? baseSubscription?.currentPeriodEnd,
@@ -4095,7 +4114,7 @@ async function applyVerificationState(
       }
       const duplicate = await findSubscriptionByProviderRef(
         deps,
-        input.price.provider,
+        provider,
         input.state.providerSubscriptionId,
         input.state.providerChargeId,
         input.checkoutSession?.checkoutSessionId
@@ -4171,8 +4190,8 @@ async function applyVerificationState(
  * import creates one), so the import never writes its reference back onto a
  * row a writer took it from.
  */
-function reloadAfterLostWrite(deps: ServiceDeps, input: ApplyVerificationStateInput, subscription: BillFnSubscription) {
-  return input.importReference
+function reloadAfterLostWrite(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceWebhookInput, subscription: BillFnSubscription) {
+  return input.importReference && input.price
     ? findSubscriptionByProviderRef(deps, input.price.provider, input.importReference)
     : getSubscriptionById(deps, subscription.id);
 }
@@ -4198,7 +4217,7 @@ function providerStateTimeFor(
  */
 function linkLiveReadReferences(
   subscription: BillFnSubscription,
-  input: ApplyVerificationStateInput,
+  input: Pick<ApplyVerificationStateInput, 'state' | 'checkoutSession' | 'metadataDefaults'>,
   timestamp: string
 ): BillFnSubscription | null {
   const providerSubscriptionId = subscription.providerSubscriptionId ?? input.state.providerSubscriptionId;
@@ -6431,7 +6450,7 @@ async function resolveProjectionContextForProviderState(
     }
 
     const plan = requirePlan(deps.catalog, subscription.planKey);
-    const price = requirePriceById(plan, subscription.priceId);
+    const price = plan.prices.find((candidate) => candidate.priceId === subscription.priceId);
     const checkoutSession = await findCheckoutSessionByProviderRef(
       deps,
       input.provider,
@@ -6445,6 +6464,7 @@ async function resolveProjectionContextForProviderState(
       subscription,
       checkoutSession,
       plan,
+      priceId: subscription.priceId,
       price
     };
   }
@@ -6474,6 +6494,7 @@ async function resolveProjectionContextForProviderState(
     subscription: null,
     checkoutSession,
     plan,
+    priceId: checkoutSession.priceId,
     price
   };
 }
@@ -6575,12 +6596,24 @@ async function applyParsedWebhookEvent(
   event: ParsedProviderEvent & { billingState: VerifiedBillingState },
   projection: ProviderProjectionContext
 ) {
+  const { subscription, billingAccount } = projection;
+  const state = event.billingState;
+  const status = state.subscriptionStatus;
   if (
-    projection.subscription &&
-    event.occurredAt &&
-    orderProviderEvent(projection.subscription, event.occurredAt) === 'skip'
+    subscription && !projection.price && event.signatureVerified &&
+    (status === 'canceled' || status === 'expired' || status === 'failed') &&
+    matchesProviderStateReference(subscription, state)
   ) {
-    await linkSkippedEventReferences(deps, projection.subscription, event.billingState);
+    return applyVerificationState(deps, {
+      billingAccount, subscription, state, occurredAt: event.occurredAt, providerEventId: event.providerEventId
+    });
+  }
+  if (
+    subscription &&
+    event.occurredAt &&
+    orderProviderEvent(subscription, event.occurredAt) === 'skip'
+  ) {
+    if (projection.price) await linkSkippedEventReferences(deps, subscription, state);
     deps.metrics.track('reconciliation.event.skipped', {
       provider: providerName,
       providerEventId: event.providerEventId,
@@ -6588,11 +6621,12 @@ async function applyParsedWebhookEvent(
     });
     return null;
   }
+  const price = projection.price ?? requirePriceById(projection.plan, projection.priceId);
   const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, projection.subscription);
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
     plan: eventPrice?.plan ?? projection.plan,
-    price: eventPrice?.price ?? projection.price,
+    price: eventPrice?.price ?? price,
     checkoutSession: projection.checkoutSession ?? undefined,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
@@ -6608,6 +6642,13 @@ async function applyParsedWebhookEvent(
     });
   }
   return applied;
+}
+
+function matchesProviderStateReference(subscription: BillFnSubscription, state: VerifiedBillingState) {
+  return Boolean(
+    (state.providerSubscriptionId && state.providerSubscriptionId === subscription.providerSubscriptionId) ||
+    (state.providerChargeId && state.providerChargeId === subscription.providerChargeId)
+  );
 }
 
 /**
@@ -8057,9 +8098,9 @@ function withoutMutationWindow(metadata: Record<string, unknown> | undefined) {
 async function reconcileMutationWindowEvent(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
-  input: Pick<ApplyVerificationStateInput, 'state' | 'providerEventId' | 'plan' | 'price'>
+  input: ApplyVerificationStateInput | RetiredPriceWebhookInput
 ) {
-  const linked = await linkSkippedEventReferences(deps, subscription, input.state);
+  const linked = input.price ? await linkSkippedEventReferences(deps, subscription, input.state) : subscription;
   const readable = Boolean(deps.reconcileProviderState) && typeof deps.providers[linked.provider]?.fetchSubscription === 'function';
   deps.metrics.track(readable ? 'subscription.mutation.window_event' : 'subscription.mutation.window_event_unreconciled', {
     provider: linked.provider,
@@ -8068,7 +8109,7 @@ async function reconcileMutationWindowEvent(
   if (readable) {
     await deps.reconcileProviderState?.(linked, {
       providerEventId: input.providerEventId,
-      selection: { plan: input.plan, price: input.price }
+      selection: input.price ? { plan: input.plan, price: input.price } : undefined
     });
   }
 }
