@@ -119,6 +119,16 @@ describe('Select.Native', () => {
     expect(label.hasAttribute('for')).toBe(false);
   });
 
+  it("moves the label's for when the select's id changes", async () => {
+    render(SelectNativeHarness, {});
+    await settle();
+    const select = nativeSelect();
+    const label = screen.getByText('Duration').closest('label')!;
+    select.id = 'duration-select';
+    await settle();
+    expect(label.htmlFor).toBe('duration-select');
+  });
+
   it('keeps the live choice when the default option is rendered again', async () => {
     render(SelectNativeOwnOptionsHarness, { value: 'apple' });
     await settle();

@@ -629,7 +629,8 @@ export function observeUIFnNativeSelectOptions(element: unknown, onChange: () =>
     bindForm();
     run();
   }));
-  observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['value', 'data-uifn-key'] });
+  // `id` and `aria-labelledby` keep the label link current when either changes.
+  observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['value', 'data-uifn-key', 'id', 'aria-labelledby'] });
   const rebindEvents = ['change', 'focusin', 'pointerdown'] as const;
   for (const type of rebindEvents) select.addEventListener(type, bindForm);
   select.addEventListener('change', onChangeSettled);
