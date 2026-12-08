@@ -181,14 +181,11 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # An 8 vCPU, 32 GB Blacksmith runner: this job is the longest required check, and a full run takes about 11 minutes
-    # there against 30-48 on a GitHub-hosted runner. Blacksmith serves actions/cache (the npm and Turbo caches) from its
-    # own cache store, so the steps are the same as on a GitHub-hosted runner.
-    # The nightly run (schedule) uses the Latchkey runner (latchkey-large, 8 vCPU, 30 GB; about 2.3x slower than
-    # Blacksmith: 25.5 min against 11.2); pull request, push and manual runs stay on Blacksmith. The nightly run's Turbo
-    # cache entry goes to Latchkey's cache store, not Blacksmith's, so pull requests no longer restore it; the push runs
-    # to dev still save the entry they restore.
-    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    # Blacksmith (8 vCPU) keeps the required pull request check fast. The nightly run uses Latchkey (8 vCPU).
+    # Pushes and manual runs use GitHub-hosted runners (4 vCPU), pinned to the same Ubuntu 24.04 as Blacksmith.
+    runs-on: ${{ github.event_name == 'pull_request' && 'blacksmith-8vcpu-ubuntu-2404' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
+    # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
+    timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # switched on for the runner (Blacksmith offers one): a push run must run every task, never replay another run's.
     env:
@@ -269,11 +266,11 @@ jobs:
       # current and saves its entry even when a task failed. Every other run (a push, the nightly run, a manual run)
       # replays nothing, because the release CI gate needs every task run on the release commit: it sets the restored
       # entries aside, runs every selected task while Turbo writes the cache, then merges back the set-aside entries for
-      # current hashes the run did not rewrite, so the entry it saves, which pull requests restore, holds every task and
-      # not only those the run selected. It saves only when every step passed, so a failed run leaves the last complete
-      # entry in place. `--cache=local:w` is not used for this: each step would then rebuild every `^build` instead of
-      # reading the Build step's results. The Node major and the job are in the key, so another Node version or job
-      # never reuses an entry.
+      # current hashes the run did not rewrite. It saves only when every step passed, so a failed run leaves the last
+      # complete entry in place. Each runner provider serves actions/cache from its own store, so Blacksmith pull
+      # requests can reuse entries from earlier runs of the same pull request. `--cache=local:w` would make each step
+      # rebuild every `^build` instead of reading the Build step's results. The Node major and the job are in the key,
+      # so another Node version or job never reuses an entry.
       - name: Turbo cache key
         id: turbo-cache-key
         run: echo "prefix=turbo-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
@@ -335,8 +332,8 @@ jobs:
           node scripts/turbo-cache-merge.mjs --record typecheck --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
 
-      # Four packages' tests at a time on the 8 vCPU runner (two on the 4 vCPU GitHub-hosted runner before), so the
-      # concurrent Vitest pools don't oversubscribe it. The filters exclude every DevFn package, even on a full run: the
+      # Run four packages at a time on the 8 vCPU runners, and two packages with one Vitest worker each on
+      # GitHub-hosted runners. The filters exclude every DevFn package, even on a full run: the
       # DevFn tests job runs those. scripts/ci-vitest-junit.mjs, loaded into every Node process of the step, makes each
       # Vitest run also write a JUnit report under test-results/vitest-junit/ without changing its console output; the
       # next step uploads them, and javascript-test-results.yml reports them to Depot. A task Turbo replays from its cache
@@ -346,9 +343,15 @@ jobs:
         if: needs.plan.outputs.has_js_test == 'true'
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+          TEST_CONCURRENCY: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') && 4 || 2 }}
         run: |
+          if [ "$TEST_CONCURRENCY" = 2 ]; then
+            # Vitest 1–3 use separate pool limits and can default to more than one minimum worker.
+            export VITEST_MAX_THREADS=1 VITEST_MIN_THREADS=1 VITEST_MAX_FORKS=1 VITEST_MIN_FORKS=1
+            export VITEST_MAX_WORKERS=1
+          fi
           status=0
-          ./node_modules/.bin/turbo run test --concurrency=4 --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
+          ./node_modules/.bin/turbo run test --concurrency="$TEST_CONCURRENCY" --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
           node scripts/turbo-cache-merge.mjs --record test --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
 
