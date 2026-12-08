@@ -53,7 +53,7 @@ const publishedTitles = new Map([
   ["creative commons attribution 4.0 international", "CC-BY-4.0"],
   ["sil open font license 1.1", "OFL-1.1"],
 ]);
-const nonCommercialText = /\b(?:non[ -]?commercial|not for commercial use)\b/i;
+const nonCommercialText = /\b(?:non[\s_-]*commercial|not[\s_-]+for[\s_-]+commercial[\s_-]+use)\b/i;
 
 function licenseIdentifier(value?: string): string | null {
   return value?.trim() ? value : null;

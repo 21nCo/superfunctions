@@ -68,6 +68,7 @@ describe("checkLicenses", () => {
   it.each([
     "GPL-3.0", "AGPL-3.0-only", "MIT OR Apache-2.0", "LicenseRef-example",
     "DocumentRef-NC-Archive:LicenseRef-Permissive", "MIT WITH DocumentRef-NC-Archive:AdditionRef-Example",
+    "DocumentRef-Not-For-Commercial-Use:LicenseRef-Example",
   ])(
     "allows an exact opt-in for %s", (spdx) => {
       const icons = [icon("fixture", spdx)];
@@ -79,7 +80,7 @@ describe("checkLicenses", () => {
   it.each([
     "CC-BY-NC-4.0", "(CC-BY-NC-SA-4.0 OR MIT)", "PolyForm-Noncommercial-1.0.0",
     "MIT OR NCGL-UK-2.0", "Creative Commons Attribution-NonCommercial 4.0 International",
-    "MIT OR (not for commercial use)", "NOASSERTION", "MIT OR NOASSERTION", "UNLICENSED", "MIT AND UNLICENSED", " ",
+    "MIT OR (not for commercial use)", "not-for-commercial-use", "MIT OR not_for_commercial_use", "NOASSERTION", "MIT OR NOASSERTION", "UNLICENSED", "MIT AND UNLICENSED", " ",
   ])(
     "refuses %j even when listed",
     (spdx) => {
