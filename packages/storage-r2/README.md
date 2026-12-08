@@ -50,6 +50,9 @@ bucket to enable presigned URLs and signed multipart uploads alongside the
 binding. With only a binding, those capabilities are disabled and their methods
 reject with `STORAGE_CAPABILITY_UNSUPPORTED`.
 
+Use `R2StorageConfig` for credentials with an optional binding, and
+`R2BindingStorageConfig` for a binding-only configuration.
+
 ## S3 API behaviour
 
 - Requests use path-style addressing:

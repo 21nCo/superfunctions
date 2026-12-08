@@ -50,10 +50,13 @@ interface R2S3Options {
 
 type R2S3Config = Partial<R2Credentials> & R2S3Options;
 
-export type R2StorageConfig = R2S3Options & (
-  | (R2Credentials & { binding?: R2BucketBinding })
-  | ({ [Field in keyof R2Credentials]?: never } & { binding: R2BucketBinding })
-);
+export interface R2StorageConfig extends R2Credentials, R2S3Options {
+  binding?: R2BucketBinding;
+}
+
+export type R2BindingStorageConfig = R2S3Options & {
+  [Field in keyof R2Credentials]?: never;
+} & { binding: R2BucketBinding };
 
 /**
  * Bounded retry for transient failures: network errors (including a response
@@ -222,7 +225,7 @@ function emptyStream(): ReadableStream {
 }
 
 /** Cloudflare R2 storage via a Workers binding, the SigV4 S3 API, or both. */
-export function createR2StorageAdapter(config: R2StorageConfig): StorageAdapter {
+export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorageConfig): StorageAdapter {
   const { binding } = config;
   if (binding === undefined) return createS3Adapter(config);
   if (!binding || !(['head', 'get', 'put', 'delete', 'createMultipartUpload'] as const).every(
