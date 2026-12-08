@@ -91,6 +91,11 @@ describe("CLI OAuth authentication", () => {
     return auth;
   }
 
+  function loggedInAccessOnlyAuth(overrides?: Partial<CliAuthOptions>) {
+    provider.state.accessOnly = true;
+    return loggedInAuth(overrides);
+  }
+
   async function loggedInWithKeychain() {
     const memory = memoryKeychain();
     const onRevocationWarning = vi.fn();
@@ -124,6 +129,11 @@ describe("CLI OAuth authentication", () => {
   async function expectRefreshRequiresLogin() {
     await expect(createCliAuth(options).getAccessToken()).rejects.toMatchObject({ code: "login_required" });
     expect(provider.state.refreshRequests).toBe(1);
+  }
+
+  async function expectLoginRequiredWithLiveBearer(auth: CliAuth) {
+    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
   }
 
   function expectLocalProfileRemovedWithoutRevocation() {
@@ -425,6 +435,30 @@ describe("CLI OAuth authentication", () => {
     expect(file.listProfiles()).toEqual(["existing"]);
   });
 
+  it("uses the private file without recording native cleanup when the keychain cannot be reached", async () => {
+    const unavailable = vi.fn(async () => { throw new Error("test-keychain-unavailable"); });
+    const mutate = vi.fn(unavailable);
+    const onRevocationWarning = vi.fn();
+    const { stderr, expectNoStdout } = captureOutput();
+    const auth = await loggedInAuth({
+      keychain: { get: unavailable, set: mutate, delete: mutate }, onRevocationWarning,
+    });
+    for (let reads = 0; reads < 2; reads++) {
+      await expect(auth.getAccessToken()).resolves.toBe(initialAccessToken);
+    }
+    await expectReplacementLogin(auth);
+
+    const file = credentials();
+    expect(file.getProfile("clifn-oauth").backend).toBe("clifn-oauth-file-base64-v1");
+    expectPrivateFile(file.path);
+    await expectLoggedOutAndRevoked(auth, replacementAccessToken);
+    expect(file.listProfiles()).toEqual([]);
+    expect(mutate).not.toHaveBeenCalled();
+    expect(onRevocationWarning).not.toHaveBeenCalled();
+    for (const [message] of stderr.mock.calls) expect(message).toMatch(/^Open .+ to sign in\.\n$/u);
+    expectNoStdout();
+  });
+
   it("preserves a legacy profile under the reserved name and stops login before contacting the issuer", async () => {
     const file = credentials();
     const legacy = { backend: "https://example.test", key: "test-user-profile" };
@@ -501,15 +535,11 @@ describe("CLI OAuth authentication", () => {
     // Some backends can report a failure after writing the credential.
     const save = keychain.set.getMockImplementation()!;
     const original = credentials().getProfile("clifn-oauth").key;
-    const read = keychain.get.getMockImplementation()!;
     keychain.set.mockImplementation(async (service, account, value) => {
       await save(service, account, value);
       if (account === original) return;
+      keychain.get.mockRejectedValue(new Error("test-keychain-read-failure"));
       throw new Error("test-keychain-write-failure");
-    });
-    keychain.get.mockImplementation(async (service, account) => {
-      if (account === original) return read(service, account);
-      throw new Error("test-keychain-read-failure");
     });
     failKeychainDelete(keychain);
 
@@ -720,8 +750,7 @@ describe("CLI OAuth authentication", () => {
   });
 
   it("attempts revocation before clearing an access-only session that needs renewal", async () => {
-    provider.state.accessOnly = true;
-    const auth = await loggedInAuth();
+    const auth = await loggedInAccessOnlyAuth();
     await expectRenewalClearsSession(auth);
     expect(provider.state.refreshRequests).toBe(0);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
@@ -735,8 +764,7 @@ describe("CLI OAuth authentication", () => {
 
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "login_required" });
     const reader = createCliAuth(options);
-    await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expectLoginRequiredWithLiveBearer(reader);
     provider.state.accessRevocationError = undefined;
     await expectLoggedOutAndRevoked(reader, initialAccessToken);
     expect(provider.state.revocations).toEqual([initialAccessToken]);
@@ -788,8 +816,7 @@ describe("CLI OAuth authentication", () => {
     const auth = await loggedInAuth();
     provider.state.failRevocation = initialRefreshToken;
     await expect(auth.login(login)).rejects.toMatchObject({ code: "temporarily_unavailable" });
-    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expectLoginRequiredWithLiveBearer(auth);
     expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
     provider.state.failRevocation = false;
     await expectLoggedOutAndRevoked(auth, initialAccessToken);
@@ -891,23 +918,20 @@ describe("CLI OAuth authentication", () => {
   });
 
   it("clears an access-only session and reports unsupported revocation", async () => {
-    provider.state.accessOnly = true;
-    const auth = await loggedInAuth();
+    const auth = await loggedInAccessOnlyAuth();
     provider.state.accessRevocationError = "temporarily_unavailable";
     await expect(auth.logout()).rejects.toMatchObject({ code: "temporarily_unavailable" });
     await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
 
     provider.state.accessRevocationError = "unsupported_token_type";
     await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unsupported" });
-    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expectLoginRequiredWithLiveBearer(auth);
     await expect(auth.logout()).resolves.toBeUndefined();
   });
 
   it("reports unsupported access-only revocation when installing a replacement grant", async () => {
-    provider.state.accessOnly = true;
     const onRevocationWarning = vi.fn();
-    const auth = await loggedInAuth({ onRevocationWarning });
+    const auth = await loggedInAccessOnlyAuth({ onRevocationWarning });
     provider.state.accessOnly = false;
     provider.state.accessRevocationError = "unsupported_token_type";
 

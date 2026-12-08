@@ -22,7 +22,9 @@ export interface CliAuthOptions {
   appName: string;
   /** Override the CLI-13 path inputs, for an isolated environment or tests. */
   paths?: { env?: NodeJS.ProcessEnv; homedir?: string };
-  /** The OS keychain is the default. Pass false to use the per-app file. */
+  /** The OS keychain is the default. If it cannot be read before a new native write,
+   * the session uses the private per-app file without attempting the write.
+   * Pass false to disable keychain access. */
   keychain?: CliAuthKeychain | false;
   fetch?: typeof fetch;
   /** Defaults to writing the verification URI and user code to stderr. */

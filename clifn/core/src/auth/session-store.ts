@@ -195,12 +195,16 @@ export function createSessionStore(
     throw new KeychainAccessError();
   }
 
+  function keychainEntryMissing(key: string): Promise<boolean> {
+    return useKeychain(async (backend) => (await backend.get(service, key)) === null).catch(() => false);
+  }
+
   async function deleteKeychainEntry(key: string): Promise<boolean> {
     try {
       await useKeychain((backend) => backend.delete(service, key));
       return true;
     } catch {
-      return useKeychain(async (backend) => (await backend.get(service, key)) === null).catch(() => false);
+      return keychainEntryMissing(key);
     }
   }
 
@@ -260,8 +264,8 @@ export function createSessionStore(
       const useFile = forceFile || (preserveBackend && previous.active?.backend === fileBackend);
       const backend = useFile ? undefined : await resolveKeychain();
       let profile = fileProfile(value);
-      if (backend) {
-        const key = randomUUID();
+      const key = randomUUID();
+      if (backend && await keychainEntryMissing(key)) {
         // Journal the candidate before calling the keychain. A failed set or
         // an interrupted pointer switch can leave the candidate in the keychain.
         previous.retiredKeys.push(key);
