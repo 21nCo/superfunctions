@@ -1,0 +1,33 @@
+clifn/core/CHANGELOG.md
+  s_79ecff1a9a0c10::t_549ef8ab9db7a7 5
+clifn/core/README.md
+  s_79ecff1a9a0c10::t_c6961bd72ebd6e 48,56-57,68,72,120-123
+clifn/docs/content/docs/getting-started.md
+  s_79ecff1a9a0c10::t_d5bf434165ab86 36
+clifn/docs/content/docs/index.md
+  s_79ecff1a9a0c10::t_30fecb907bf5be 17
+clifn/docs/content/docs/json-output.md
+  s_79ecff1a9a0c10::t_00d34fa766ca7d 35-37,41
+clifn/docs/content/docs/meta.json
+  s_79ecff1a9a0c10::t_6bf4c71beffe56 7
+clifn/docs/content/docs/reference/exports.md
+  s_79ecff1a9a0c10::t_0319596aae5cb7 24
+clifn/docs/content/docs/update-checks.md
+  s_79ecff1a9a0c10::t_493385e300a41a 37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ea6ff20e0cb4350e8e664bee529d29ae6ffeb5d",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

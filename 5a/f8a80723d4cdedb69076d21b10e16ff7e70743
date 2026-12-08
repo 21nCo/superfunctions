@@ -1,0 +1,21 @@
+iconfn/typescript/scripts/examples-check.mjs
+  s_79ecff1a9a0c10::t_f2a55ac6744b5a 10,16-19,29
+.github/workflows/iconfn-node20.yml
+  s_79ecff1a9a0c10::t_f2a55ac6744b5a 5,8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5af8a80723d4cdedb69076d21b10e16ff7e70743",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

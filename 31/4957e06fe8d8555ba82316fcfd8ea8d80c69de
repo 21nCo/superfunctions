@@ -1,0 +1,31 @@
+iconfn/typescript/scripts/packed-consumer.mjs
+  s_79ecff1a9a0c10::t_1270aee70aef2a 8,182-183,201
+iconfn/typescript/scripts/tree-shake-check.mjs
+  s_79ecff1a9a0c10::t_1270aee70aef2a 25-34,36-37
+iconfn/typescript/scripts/examples-check.mjs
+  s_79ecff1a9a0c10::t_1270aee70aef2a 9,11-30,61-62,66
+iconfn/typescript/README.md
+  s_79ecff1a9a0c10::t_1270aee70aef2a 273-280
+.github/workflows/iconfn-node20.yml
+  s_79ecff1a9a0c10::t_1270aee70aef2a 1-34
+iconfn/typescript/turbo.json
+  s_79ecff1a9a0c10::t_1270aee70aef2a 7
+iconfn/bare/README.md
+  s_79ecff1a9a0c10::t_5bb42617a77721 320-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "314957e06fe8d8555ba82316fcfd8ea8d80c69de",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
