@@ -208,7 +208,8 @@ export async function tokenResponse(
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }
   const credentials = { accessToken: access_token, refreshToken: refresh_token ?? previousRefreshToken };
-  if (grantedScopes.some((scope) => includesCredential(scope, credentials))) {
+  if ((typeof scope === "string" && includesCredential(scope, credentials)) ||
+      grantedScopes.some((granted) => includesCredential(granted, credentials))) {
     await revokeInvalidGrant?.(credentials);
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }

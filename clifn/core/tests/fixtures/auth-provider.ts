@@ -22,7 +22,7 @@ export async function startAuthProvider() {
     deviceLifetime: 40,
     refreshRequests: 0,
     resourceRequests: 0,
-    refreshError: undefined as "expired" | "temporarily_unavailable" | "unknown" | undefined,
+    refreshError: undefined as "expired" | "server_error" | "temporarily_unavailable" | "unknown" | undefined,
     beforeRefreshResponse: undefined as (() => Promise<void>) | undefined,
     loseRefreshResponse: false,
     failRevocation: false as boolean | string,
@@ -31,6 +31,8 @@ export async function startAuthProvider() {
     firstRefreshToken: initialRefreshToken,
     responseScope: "memotron:read",
     loginResponseOverrides: {} as Record<string, unknown>,
+    refreshResponseOverrides: {} as Record<string, unknown>,
+    independentRevocation: false,
     rotateRefreshToken: true,
     revocations: [] as string[],
     codeExchanges: 0,
@@ -115,7 +117,8 @@ export async function startAuthProvider() {
       }
       state.revocations.push(token);
       const grant = refreshGrants.get(token);
-      if (grant) grant.revoked = true;
+      if (grant && state.independentRevocation) refreshGrants.delete(token);
+      else if (grant) grant.revoked = true;
       else accessGrants.delete(token);
       response.writeHead(200).end();
       return;
@@ -163,13 +166,16 @@ export async function startAuthProvider() {
           return;
         }
         if (state.refreshError) {
-          grantError(state.refreshError, 503);
+          grantError(state.refreshError, state.refreshError === "server_error" ? 500 : 503);
           return;
         }
-        if (state.rotateRefreshToken) grant.refreshToken = `test-refresh-token-${state.refreshRequests}`;
+        if (state.rotateRefreshToken) {
+          if (state.independentRevocation) refreshGrants.delete(refreshToken);
+          grant.refreshToken = `test-refresh-token-${state.refreshRequests}`;
+        }
         await state.beforeRefreshResponse?.();
         if (state.loseRefreshResponse) response.destroy();
-        else tokens(`test-access-token-${state.refreshRequests}`, grant, state.rotateRefreshToken);
+        else tokens(`test-access-token-${state.refreshRequests}`, grant, state.rotateRefreshToken, state.refreshResponseOverrides);
         return;
       }
       default:
@@ -185,6 +191,10 @@ export async function startAuthProvider() {
   return {
     issuer,
     state,
+    hasActiveRefreshToken(refreshToken: string) {
+      const grant = refreshGrants.get(refreshToken);
+      return grant !== undefined && !grant.revoked && grant.refreshToken === refreshToken;
+    },
     revokeGrant(accessToken: string) {
       const grant = accessGrants.get(accessToken);
       if (!grant) throw new Error("Fixture grant does not exist");

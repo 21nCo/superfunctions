@@ -18,6 +18,7 @@ export interface Session extends OAuthClient, OAuthTokens {
   account: string | null;
   previousAccessTokenHash?: string;
   refreshPending?: true;
+  pendingAccessToken?: string;
 }
 
 export type ReportCleanup = (warning?: CliAuthError) => void;
@@ -37,7 +38,7 @@ function storedSession(value: string): Session {
     const data = requireObject(JSON.parse(value));
     const {
       issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
-      previousAccessTokenHash, refreshPending,
+      previousAccessTokenHash, refreshPending, pendingAccessToken,
     } = data;
     if (typeof issuer === "string" && typeof clientId === "string" &&
         (resource === undefined || typeof resource === "string") && isBearer(accessToken) &&
@@ -46,10 +47,11 @@ function storedSession(value: string): Session {
         isScopes(scopes) && (account === null || typeof account === "string") &&
         (previousAccessTokenHash === undefined ||
           (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
-        (refreshPending === undefined || refreshPending === true)) {
+        (refreshPending === undefined || refreshPending === true) &&
+        (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken)))) {
       return {
         issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
-        previousAccessTokenHash, refreshPending,
+        previousAccessTokenHash, refreshPending, pendingAccessToken,
       };
     }
   } catch {
@@ -110,6 +112,15 @@ export function createSessionStore(
     throw new CliAuthError("credential_profile_conflict", 'The "clifn-oauth" profile is reserved for CLI OAuth.');
   }
 
+  function isCurrentProfile(profile: CredentialProfile): boolean {
+    try {
+      const current = readProfile();
+      return current?.backend === profile.backend && current.key === profile.key;
+    } catch {
+      return false;
+    }
+  }
+
   async function useKeychain<T>(operation: (backend: CliAuthKeychain) => Promise<T>): Promise<T> {
     try {
       const backend = await resolveKeychain();
@@ -120,11 +131,15 @@ export function createSessionStore(
     throw new KeychainAccessError();
   }
 
-  async function deleteKeychainEntry(profile?: CredentialProfile): Promise<CliAuthError | undefined> {
+  async function deleteKeychainEntry(profile?: CredentialProfile, unconfirmedWrite = false): Promise<CliAuthError | undefined> {
     if (profile?.backend !== keychainBackend) return;
     try {
       await useKeychain((backend) => backend.delete(service, profile.key));
     } catch {
+      if (unconfirmedWrite) {
+        const value = await useKeychain((backend) => backend.get(service, profile.key)).catch(() => null);
+        if (value === null) return;
+      }
       return new CliAuthError("keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`);
     }
   }
@@ -148,10 +163,11 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async replace(session: Session, reportCleanup: ReportCleanup, { forceFile = false } = {}) {
+    async replace(session: Session, reportCleanup: ReportCleanup, { forceFile = false, preserveBackend = false } = {}) {
       const previous = readProfile();
       const value = JSON.stringify(session);
-      const backend = forceFile ? undefined : await resolveKeychain();
+      const useFile = forceFile || (preserveBackend && previous?.backend === fileBackend);
+      const backend = useFile ? undefined : await resolveKeychain();
       let profile = fileProfile(value);
       if (backend) {
         const key = randomUUID();
@@ -160,14 +176,17 @@ export function createSessionStore(
           await backend.set(service, key, value);
           profile = pointer;
         } catch {
-          reportCleanup(await deleteKeychainEntry(pointer));
+          reportCleanup(await deleteKeychainEntry(pointer, true));
         }
       }
       try {
         await write(profile);
       } catch (error) {
-        reportCleanup(await deleteKeychainEntry(profile));
-        throw error;
+        // A file-lock release can fail after the atomic pointer write has committed.
+        if (!isCurrentProfile(profile)) {
+          reportCleanup(await deleteKeychainEntry(profile));
+          throw error;
+        }
       }
       reportCleanup(await deleteKeychainEntry(previous));
     },
