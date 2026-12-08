@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
 ## 0.0.18
 
 - Regenerate the catalog for the updated profile persistence dependencies.
