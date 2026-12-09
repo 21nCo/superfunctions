@@ -46,6 +46,20 @@ afterEach(() => {
 });
 
 describe("iconfn check", () => {
+  it("credits families that share artwork and validates family-only sprite exports", async () => {
+    file("src/app.tsx", "import { resolveSymbol } from '$lib/sprite';\nexport const app = <Tile icon=\"test:shared\" />;");
+    expect(await run("--json")).toBe(1);
+    expect(output().missing).toContainEqual(expect.objectContaining({ name: "resolveSymbol" }));
+    const icons = ["Home", "Star"].map((name) => ({
+      name, default: "outline", variants: { outline: `test:${name.toLowerCase()}`, solid: "test:shared" },
+    }));
+    for (const entries of [icons, [...icons].reverse()]) {
+      configure({ icons: entries });
+      expect(await run("--json", "--unused-fail")).toBe(0);
+      expect(output()).toEqual({ missing: [], unused: [], unknown: [] });
+    }
+  });
+
   it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {
     const path = `src/app.${extension}`;
     const imports = [

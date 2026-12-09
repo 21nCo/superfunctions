@@ -12,6 +12,10 @@ export interface IconStyleFamily {
 
 export type IconEntry = string | { icon: string; name: string } | IconStyleFamily;
 
+export function isIconStyleFamily(item: IconEntry): item is IconStyleFamily {
+  return typeof item === "object" && "variants" in item;
+}
+
 export interface IconFnConfig {
   $schema?: string;
   icons: IconEntry[];
@@ -48,7 +52,7 @@ function validateComponentNames(icons: IconFnConfig["icons"], path: string): voi
   icons.forEach((item, index) => {
     const name = componentName(item);
     const location = `${path} $/icons/${index}`;
-    if (typeof item === "object" && "variants" in item && !Object.hasOwn(item.variants, item.default)) {
+    if (isIconStyleFamily(item) && !Object.hasOwn(item.variants, item.default)) {
       throw new Error(`${location}/default: "${item.default}" must be defined in variants`);
     }
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
@@ -168,9 +172,9 @@ export function loadConfig(path: string): LoadedIconFnConfig {
 }
 
 export function iconReference(item: IconFnConfig["icons"][number]): string {
-  return typeof item === "string" ? item : "variants" in item ? item.variants[item.default] : item.icon;
+  return typeof item === "string" ? item : isIconStyleFamily(item) ? item.variants[item.default] : item.icon;
 }
 
 export function iconReferences(item: IconEntry): string[] {
-  return typeof item === "object" && "variants" in item ? Object.values(item.variants) : [iconReference(item)];
+  return isIconStyleFamily(item) ? Object.values(item.variants) : [iconReference(item)];
 }

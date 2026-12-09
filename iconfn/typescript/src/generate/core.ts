@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { componentName, iconReference, iconReferences, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
@@ -33,7 +33,7 @@ export async function generate(
   if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.flatMap(iconReferences), resolver.pin);
   const resolved = config.icons.map((item, index) => {
     const name = componentName(item);
-    if (typeof item !== "object" || !("variants" in item)) {
+    if (!isIconStyleFamily(item)) {
       return { name, icon: resolver.resolve(iconReference(item))! };
     }
     const variants = Object.fromEntries(Object.keys(item.variants).sort().map((variant) => {

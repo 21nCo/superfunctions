@@ -7,6 +7,7 @@ import { compile } from "svelte/compiler";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { IconFnConfig, IconStyleFamily } from "../src/config.js";
+import { listIcons } from "../src/catalog.js";
 import { generate } from "../src/generate/core.js";
 import { fixtureSet, linkFixturePackage } from "./fixtures/icon-set.js";
 
@@ -70,6 +71,8 @@ it("pins all artwork, keeps legacy exports and produces the same sheet regardles
   const lock = read("iconfn.lock.json");
   const snapshot = JSON.parse(lock).configs["iconfn.config.json"];
   expect(Object.keys(snapshot.icons)).toEqual(refs);
+  expect(listIcons(config, () => {}).configuredIcons.filter(({ componentName }) => componentName === "Bookmark"))
+    .toEqual(Object.values(bookmark.variants).map((icon) => ({ icon, componentName: "Bookmark" })));
   writeConfig([{ ...bookmark, variants: Object.fromEntries(Object.entries(bookmark.variants).reverse()) }, heart, "ph:heart"]);
   await generate(config, { check: true });
   expect(read("iconfn.lock.json")).toBe(lock);
@@ -100,7 +103,7 @@ it("types per-icon React variants and renders omitted, explicit and legacy varia
     'void <Icon name="heart" variant="outline" />;',
   ].join("\n"));
   execFileSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "--strict", "--skipLibCheck", "--target", "es2022",
+    require.resolve("typescript/bin/tsc"), "--strict", "--noUncheckedIndexedAccess", "--skipLibCheck", "--target", "es2022",
     "--module", "node16", "--jsx", "react-jsx", "--outDir", "compiled", "App.tsx",
   ], childOptions());
   const output = execFileSync(process.execPath, ["-e", [

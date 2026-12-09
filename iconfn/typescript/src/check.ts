@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, iconReferences, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -15,7 +15,7 @@ const targetSupportExports = {
   react: ["IconName"],
   svelte: ["IconName"],
   svg: ["IconName"],
-  sprite: ["IconName", "IconVariant", "iconSizes", "spriteUrl", "resolveSymbol"],
+  sprite: ["IconName", "iconSizes", "spriteUrl"],
 } satisfies Record<IconFnConfig["targets"][number]["framework"], string[]>;
 
 interface TargetExports {
@@ -23,13 +23,18 @@ interface TargetExports {
   support: Set<string>;
 }
 
-function configuredImports(targets: IconFnConfig["targets"]): Map<string, TargetExports> {
+function configuredImports({ icons, targets }: IconFnConfig): Map<string, TargetExports> {
   const imports = new Map<string, TargetExports>();
+  const hasFamilies = icons.some(isIconStyleFamily);
   for (const { framework, importPath } of targets) {
     if (importPath === undefined) continue;
     const exports = imports.get(importPath) ?? { components: false, support: new Set<string>() };
     exports.components ||= framework !== "sprite";
     for (const name of targetSupportExports[framework]) exports.support.add(name);
+    if (framework === "sprite" && hasFamilies) {
+      exports.support.add("IconVariant");
+      exports.support.add("resolveSymbol");
+    }
     imports.set(importPath, exports);
   }
   return imports;
@@ -91,8 +96,15 @@ export function checkIcons(configPath: string): CheckResult {
   const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
   const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
   const refs = new Set(components.values());
-  const defaultByRef = new Map(config.icons.flatMap((icon) => iconReferences(icon).map((ref) => [ref, iconReference(icon)])));
-  const imports = configuredImports(config.targets);
+  const defaultsByRef = new Map<string, Set<string>>();
+  for (const icon of config.icons) {
+    for (const ref of iconReferences(icon)) {
+      const defaults = defaultsByRef.get(ref) ?? new Set<string>();
+      defaults.add(iconReference(icon));
+      defaultsByRef.set(ref, defaults);
+    }
+  }
+  const imports = configuredImports(config);
   const sprites = spriteImports(configDir, configPath, config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
     stringProps: new Set(config.check?.stringProps) };
@@ -138,11 +150,11 @@ export function checkIcons(configPath: string): CheckResult {
           continue;
         }
         const exports = module === undefined ? undefined : imports.get(module);
-        const ref = kind === "import" ? (exports?.components ? components.get(name) : undefined)
-          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : defaultByRef.get(name);
-        if (!ref && exports?.support.has(name)) continue;
-        if (ref) used.add(ref);
-        else result.missing.push({ ...location, name });
+        const refs = kind === "import" ? (exports?.components ? components.get(name) : undefined)
+          : kind === "sprite" ? symbols.get(name) : defaultsByRef.get(name);
+        if (typeof refs === "string") used.add(refs);
+        else if (refs) for (const ref of refs) used.add(ref);
+        else if (!exports?.support.has(name)) result.missing.push({ ...location, name });
       }
     }
   }
