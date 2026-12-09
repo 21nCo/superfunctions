@@ -13,7 +13,7 @@ const exec = promisify(execFile);
 const roots: string[] = [];
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-test-")); roots.push(root);
-  await exec("git", ["init", "-q", root]);
+  await exec("git", ["init", "-q", "--template=", root]);
   await writeFile(path.join(root, "README.md"), "fixture\n");
   await writeFile(path.join(root, ".gitattributes"), "README.md export-ignore\n");
   await exec("git", ["add", "."], { cwd: root });
@@ -21,7 +21,7 @@ async function fixture() {
   const head = (await exec("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
   return { root, head, store: new FileArtifactStore(path.join(root, "artifacts")) };
 }
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); delete process.env.REVIEWFN_TEST_SECRET; });
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))); delete process.env.REVIEWFN_TEST_SECRET; });
 it("initializes defaults without overwriting", async () => {
   const { root } = await fixture();
   expect(await initializeConfiguration(root)).toHaveLength(2);
