@@ -183,6 +183,14 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
     invariant(hit instanceof HTMLElement && clipped.contains(hit), 'ContextMenu hover moved the action away from the pointer');
     hit.click();
     invariant(controller.state.selectedItem === clipped.dataset.value, 'ContextMenu click did not select the hovered action');
+
+    controller.actions.setItems(items.map((item) => ({ ...item, disabled: item.id !== lastAction.dataset.value })));
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, key: 'F10', shiftKey: true }));
+    invariant(await waitUntil(() => (
+      controller.state.open && document.activeElement === lastAction && content.scrollTop > 0
+        && lastAction.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1
+    )), 'ContextMenu keyboard open did not reveal the first enabled action');
   }
   controller.actions.close();
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);

@@ -264,8 +264,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         const current = controller.getState();
         if (destroyed || !current.open || current.activeItem !== activeItem) return;
         const target = itemElement(activeItem);
-        if (!target || scope.getActiveElement() === target) return;
-        target.focus({ preventScroll: true });
+        if (!target) return;
+        if (scope.getActiveElement() !== target) target.focus({ preventScroll: true });
 
         if (!keyDown || keyDown !== contextMenuKeyDown) return;
         const menu = content();
@@ -283,8 +283,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
   const releaseKeyDown = controller.getState().primitive === 'ContextMenu'
     ? scope.on('keydown', (event) => {
-        // Capture the dispatch before the content handler changes the active item.
-        if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
+        // Capture the dispatch before the trigger or content handler changes the active item.
+        const target = event.target as Node;
+        if (content()?.contains(target) || trigger()?.contains(target)) contextMenuKeyDown = event;
       }, { capture: true })
     : () => undefined;
   const releasePointerOut = scope.on('pointerout', (raw) => {
