@@ -479,8 +479,12 @@ export function scanIconSource(
       } else {
         const wrapper = key === "expression" && transparentExpressions.has(node.type)
           ? state.wrapper ?? { expression: node, parent: state.parent, discardedParent: state.discardedParent } : undefined;
-        const discarded = (key === "expression" && (node.type === "ExpressionStatement" || (wrapper && state.discarded))) ||
-          (key === "argument" && node.type === "UnaryExpression" && node.operator === "void");
+        const forwardsResult = wrapper || (node.type === "ConditionalExpression" && (key === "consequent" || key === "alternate")) ||
+          (node.type === "LogicalExpression" && key === "right");
+        const discarded = (forwardsResult && state.discarded) ||
+          (key === "expression" && node.type === "ExpressionStatement") ||
+          (key === "argument" && node.type === "UnaryExpression" && node.operator === "void") ||
+          (node.type === "ForStatement" && (key === "init" || key === "update"));
         pending.push({ value, scope: nested, parent: node, discardedParent: state.discarded, ambient, wrapper, discarded });
       }
     }

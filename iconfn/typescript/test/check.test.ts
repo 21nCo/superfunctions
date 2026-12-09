@@ -575,6 +575,9 @@ ${source}
     "let TestHouse; void (0, ({ TestHouse } = require('$lib/' + 'icons')));",
     "let TestHouse; const last = (({ TestHouse } = require('$lib/' + 'icons')), 0);",
     "let TestHouse; void ({ TestHouse } = require('$lib/' + 'icons'));",
+    "let TestHouse; void (enabled ? ({ TestHouse } = require('$lib/' + 'icons')) : null);",
+    "let TestHouse; false ?? ({ TestHouse } = require('$lib/' + 'icons'));",
+    "let TestHouse; for (({ TestHouse } = require('$lib/' + 'icons')); false;) {}",
     "function render({ TestHouse } = require('$lib/' + 'icons')) { return TestHouse; }",
   ])("keeps unused results for a named destructure in %s", async (source) => {
     file("src/destructure.ts", source);
