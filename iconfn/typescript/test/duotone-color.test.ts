@@ -12,6 +12,10 @@ const first = '<path d="M0 0h8v16H0z"';
 const second = '<path d="M8 0h8v16H8z"';
 const phosphor = `<g fill="currentColor">${first} opacity=".2"/>${second}/></g>`;
 const solarBold = `${first} fill="currentColor" opacity=".5"/>${second} fill="currentColor"/>`;
+const solarOpacityGroup = '<g fill="currentColor" opacity=".5" fill-rule="evenodd">';
+const solarGroup = `${solarOpacityGroup}${first}/>${first} fill="currentColor"/></g>${second} fill="currentColor"/>`;
+const solarOuterGroup = '<g fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"><g opacity=".5">';
+const expectedGroup = `${solarOpacityGroup}${first} fill="${inherited}"/>${first} fill="${color}"/></g>${second} fill="currentColor"/>`;
 const solarLine = `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first} stroke-linejoin="round"/>${second} opacity=".5"/></g>`;
 
 it.each([
@@ -21,6 +25,11 @@ it.each([
   ["solar:mark-bold-duotone", solarBold, `${first} opacity=".5" fill="${color}"/>${second} fill="currentColor"/>`],
   ["solar:grouped-bold-duotone", `<g fill="currentColor">${first} opacity=".5"/>${second}/></g>`,
     `<g fill="currentColor">${first} opacity=".5" fill="${inherited}"/>${second}/></g>`],
+  ["solar:opacity-group-bold-duotone", solarGroup, expectedGroup],
+  ["solar:nested-opacity-group-bold-duotone", `${solarOuterGroup}${first}/></g>${second}/></g>`,
+    `${solarOuterGroup}${first} fill="${inherited}"/></g>${second}/></g>`],
+  ["solar:mixed-group-bold-duotone", solarGroup.replace(' fill="currentColor"/></g>', ' fill="red"/></g>'),
+    solarGroup.replace(' fill="currentColor"/></g>', ' fill="red"/></g>')],
   ["solar:mark-line-duotone", solarLine,
     `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first} stroke-linejoin="round"/>${second} opacity=".5" stroke="${inherited}"/></g>`],
   ["ph:mark-bold", phosphor, phosphor],
@@ -40,7 +49,7 @@ it("uses the same secondary color in plain, inline component and sprite variants
       "mark-duotone": { body: phosphor, width: 16, height: 16 },
     } }, "1.2.3");
     fixtureSet(project, "solar", "MIT", { icons: {
-      "mark-bold-duotone": { body: solarBold, width: 24, height: 24 },
+      "mark-bold-duotone": { body: solarGroup, width: 24, height: 24 },
     } }, "2.3.4");
     const config = join(project, "iconfn.config.json");
     writeFileSync(config, JSON.stringify({
@@ -54,7 +63,7 @@ it("uses the same secondary color in plain, inline component and sprite variants
       expect(generated).toMatch(/viewBox(?:"\s*:\s*"|=")0 0 16 16"/);
       if (file.startsWith("sprite/")) {
         expect(generated).toContain('id="mark--bold" viewBox="0 0 24 24"');
-        expect(generated).toContain(`opacity=".5" fill="${color}"`);
+        expect(generated).toContain(expectedGroup);
       }
     }
     const licenses = JSON.parse(readFileSync(join(project, "sprite/iconfn-licenses.json"), "utf8")).icons;

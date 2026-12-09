@@ -13,7 +13,11 @@ const phosphor: DuotoneRule = {
   opacity: /^0?\.20*$/,
   group: fillGroup,
 };
-const solarBold: DuotoneRule = { paint: "fill", opacity: /^0?\.50*$/, group: fillGroup };
+const solarBold: DuotoneRule = {
+  paint: "fill",
+  opacity: /^0?\.50*$/,
+  group: new Map([...fillGroup, ["fill-rule", undefined], ["clip-rule", undefined]]),
+};
 const solarLine: DuotoneRule = {
   paint: "stroke",
   opacity: solarBold.opacity,
@@ -34,6 +38,22 @@ const geometry = new Set([
 ]);
 const strokeGeometry = new Set(["stroke-linecap", "stroke-linejoin", "stroke-width", "stroke-miterlimit"]);
 
+function paintedShape(layer: StrokeElement, rule: DuotoneRule, inheritedPaint: boolean): boolean {
+  if (!shapes.has(layer.element) || layer.children?.length ||
+    !layer.attributes.every(([name]) => name === rule.paint || name === "opacity" || geometry.has(name) ||
+      (rule.paint === "stroke" && strokeGeometry.has(name)))) return false;
+  const paint = layer.attributes.find(([name]) => name === rule.paint)?.[1];
+  return paint === "currentColor" || (paint === undefined && inheritedPaint);
+}
+
+function solarGroupShapes(layer: StrokeElement, fill: string | undefined, inheritedPaint: boolean) {
+  if (!layer.children?.length || (fill !== undefined && fill !== "currentColor") ||
+    !layer.attributes.every(([name]) => ["fill", "opacity", "fill-rule", "clip-rule"].includes(name))) return;
+  const inheritsColor = fill === "currentColor" || inheritedPaint;
+  if (layer.children.every((shape) => paintedShape(shape, solarBold, inheritsColor) &&
+    shape.attributes.every(([name, value]) => name !== "opacity" || value === "1"))) return layer.children;
+}
+
 export function duotoneLayers(roots: StrokeElement[], rule: DuotoneRule): Set<StrokeElement> | undefined {
   const grouped = roots.length === 1 && roots[0].element === "g";
   let layers = roots;
@@ -48,18 +68,22 @@ export function duotoneLayers(roots: StrokeElement[], rule: DuotoneRule): Set<St
     return;
   }
   const secondary = new Set<StrokeElement>();
+  let hasPrimary = false;
   for (const layer of layers) {
-    if (!shapes.has(layer.element) || layer.children?.length ||
-      !layer.attributes.every(([name]) => name === rule.paint || name === "opacity" || geometry.has(name) ||
-        (rule.paint === "stroke" && strokeGeometry.has(name)))) return;
     const attrs = new Map(layer.attributes);
-    const paint = attrs.get(rule.paint);
-    if (paint !== "currentColor" && (paint !== undefined || !grouped)) return;
     const opacity = attrs.get("opacity");
-    if (opacity !== undefined) {
-      if (rule.opacity.test(opacity)) secondary.add(layer);
-      else if (opacity !== "1") return;
+    const isSecondary = opacity !== undefined && rule.opacity.test(opacity);
+    if (rule === solarBold && layer.element === "g" && isSecondary) {
+      const groupShapes = solarGroupShapes(layer, attrs.get("fill"), grouped);
+      if (!groupShapes) return;
+      // The group still composites its children together at the original opacity.
+      for (const shape of groupShapes) secondary.add(shape);
+      continue;
     }
+    if (!paintedShape(layer, rule, grouped)) return;
+    if (isSecondary) secondary.add(layer);
+    else if (opacity === undefined || opacity === "1") hasPrimary = true;
+    else return;
   }
-  if (secondary.size && secondary.size < layers.length) return secondary;
+  if (secondary.size && hasPrimary) return secondary;
 }
