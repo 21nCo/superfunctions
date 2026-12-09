@@ -5,7 +5,7 @@ export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generated
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { resolveSymbol, type IconVariant } from "./variants.js";' : ""}
+  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { findSymbol, type IconVariant } from "./variants.js";\n  import { renderSpriteStates } from "./iconfn-interaction.js";' : ""}
 
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {${hasFamilies ? "" : "\n    name: IconName;"}
     size?: string | number;
@@ -16,12 +16,12 @@ export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generated
 ${sizeLookup.replace(/^/gm, "  ")}
 ${strokeLookup.replace(/^/gm, "  ")}
 
-  let { name, ${hasFamilies ? "variant, " : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
-${hasFamilies ? "  const symbol = $derived(resolveSymbol(name, variant));\n" : ""}  const icon = $derived(iconSizes[${hasFamilies ? "symbol" : "name"}]);
+  let { name, ${hasFamilies ? "variant, hoverVariant, activeVariant, " : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
+${hasFamilies ? "  const symbol = $derived(findSymbol(name, variant) ?? name);\n" : ""}  const icon = $derived(iconSizes[${hasFamilies ? "symbol" : "name"}]);
   const viewBox = $derived(icon && "0 0 " + icon.width + " " + icon.height);
   const iconSize = $derived(resolveSize(size));
   const strokeToken = $derived(resolveStroke(stroke));
-  const tokenWidth = $derived(icon?.tokenStroke ? strokeToken : undefined);
+${hasFamilies ? "  const interaction = $derived(renderSpriteStates(iconSizes, spriteUrl, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), strokeToken));\n" : ""}  const tokenWidth = $derived(${hasFamilies ? "!interaction && " : ""}icon?.tokenStroke ? strokeToken : undefined);
 </script>
 
 <svg
@@ -39,6 +39,7 @@ ${hasFamilies ? "  const symbol = $derived(resolveSymbol(name, variant));\n" : "
   focusable={title ? rest.focusable : "false"}
 >
   {#if title}<title>{title}</title>{/if}
-  <use href={spriteUrl + "#" + ${hasFamilies ? "symbol" : "name"}} width={icon?.width} height={icon?.height} />
+${hasFamilies ? '  {#if interaction}{@html interaction}{:else}\n    <use href={spriteUrl + "#" + symbol} width={icon?.width} height={icon?.height} />\n  {/if}'
+    : '  <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />'}
 </svg>
 `;

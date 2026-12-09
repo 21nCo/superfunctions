@@ -236,6 +236,13 @@ React and Svelte generate one `Bookmark` component that accepts the family's
 typed `variant` prop. Use `<Bookmark variant="solid" />` for the filled artwork
 or omit `variant` for the default. The sprite wrappers accept the same variant
 with `<Icon name="bookmark" variant="solid" />`. All variants share one sheet.
+
+For an icon directly inside a native `button`, set `hoverVariant` to preview
+artwork on mouse hover or keyboard focus. Set `activeVariant` for a held press
+or `aria-pressed="true"` on the button. The active artwork takes precedence, and
+the base artwork is used at rest. React, Svelte, and both sprite wrappers use
+the same props. These states swap immediately using CSS, keep the button's
+existing accessible name, and share the same generated sprite.
 The default symbol keeps the plain ID `bookmark`. Other symbols use IDs such
 as `bookmark--solid`, with the viewBox taken from that variant's artwork.
 The standalone SVG target exports the default artwork. Every variant is

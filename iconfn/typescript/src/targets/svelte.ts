@@ -1,6 +1,7 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
+import { interactionModule } from "./interaction.js";
 import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
@@ -14,11 +15,12 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     `<!-- ${generatedBy}\n${details}\n-->`,
     '<script lang="ts">',
     '  import type { SVGAttributes } from "svelte/elements";',
+    ...(styles ? ['  import { renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
     '  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "children"> & {',
     "    size?: string | number;",
     "    title?: string;",
-    ...(styles ? [`    ${styles.prop}`] : []),
+    ...(styles ? styles.props.map((prop) => `    ${prop}`) : []),
     ...(hasIds ? ["    idNamespace?: string;"] : []),
     "    children?: never;",
     "  };",
@@ -26,11 +28,10 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     sizeLookup.replace(/^/gm, "  "),
     strokeLookup.replace(/^/gm, "  "),
     "",
-    `  let { ${styles ? `variant = ${styles.default}, ` : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
+    `  let { ${styles ? `variant = ${styles.default}, hoverVariant, activeVariant, ` : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
     "  const iconSize = $derived(resolveSize(size));",
     "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),
-    ...(styles && hasTokenStroke ? ["  const tokenWidth = $derived(selected.tokenStroke ? strokeToken : undefined);"] : []),
     ...(hasIds ? [
       '  const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       "  const instanceId = $props.id();",
@@ -38,6 +39,10 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
       '  const namespace = $derived(idNamespace ? encode(idNamespace) + "-" : "");',
       `  const body = $derived(${styles ? "selected.parts" : JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
     ] : [styles ? "  const body = $derived(selected.parts[0]);" : `  const body = ${JSON.stringify(icon.body)};`]),
+    ...(styles ? [
+      `  const interaction = $derived(renderInlineStates(artwork, selected, hoverVariant, activeVariant, strokeToken, ${hasIds ? `"iconfn-${name}-" + namespace + instance + "-"` : '""'}));`,
+      ...(hasTokenStroke ? ["  const tokenWidth = $derived(!interaction && selected.tokenStroke ? strokeToken : undefined);"] : []),
+    ] : []),
     "</script>",
     "",
     "<svg",
@@ -58,7 +63,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     '  focusable={title ? rest.focusable : "false"}',
     ">",
     "  {#if title}<title>{title}</title>{/if}",
-    "  {@html body}",
+    `  {@html ${styles ? "interaction ?? body" : "body"}}`,
     "</svg>",
     "",
   ].join("\n");
@@ -66,6 +71,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
 
 export const emitSvelte: Emitter = (icons) => [
   ...icons.map((icon) => ({ path: componentFile("svelte", icon.name), contents: component(icon) })),
+  ...(icons.some(({ family }) => family) ? [interactionModule] : []),
   {
     path: "index.ts",
     contents: [

@@ -3,7 +3,7 @@ import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js
 
 export const reactSpriteComponent = (hasFamilies: boolean) => `// ${generatedBy}
 import * as React from "react";
-import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { resolveSymbol, type IconVariant } from "./variants.js";' : ""}
+import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { findSymbol, type IconVariant } from "./variants.js";\nimport { renderSpriteStates } from "./iconfn-interaction.js";' : ""}
 
 export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {${hasFamilies ? "" : "\n  name: IconName;"}
   size?: string | number;
@@ -16,14 +16,14 @@ ${sizeLookup}
 ${strokeLookup}
 
 export const Icon = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function RenderIcon(
-  { name, ${hasFamilies ? "variant, " : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
+  { name, ${hasFamilies ? "variant, hoverVariant, activeVariant, " : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
   ref,
 ) {
-${hasFamilies ? "  const symbol = resolveSymbol(name, variant);\n" : ""}  const icon = iconSizes[${hasFamilies ? "symbol" : "name"}];
+${hasFamilies ? "  const symbol = findSymbol(name, variant) ?? name;\n" : ""}  const icon = iconSizes[${hasFamilies ? "symbol" : "name"}];
   const viewBox = icon && "0 0 " + icon.width + " " + icon.height;
   const iconSize = resolveSize(size);
   const strokeToken = resolveStroke(stroke);
-  const tokenWidth = icon?.tokenStroke ? strokeToken : undefined;
+${hasFamilies ? "  const interaction = renderSpriteStates(iconSizes, spriteUrl, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), strokeToken);\n" : ""}  const tokenWidth = ${hasFamilies ? "!interaction && " : ""}icon?.tokenStroke ? strokeToken : undefined;
   return (
     <svg
       {...props}
@@ -41,7 +41,8 @@ ${hasFamilies ? "  const symbol = resolveSymbol(name, variant);\n" : ""}  const 
       tabIndex={title ? tabIndex : undefined}
     >
       {title ? <title>{title}</title> : null}
-      <use href={spriteUrl + "#" + ${hasFamilies ? "symbol" : "name"}} width={icon?.width} height={icon?.height} />
+${hasFamilies ? '      {interaction ? <g dangerouslySetInnerHTML={{ __html: interaction }} /> :\n        <use href={spriteUrl + "#" + symbol} width={icon?.width} height={icon?.height} />}'
+    : '      <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />'}
     </svg>
   );
 });
