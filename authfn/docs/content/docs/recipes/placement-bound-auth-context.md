@@ -25,7 +25,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-The TypeScript and Python issuers take the same inputs and produce the same context, except for API-key `scopes` (see the Python tab and the claims table).
+The TypeScript and Python issuers produce the same context, except for API-key `scopes` (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
@@ -133,7 +133,7 @@ Raw email, phone, cookie material, signing secrets, and internal cell destinatio
 
 For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
 
-Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
+In TypeScript, gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
 
 
 ## Opaque subject lifecycle

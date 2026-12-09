@@ -47,3 +47,27 @@ describe("content tab keyboard support", () => {
     expect(clicked).toEqual([]);
   });
 });
+
+describe("content tab selection from the URL fragment", () => {
+  it("selects the tab whose label matches a fragment with no element", async () => {
+    const { selectTabFromHash } = await import("./rails/tab-keys");
+    const { tabs, clicked } = mountTabs(["Browser", "iOS native"]);
+    expect(selectTabFromHash("#ios-native")).toBe(true);
+    expect(clicked).toEqual(["iOS native"]);
+    // Already selected: matched, but not clicked again.
+    expect(selectTabFromHash("#browser")).toBe(true);
+    expect(clicked).toEqual(["iOS native"]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("leaves real anchors and unmatched or malformed fragments alone", async () => {
+    const { selectTabFromHash } = await import("./rails/tab-keys");
+    const { clicked } = mountTabs(["TypeScript", "Python"]);
+    document.body.insertAdjacentHTML("beforeend", '<h2 id="python">Python</h2>');
+    expect(selectTabFromHash("#python")).toBe(false);
+    expect(selectTabFromHash("#nothing")).toBe(false);
+    expect(selectTabFromHash("#%E0%A4%A")).toBe(false);
+    expect(selectTabFromHash("")).toBe(false);
+    expect(clicked).toEqual([]);
+  });
+});
