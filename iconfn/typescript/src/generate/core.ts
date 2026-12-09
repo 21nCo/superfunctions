@@ -63,17 +63,26 @@ export async function generate(
     const mode = framework === "sprite" || framework === "svg" ? framework : "component";
     let preparedIcons = prepared.get(mode);
     if (!preparedIcons) {
-      function prepare(icon: ResolvedIcon, namespace: string): PreparedArtwork {
+      function prepare(icon: ResolvedIcon, namespace: string, standalone = false): PreparedArtwork {
         const ref = `${icon.prefix}:${icon.name}`;
-        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
+        const options = {
           namespaceMissingReferences: mode === "sprite",
           strokeTokens: mode !== "svg",
           secondaryColor: icon.set.source !== "local",
+        };
+        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
+          ...options, scopeRevealedStrokes: false,
         });
-        return { icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
+        // Single-artwork components can also scope stroke tokens to geometry
+        // that host styles reveal. They keep this artwork for inline styles.
+        const revealed = standalone && mode === "component" ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
+        return {
+          icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
+          ...(revealed?.scopedStroke ? { revealedParts: revealed.instanceParts } : {}),
+        };
       }
       preparedIcons = resolved.map(({ name, icon, family }) => {
-        if (!family || mode === "svg") return { name, ...prepare(icon, name) };
+        if (!family || mode === "svg") return { name, ...prepare(icon, name, true) };
         const variants = Object.fromEntries(Object.entries(family.variants).map(([variant, artwork]) => [
           variant, prepare(artwork, variant === family.default ? name : `${name}--${variant}-`),
         ] as const));
