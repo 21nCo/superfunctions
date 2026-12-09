@@ -194,8 +194,7 @@ describe("local SVG sets", () => {
   });
 
   it.each([
-    ...["path", ".mark", ".İcon", "#shape", "path.mark#shape", "g.wrap path.mark", ".mark, #other"]
-      .map((selector) => [`plain selector ${selector}`, selector]),
+    ...[".İcon", "g.wrap path.mark", ".mark, #other"].map((selector) => [selector, selector]),
     ["attribute selector", ".mark[fill]"],
     ["attribute selector containing a brace", '.mark[data-placeholder="{"]'],
     ["attribute selector with a comment and quoted brace", '.mark/* note */[data-placeholder="{"]'],
@@ -223,11 +222,8 @@ describe("local SVG sets", () => {
   });
 
   it.each([
-    ["overlapping class selectors", '<style>.a { fill: red } .a.b { stroke: blue }</style>'
-      + '<path class="a b" d="M1 1L10 1L10 7z"/><path class="a" d="M1 9L10 9L10 15z"/>', ""],
     ["nested rules", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>', ""],
     ["an at-rule", '<style>@media (prefers-color-scheme: dark) { .mark { fill: white } }</style><circle class="mark"/>', ""],
-    ["an inline declaration for the same property", '<style>.mark { fill: blue }</style><path class="mark" style="fill:red" d="M1 1L10 1L10 10z"/>', ""],
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
@@ -241,6 +237,41 @@ describe("local SVG sets", () => {
     expect(io.error).toHaveBeenCalledWith(expect.stringMatching(/Artwork\.svg.*embedded SVG stylesheets.*Inline the styles/));
     expect(existsSync(join(project, "svg"))).toBe(false);
     expect(existsSync(join(project, "react"))).toBe(false);
+  });
+
+  it("resolves stylesheet selectors against the original tree before applying paint", async () => {
+    linkIconifyTools(project);
+    source("Mark.svg", [
+      '<style type="text/css"><![CDATA[.a.b { stroke: blue } .a { fill: red }',
+      'path.a { stroke: green } path.a { stroke: teal } #last { fill: #abcdef }]]></style>',
+      '<path class="a b" fill="yellow" d="M1 1h9v6z"/>',
+      '<path class="a" d="M1 9h9v6z"/>',
+      '<path class="a b" style="fill:orange" d="M1 17h9v6z"/>',
+      '<path id="last" class="a" d="M1 25h9v6z"/>',
+      '<circle fill="pink" cx="12" cy="12" r="2"/>',
+    ].join(""));
+    config({ targets: [
+      { framework: "svg", outDir: "svg" },
+      { framework: "react", outDir: "react" },
+      { framework: "svelte", outDir: "svelte" },
+      { framework: "sprite", outDir: "sprite" },
+    ] });
+    expect(await run()).toBe(0);
+    for (const file of ["svg/BrandMark.svg", "react/BrandMark.tsx", "svelte/BrandMark.svelte", "sprite/sprite.svg"]) {
+      const output = read(file).replaceAll(String.fromCharCode(92, 34), '"');
+      const paints = [...output.matchAll(/<path\b([^>]+)>/g)].map(([, attributes]) => ({
+        fill: /\bfill="([^"]+)"/.exec(attributes)?.[1],
+        stroke: /\bstroke="([^"]+)"/.exec(attributes)?.[1],
+      }));
+      expect(paints, file).toEqual([
+        { fill: "red", stroke: "blue" },
+        { fill: "red", stroke: "teal" },
+        { fill: "orange", stroke: "blue" },
+        { fill: "#abcdef", stroke: "teal" },
+      ]);
+      expect(output).toContain('fill="pink"');
+      expect(output).not.toContain('<style');
+    }
   });
 
   it("imports colours declared as inline styles", async () => {
