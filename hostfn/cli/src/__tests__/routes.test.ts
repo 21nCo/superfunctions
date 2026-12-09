@@ -29,6 +29,7 @@ beforeEach(async () => {
   await writeFile(config, JSON.stringify({ zone: configZone, routes: [route] }));
   vi.stubEnv('CLOUDFLARE_API_TOKEN', token);
   vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '');
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
 });
 
 afterEach(async () => {
@@ -115,5 +116,18 @@ describe('hostfn routes sync', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
     expect(stderr).toHaveBeenCalledWith('Set TEST_ROUTES_TOKEN before syncing routes');
+  });
+
+  it.each(['', ' '])('rejects an explicitly blank account ID (%j)', async accountId => {
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', accountId);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+
+    await run('--json');
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledWith('A Cloudflare account ID must not be blank');
   });
 });

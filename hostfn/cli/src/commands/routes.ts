@@ -49,7 +49,7 @@ async function sync(options: SyncOptions): Promise<void> {
   try {
     summary = await syncZoneRoutes({
       zoneName,
-      accountId: process.env.CLOUDFLARE_ACCOUNT_ID || undefined,
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
       token,
       routes: config.routes,
       dryRun: options.dryRun,

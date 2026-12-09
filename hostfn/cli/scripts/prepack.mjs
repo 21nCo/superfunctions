@@ -19,7 +19,7 @@ function build(cwd) {
 }
 
 // A registry install already contains dist. A workspace link can point to a clean source tree.
-if (installedSdk && realpathSync(installedSdk) === workspaceSdk) {
+if (installedSdk && existsSync(workspaceSdk) && realpathSync(installedSdk) === realpathSync(workspaceSdk)) {
   build(workspaceSdk);
 }
 build(fileURLToPath(new URL('../', import.meta.url)));
