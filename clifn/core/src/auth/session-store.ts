@@ -376,12 +376,9 @@ export function createSessionStore(
       return grant.id;
     },
     pendingIds() { return readState().pending.map(({ id }) => id); },
-    async readStaged(id: string, cachedGrant?: CleanupGrant) {
+    readStaged(id: string) {
       const entry = stagedGrant(readState(), id);
-      // The caller may already have read this session under the OAuth lock.
-      // A native entry can disappear independently of that lock.
-      const grant = cachedGrant ?? await readValue(entry.profile, storedGrant);
-      return { grant, wasActive: entry.wasActive };
+      return readValue(entry.profile, storedGrant);
     },
     saveStaged,
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {

@@ -7,6 +7,7 @@ import {
   recognizableCredentials, revokeToken, tokenResponse, type OAuthClient, type OAuthEndpoints, type OAuthTokenExchange,
   type OAuthTokens,
 } from "./oauth.js";
+import { storeError } from "./session-lock.js";
 import {
   createSessionStore, KeychainAccessError, type CleanupBearer, type CleanupGrant, type CliAuthKeychain,
   type ReportCleanup, type Session,
@@ -67,6 +68,7 @@ export interface CliAuth {
    * Throws revocation_unavailable or revocation_unsupported for incomplete
    * revocation. An unreadable keychain keeps the profile so you can unlock it and retry.
    * A missing keychain entry is cleared. Retryable failures keep the outstanding credentials for cleanup only.
+   * Throws credential_store_error if revocation completed but journal cleanup could not be saved.
    * With revoke: false, only remove local credentials. Both modes retain outstanding native keys
    * for retry and report keychain_cleanup_incomplete or include it in the revocation error message. */
   logout(options?: { revoke?: boolean }): Promise<void>;
@@ -97,6 +99,7 @@ const revocationWarnings = {
 };
 
 type RevocationWarning = keyof typeof revocationWarnings;
+type StagedCleanupGrant = { id: string; grant: CleanupGrant };
 const unreadableSession = () => new CliAuthError(
   "revocation_unavailable", "The previous keychain session could not be read. Its OAuth grant may remain active.",
 );
@@ -208,7 +211,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     buildSession: (tokens: OAuthTokens) => Session,
     previousRefreshToken?: string,
   ): Promise<{
-    staged?: { id: string; grant: CleanupGrant };
+    staged?: StagedCleanupGrant;
     session?: Session;
     error?: unknown;
     unstaged?: CleanupGrant;
@@ -241,14 +244,12 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     }
   }
 
-  async function revokeStagedGrants(
-    ids: string[],
-    { protectedGrant, known, cachedGrants = [] }: {
-      protectedGrant?: CleanupGrant;
-      known?: { issuer: string; endpoints: OAuthEndpoints };
-      cachedGrants?: { id?: string; grant?: CleanupGrant }[];
-    } = {},
-  ) {
+  async function revokeStagedGrants({ protectedGrant, known, cachedGrant, sweepPending = false }: {
+    protectedGrant?: CleanupGrant;
+    known?: { issuer: string; endpoints: OAuthEndpoints };
+    cachedGrant?: StagedCleanupGrant;
+    sweepPending?: boolean;
+  }) {
     const discoveries = new Map<string, Promise<OAuthEndpoints>>();
     if (known) discoveries.set(known.issuer, Promise.resolve(known.endpoints));
     function endpointsFor(issuer: string) {
@@ -260,24 +261,39 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     }
 
     let warning: RevocationWarning | undefined;
-    for (const id of ids) {
+    let journalWriteFailed = false;
+    async function revoke(id: string, grant: CleanupGrant | undefined) {
+      const outcome = grant
+        ? await revokeGrant(fetcher, grant, endpointsFor, protectedGrant)
+        : { warning: "revocation_unavailable" as const, remaining: undefined };
+      if (outcome.warning === "revocation_unavailable") warning = outcome.warning;
+      else warning ??= outcome.warning;
       try {
-        const cachedGrant = cachedGrants.find((candidate) => candidate.id === id)?.grant;
-        const { grant, wasActive } = await store.readStaged(id, cachedGrant);
-        if (!grant) {
-          if (wasActive) warning = "revocation_unavailable";
-          await store.saveStaged(id);
-          continue;
-        }
-        const outcome = await revokeGrant(fetcher, grant, endpointsFor, protectedGrant);
-        if (outcome.warning === "revocation_unavailable") warning = outcome.warning;
-        else warning ??= outcome.warning;
         await store.saveStaged(id, outcome.remaining);
       } catch {
-        warning = "revocation_unavailable";
+        journalWriteFailed = true;
       }
     }
-    return warning;
+
+    // Revoke credentials already in memory before touching the journal.
+    if (cachedGrant) await revoke(cachedGrant.id, cachedGrant.grant);
+    if (sweepPending) {
+      let pending: string[];
+      try {
+        pending = store.pendingIds();
+      } catch {
+        return { warning: "revocation_unavailable" as const, journalWriteFailed };
+      }
+      for (const id of pending) {
+        if (id === cachedGrant?.id) continue;
+        try {
+          await revoke(id, await store.readStaged(id));
+        } catch {
+          warning = "revocation_unavailable";
+        }
+      }
+    }
+    return { warning, journalWriteFailed };
   }
 
   async function withSessionWarnings<T>(
@@ -368,11 +384,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           if (staged || unstaged) {
             let warning: RevocationWarning | undefined;
             if (!previousRead || previous?.keychainUnreadable) warning = "revocation_unavailable";
-            else if (staged) warning = await revokeStagedGrants([staged.id], {
+            else if (staged) warning = (await revokeStagedGrants({
               protectedGrant: previous?.session,
               known: { issuer, endpoints },
-              cachedGrants: [staged],
-            });
+              cachedGrant: staged,
+            })).warning;
             else if (unstaged) warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, previous?.session)).warning;
             if (warning) reportCleanup(new CliAuthError(
               warning, "The issuer could not revoke all credentials from the unsuccessful OAuth login.",
@@ -380,13 +396,15 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           throw unstaged ? error : loginError;
         }
-        const warning = revocationError(await revokeStagedGrants(store.pendingIds(), {
+        const { warning } = await revokeStagedGrants({
           protectedGrant: session,
           known: priorEndpoints && previous?.session ? { issuer: previous.session.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
-          cachedGrants: [staged, { id: previousId, grant: previous?.session }],
-        }));
+          cachedGrant: previousId && previous?.session ? { id: previousId, grant: previous.session } : undefined,
+          sweepPending: true,
+        });
         if (previous && !previous.session && !previous.keychainUnreadable) reportCleanup(unreadableSession());
-        if (warning) reportCleanup(warning);
+        const cleanup = revocationError(warning);
+        if (cleanup) reportCleanup(cleanup);
         return { account: session.account, scopes: session.scopes };
       }, reported);
       return flow === "device" ? deviceGrant(grant, options.promptDevice ?? writeDevicePrompt, handleExchange) :
@@ -454,11 +472,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           if (staged) {
             // The saved, unusable session still owns its earlier logout-only bearers.
             const { issuer, clientId, cleanupBearers } = session;
-            warning = await revokeStagedGrants([staged.id], {
+            warning = (await revokeStagedGrants({
               protectedGrant: { issuer, clientId, cleanupBearers },
               known: { issuer, endpoints },
-              cachedGrants: [staged],
-            });
+              cachedGrant: staged,
+            })).warning;
           } else if (unstaged) {
             warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, session)).warning;
           }
@@ -484,9 +502,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             // outcomes can now keep only the remaining credentials in the journal.
             previousId = await store.stageActive();
           }
-          const pending = revocationError(await revokeStagedGrants(store.pendingIds(), {
-            cachedGrants: [{ id: previousId, grant: stored?.session }],
-          }));
+          const { warning, journalWriteFailed } = await revokeStagedGrants({
+            cachedGrant: previousId && stored?.session ? { id: previousId, grant: stored.session } : undefined,
+            sweepPending: true,
+          });
+          const pending = revocationError(warning);
           if (stored?.keychainUnreadable && pending?.code === "revocation_unavailable") {
             throw new CliAuthError(
               pending.code,
@@ -495,6 +515,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           if (missing) throw unreadableSession();
           if (pending) throw pending;
+          if (journalWriteFailed) throw storeError();
         }, (warning) => { cleanup = warning; });
       } catch (error) {
         if (error instanceof CliAuthError) throw withCleanupError(error, cleanup);
