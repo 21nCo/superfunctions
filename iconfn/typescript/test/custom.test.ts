@@ -225,6 +225,7 @@ describe("local SVG sets", () => {
   it.each([
     ["nested rules", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>', ""],
     ["an at-rule", '<style>@media (prefers-color-scheme: dark) { .mark { fill: white } }</style><circle class="mark"/>', ""],
+    ["an invalid inline paint value", '<style>.mark { fill: red }</style><path class="mark" style="fill:rgb(0px,0,255)"/>', ""],
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
@@ -247,7 +248,7 @@ describe("local SVG sets", () => {
       'path.a { stroke: green } path.a { stroke: teal } #last { fill: #abcdef } .-special { fill: navy }]]></style>',
       '<path class="a b" fill="yellow" d="M1 1h9v6z"/>',
       '<path class="a" d="M1 9h9v6z"/>',
-      '<path class="a b mark&gt;part" style="fill:rgb(0,0,255)" d="M1 17h9v6z"/>',
+      '<path class="a b mark&gt;part" style="fill:rgb(0 0 255 / 50%)" d="M1 17h9v6z"/>',
       '<path id="last" class="a" d="M1 25h9v6z"/>',
       '<circle fill="pink" cx="12" cy="12" r="2"/>',
       '<ellipse class="-special" cx="6" cy="6" rx="2" ry="1"/>',
@@ -268,7 +269,7 @@ describe("local SVG sets", () => {
       expect(paints, file).toEqual([
         { fill: "red", stroke: "blue" },
         { fill: "red", stroke: "teal" },
-        { fill: "rgb(0,0,255)", stroke: "blue" },
+        { fill: "rgb(0 0 255 / 50%)", stroke: "blue" },
         { fill: "#abcdef", stroke: "teal" },
       ]);
       expect(output).toContain('fill="pink"');

@@ -1,4 +1,4 @@
-import { colorKeywords, stringToColor } from "@iconify/utils";
+import { colorKeywords } from "@iconify/utils";
 import { SaxesParser, type SaxesTagNS } from "saxes";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -25,10 +25,29 @@ function supportedPaint(value: string): boolean {
     paintKeywords.has(color) || Object.hasOwn(colorKeywords, color);
 }
 
+const number = "[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+)(?:e[+-]?[0-9]+)?";
+const alpha = number + "%?";
+const percentage = number + "%";
+const angle = number + "(?:deg|grad|rad|turn)?";
+const modern = (first: string, other: string) =>
+  "(?:" + first + "|none)" + cssSpace + "+(?:" + other + "|none)" + cssSpace + "+(?:" + other + "|none)" +
+  "(?:" + cssSpace + "*/" + cssSpace + "*(?:" + alpha + "|none))?";
+const comma = cssSpace + "*," + cssSpace + "*";
+const legacy = (first: string, other: string) =>
+  first + comma + other + comma + other + "(?:" + comma + alpha + ")?";
+const rgb = new RegExp("^rgba?\\(" + cssSpace + "*(?:" + modern(alpha, alpha) + "|" + legacy(number, number) +
+  "|" + legacy(percentage, percentage) + ")" + cssSpace + "*\\)$", "i");
+const hsl = new RegExp("^hsla?\\(" + cssSpace + "*(?:" + modern(angle, percentage) +
+  "|" + legacy(angle, percentage) + ")" + cssSpace + "*\\)$", "i");
+
+function supportedInlineColor(value: string): boolean {
+  return supportedPaint(value) || rgb.test(value) || hsl.test(value);
+}
+
 function supportedInlinePaint(value: string): boolean {
   const localPaint = /^url\([ \t\r\n]*("|')?#[A-Za-z_][A-Za-z0-9_.:-]*\1[ \t\r\n]*\)(?:\s+(.+))?$/i.exec(value);
-  if (localPaint) return !localPaint[2] || supportedPaint(localPaint[2]) || !!stringToColor(localPaint[2]);
-  return supportedPaint(value) || !!stringToColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
+  if (localPaint) return !localPaint[2] || supportedInlineColor(localPaint[2]);
+  return supportedInlineColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
 }
 
 function readRules(css: string): Rule[] {
