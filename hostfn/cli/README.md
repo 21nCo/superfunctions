@@ -404,10 +404,15 @@ hostfn routes sync --config routes.json --json
 ```
 
 The command uses `CLOUDFLARE_API_TOKEN` by default. Set
-`CLOUDFLARE_ACCOUNT_ID` when the zone name is shared across accounts. Use
-`--zone <name>` to override the config and `--token-env <name>` to read a
-different environment variable. Dry runs report proposed changes. The summary
-counts created, matching, and repointed routes.
+`CLOUDFLARE_ACCOUNT_ID` to a nonblank ID to scope zone lookup to one account.
+Leave the variable unset to look up a zone across accounts. An explicitly
+blank value stops the command before it contacts Cloudflare.
+
+Use `--zone <name>` to override the config and `--token-env <name>` to read
+a different environment variable. Dry runs report proposed changes. The
+summary counts created, matching, and repointed routes. If a later route
+fails, the command reports earlier confirmed writes on stderr and exits
+with a nonzero code.
 
 ### Initialize
 
