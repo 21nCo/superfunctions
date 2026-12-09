@@ -394,7 +394,7 @@
     border-color: transparent;
     background: transparent;
     color: var(--uifn-component-fg-muted);
-    font-size: var(--uifn-typography-size-xl, inherit);
+    font-size: var(--uifn-typography-size-xl, 1.25rem);
     padding: 0;
   }
 
@@ -440,7 +440,7 @@
     justify-self: start;
     max-inline-size: calc(100% - var(--uifn-control-block-size) - var(--uifn-control-gap));
     margin: 0;
-    font-size: var(--uifn-typography-size-lg, inherit);
+    font-size: var(--uifn-typography-size-lg, 1.125rem);
     font-weight: var(--uifn-typography-weight-semibold, 600);
   }
 
@@ -552,7 +552,12 @@
   }
 
   :where(
-    :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="content"], [data-uifn-part="submenuContent"]),
+    [data-uifn-component="menu"][data-uifn-part="content"],
+    [data-uifn-component="menu"][data-uifn-part="submenuContent"],
+    [data-uifn-component="context-menu"][data-uifn-part="content"],
+    [data-uifn-component="context-menu"][data-uifn-part="submenuContent"],
+    [data-uifn-component="menubar"][data-uifn-part="content"],
+    [data-uifn-component="menubar"][data-uifn-part="submenuContent"],
     [data-uifn-component="popover"][data-uifn-part="content"],
     [data-uifn-component="hover-card"][data-uifn-part="content"],
     [data-uifn-component="tooltip"][data-uifn-part="content"]
@@ -565,7 +570,8 @@
     background: var(--uifn-color-surface-overlay, var(--uifn-component-bg));
     --uifn-component-shadow: var(--uifn-elevation-shadow-md, var(--uifn-elevation-shadow-lg, none));
     box-shadow: var(--uifn-component-shadow);
-    padding: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block));
+    padding: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block))
+      var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
   }
 
   :where([data-uifn-component="context-menu"][data-uifn-part="content"]) {
@@ -994,7 +1000,8 @@
 
   :where([data-uifn-component="toast"][data-uifn-part="root"]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) fit-content(calc(100% / 3)) fit-content(calc(100% / 3));
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-columns: fit-content(calc(100% / 3));
     align-items: center;
     inline-size: min(100%, calc(var(--uifn-space-4, 1rem) * 24));
     gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
@@ -1002,7 +1009,8 @@
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
     background: var(--uifn-color-surface-overlay, var(--uifn-component-bg));
     box-shadow: var(--uifn-elevation-shadow-md, var(--uifn-component-shadow));
-    padding: calc(var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block)) * 2);
+    padding: calc(var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block)) * 2)
+      calc(var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline)) * 2);
   }
 
   :where([data-uifn-component="toast"]:is([data-uifn-part="title"], [data-uifn-part="description"])) {
@@ -1027,11 +1035,12 @@
     overflow-wrap: anywhere;
   }
 
-  :where([data-uifn-component="toast"][data-uifn-part="action"]) {
+  :where([data-uifn-component="toast"]:is([data-uifn-part="action"], [data-uifn-part="close"])) {
     grid-column: 2;
   }
 
-  :where([data-uifn-component="toast"][data-uifn-part="close"]) {
+  :where([data-uifn-component="toast"][data-uifn-part="root"]:has(> [data-uifn-component="toast"][data-uifn-part="action"]:not([hidden])) >
+    [data-uifn-component="toast"][data-uifn-part="close"]) {
     grid-column: 3;
   }
 
@@ -3242,13 +3251,13 @@
     :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"], [data-uifn-component="popover"], [data-uifn-component="hover-card"], [data-uifn-component="tooltip"], [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="backdrop"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-part="submenuContent"]),
     [data-uifn-component="toast"][data-uifn-part="root"]
   ) {
-    transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard);
+    transition: opacity var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
 
     @starting-style { opacity: 0; }
 
     @supports (interactivity: inert) {
-      transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard),
-        display var(--uifn-motion-duration-fast) allow-discrete;
+      transition: opacity var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
+        display var(--uifn-motion-duration-fast, 120ms) allow-discrete;
     }
 
     &:where([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"]) {

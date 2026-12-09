@@ -106,10 +106,9 @@ describe('styled presentation contract', () => {
     'menu', 'menubar', 'popover', 'toast', 'tooltip',
   ])('styles the %s overlay with public surface tokens', (component) => {
     const selector = `[data-uifn-component="${component}"]`;
-    const blocks = declarationBlocksFor(selector);
-    const declarations = blocks.join('\n');
-    expect(declarations).toContain('var(--uifn-color-surface-overlay');
-    expectTokenPaint(blocks, selector);
+    const part = component === 'toast' ? 'root' : 'content';
+    expect(declarationsFor(`${selector}[data-uifn-part="${part}"]`)).toContain('var(--uifn-color-surface-overlay');
+    expectTokenPaint(declarationBlocksFor(selector), selector);
   });
 
   it('keeps the validated accent text and subtle surface together on hover', () => {
