@@ -44,6 +44,7 @@ export function selectTabFromHash(hash: string, root: Document = document): bool
   const target = root.getElementById(fragment);
   if (target && !target.hasAttribute("data-rails-tab-anchor")) return false;
   const wanted = tabSlug(fragment);
+  if (!wanted) return false;
   // An anchor belongs to the tab group right after it; without one, search the whole page.
   let scope: ParentNode = root;
   if (target) {

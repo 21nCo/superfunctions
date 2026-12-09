@@ -18,8 +18,9 @@ interface Block {
 function collectSlugs(blocks: Block[], taken: Set<string>): void {
   for (const block of blocks) {
     if (block.type === "heading" && typeof block.slug === "string") taken.add(block.slug);
+    // Headings inside tab panels are skipped: DocsFn renders only the active panel, and an
+    // anchor before the group comes first in the document either way.
     if (Array.isArray(block.children)) collectSlugs(block.children, taken);
-    if (Array.isArray(block.tabs)) for (const tab of block.tabs) if (Array.isArray(tab.nodes)) collectSlugs(tab.nodes, taken);
   }
 }
 

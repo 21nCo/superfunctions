@@ -628,5 +628,5 @@ pre.rails-code.shiki span {
 .rails-tab-anchor {
   display: block;
   height: 0;
-  scroll-margin-top: 1rem;
+  scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
 }

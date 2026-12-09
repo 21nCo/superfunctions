@@ -7016,7 +7016,7 @@ Goal: an upload pipeline that accepts HEIC inputs from iPhones and ends up with 
 
 ## Convert on the client
 
-Convert before upload, so the server only ever receives JPEG.
+Convert before upload. With client preprocessing enabled, the server receives JPEG; see [Server side](#server-side) for HEIC that still reaches it.
 
 <Tabs items={["Browser", "iOS native"]}>
 <Tab value="Browser">

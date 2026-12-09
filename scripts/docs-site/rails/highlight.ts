@@ -95,7 +95,6 @@ function render(hl: HighlighterCore | null, block: Block): Block {
     // attributes so the existing code-block styles (spacing, background, border) still apply.
     const pre = html
       .replace(/^<pre class="shiki([^"]*)"/, '<pre data-docsfn-code="true" class="rails-code shiki$1"')
-      .replace(/ tabindex="0"/, "")
       .replace(/<code>/, () => `<code${langAttr}>`);
     return { type: "list", html: pre };
   } catch {

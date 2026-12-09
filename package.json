@@ -163,6 +163,7 @@
     "@vitest/ui": "^3.2.4",
     "@vitest/utils": "3.2.4",
     "esbuild": "0.21.5",
+    "jsdom": "27.4.0",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-mdx": "3.0.0",
     "micromark-extension-mdxjs": "3.0.0",
