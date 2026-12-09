@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -88,9 +88,19 @@ function lineNumbers(source: string): Uint32Array {
 
 export function checkIcons(configPath: string): CheckResult {
   const { config, configDir } = loadConfig(configPath);
-  const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
-  const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
-  const refs = new Set(components.values());
+  const components = new Map<string, string>();
+  const iconsByRef = new Map<string, Set<string>>();
+  for (const icon of config.icons) {
+    const name = componentName(icon);
+    const usage = isIconStyleFamily(icon) ? name : iconReference(icon);
+    components.set(name, usage);
+    for (const ref of iconReferences(icon)) {
+      const candidates = iconsByRef.get(ref) ?? new Set<string>();
+      candidates.add(usage);
+      iconsByRef.set(ref, candidates);
+    }
+  }
+  const symbols = new Map([...components].map(([name, usage]) => [symbolName(name), usage]));
   const imports = configuredImports(config.targets);
   const sprites = spriteImports(configDir, configPath, config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
@@ -137,16 +147,18 @@ export function checkIcons(configPath: string): CheckResult {
           continue;
         }
         const exports = module === undefined ? undefined : imports.get(module);
-        const ref = kind === "import" ? (exports?.components ? components.get(name) : undefined)
-          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : undefined;
-        if (!ref && exports?.support.has(name)) continue;
-        if (ref) used.add(ref);
-        else result.missing.push({ ...location, name });
+        const refs = kind === "import" ? (exports?.components ? components.get(name) : undefined)
+          : kind === "sprite" ? symbols.get(name) : iconsByRef.get(name);
+        if (typeof refs === "string") used.add(refs);
+        else if (refs) for (const ref of refs) used.add(ref);
+        else if (!exports?.support.has(name)) {
+          result.missing.push({ ...location, name });
+        }
       }
     }
   }
   // A dynamic name might reference any configured icon, so avoid reporting
   // an unused icon when a supported usage could not be resolved statically.
-  if (!result.unknown.length) result.unused = [...refs].filter((ref) => !used.has(ref)).sort();
+  if (!result.unknown.length) result.unused = [...new Set(components.values())].filter((icon) => !used.has(icon)).sort();
   return result;
 }

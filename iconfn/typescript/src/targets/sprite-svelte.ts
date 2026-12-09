@@ -1,24 +1,23 @@
 import { generatedBy } from "../generate/headers.js";
 import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 
-export const svelteSpriteComponent = `<!-- ${generatedBy}
+export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generatedBy}
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconSizes, spriteUrl, type IconName } from "./index.js";
+  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { resolveSymbol, type IconVariant } from "./variants.js";' : ""}
 
-  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {
-    name: IconName;
+  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {${hasFamilies ? "" : "\n    name: IconName;"}
     size?: string | number;
     title?: string;
     children?: never;
-  };
+  }${hasFamilies ? " & IconVariant" : ""};
 
 ${sizeLookup.replace(/^/gm, "  ")}
 ${strokeLookup.replace(/^/gm, "  ")}
 
-  let { name, size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
-  const icon = $derived(iconSizes[name]);
+  let { name, ${hasFamilies ? "variant, " : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex, children: _children, ...rest }: IconProps = $props();
+${hasFamilies ? "  const symbol = $derived(resolveSymbol(name, variant));\n" : ""}  const icon = $derived(iconSizes[${hasFamilies ? "symbol" : "name"}]);
   const viewBox = $derived(icon && "0 0 " + icon.width + " " + icon.height);
   const iconSize = $derived(resolveSize(size));
   const strokeToken = $derived(resolveStroke(stroke));
@@ -40,6 +39,6 @@ ${strokeLookup.replace(/^/gm, "  ")}
   focusable={title ? rest.focusable : "false"}
 >
   {#if title}<title>{title}</title>{/if}
-  <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />
+  <use href={spriteUrl + "#" + ${hasFamilies ? "symbol" : "name"}} width={icon?.width} height={icon?.height} />
 </svg>
 `;

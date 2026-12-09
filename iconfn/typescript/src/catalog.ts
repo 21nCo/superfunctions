@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import type { IconifyIcon } from "@iconify/types";
 import { internalGetIconData } from "@iconify/utils/lib/icon-set/get-icon";
-import { componentName, iconReference, loadConfig } from "./config.js";
+import { componentName, iconReferences, loadConfig } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
 import { classifyLicense, type LicenseClass } from "./license.js";
 import { aliasParents, iconNamePattern, installedIconSets, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
@@ -164,8 +164,7 @@ export function listIcons(path: string | undefined, report: (message: string) =>
       url: metadata.license.url ?? null,
     } : null,
   }));
-  const configuredIcons = loaded?.config.icons.map((item) => ({
-    icon: iconReference(item), componentName: componentName(item),
-  })) ?? [];
+  const configuredIcons = loaded?.config.icons.flatMap((item) =>
+    [...new Set(iconReferences(item))].map((icon) => ({ icon, componentName: componentName(item) }))) ?? [];
   return { sets, configuredIcons };
 }

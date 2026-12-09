@@ -30,7 +30,7 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | Field | Meaning |
 | --- | --- |
 | `$schema` | Optional schema URL for editor validation and completion. |
-| `icons` | Icon references in `prefix:name` form, or objects with `icon` and `name` to assign a PascalCase component name. |
+| `icons` | Icon references in `prefix:name` form, named icons with `icon` and `name`, or style families with `name`, `default`, and `variants`. |
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
@@ -179,7 +179,8 @@ be unknown when another tag using the same component binding in the same file
 explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
-default and also fail with `--unused-fail`. When a name cannot be resolved
+reference, or by family name for a style family. Unused icons also fail with
+`--unused-fail`. When a name cannot be resolved
 statically, the check reports an unknown usage and avoids claiming icons are
 unused. Pass `--config path` to select a config. `--json` returns `missing`,
 `unused` and `unknown` using the published CLI schema. Missing and unknown
@@ -212,6 +213,32 @@ Instances within one Svelte root get distinct IDs automatically. If you combine
 independently server-rendered roots in one document, pass a distinct `idNamespace`
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
+
+## Style families
+
+Name a family once and map each supported style to its exact local icon ID.
+The default must be a key in `variants`.
+
+```json
+{
+  "name": "Bookmark",
+  "default": "outline",
+  "variants": {
+    "outline": "ph:bookmark",
+    "solid": "ph:bookmark-fill",
+    "duotone": "ph:bookmark-duotone"
+  }
+}
+```
+
+React and Svelte generate one `Bookmark` component that accepts the family's
+typed `variant` prop. Use `<Bookmark variant="solid" />` for the filled artwork
+or omit `variant` for the default. The sprite wrappers accept the same variant
+with `<Icon name="bookmark" variant="solid" />`. All variants share one sheet.
+The default symbol keeps the plain ID `bookmark`. Other symbols use IDs such
+as `bookmark--solid`, with the viewBox taken from that variant's artwork.
+The standalone SVG target exports the default artwork. Every variant is
+included in the pin and license manifests.
 
 ## SVG sprites
 

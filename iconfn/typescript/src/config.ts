@@ -4,9 +4,21 @@ import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
 import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 
+export interface IconStyleFamily {
+  name: string;
+  default: string;
+  variants: Record<string, string>;
+}
+
+export type IconEntry = string | { icon: string; name: string } | IconStyleFamily;
+
+export function isIconStyleFamily(item: IconEntry): item is IconStyleFamily {
+  return typeof item === "object" && "variants" in item;
+}
+
 export interface IconFnConfig {
   $schema?: string;
-  icons: Array<string | { icon: string; name: string }>;
+  icons: IconEntry[];
   targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string; importPath?: string }>;
   allowLicenses?: string[];
   spriteUrl?: string;
@@ -40,6 +52,9 @@ function validateComponentNames(icons: IconFnConfig["icons"], path: string): voi
   icons.forEach((item, index) => {
     const name = componentName(item);
     const location = `${path} $/icons/${index}`;
+    if (isIconStyleFamily(item) && !Object.hasOwn(item.variants, item.default)) {
+      throw new Error(`${location}/default: "${item.default}" must be defined in variants`);
+    }
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
     // Component files share a namespace on case-insensitive filesystems.
     const key = name.toLowerCase();
@@ -157,5 +172,9 @@ export function loadConfig(path: string): LoadedIconFnConfig {
 }
 
 export function iconReference(item: IconFnConfig["icons"][number]): string {
-  return typeof item === "string" ? item : item.icon;
+  return typeof item === "string" ? item : isIconStyleFamily(item) ? item.variants[item.default] : item.icon;
+}
+
+export function iconReferences(item: IconEntry): string[] {
+  return isIconStyleFamily(item) ? Object.values(item.variants) : [iconReference(item)];
 }
