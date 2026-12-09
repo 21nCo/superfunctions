@@ -20,6 +20,8 @@ function expectTokenPaint(blocks: string[], selector: string): void {
   const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
   for (const [, property, value] of declarations) {
     if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
+    const derivedScrim = /^\s*var\(--uifn-color-overlay-scrim, oklch\(from var\(--uifn-component-fg\) min\(l, \.22\) min\(c, \.04\) h \/ 56%\)\)\s*$/;
+    if (property === 'background' && derivedScrim.test(value)) continue;
     const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
     const unexpected = terms.filter(term => !(
       term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
@@ -67,7 +69,7 @@ describe('styled presentation contract', () => {
   });
 
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
-    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, var(--uifn-component-fg) 56%, transparent))');
+    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, oklch(from var(--uifn-component-fg) min(l, .22) min(c, .04) h / 56%))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
     expect(sourceStyles).toContain('outline-width: max(2px, var(--uifn-border-width-strong, 2px))');
     expect(sourceStyles).toContain('outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent))');

@@ -149,6 +149,7 @@ CSS variables:
 - `--uifn-control-padding-inline` (shared)
 - `--uifn-elevation-shadow-lg` (shared)
 - `--uifn-elevation-shadow-md` (shared)
+- `--uifn-position-available-width` (shared)
 - `--uifn-shape-control-radius` (shared)
 - `--uifn-space-1` (shared)
 - `--uifn-space-2` (shared)

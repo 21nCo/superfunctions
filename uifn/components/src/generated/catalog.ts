@@ -3269,6 +3269,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-position-available-width",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },

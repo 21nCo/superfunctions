@@ -250,7 +250,7 @@
      * order then lets nested dialogs paint above their parent as a unit. */
     z-index: 50;
     inset: 0;
-    background: var(--uifn-color-overlay-scrim, color-mix(in srgb, var(--uifn-component-fg) 56%, transparent));
+    background: var(--uifn-color-overlay-scrim, oklch(from var(--uifn-component-fg) min(l, .22) min(c, .04) h / 56%));
     -webkit-backdrop-filter: blur(var(--uifn-space-1, calc(var(--uifn-control-padding-block) / 2)));
     backdrop-filter: blur(var(--uifn-space-1, calc(var(--uifn-control-padding-block) / 2)));
   }
@@ -276,8 +276,8 @@
     position: relative;
     display: grid;
     --uifn-dialog-content-padding: calc(var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline)) * 2);
-    inline-size: min(100%, calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 32));
-    max-block-size: min(90dvh, calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 44));
+    inline-size: min(100%, calc(var(--uifn-space-4, 1rem) * 32));
+    max-block-size: min(90dvh, calc(var(--uifn-space-4, 1rem) * 44));
     overflow: auto;
     gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
@@ -297,7 +297,7 @@
   :where([data-uifn-component="drawer"][data-uifn-part="content"]) {
     align-content: start;
     grid-auto-rows: max-content;
-    inline-size: min(100%, calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 24));
+    inline-size: min(100%, calc(var(--uifn-space-4, 1rem) * 24));
     block-size: 100%;
     max-block-size: 100dvh;
     margin-inline-start: auto;
@@ -347,7 +347,7 @@
   ) {
     inline-size: 100%;
     block-size: auto;
-    max-block-size: min(90dvh, calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 44));
+    max-block-size: min(90dvh, calc(var(--uifn-space-4, 1rem) * 44));
     margin: 0;
     border-inline-start: 0;
     border-inline-end: 0;
@@ -403,15 +403,19 @@
   }
 
   :where([data-uifn-component="alert-dialog"][data-uifn-part="content"]) {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, max-content);
     column-gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
   }
 
-  :where(
-    [data-uifn-component="alert-dialog"][data-uifn-part="title"],
-    [data-uifn-component="alert-dialog"][data-uifn-part="description"]
-  ) {
+  :where([data-uifn-component="alert-dialog"][data-uifn-part="content"] > :not(
+    [data-uifn-component="alert-dialog"]:is([data-uifn-part="action"], [data-uifn-part="cancel"], [data-uifn-part="close"])
+  )) {
     grid-column: 1 / -1;
+  }
+
+  :where([data-uifn-component="alert-dialog"][data-uifn-part="content"] >
+    [data-uifn-component="alert-dialog"]:is([data-uifn-part="action"], [data-uifn-part="cancel"])) {
+    overflow-wrap: anywhere;
   }
 
   :where([data-uifn-component="alert-dialog"][data-uifn-part="cancel"]) {
@@ -489,7 +493,10 @@
 
   :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]) {
     inline-size: max-content;
-    max-inline-size: calc(100vw - var(--uifn-control-block-size));
+    max-inline-size: min(
+      calc(100vw - var(--uifn-control-block-size)),
+      var(--uifn-position-available-width, 100vw)
+    );
   }
 
   :where(
@@ -548,7 +555,7 @@
     [data-uifn-component="tooltip"][data-uifn-part="content"]
   ) {
     display: grid;
-    min-inline-size: min(calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 14), calc(100vw - var(--uifn-control-block-size)));
+    min-inline-size: min(calc(var(--uifn-space-4, 1rem) * 14), calc(100vw - var(--uifn-control-block-size)));
     gap: var(--uifn-space-1, calc(var(--uifn-control-gap) / 2));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
@@ -556,6 +563,18 @@
     --uifn-component-shadow: var(--uifn-elevation-shadow-md, var(--uifn-elevation-shadow-lg, none));
     box-shadow: var(--uifn-component-shadow);
     padding: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block));
+  }
+
+  :where([data-uifn-component="context-menu"][data-uifn-part="content"]) {
+    min-inline-size: min(
+      calc(var(--uifn-space-4, 1rem) * 14),
+      var(--uifn-position-available-width, 100vw)
+    );
+    max-inline-size: min(
+      calc(100vw - var(--uifn-control-block-size)),
+      var(--uifn-position-available-width, 100vw)
+    );
+    overflow-wrap: anywhere;
   }
 
   :where(
@@ -662,12 +681,12 @@
   }
 
   :where([data-uifn-component="menubar"][data-uifn-part="content"]) {
-    inline-size: min(calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 14), calc(100vw - var(--uifn-control-block-size)));
+    inline-size: min(calc(var(--uifn-space-4, 1rem) * 14), calc(100vw - var(--uifn-control-block-size)));
   }
 
   :where([data-uifn-component="tooltip"][data-uifn-part="content"]) {
     min-inline-size: 0;
-    max-inline-size: min(calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 18), calc(100vw - var(--uifn-control-block-size)));
+    max-inline-size: min(calc(var(--uifn-space-4, 1rem) * 18), calc(100vw - var(--uifn-control-block-size)));
     padding: var(--uifn-space-1, calc(var(--uifn-control-gap) / 2)) var(--uifn-space-2, var(--uifn-control-gap));
     font-size: var(--uifn-typography-size-sm, inherit);
   }
@@ -974,7 +993,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    inline-size: min(100%, calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 24));
+    inline-size: min(100%, calc(var(--uifn-space-4, 1rem) * 24));
     gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));
@@ -994,6 +1013,19 @@
 
   :where([data-uifn-component="toast"][data-uifn-part="description"]) {
     color: var(--uifn-component-fg-muted);
+  }
+
+  :where([data-uifn-component="toast"][data-uifn-part="root"]:has(> [data-uifn-part="title"]):has(> [data-uifn-part="description"]) >
+    [data-uifn-component="toast"]:is([data-uifn-part="action"], [data-uifn-part="close"])) {
+    grid-row: 1 / span 2;
+  }
+
+  :where([data-uifn-component="toast"][data-uifn-part="action"]) {
+    grid-column: 2;
+  }
+
+  :where([data-uifn-component="toast"][data-uifn-part="close"]) {
+    grid-column: 3;
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"], [data-uifn-component="toggle"][data-uifn-part="root"]) {
@@ -2616,7 +2648,7 @@
   }
 
   :where([data-uifn-component="hover-card"][data-uifn-part="content"]) {
-    inline-size: min(calc(var(--uifn-space-4, var(--uifn-control-padding-inline)) * 20), calc(100vw - var(--uifn-control-block-size)));
+    inline-size: min(calc(var(--uifn-space-4, 1rem) * 20), calc(100vw - var(--uifn-control-block-size)));
     min-block-size: calc(var(--uifn-control-block-size) * 2);
     padding: var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
   }
@@ -3199,15 +3231,7 @@
     touch-action: none;
   }
 
-  :where(
-    :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"]):is([data-uifn-part="backdrop"], [data-uifn-part="content"]),
-    :is([data-uifn-component="popover"], [data-uifn-component="hover-card"], [data-uifn-component="tooltip"], [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="content"], [data-uifn-part="submenuContent"]),
-    [data-uifn-component="toast"][data-uifn-part="root"]
-  ) {
-    transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard);
-    @starting-style { opacity: 0; }
-  }
-
+  /* A fading surface must stop receiving pointer and keyboard input as soon as it closes. */
   @supports (interactivity: inert) {
     :where(
       :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"], [data-uifn-component="popover"], [data-uifn-component="hover-card"], [data-uifn-component="tooltip"], [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="backdrop"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-part="submenuContent"]),
@@ -3215,6 +3239,8 @@
     ) {
       transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard),
         display var(--uifn-motion-duration-fast) allow-discrete;
+
+      @starting-style { opacity: 0; }
 
       &:where([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"]) {
         interactivity: inert;

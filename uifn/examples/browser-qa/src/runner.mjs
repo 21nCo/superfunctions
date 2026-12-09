@@ -1286,16 +1286,16 @@ async function assertScenarioBehavior(page, route, selector) {
 }
 
 async function openOverlayForVisual(page, route, selector) {
-  if (route.slug === "toast") {
-    await page.locator(`${selector}[data-uifn-part="root"]:visible`).first().waitFor();
-    return;
-  }
-  const content = page.locator(`${selector}[data-uifn-part="content"]:visible`).first();
-  if (!(await content.count())) {
+  const part = route.slug === "toast" ? "root" : "content";
+  const surfaceSelector = `${selector}[data-uifn-part="${part}"]:not([hidden], [data-state="closed"])`;
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  if (part === "content" && !(await surface.count())) {
     const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
     await activateOverlayTrigger(page, route.slug, trigger);
   }
-  await content.waitFor();
+  await surface.waitFor();
+  await surface.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return surfaceSelector;
 }
 
 async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay) {
@@ -1315,16 +1315,17 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     await document.fonts?.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  if (openOverlay) await openOverlayForVisual(page, route, selector);
-  const geometry = await assertNoMajorClipping(page, selector, {
+  const surface = openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
+  const geometry = await assertNoMajorClipping(page, surface ?? selector, {
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
   const modal = openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug);
-  const foregroundSelector = modal ? `${selector}[data-uifn-part="content"]:not([hidden])` : undefined;
+  const foregroundSelector = modal ? surface : undefined;
   const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
   const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
   });
+  const surfaceA11y = surface ? await assertA11y(page, surface) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
@@ -1339,7 +1340,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     foregroundSelector,
     requireBaseline: true,
   });
-  return { geometry, a11y, visual };
+  return { geometry, a11y, surfaceA11y, visual };
 }
 
 async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay }, entries) {
@@ -1366,9 +1367,11 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
           baselineStatus: evidence.visual.baseline?.status,
           baseline: evidence.visual.baseline,
           geometryOk: evidence.geometry.ok,
-          a11yOk: evidence.a11y.ok,
-          a11yViolations: evidence.a11y.violationCount,
+          a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
+          a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
           ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
+          ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
+          ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
           ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
           ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
         });
