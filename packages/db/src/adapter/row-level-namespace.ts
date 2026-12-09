@@ -183,6 +183,9 @@ function createNamespaceWrappedBase(
     // --- Pass-through internal and raw SQL (NOT wrapped) ---
     internal: adapter.internal,
     rawSql: adapter.rawSql,
+    ...(adapter.inspectSqliteModel && {
+      inspectSqliteModel: adapter.inspectSqliteModel.bind(adapter),
+    }),
 
     // --- CRUD ---
     async create(params) {
