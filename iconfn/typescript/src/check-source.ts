@@ -15,6 +15,7 @@ interface ScanSettings {
   imports: ReadonlySet<string>;
   stringProps: ReadonlySet<string>;
   sprite: boolean;
+  declarationFile?: boolean;
   spritePaths: ReadonlySet<string>;
 }
 
@@ -174,6 +175,7 @@ function collectNames(value: unknown, names: Set<string>): void {
 
 interface Bindings {
   names: Set<string>;
+  conditionalNames?: Set<string>;
   namespaces?: Map<string, Bindings>;
   imports?: Map<string, boolean>;
 }
@@ -195,11 +197,12 @@ const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", 
 
 const erasedDeclarations = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration", "TSDeclareFunction", "EmptyStatement"]);
 
-function isRuntimeDeclaration(node: SyntaxNode): boolean {
+function isRuntimeDeclaration(node: SyntaxNode, includeConstEnums = true): boolean {
   if (node.declare || node.importKind === "type" || node.exportKind === "type" || erasedDeclarations.has(node.type)) return false;
+  if (node.type === "TSEnumDeclaration" && node.const === true) return includeConstEnums;
   if (node.type === "TSModuleDeclaration") {
     const body = syntax(node.body);
-    return body !== undefined && isRuntimeDeclaration(body);
+    return body !== undefined && isRuntimeDeclaration(body, includeConstEnums);
   }
   if (node.type === "TSModuleBlock") {
     return items(node.body).some((item) => {
@@ -207,14 +210,18 @@ function isRuntimeDeclaration(node: SyntaxNode): boolean {
       // A private alias can be erased along with a type-only namespace.
       // Any statement that uses it at runtime still gives the namespace a value.
       return declaration !== undefined && (declaration.type !== "TSImportEqualsDeclaration" || declaration.isExport === true) &&
-        isRuntimeDeclaration(declaration);
+        isRuntimeDeclaration(declaration, includeConstEnums);
     });
   }
   if (node.type === "ExportNamedDeclaration" && node.declaration) {
     const declaration = syntax(node.declaration);
-    return declaration !== undefined && isRuntimeDeclaration(declaration);
+    return declaration !== undefined && isRuntimeDeclaration(declaration, includeConstEnums);
   }
   return true;
+}
+
+function bindingNames(declaration: SyntaxNode, owner: Bindings): Set<string> {
+  return isRuntimeDeclaration(declaration, false) ? owner.names : owner.conditionalNames ??= new Set();
 }
 
 function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
@@ -230,11 +237,13 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
       const inBlock = parent.exportedHere ??= new Set();
       for (const name of exported) {
         inBlock.add(name);
-        parent.namespace.names.add(name);
+        bindingNames(declaration, parent.namespace).add(name);
       }
     }
   }
-  if (runtimeDeclarations.has(node.type) && isRuntimeDeclaration(node)) collectNames(node.id, parent.names);
+  if (runtimeDeclarations.has(node.type) && isRuntimeDeclaration(node)) {
+    collectNames(node.id, bindingNames(node, parent));
+  }
   if (node.type === "VariableDeclaration" && !node.declare) {
     let owner = parent;
     if (node.kind === "var") while (owner.parent && !owner.functionScope) owner = owner.parent;
@@ -270,7 +279,7 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
     const shared = dotted || container?.type === "ExportNamedDeclaration";
     const owner = shared ? parent.namespace ?? parent : parent;
     if (dotted) {
-      owner.names.add(name);
+      bindingNames(node, owner).add(name);
       (parent.exportedHere ??= new Set()).add(name);
     }
     const namespaces = owner.namespaces ??= new Map();
@@ -307,10 +316,12 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
   return parent;
 }
 
-function bindingScope(scope: SourceScope, name: string): Bindings | undefined {
+function bindingScope(scope: SourceScope, name: string, includeConditional = true): Bindings | undefined {
+  const hasName = (owner: Bindings, name: string) =>
+    owner.names.has(name) || (includeConditional && owner.conditionalNames?.has(name));
   for (let current: SourceScope | undefined = scope; current; current = current.parent) {
-    if (current.imports?.has(name) || (current.names.has(name) && !current.exportedHere?.has(name))) return current;
-    if (current.namespace?.names.has(name)) return current.namespace;
+    if (current.imports?.has(name) || (hasName(current, name) && !current.exportedHere?.has(name))) return current;
+    if (current.namespace && hasName(current.namespace, name)) return current.namespace;
   }
 }
 
@@ -396,8 +407,8 @@ export function scanIconSource(
   // comment contents cannot be mistaken for source syntax.
   const root: SourceScope = { names: new Set() };
   const instance: SourceScope = { names: new Set(), parent: root, functionScope: true };
-  const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode; container?: SyntaxNode }> = [
-    { value: tree, scope: root },
+  const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode; container?: SyntaxNode; ambient?: boolean }> = [
+    { value: tree, scope: root, ambient: settings.declarationFile },
   ];
   const requires: Array<{ node: SyntaxNode; scope: SourceScope; source: string; parent?: SyntaxNode; container?: SyntaxNode }> = [];
   const tags: Array<{ node: SyntaxNode; scope: SourceScope }> = [];
@@ -406,10 +417,13 @@ export function scanIconSource(
     const node = syntax(state.value);
     if (!node) continue;
     const scope = enterScope(node, state.scope);
-    if (moduleReferences.has(node.type)) scanImport(node, settings.imports, emit);
+    const ambient = state.ambient || (node.type === "TSModuleDeclaration" && !!node.declare);
+    if (moduleReferences.has(node.type) && !(ambient && node.type === "TSImportEqualsDeclaration")) {
+      scanImport(node, settings.imports, emit);
+    }
     if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(node.callee) === "require") {
       const args = items(node.arguments);
-      const source = args.length === 1 ? stringLiteral(args[0]) : undefined;
+      const source = args.length === 1 ? staticSpecifier(args[0]) : undefined;
       if (source !== undefined && settings.imports.has(source)) {
         requires.push({ node, scope, source, parent: state.parent, container: state.container });
       }
@@ -429,9 +443,9 @@ export function scanIconSource(
       const nested = node === tree && node.type === "Root" && (key === "fragment" || key === "instance")
         ? instance : childScope(node, key, scope, state.parent);
       if (Array.isArray(value)) {
-        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node, container: state.parent });
+        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node, container: state.parent, ambient });
       } else {
-        pending.push({ value, scope: nested, parent: node, container: state.parent });
+        pending.push({ value, scope: nested, parent: node, container: state.parent, ambient });
       }
     }
   }
@@ -458,7 +472,18 @@ export function scanIconSource(
     }
     return props;
   });
-  for (const [index, { node, scope }] of tags.entries()) scanAttributes(node, settings, scope, tagProps[index], emit);
+  for (const [index, { node, scope }] of tags.entries()) {
+    const tag = settings.stringProps.size ? componentTag(node) : undefined;
+    let inferred = tagProps[index];
+    if (tag) {
+      // A namespace containing only const enums may be erased by the compiler.
+      // A spread on either possible binding is an unresolved use.
+      const runtimeOwner = bindingScope(scope, tag.binding, false) ?? root;
+      const outer = propsByScope.get(runtimeOwner)?.get(tag.name);
+      if (outer && outer !== inferred) inferred = new Set([...(inferred ?? []), ...outer]);
+    }
+    scanAttributes(node, settings, scope, inferred, emit);
+  }
 }
 
 export function parseJavaScript(source: string, file: string): unknown {

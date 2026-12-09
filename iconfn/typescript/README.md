@@ -157,7 +157,7 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports and re-exports, direct named CommonJS accesses and destructuring,
+named index imports and re-exports, direct named CommonJS accesses and destructuring for static string specifiers,
 and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured

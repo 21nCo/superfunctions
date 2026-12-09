@@ -135,7 +135,7 @@ export function checkIcons(configPath: string): CheckResult {
       spritePaths.add(target ? (target.startsWith("../") || target === ".." ? target : `./${target}`) : ".");
       for (const alias of aliases) spritePaths.add(alias);
     }
-    scanIconSource(tree, { ...settings, spritePaths }, (use) => (uses[use.offset] ??= []).push(use));
+    scanIconSource(tree, { ...settings, spritePaths, declarationFile: /\.d\.[cm]?ts$/i.test(file) }, (use) => (uses[use.offset] ??= []).push(use));
     // Svelte stores markup and script syntax separately. Emit diagnostics in
     // source order without sorting all the usages.
     for (const atOffset of uses) {
