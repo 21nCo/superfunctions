@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.14
+
+- Supply decorative tone steps and body-copy-safe subtle text in first-party and brand themes.
+
 ## 0.0.13
 
 - Apply optional coarse-pointer control dimensions in theme CSS and runtime mounts.
