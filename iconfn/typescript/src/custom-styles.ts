@@ -158,7 +158,11 @@ export function inlineSourceStyles(
         if (!winners.has(property)) continue;
         const declaration = original.replace(/^(?:[ \t\r\n\f]+|\/\*[\s\S]*?\*\/)+/, "").split(";", 1)[0];
         if (declaration.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
-        const rawPaint = declaration.slice(declaration.indexOf(":") + 1).replace(cssTrim, "");
+        const colon = declaration.indexOf(":");
+        if (declaration.slice(0, colon).replace(cssTrim, "").toLowerCase() !== property) {
+          unsupported("overlapping inline paint uses an unsupported property name");
+        }
+        const rawPaint = declaration.slice(colon + 1).replace(cssTrim, "");
         if (!supportedInlinePaint(rawPaint)) unsupported("overlapping inline paint uses an unsupported value");
       }
       for (const { property } of inline) winners.delete(property);
