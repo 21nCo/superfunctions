@@ -340,7 +340,7 @@ all files apply. If either is renamed or replaced during the upgrade, restore it
 original name before resuming. The migration
 role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
 keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
-The CLI and migration runner refuse a receipt table with inheritance children. Correct the
+The CLI and migration runner refuse a receipt table with inheritance children or a partition bound. Correct the
 inheritance relationship on the named receipt table before retrying.
 If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
 in the same direction with its original files. Kysely retries the history write using the receipt.

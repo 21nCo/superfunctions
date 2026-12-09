@@ -1028,6 +1028,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
             UPDATE ${tracker} SET version = 9 WHERE namespace = 'plugfn'`);
           plugFnTargetVersion = 10;
           await refuseWithVersions(/tracker version column .*\.version \(numeric\(2,1\)\) cannot store version 10 exactly/, ['3.0', '9.0']);
+          await client.query(`ROLLBACK TO tracker_storage; ALTER TABLE ${tracker} RENAME COLUMN version TO legacy_version;
+            ALTER TABLE ${tracker} ADD COLUMN version integer GENERATED ALWAYS AS (legacy_version) STORED`);
+          await refuseWithVersions(/tracker version column .*\.version: expected writable/);
           await client.query('ROLLBACK TO tracker_storage; RELEASE tracker_storage');
           plugFnTargetVersion = 2;
         }
@@ -1274,6 +1277,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
             ['operation text', `CREATE INDEX test_receipt_expr ON ${receipts} ((1 / (length(operation) - length(operation))))`, 'index test_receipt_expr'],
             ['operation text', `ALTER TABLE ${receipts} ENABLE ROW LEVEL SECURITY`, 'row-level security'],
             ['operation text', `CREATE TABLE ${sibling}.test_receipt_child () INHERITS (${receipts})`, 'inheritance child .*test_receipt_child'],
+            ['operation text', `CREATE TABLE ${sibling}.test_receipt_parent (LIKE ${receipts}) PARTITION BY LIST (namespace);
+              ALTER TABLE ${sibling}.test_receipt_parent ATTACH PARTITION ${receipts} FOR VALUES IN ('test-other')`, 'partition of .*test_receipt_parent'],
           ]) {
             await client.query(`CREATE TABLE ${receipts} (namespace text NOT NULL, ${column} NOT NULL, tracker_row text NOT NULL);
               COMMENT ON TABLE ${receipts} IS '${postgresHistoryReceiptComment}'; ${alteration}`);
@@ -1282,7 +1287,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
             expect((await migrator.migrateUp()).error).toMatchObject({ message: expect.stringMatching(diagnostic) });
             expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
             expect(await relations()).toEqual([null, null]);
-            await client.query(`DROP TABLE IF EXISTS ${sibling}.test_receipt_child; DROP TABLE ${receipts}`);
+            await client.query(`DROP TABLE IF EXISTS ${sibling}.test_receipt_child; DROP TABLE ${receipts}; DROP TABLE IF EXISTS ${sibling}.test_receipt_parent`);
           }
           await client.query(`SET search_path TO ${sibling}, ${schema}, pg_catalog`);
           const rejectReplacements = async (step: () => ReturnType<Migrator['migrateUp']>, active: boolean) => {
@@ -1449,16 +1454,20 @@ describe('generate-migration AuthFn v4 preflight', () => {
           });
           await client.query('ROLLBACK TO test_tracker');
           const originalAdapter = postgresAdapter!;
-          useAdapter('kysely', trackerName);
-          version.mockImplementation(readVersion(trackerName));
-          for (const ddl of [
-            `ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`,
-            `SET LOCAL search_path TO ${sibling}, pg_catalog; DROP TABLE ${tracker}`,
+          const rename = `ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`;
+          for (const [ddl, configured] of [
+            [rename, trackerName],
+            [rename, `${schemaName}.test_displaced_tracker`],
+            [`SET LOCAL search_path TO ${sibling}, pg_catalog; DROP TABLE ${tracker}`, trackerName],
           ]) {
+            useAdapter('kysely', configured);
             await client.query(ddl);
-            const shadowVersion = readVersion(`${sibling}.${trackerName}`);
-            await expectPostgresRefusal(/tracker .*AuthFn Fixture.*_superfunctions_schema_versions/, {
-              args: ['plugfn'], versions: { read: () => Promise.all([shadowVersion(authNamespace), shadowVersion('plugfn')]), expected: [3, 1] },
+            const renamed = configured !== trackerName;
+            version.mockImplementation(readVersion(renamed ? `${schema}.test_displaced_tracker` : trackerName));
+            const diagnostic = renamed ? /tracker .*test_displaced_tracker.*tracker .*AuthFn Fixture.*_superfunctions_schema_versions/
+              : /tracker .*AuthFn Fixture.*_superfunctions_schema_versions/;
+            await expectPostgresRefusal(diagnostic, {
+              args: ['plugfn'], versions: { read: versions, expected: renamed ? [4, 1] : [3, 1] },
             });
             await client.query('ROLLBACK TO test_tracker');
           }

@@ -166,6 +166,9 @@ export function postgresHistoryReceiptMismatch(oid: string) {
       FROM pg_catalog.pg_rewrite WHERE ev_class = ${oid}
     UNION ALL SELECT 'inheritance child ' || inhrelid::pg_catalog.regclass::pg_catalog.text
       FROM pg_catalog.pg_inherits WHERE inhparent = ${oid}
+    UNION ALL SELECT 'partition of ' || i.inhparent::pg_catalog.regclass::pg_catalog.text
+      FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+      WHERE i.inhrelid = ${oid} AND c.relispartition
     UNION ALL SELECT 'row-level security' FROM pg_catalog.pg_class WHERE oid = ${oid} AND relrowsecurity
   ) mismatches)`;
 }
@@ -319,7 +322,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns,
       (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a
-        WHERE a.attrelid = c.oid AND a.attname = $5 AND NOT a.attisdropped
+        WHERE a.attrelid = c.oid AND a.attname = $5 AND NOT a.attisdropped AND a.attgenerated = '' AND a.attidentity <> 'a'
         AND a.atttypid = ANY (ARRAY['pg_catalog.int2', 'pg_catalog.int4', 'pg_catalog.int8', 'pg_catalog.numeric']::pg_catalog.regtype[])) AS version_type,
       EXISTS (SELECT FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
         LEFT JOIN pg_catalog.pg_collation col ON col.oid = a.attcollation
@@ -335,14 +338,14 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
           AND ($3::pg_catalog.bool OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
             AND batch.relnamespace IN (c.relnamespace, shadow.relnamespace)))
       ) AS other_schemas,
-      ARRAY(SELECT bn.nspname::pg_catalog.text
-        FROM pg_catalog.pg_class batch JOIN pg_catalog.pg_namespace bn ON bn.oid = batch.relnamespace
-        -- The original tracker schema may no longer be on search_path.
-        WHERE $1::pg_catalog.text IS NULL AND batch.relpersistence = 'p'
-          AND batch.relnamespace IS DISTINCT FROM c.relnamespace AND batch.relname = $4
-          AND pg_catalog.starts_with(pg_catalog.obj_description(batch.oid, 'pg_class'), $6)
-        ORDER BY bn.nspname
-      ) AS displaced_batch_schemas
+      ARRAY(SELECT record.description FROM pg_catalog.pg_class batch
+        CROSS JOIN LATERAL (SELECT pg_catalog.obj_description(batch.oid, 'pg_class') AS description) record
+        WHERE batch.relpersistence = 'p' AND pg_catalog.starts_with(batch.relname, '_superfunctions_migration_')
+          AND pg_catalog.starts_with(record.description, $6)
+          AND (($1::pg_catalog.text IS NULL AND batch.relname = $4 AND batch.relnamespace IS DISTINCT FROM c.relnamespace)
+            OR (batch.relname <> $4 AND record.description LIKE '%:' || c.oid::pg_catalog.text))
+        ORDER BY batch.relnamespace
+      ) AS displaced_batches
     FROM (SELECT pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END) AS oid) visible
     LEFT JOIN pg_catalog.pg_class c ON c.oid = visible.oid
@@ -353,8 +356,15 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     const other = resolved.other_schemas.map((name: string) => `${name}.${table}`).join(', ');
     throw new Error(`${unresolved} Found ${visible}; other tracker candidates: ${other}.`);
   }
-  if (resolved?.displaced_batch_schemas?.length) {
-    const recorded = resolved.displaced_batch_schemas.map((name: string) => `${name}.${table}`).join(', ');
+  if (resolved?.displaced_batches?.length) {
+    const recorded = resolved.displaced_batches.map((comment: string) => {
+      const identity = /^\["(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*"\]/.exec(comment.slice(postgresBatchCommentPrefix.length))?.[0];
+      try {
+        return identity ? JSON.parse(identity).join('.') : table;
+      } catch {
+        return table;
+      }
+    }).join(', ');
     throw new Error(`${unresolved} A migration batch still references tracker ${recorded}. Restore the original tracker before retrying.`);
   }
   if (!resolved?.schema || !resolved.persistent_tracker || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
@@ -364,7 +374,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     }
     throw new Error(unresolved);
   }
-  if (required && !resolved.version_type) throw new Error(`Cannot verify PostgreSQL tracker version column ${resolved.schema}.${table}.${version}: expected integer or numeric storage.`);
+  if (required && !resolved.version_type) throw new Error(`Cannot verify PostgreSQL tracker version column ${resolved.schema}.${table}.${version}: expected writable integer or numeric storage.`);
   return { schema: resolved.schema, table: resolved.table, namespace, version,
     versionType: resolved.version_type, exactNamespace: resolved.exact_namespace,
     timestamp: timestamps.find((name) => resolved.tracker_columns.includes(name)) };
