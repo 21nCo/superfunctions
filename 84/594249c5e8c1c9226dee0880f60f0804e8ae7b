@@ -1,0 +1,23 @@
+iconfn/typescript/src/targets/react.ts
+  s_74f7f885fe33e2::t_ca75de0ace6c85 24,54
+iconfn/typescript/src/targets/svelte.ts
+  s_74f7f885fe33e2::t_d1276a37cc8aaf 11,40
+iconfn/typescript/test/revealed-stroke.test.ts
+  s_74f7f885fe33e2::t_5d5df24587f335 85,107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "84594249c5e8c1c9226dee0880f60f0804e8ae7b",
+  "prompts": {},
+  "sessions": {
+    "s_74f7f885fe33e2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa6c2a5-b1ba-438f-85b8-08573dc1235c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
