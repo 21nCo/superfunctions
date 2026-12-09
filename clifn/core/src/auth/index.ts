@@ -338,16 +338,22 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       const grant: GrantOptions = { client, scopes: [...new Set(scopes)], fetcher, endpoints, signal };
       const reported = new Set<string>();
       const handleExchange = (send: () => Promise<OAuthTokenExchange>) => withSessionWarnings(async (reportCleanup) => {
+        // The flow acquires this lock for the exchange, after waiting for the user.
+        // Keep a copy in case staging the response makes the active entry unreadable.
+        const snapshot = await loadForSessionChange();
+        let previousSession = snapshot?.session;
+        let protectionUnreadable = snapshot?.keychainUnreadable;
+        checkCancellation(signal);
         const exchange = await send();
         const { staged, session, error, unstaged } = await stageExchange(exchange, client, [...grant.scopes],
           (tokens) => ({ ...client, ...tokens, account: null }));
         let previous: Awaited<ReturnType<typeof loadForSessionChange>> = undefined;
-        let previousRead = false;
         let previousId: string | undefined;
         let priorEndpoints: OAuthEndpoints | undefined;
         try {
           previous = await loadForSessionChange();
-          previousRead = true;
+          previousSession = previous?.session ?? previousSession;
+          protectionUnreadable = protectionUnreadable && previous?.keychainUnreadable;
           checkCancellation(signal);
           if (error || !session || !staged) throw error;
           if (options.resolveAccount) {
@@ -361,14 +367,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             }
             checkCancellation(signal);
           }
-          const previousSession = previous?.session;
           const shared = previousSession !== undefined && sameGrant(previousSession, session);
           if (previousSession && !shared && previousSession.issuer !== issuer) {
             priorEndpoints = await discover(fetcher, previousSession.issuer, signal).catch(() => undefined);
             checkCancellation(signal);
           }
           if (previousSession?.cleanupBearers) session.cleanupBearers = [...previousSession.cleanupBearers];
-          if (shared) {
+          if (previousSession && shared) {
             const { issuer, clientId, accessToken } = previousSession;
             session.cleanupBearers ??= [];
             const superseded = { issuer, clientId, accessToken };
@@ -378,18 +383,28 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(staged.id, session);
           checkCancellation(signal);
-          const retainPrevious = previous?.keychainUnreadable || (previousSession !== undefined && !shared);
+          const retainPrevious = previousSession ? !shared : previous?.keychainUnreadable;
           previousId = await store.install(staged.id, { retainPrevious, signal });
         } catch (loginError) {
           if (staged || unstaged) {
             let warning: RevocationWarning | undefined;
-            if (!previousRead || previous?.keychainUnreadable) warning = "revocation_unavailable";
-            else if (staged) warning = (await revokeStagedGrants({
-              protectedGrant: previous?.session,
-              known: { issuer, endpoints },
-              cachedGrant: staged,
-            })).warning;
-            else if (unstaged) warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, previous?.session)).warning;
+            let remaining: CleanupGrant | undefined;
+            if (protectionUnreadable) {
+              warning = "revocation_unavailable";
+              remaining = unstaged;
+            } else if (staged) {
+              ({ warning } = await revokeStagedGrants({
+                protectedGrant: previousSession,
+                known: { issuer, endpoints },
+                cachedGrant: staged,
+              }));
+            } else if (unstaged) {
+              ({ warning, remaining } = await revokeGrant(fetcher, unstaged, async () => endpoints, previousSession));
+            }
+            if (remaining) {
+              // Try again if storage has recovered. Unfinished revocation is reported below.
+              await store.stage(remaining).catch(() => undefined);
+            }
             if (warning) reportCleanup(new CliAuthError(
               warning, "The issuer could not revoke all credentials from the unsuccessful OAuth login.",
             ));
@@ -398,11 +413,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         }
         const { warning } = await revokeStagedGrants({
           protectedGrant: session,
-          known: priorEndpoints && previous?.session ? { issuer: previous.session.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
-          cachedGrant: previousId && previous?.session ? { id: previousId, grant: previous.session } : undefined,
+          known: priorEndpoints && previousSession ? { issuer: previousSession.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
+          cachedGrant: previousId && previousSession ? { id: previousId, grant: previousSession } : undefined,
           sweepPending: true,
         });
-        if (previous && !previous.session && !previous.keychainUnreadable) reportCleanup(unreadableSession());
+        if (previous && !previousSession && !previous.keychainUnreadable) reportCleanup(unreadableSession());
         const cleanup = revocationError(warning);
         if (cleanup) reportCleanup(cleanup);
         return { account: session.account, scopes: session.scopes };

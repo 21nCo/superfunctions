@@ -157,8 +157,16 @@ describe("CLI OAuth authentication", () => {
     };
   }
 
-  async function expectPriorSessionKept(reader: CliAuth, renewing: boolean) {
-    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing);
+  async function expectIssuedGrantRevoked(
+    { newBearer, newRefresh }: { newBearer: string; newRefresh: string },
+    { refreshActive = false } = {},
+  ) {
+    expect(await provider.tokenStatus(newBearer)).toBe(401);
+    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(refreshActive);
+  }
+
+  async function expectPriorSessionKept(reader: CliAuth, renewing: boolean, refreshActive = !renewing) {
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(refreshActive);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
     if (renewing) {
       await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
@@ -175,6 +183,15 @@ describe("CLI OAuth authentication", () => {
   function expectNativeAndLocalStoresEmpty(entries: ReadonlyMap<string, string>) {
     expect(entries.size).toBe(0);
     expect(credentials().listProfiles()).toEqual([]);
+  }
+
+  function createAuthWithStore(file: ReturnType<typeof credentials>, overrides: Partial<CliAuthOptions>) {
+    const factory = vi.spyOn(credentialModule, "createCredentialStore").mockReturnValueOnce(file);
+    try {
+      return createCliAuth({ ...options, ...overrides });
+    } finally {
+      factory.mockRestore();
+    }
   }
 
   function failProfileWrite(
@@ -195,10 +212,7 @@ describe("CLI OAuth authentication", () => {
       else fresh.removeProfile(name);
       if (failing) throw new Error("test-credential-unlock-failure");
     });
-    const factory = vi.spyOn(credentialModule, "createCredentialStore").mockReturnValueOnce(file);
-    const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
-    factory.mockRestore();
-    return auth;
+    return createAuthWithStore(file, { keychain, onRevocationWarning });
   }
 
   async function expectRenewalClearsSession(auth: CliAuth) {
@@ -765,8 +779,7 @@ describe("CLI OAuth authentication", () => {
 
     await expect(start(auth, { signal: abort.signal })).rejects.toMatchObject({ code });
     expect(candidateVanished).toBe(true);
-    expect(await provider.tokenStatus(newBearer)).toBe(401);
-    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(variant === "retry");
+    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: variant === "retry" });
     await expectPriorSessionKept(reader, renewing);
 
     if (variant === "retry") {
@@ -803,17 +816,96 @@ describe("CLI OAuth authentication", () => {
       if (staged && readsAfterStage++ >= readsBeforeInstall) throw new Error("test-journal-read-failure");
       return read(name);
     });
-    const factory = vi.spyOn(credentialModule, "createCredentialStore").mockReturnValueOnce(file);
-    const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
-    factory.mockRestore();
+    const auth = createAuthWithStore(file, { keychain, onRevocationWarning });
 
     await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
-    expect(await provider.tokenStatus(newBearer)).toBe(401);
-    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
+    await expectIssuedGrantRevoked({ newBearer, newRefresh });
     await expectPriorSessionKept(reader, renewing);
     expect(onRevocationWarning).not.toHaveBeenCalled();
     expectNoStdout();
     await reader.logout();
+  });
+
+  it.each([
+    { name: "staged file grant", backend: "file", candidate: "staged" },
+    { name: "unstaged file grant with shared refresh", backend: "file", candidate: "unstaged", shared: true },
+    { name: "staged native grant with shared refresh", backend: "native", candidate: "staged", shared: true },
+    { name: "unstaged native grant", backend: "native", candidate: "unstaged" },
+    { name: "keychain locked before and after exchange", backend: "native", candidate: "staged", lockedBeforeExchange: true },
+    { name: "keychain locked with recovered staging writes", backend: "native", candidate: "unstaged", lockedBeforeExchange: true },
+    { name: "staged native grant with retry", backend: "native", candidate: "staged", retryRevocation: true },
+    { name: "unstaged native grant with retry", backend: "native", candidate: "unstaged", retryRevocation: true },
+  ])("cleans up after losing access to the prior session: $name", async ({
+    backend, candidate, shared = false, lockedBeforeExchange = false, retryRevocation = false,
+  }) => {
+    provider.state.independentRevocation = true;
+    const native = backend === "native" ? memoryKeychain() : undefined;
+    const keychain = native?.keychain ?? false;
+    const reader = await loggedInAuth({ keychain });
+    const file = credentials();
+    const previousProfile = file.getProfile("clifn-oauth");
+    const { start, newBearer } = issuedExchange("login");
+    const newRefresh = shared ? initialRefreshToken : replacementRefreshToken;
+    provider.state.reuseLoginRefreshToken = shared;
+    if (retryRevocation) provider.state.failRevocation = newRefresh;
+    const unstaged = candidate === "unstaged";
+    const onRevocationWarning = vi.fn();
+    const { expectNoStdout } = captureOutput();
+
+    let stageWrites = 0;
+    const write = file.setProfile.bind(file);
+    vi.spyOn(file, "setProfile").mockImplementation((...args) => {
+      stageWrites++;
+      if (unstaged && stageWrites <= 2) throw new Error("test-credential-write-failure");
+      write(...args);
+    });
+    if (native) {
+      const get = native.keychain.get.getMockImplementation()!;
+      native.keychain.get.mockImplementation(async (service, key) => {
+        if (key === previousProfile.key && (lockedBeforeExchange || provider.state.codeExchanges === 2)) {
+          throw new Error("test-keychain-read-failure");
+        }
+        return get(service, key);
+      });
+    } else {
+      let readsAfterStaging = 0;
+      const read = file.getProfile.bind(file);
+      vi.spyOn(file, "getProfile").mockImplementation((name) => {
+        // A failed write reads back once to check whether it committed.
+        if (stageWrites === (unstaged ? 2 : 1) && readsAfterStaging++ === (unstaged ? 1 : 0)) {
+          throw new Error("test-journal-read-failure");
+        }
+        return read(name);
+      });
+    }
+
+    const auth = createAuthWithStore(file, { keychain, onRevocationWarning, async resolveAccount() { throw new Error(); } });
+    const code = !native || unstaged ? "credential_store_error" : "account_lookup_failed";
+    await expect(start(auth)).rejects.toMatchObject({ code });
+    expect(provider.state.codeExchanges).toBe(2);
+    if (lockedBeforeExchange) {
+      expect(provider.state.revocationAttempts).toEqual([]);
+      expect(await provider.tokenStatus(newBearer)).toBe(204);
+      expect(provider.hasActiveRefreshToken(newRefresh)).toBe(true);
+    } else {
+      await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: shared || retryRevocation });
+    }
+
+    if (lockedBeforeExchange || retryRevocation) {
+      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expect(native?.entries.size).toBe(2);
+      expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-cleanup-v1");
+    } else {
+      expect(onRevocationWarning).not.toHaveBeenCalled();
+      expect(credentials().getProfile("clifn-oauth")).toEqual(previousProfile);
+    }
+    native?.keychain.get.mockReset();
+    await expectPriorSessionKept(reader, false);
+    provider.state.failRevocation = false;
+    await reader.logout();
+    await expectIssuedGrantRevoked({ newBearer, newRefresh });
+    expect(credentials().listProfiles()).toEqual([]);
+    expectNoStdout();
   });
 
   it.each(["logout", "login"] as const)("reports a missing pending native candidate once during %s", async (operation) => {
@@ -992,12 +1084,9 @@ describe("CLI OAuth authentication", () => {
     const auth = failProfileWrite("setProfile", renewing ? [2, 3] : [1, 2], { onRevocationWarning });
 
     await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
-    expect(await provider.tokenStatus(newBearer)).toBe(401);
-    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
-    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing || shared);
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
-    if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    else await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
+    await expectIssuedGrantRevoked({ newBearer, newRefresh });
+    await expectPriorSessionKept(reader, renewing, !renewing || shared);
+    if (!renewing) await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
     expect(onRevocationWarning).not.toHaveBeenCalled();
     expectNoStdout();
     await reader.logout();
@@ -1103,7 +1192,7 @@ describe("CLI OAuth authentication", () => {
         const get = keychain.get.getMockImplementation()!;
         keychain.get.mockImplementation(async (service, key) => {
           const value = await get(service, key);
-          if (key === activeKey) controller.abort();
+          if (key === activeKey && provider.state.codeExchanges === 2) controller.abort();
           return value;
         });
       }
