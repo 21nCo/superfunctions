@@ -55,12 +55,11 @@ npm install hostfn
 
 ```bash
 # From the superfunctions repository root
-cd hostfn/cli
-# Install only this package's dependencies
-npm install --workspaces=false
+npm ci --workspace @hostfn/cloudflare --workspace ./hostfn/cli
+npm run build --workspace @hostfn/cloudflare
 # Build the CLI and operator artifacts
-npm run build
-npm link
+npm run build --workspace ./hostfn/cli
+npm link --workspace ./hostfn/cli
 ```
 
 ### Using the CLI
@@ -387,6 +386,28 @@ Perfect for microservices architectures where each service lives in its own dire
 ---
 
 ## Commands Reference
+
+### Cloudflare Workers routes
+
+Save the zone and desired routes in `routes.json`.
+
+```json
+{
+  "zone": "example.com",
+  "routes": [{ "pattern": "example.com/docs/*", "script": "docs-worker" }]
+}
+```
+
+```bash
+hostfn routes sync --config routes.json --dry-run
+hostfn routes sync --config routes.json --json
+```
+
+The command uses `CLOUDFLARE_API_TOKEN` by default. Set
+`CLOUDFLARE_ACCOUNT_ID` when the zone name is shared across accounts. Use
+`--zone <name>` to override the config and `--token-env <name>` to read a
+different environment variable. Dry runs report proposed changes. The summary
+counts created, matching, and repointed routes.
 
 ### Initialize
 

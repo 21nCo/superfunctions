@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CloudflareApiError, syncZoneRoutes } from '../src/index.js';
+
+const token = 'test-cloudflare-api-token';
+const zoneId = 'test-zone';
+const routePath = `/zones/${zoneId}/workers/routes`;
+const route = { pattern: 'example.test/docs/*', script: 'docs' };
+const options = { zoneId, routes: [route], token };
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('syncZoneRoutes', () => {
+  it.each([
+    {
+      // services/frontend/scripts/frontend-config.mjs at nucleum #728
+      fixture: 'nucleum #728',
+      routes: ['nucleum', 'memotron', 'pointron'].map(product => ({
+        pattern: `${product}.21n.dev/*`, script: `nucleus-web-${product}-dev`,
+      })),
+    },
+    {
+      // routesFor('dev', ...) from scripts/cloudflare-docs/config.mjs
+      fixture: 'superfunctions docs',
+      routes: ['hostfn', 'billfn', 'iconfn'].map(product => ({
+        pattern: `${product}.21n.site/docs*`, script: `superfunctions-${product}-docs-dev`,
+      })),
+    },
+  ])('replays the create, no-op and update decisions of $fixture', async ({ routes }) => {
+    const [created, matched, updated] = routes;
+    const transport = vi.fn()
+      .mockResolvedValueOnce([
+        { id: 'matching', ...matched },
+        { id: 'repoint', ...updated, script: 'retired-worker' },
+      ])
+      .mockResolvedValueOnce({ id: 'added', ...created })
+      .mockResolvedValueOnce({ id: 'repoint', ...updated });
+    const log = vi.fn();
+
+    const result = await syncZoneRoutes({ ...options, routes, cloudflare: transport, log });
+    expect(transport.mock.calls).toEqual([
+      [routePath, token, { method: 'GET' }],
+      [routePath, token, { method: 'POST', body: created }],
+      [`${routePath}/repoint`, token, { method: 'PUT', body: updated }],
+    ]);
+    expect(result).toMatchObject({ zoneId, dryRun: false, created: 1, ok: 1, updated: 1 });
+    expect(result.routes.map(item => item.outcome)).toEqual(['created', 'ok', 'updated']);
+    expect(log.mock.calls.flat()).toEqual(result.routes);
+  });
+
+  it('scopes zone lookup to the requested account', async () => {
+    const accountId = 'test-account';
+    const name = 'example.test';
+    const cloudflare = vi.fn()
+      .mockResolvedValueOnce([
+        { id: 'other-zone', name, account: { id: 'other-account' } },
+        { id: zoneId, name, account: { id: accountId } },
+      ])
+      .mockResolvedValueOnce([]);
+
+    await syncZoneRoutes({ zoneName: name, accountId, routes: [], token, cloudflare });
+    const [zoneQuery, firstToken, request] = cloudflare.mock.calls[0];
+    expect(firstToken).toBe(token);
+    expect(request).toEqual({ method: 'GET' });
+    expect(new URLSearchParams(zoneQuery.split('?')[1]).get('account.id')).toBe(accountId);
+    expect(cloudflare).toHaveBeenNthCalledWith(2, routePath, token, { method: 'GET' });
+  });
+
+  it.each([
+    { zones: [], message: 'not found' },
+    { zones: [{ id: 'first', name: 'example.test' }, { id: 'second', name: 'example.test' }], message: 'ambiguous' },
+  ])('stops before listing routes when the zone is $message', async ({ zones, message }) => {
+    const cloudflare = vi.fn().mockResolvedValue(zones);
+    await expect(syncZoneRoutes({ zoneName: 'example.test', token, routes: [route], cloudflare })).rejects.toThrow(message);
+    expect(cloudflare).toHaveBeenCalledTimes(1);
+  });
+
+  it('plans creates and updates without writing on a dry run', async () => {
+    const changed = { pattern: 'example.test/api/*', script: 'api' };
+    const cloudflare = vi.fn().mockResolvedValue([{ ...changed, id: 'existing', script: null }]);
+    const result = await syncZoneRoutes({ ...options, routes: [route, changed], dryRun: true, cloudflare });
+    expect(result).toMatchObject({ created: 1, updated: 1, ok: 0, dryRun: true });
+    expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
+  });
+
+  it('stops after a failed list request and redacts transport errors', async () => {
+    const cloudflare = vi.fn().mockRejectedValue(new Error(`unavailable for ${token}`));
+    await expect(syncZoneRoutes({ ...options, cloudflare })).rejects.toMatchObject({
+      name: 'CloudflareApiError',
+      message: 'Cloudflare API request failed: unavailable for [redacted]',
+    });
+    expect(cloudflare).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes a partial sync by reading the current routes again', async () => {
+    const other = { pattern: 'example.test/other/*', script: 'other' };
+    const saved = { id: 'created', ...route };
+    const cloudflare = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new Error('interrupted'))
+      .mockResolvedValueOnce([saved])
+      .mockResolvedValueOnce({ id: 'other', ...other });
+    const input = { ...options, routes: [route, other], cloudflare };
+
+    await expect(syncZoneRoutes(input)).rejects.toBeInstanceOf(CloudflareApiError);
+    await expect(syncZoneRoutes(input)).resolves.toMatchObject({ created: 1, ok: 1, updated: 0 });
+    expect(cloudflare.mock.calls.slice(3)).toEqual([
+      [routePath, token, { method: 'GET' }],
+      [routePath, token, { method: 'POST', body: other }],
+    ]);
+  });
+
+  it.each([200, 403])('surfaces a redacted API error on HTTP %s', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      success: status !== 200,
+      errors: [{ code: 10000, message: `invalid token ${token}` }],
+      result: [],
+    }), { status })));
+    const promise = syncZoneRoutes(options);
+    await expect(promise).rejects.toBeInstanceOf(CloudflareApiError);
+    await expect(promise).rejects.toMatchObject({
+      status,
+      errors: [{ code: 10000, message: 'invalid token [redacted]' }],
+      message: expect.not.stringContaining(token),
+    });
+  });
+});

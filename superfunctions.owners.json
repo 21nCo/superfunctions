@@ -127,6 +127,7 @@
     "filefn-viewer": "public",
     "hostfn": "public",
     "hostfn-admin": "public",
+    "hostfn-cloudflare": "public",
     "iconfn-cli": "public",
     "iconfn-core": "public",
     "langfn": "public",

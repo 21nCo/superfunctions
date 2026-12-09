@@ -4,6 +4,7 @@ import { Command } from 'commander';
 import { Logger } from './utils/logger.js';
 import { RuntimeRegistry } from './runtimes/registry.js';
 import { NodeJSAdapter } from './runtimes/nodejs/index.js';
+import { registerRoutesCommand } from './commands/routes.js';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -21,6 +22,8 @@ program
   .name('hostfn')
   .description('Universal application deployment CLI')
   .version(packageJson.version);
+
+registerRoutesCommand(program);
 
 // Init command
 program
