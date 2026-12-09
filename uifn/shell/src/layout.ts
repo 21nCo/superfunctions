@@ -1,5 +1,5 @@
 import { clampRangeValue } from '@uifn/core/algorithms';
-import type { AppearanceProfileStorage, ThemeDirection, ThemePreferenceEnvironment } from '@uifn/theme';
+import type { AppearanceProfileStorage, PreferenceMediaQueryList, ThemeDirection, ThemePreferenceEnvironment } from '@uifn/theme';
 
 export type SidebarMode = 'open' | 'collapsed' | 'hidden';
 export type TopBarMode = 'full' | 'minimal';
@@ -59,6 +59,24 @@ function isSidebarMode(value: unknown): value is SidebarMode {
 
 function isTopBarMode(value: unknown): value is TopBarMode {
   return value === 'full' || value === 'minimal';
+}
+
+function subscribeToViewport(media: PreferenceMediaQueryList | undefined, listener: () => void): () => void {
+  let notify: (() => void) | undefined = listener;
+  const onChange = () => notify?.();
+  let remove: (() => void) | undefined;
+  const hasLegacyListenerPair = media?.addListener && media.removeListener;
+  if (media?.addEventListener && (media.removeEventListener || !hasLegacyListenerPair)) {
+    media.addEventListener('change', onChange);
+    remove = () => media.removeEventListener?.('change', onChange);
+  } else if (media?.addListener) {
+    media.addListener(onChange);
+    remove = () => media.removeListener?.(onChange);
+  }
+  return () => {
+    notify = undefined;
+    remove?.();
+  };
 }
 
 type ShellPreferences = Pick<ShellLayoutState, 'sidebar' | 'sidebarWidth' | 'rightPanelOpen' | 'topBar'>;
@@ -178,20 +196,10 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     apply({ sidebarOverlayOpen: state.narrow && open });
   }
 
-  let notifyViewport: (() => void) | undefined = () => {
+  const stopMedia = subscribeToViewport(media, () => {
     const narrow = media?.matches ?? false;
     if (narrow !== state.narrow) apply({ narrow, sidebarOverlayOpen: false });
-  };
-  const onMediaChange = () => notifyViewport?.();
-  let stopMedia: (() => void) | undefined;
-  const hasLegacyListenerPair = media?.addListener && media.removeListener;
-  if (media?.addEventListener && (media.removeEventListener || !hasLegacyListenerPair)) {
-    media.addEventListener('change', onMediaChange);
-    stopMedia = () => media.removeEventListener?.('change', onMediaChange);
-  } else if (media?.addListener) {
-    media.addListener(onMediaChange);
-    stopMedia = () => media.removeListener?.(onMediaChange);
-  }
+  });
 
   return {
     get state() { return state; },
@@ -238,8 +246,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       if (destroyed) return;
       destroyed = true;
       listeners.clear();
-      notifyViewport = undefined;
-      stopMedia?.();
+      stopMedia();
     },
   };
 }
