@@ -184,7 +184,7 @@ describe("Rails docs helpers", () => {
     expect(ts.html).toMatch(/^<pre data-docsfn-code="true" class="rails-code shiki /);
     expect(ts.html).toContain('<code data-lang="ts">');
     expect(ts.html).toMatch(/--shiki-light:#[0-9A-Fa-f]{6};--shiki-dark:#[0-9A-Fa-f]{6}">const</);
-    expect(ts.html).toContain(`tabindex="0"`);
+    expect(ts.html).toMatch(/^<pre [^>]*tabindex="0"/);
     expect(unknown.html).toBe('<pre data-docsfn-code="true" class="rails-code"><code data-lang="not-a-language">&lt;b&gt;&amp;&lt;/b&gt;</code></pre>');
     expect(tabs.tabs[0].nodes[0].html).toContain('<code data-lang="typescript">');
     expect(tabs.tabs[1].nodes[0].html).toContain("--shiki-dark");
