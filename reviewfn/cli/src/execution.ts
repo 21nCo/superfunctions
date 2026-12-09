@@ -13,11 +13,19 @@ const STARTED = "reviewfn:exec:1\n";
 const MISSING = "reviewfn:exec:0\n";
 // Only the trusted wrapper can write the first attached stderr record. Setup runs separately.
 const GATE_SCRIPT = `tar --no-same-owner -xf /input/source.tar -C /workspace >/dev/null 2>&1 || exit 125
-executable=$(command -v -- "$1" 2>/dev/null) || executable=
-case "$executable" in */*) ;; *) executable= ;; esac
-if [ ! -f "$executable" ] || [ ! -x "$executable" ]; then printf '%s' '${MISSING}' >&2; exit 127; fi
+has_executable() {
+  case "$1" in */*) [ -f "$1" ] && [ -x "$1" ]; return ;; esac
+  search_path=\${PATH-}
+  while :; do
+    directory=\${search_path%%:*}
+    candidate=\${directory:-.}/$1
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then return 0; fi
+    case "$search_path" in *:*) search_path=\${search_path#*:} ;; *) return 1 ;; esac
+  done
+}
+if ! has_executable "$1"; then printf '%s' '${MISSING}' >&2; exit 127; fi
 printf '%s' '${STARTED}' >&2
-exec "$@"`;
+exec -- "$@"`;
 const TEST_SCRIPT = 'tar --no-same-owner -xf /input/source.tar -C /workspace && exec "$@"';
 
 interface ProcessResult {
@@ -120,22 +128,47 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     const name = `reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-${randomUUID()}`;
     const script = kind === "gate" ? GATE_SCRIPT : TEST_SCRIPT;
     const options = [
-      "--name", name, "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+      "--name", name, "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
       "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--memory-swap=512m", "--cpus=1",
       "--user=65534:65534", "--tmpfs=/workspace:rw,nosuid,nodev,size=268435456,mode=1777",
       "--tmpfs=/tmp:rw,nosuid,nodev,size=67108864,mode=1777", "--mount", `type=bind,source=${archive},target=/input/source.tar,readonly`,
       "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test", ...command,
     ];
     try {
-      if (kind === "test") return await this.host.runProcess("docker", ["run", ...options], root, timeout, budget, signal);
+      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal);
 
       // Creation warnings are host diagnostics and must stay off the gate's captured streams.
-      const created = await this.host.runProcess("docker", ["create", ...options], root, 30_000, 64_000, signal);
+      const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
-      return await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, budget + STARTED.length, signal, STARTED.length);
+      const captureBudget = budget + STARTED.length;
+      const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
+      if (interruption(result, signal) || !result.stderr.startsWith(STARTED)) return result;
+      // Docker's reserved statuses and encoded signals overlap command exits.
+      const exitCode = result.exitCode!;
+      if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode >= 125) return { ...result, incompleteCapture: true };
+      if (await this.confirmsGateExit(root, name, result, captureBudget, signal)) return result;
+      return { ...result, incompleteCapture: true };
     } finally {
       // Container teardown kills all descendants even after their parent exits or detaches.
-      await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
+      const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
+      if (kind === "gate" && (!removed || interruption(removed) ||
+          (removed.exitCode !== 0 && removed.stderr.trim() !== `Error response from daemon: No such container: ${name}`))) {
+        console.warn(`ReviewFn could not remove isolated gate container ${name}.`);
+      }
+    }
+  }
+
+  private async confirmsGateExit(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const inspected = await this.host.runProcess("docker", ["inspect", "--type=container", "--format", "{{json .State}}", name], root, 10_000, 64_000, signal);
+      if (interruption(inspected, signal) || inspected.exitCode !== 0) return false;
+      const state = JSON.parse(inspected.stdout);
+      if (state?.Status !== "exited" || state.ExitCode !== attached.exitCode || state.OOMKilled !== false || state.Error !== "") return false;
+      // Attach errors can share the command's exit code, and a truncated Docker stream can end without an error.
+      const logs = await this.host.runProcess("docker", ["logs", name], root, 10_000, budget, signal);
+      return !interruption(logs, signal) && logs.exitCode === 0 && logs.stdout === attached.stdout && logs.stderr === attached.stderr;
+    } catch {
+      return false;
     }
   }
 
@@ -165,8 +198,6 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         if (interrupted) return failed(interrupted);
         if (result.outputBytes - STARTED.length > budget) return failed({ status: "output-limited" });
         const exitCode = result.exitCode!;
-        // Docker can fail after the launch record, and its reserved statuses and encoded signals overlap command exits.
-        if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode >= 125) return failed({ status: "crashed", reason: "interrupted-capture" });
         retainingLogs = true;
         const stdout = await this.retainGateLog("test-stdout", result.stdout, policy);
         if (signal?.aborted) return failed({ status: "canceled" });
@@ -211,7 +242,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   }
 }
 
-async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, stderrPrefixBytes = 0): Promise<ProcessResult> {
+export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, stderrPrefixBytes = 0): Promise<ProcessResult> {
   if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
   return new Promise((resolve, reject) => {
     const started = Date.now();

@@ -3,10 +3,10 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
-import { LocalIsolatedExecutionAdapter } from "../src/execution.js";
+import { LocalIsolatedExecutionAdapter, runProcess } from "../src/execution.js";
 import { isolatedFixture } from "./fixtures/rev37-isolated.mjs";
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -40,15 +40,49 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
   expect(sha256(bytes)).toBe(receipt.stdout.digest);
 });
-it.skipIf(process.platform === "win32")("reports a shell builtin as missing before emitting a launch record", async () => {
+it.skipIf(process.platform === "win32").each([
+  { command: "true", code: 0, record: "reviewfn:exec:1\n" },
+  { command: "/usr/bin/true", code: 0, record: "reviewfn:exec:1\n" },
+  { command: "exit", code: 127, record: "reviewfn:exec:0\n" },
+  { command: "reviewfn-fixture-missing-tool", code: 127, record: "reviewfn:exec:0\n" },
+])("reports the correct launch record for $command", async ({ command, code, record }) => {
   const { request, host, store, calls, image } = isolatedFixture();
-  request.gate.argv = ["exit"];
+  request.gate.argv = [command];
   await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   const { args } = calls.find(({ args }) => args[0] === "create")!;
   const [, mode, script, ...argv] = args.slice(args.indexOf(image) + 1);
   // Stub the archive extraction and run the actual wrapper with the approved argv.
-  await expect(exec("/bin/sh", [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000 }))
-    .rejects.toMatchObject({ code: 127, stderr: "reviewfn:exec:0\n" });
+  const wrapper = exec("/bin/sh", [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000, env: { PATH: "/usr/bin:/bin" } });
+  if (code === 0) await expect(wrapper).resolves.toMatchObject({ stderr: record });
+  else await expect(wrapper).rejects.toMatchObject({ code, stderr: record });
+});
+it("retains the launch record when the child exceeds the stdout budget", async () => {
+  const launch = "reviewfn:exec:1\n";
+  const script = `const {writeSync} = require('node:fs'); writeSync(2, ${JSON.stringify(launch)}); writeSync(1, 'x'.repeat(64));`;
+  const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 2_000, 32, undefined, Buffer.byteLength(launch));
+  expect(result).toMatchObject({ stderr: launch, stdout: "", timedOut: false, outputLimited: true });
+});
+it("classifies non-UTF-8 output as interrupted capture", async () => {
+  const script = "require('node:fs').writeSync(1, Buffer.from([255]));";
+  const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 2_000, 32);
+  expect(result).toMatchObject({ exitCode: 0, incompleteCapture: true, outputLimited: false });
+});
+it.each([
+  { absent: false, warnings: 1 },
+  { absent: true, warnings: 0 },
+])("handles Docker cleanup with container absent=$absent independently of proof", async ({ absent, warnings }) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const { request, host, store, calls } = isolatedFixture({ setup: {
+      rm: (args: string[]) => ({ exitCode: 1, stderr: absent ? `Error response from daemon: No such container: ${args[2]}\n` : "fixture removal error" }),
+    } });
+    const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
+    expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
+    expect(calls.at(-1)?.args.slice(0, 2)).toEqual(["rm", "--force"]);
+    expect(warn).toHaveBeenCalledTimes(warnings);
+  } finally {
+    warn.mockRestore();
+  }
 });
 describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boundary", () => {
   it("binds receipt digests to the exact retained redacted log bytes", async () => {

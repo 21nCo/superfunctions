@@ -9,7 +9,7 @@ const launch = "reviewfn:exec:1\n";
 export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n" };
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 
-export function isolatedFixture({ execution, setup, beforeExecution, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
+export function isolatedFixture({ execution, setup, beforeExecution, containerState, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
   const owned = path.resolve("fixture-tmp", "reviewfn-execution");
@@ -37,7 +37,16 @@ export function isolatedFixture({ execution, setup, beforeExecution, maxOutputBy
         if (execution instanceof Error) throw execution;
         result = { ...result, ...gateOutput, stderr: launch + gateOutput.stderr, ...execution };
       }
-      result = { ...result, ...setup?.[args[0]] };
+      if (args[0] === "inspect") {
+        result.stdout = JSON.stringify({ Status: "exited", ExitCode: execution?.exitCode ?? 0, OOMKilled: false, Error: "", ...containerState });
+      }
+      if (args[0] === "logs") {
+        result.stdout = execution?.stdout ?? gateOutput.stdout;
+        result.stderr = execution?.stderr ?? launch + gateOutput.stderr;
+      }
+      const override = setup?.[args[0]];
+      if (override instanceof Error) throw override;
+      result = { ...result, ...(typeof override === "function" ? override(args) : override) };
       return { outputBytes: Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr), ...result };
     },
   };

@@ -17,27 +17,39 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
   assert.deepEqual([await store.get(receipt.stdout.id), await store.get(receipt.stderr.id)], [Buffer.from(gateOutput.stdout), Buffer.from(gateOutput.stderr)]);
-  assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "rm"]]);
+  assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
   assert.deepEqual(calls[0].args, ["ls-tree", "-r", "-l", request.commit]);
   assert.deepEqual(calls[2].args, ["--git-dir", path.join(owned, "archive.git"), "archive", "--format=tar", `--output=${archive}`, request.commit]);
   assert.deepEqual(calls[3].args, ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"]);
   assert.deepEqual(fileWrites, [[path.join(owned, "archive.git", "info", "attributes"), "* -export-ignore -export-subst\n"], [archive, 0o444]]);
-  const [create, attach, remove] = calls.slice(4);
-  for (const option of ["--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
+  const [create, attach, inspect, logs, remove] = calls.slice(4);
+  assert.ok(!create.args.includes("--rm"));
+  for (const option of ["--log-driver=local", "--log-opt=mode=blocking", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
   assert.equal(create.args[create.args.indexOf("--mount") + 1], `type=bind,source=${archive},target=/input/source.tar,readonly`);
   const [shell, mode, script, argZero, ...argv] = create.args.slice(create.args.indexOf(image) + 1);
   assert.deepEqual([shell, mode, argZero], ["sh", "-c", "reviewfn-test"]);
-  assert.match(script, /exec "\$@"$/);
+  assert.match(script, /exec -- "\$@"$/);
   assert.deepEqual(argv, request.gate.argv);
   const name = create.args[create.args.indexOf("--name") + 1];
   assert.ok(create.budget > Buffer.byteLength(createWarning));
   assert.deepEqual(attach.args, ["start", "--attach", name]);
   assert.equal(attach.timeout, policy.limits.testTimeoutMs);
   assert.equal(attach.budget, policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\n"));
+  assert.deepEqual(inspect.args, ["inspect", "--type=container", "--format", "{{json .State}}", name]);
+  assert.deepEqual(logs.args, ["logs", name]);
+  assert.equal(logs.budget, attach.budget);
   assert.deepEqual(remove.args, ["rm", "--force", name]);
   assert.deepEqual(cleaned, [owned]);
   retained.set(receipt.stderr.id, Buffer.from("different bytes"));
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: "unverified-logs" });
+});
+
+test("retains a real exit 1 only after the daemon logs match the attached streams", async () => {
+  const { request, host, store, calls } = isolatedFixture({ execution: { exitCode: 1 } });
+  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
+  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
+  assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
+  assert.deepEqual(calls.slice(-3).map(({ args }) => args[0]), ["inspect", "logs", "rm"]);
 });
 
 const failureCases = [
@@ -55,39 +67,54 @@ const failureCases = [
   ["ambiguous exec failure", { execution: { exitCode: 126 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["ambiguous signal exit", { execution: { exitCode: 137 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["interrupted capture", { execution: { incompleteCapture: true } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["attach exit disagrees with the daemon", { execution: { exitCode: 1 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching exit 1 with an attach error", { execution: { exitCode: 1 }, setup: { logs: { stderr: "reviewfn:exec:1\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching exit 0 with truncated stdout", { setup: { logs: { stdout: `${gateOutput.stdout}more diagnostics\n` } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching exit 1 with unavailable daemon logs", { execution: { exitCode: 1 }, setup: { logs: { exitCode: 1 } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["inspect unavailable", { setup: { inspect: new Error("fixture inspect unavailable") } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["inspect timeout", { setup: { inspect: { timedOut: true } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["malformed inspect state", { setup: { inspect: { stdout: "not JSON" } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["container still running", { containerState: { Status: "running" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["daemon runtime error", { containerState: { Error: "fixture runtime error" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["container OOM kill", { containerState: { OOMKilled: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
   ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
 ];
+async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm") {
+  const { request, host, store, cleaned, owned, calls } = fixture;
+  const receipt = await new LocalIsolatedExecutionAdapter(artifactStore, host).runGate(request);
+  assert.deepEqual(receipt.terminal, terminal);
+  assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
+  assert.equal("stdout" in receipt || "stderr" in receipt, false);
+  assert.deepEqual(cleaned, [owned]);
+  assert.equal(calls.at(-1).args[0], lastStep);
+  if (lastStep === "rm") assert.equal(calls.at(-1).args[1], "--force");
+}
+
 for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
   test(`${name} cannot furnish execution proof`, async () => {
-    const { request, host, store, retained, cleaned, owned, calls } = isolatedFixture({ maxOutputBytes: 59, ...options });
-    const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-    assert.deepEqual(receipt.terminal, terminal);
-    assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
-    assert.equal(retained.size, 0);
-    assert.deepEqual(cleaned, [owned]);
-    const steps = calls.map(({ args }) => args[0]);
-    assert.equal(steps.at(-1), lastStep);
-    if (options.setup) assert.ok(!steps.includes("start"));
+    const fixture = isolatedFixture({ maxOutputBytes: 59, ...options });
+    await assertNoProof(fixture, fixture.store, terminal, lastStep);
+    assert.equal(fixture.retained.size, 0);
+    if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
   });
 }
 
-for (const failure of ["write", "id", "digest"]) {
+for (const failure of ["write", "id", "digest", "missing store"]) {
   test(`artifact ${failure} failure cannot furnish execution proof`, async () => {
-    const { request, host, store, retained } = isolatedFixture();
+    const fixture = isolatedFixture();
+    const { store, retained } = fixture;
     const put = store.put;
     store.put = async (kind, content) => {
       if (kind === "test-stdout") return put(kind, content);
       if (failure === "write") throw new Error("fixture retention failure");
       return { ...await put(kind, content), [failure]: "fixture-mismatched-reference" };
     };
-    const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-    assert.deepEqual(receipt.terminal, { status: "crashed", reason: "log-retention" });
-    assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: "crashed" });
-    assert.ok(retained.size > 0);
-    assert.equal("stdout" in receipt || "stderr" in receipt, false);
+    const missingStore = failure === "missing store";
+    await assertNoProof(fixture, missingStore ? undefined : store, { status: "crashed", reason: "log-retention" });
+    assert.equal(retained.size > 0, !missingStore);
   });
 }
 
