@@ -99,6 +99,7 @@ import type {
   BillFnVerifyCheckoutRequest,
   BillFnVerifyCheckoutResponse,
   BillFnWebhookReceipt,
+  BillFnWebhookReplayQueuedJob,
   BillFnWebhookRequest,
   BillFnWebhookResponse,
   BillFnWebhookResponseData,
@@ -858,9 +859,14 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (deps.queue) {
       await (options?.delayMs ? deps.queue.enqueue(RECONCILIATION_QUEUE, queuedJob, options) : deps.queue.enqueue(RECONCILIATION_QUEUE, queuedJob));
     }
+    await recordQueuedReconciliationJob(job);
+    return job;
+  }
+
+  async function recordQueuedReconciliationJob(job: BillFnReconciliationJob, eventId = deps.generateId('evt')) {
     await recordBillingEvent(deps, {
-      id: deps.generateId('evt'),
-      billingAccountId: input.billingAccountId ?? 'ops',
+      id: eventId,
+      billingAccountId: job.billingAccountId ?? 'ops',
       type: `billfn.reconciliation.${job.kind}.queued`,
       payload: {
         jobId: job.id,
@@ -870,6 +876,31 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       },
       createdAt: toIsoString(deps.now())
     });
+  }
+
+  async function handoffQueuedWebhookReplay(
+    input: BillFnWebhookReplayQueuedJob,
+    messageId: string,
+    queue: BillFnQueueAdapter
+  ) {
+    const { provider, providerEventId } = input;
+    const digest = createHash('sha256')
+      .update(JSON.stringify([namespace, messageId, provider, providerEventId]))
+      .digest('base64url');
+    const jobId = `rcj_replay_${digest}`;
+    const job = await getReconciliationJobRecord(deps, jobId) ??
+      await createReconciliationJobRecord({ jobId, kind: 'webhook-replay', provider, providerEventId })
+        .catch(async (error: unknown) => {
+          const existing = isDuplicateRecordError(error) ? await getReconciliationJobRecord(deps, jobId) : null;
+          if (!existing) throw error;
+          return existing;
+        });
+    // A pending record can be left by an interruption before enqueue. Recover it using the same
+    // dedupe key, including when the queue accepted the delivery before the caller lost its reply.
+    if (job.status === 'pending') {
+      await queue.enqueue(RECONCILIATION_QUEUE, jobToQueuePayload(job), { dedupeKey: job.id });
+      await recordQueuedReconciliationJob(job, `evt_${job.id}_queued`);
+    }
     return job;
   }
 
@@ -2160,6 +2191,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     now,
     runReconciliationJob: (jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard) =>
       deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed)),
+    handoffQueuedWebhookReplay,
     exhaustWebhookRetry,
     exhaustedWebhookRetry
   };
@@ -2257,7 +2289,7 @@ function isQueueLeaseLost(error: unknown): boolean {
 }
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
-  const { service, now, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry } =
+  const { service, now, runReconciliationJob, handoffQueuedWebhookReplay, exhaustWebhookRetry, exhaustedWebhookRetry } =
     createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
@@ -2325,24 +2357,31 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         await queue.fail(claimed.id, { deadLetter: true, reason: 'Webhook event retry is exhausted', ...fence });
         return spent;
       }
+      const joblessReplay = claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId ? claimed.payload : null;
+      let replayHandedOff = false;
       let result: BillFnReconciliationJob | null;
-      let jobId: string | undefined;
       try {
-        jobId = claimed.payload.jobId || await enqueueQueuedJob(claimed.payload);
-        result = jobId ? await runReconciliationJob(jobId, extendQueueLease) : null;
+        if (joblessReplay) {
+          const replay = await handoffQueuedWebhookReplay(joblessReplay, claimed.id, queue);
+          replayHandedOff = true;
+          // Only the first delivery tries the job inline. Its persisted delivery owns every continuation.
+          result = claimed.attempt === 1 ? await runReconciliationJob(replay.id, extendQueueLease) : replay;
+        } else {
+          const jobId = claimed.payload.jobId || await enqueueQueuedJob(claimed.payload);
+          result = jobId ? await runReconciliationJob(jobId, extendQueueLease) : null;
+        }
       } catch (error) {
         // The queue rejects an empty dead-letter reason, which would mask the run's error.
         const reason =
           (error instanceof Error ? error.message || error.name : String(error)) || 'reconciliation run failed';
         const leaseConflict = isReconciliationLeaseConflict(error);
         try {
-          if (isProductiveReplayBound(error)) {
+          if (replayHandedOff) {
+            await queue.ack(claimed.id, fence);
+          } else if (isProductiveReplayBound(error)) {
             // A replay that finished events before its bound continues in a fresh message, so a long
             // backlog never uses up the lease-conflict budget; one that finished none counts against it.
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
-            await queue.ack(claimed.id, fence);
-          } else if (leaseConflict && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId) {
-            // The enqueued replay with a job ID owns the retries. Redelivering the original would create another job.
             await queue.ack(claimed.id, fence);
           } else if (
             webhookJobId &&
@@ -2372,10 +2411,10 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
           } else if (
-            leaseConflict &&
-            claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS
+            (joblessReplay || leaseConflict) &&
+            claimed.attempt < (joblessReplay ? WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS : RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS)
           ) {
-            // Another runner holds or took over the job's processing lease; retry once it has finished or expired.
+            // Retry an unfinished replay handoff or a job whose processing lease is held by another runner.
             await queue.fail(claimed.id, {
               retryAt: now().getTime() + RECONCILIATION_JOB_CLAIM_LEASE_MS,
               reason,
