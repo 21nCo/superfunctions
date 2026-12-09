@@ -18,7 +18,7 @@ async function fixture() {
   await exec("git", ["add", "."], { cwd: root });
   await exec("git", ["-c", "user.name=ReviewFn", "-c", "user.email=reviewfn@example.invalid", "commit", "-qm", "fixture"], { cwd: root });
   const head = (await exec("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
-  return { root, head };
+  return { root, head, store: new FileArtifactStore(path.join(root, "artifacts")) };
 }
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); delete process.env.REVIEWFN_TEST_SECRET; });
 it("initializes defaults without overwriting", async () => {
@@ -28,9 +28,8 @@ it("initializes defaults without overwriting", async () => {
   await expect(initializeConfiguration(root)).rejects.toThrow(/overwrite/);
 });
 it("retains gate evidence through the CLI execution adapter and file artifact store", async () => {
-  const { root, head } = await fixture();
-  const store = new FileArtifactStore(path.join(root, "artifacts"));
-  const { request, host } = isolatedFixture(DEFAULT_POLICY, {
+  const { root, head, store } = await fixture();
+  const { request, host } = isolatedFixture({
     execution: { stdout: ["token", "fixture-output"].join(" ") },
   });
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, root, commit: head });
@@ -41,10 +40,19 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
   expect(sha256(bytes)).toBe(receipt.stdout.digest);
 });
+it.skipIf(process.platform === "win32")("reports a shell builtin as missing before emitting a launch record", async () => {
+  const { request, host, store, calls, image } = isolatedFixture();
+  request.gate.argv = ["exit"];
+  await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
+  const { args } = calls.find(({ args }) => args[0] === "create")!;
+  const [, mode, script, ...argv] = args.slice(args.indexOf(image) + 1);
+  // Stub the archive extraction and run the actual wrapper with the approved argv.
+  await expect(exec("/bin/sh", [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000 }))
+    .rejects.toMatchObject({ code: 127, stderr: "reviewfn:exec:0\n" });
+});
 describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boundary", () => {
   it("binds receipt digests to the exact retained redacted log bytes", async () => {
-    const { root, head } = await fixture();
-    const store = new FileArtifactStore(path.join(root, "artifacts"));
+    const { root, head, store } = await fixture();
     const receipt = (await new LocalIsolatedExecutionAdapter(store).run(root, head, [["node", "-e", "console.log('token abcdefgh');console.error('token ijklmnop')"]], DEFAULT_POLICY))[0];
     expect(receipt.exitCode).toBe(0);
     for (const [id, digest, secret] of [[receipt.stdoutArtifact!, receipt.stdoutDigest, "abcdefgh"], [receipt.stderrArtifact!, receipt.stderrDigest, "ijklmnop"]]) {
