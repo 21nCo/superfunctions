@@ -2563,8 +2563,8 @@
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="success"], [data-uifn-variant="success"])) {
-    --uifn-badge-bg: var(--uifn-color-success-solid, var(--uifn-component-bg-muted));
-    --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-fg));
+    --uifn-badge-bg: var(--uifn-color-success-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-bg));
   }
 
   :where([data-uifn-component="breadcrumb"][data-uifn-part="root"]) {
