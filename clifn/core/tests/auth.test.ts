@@ -1460,29 +1460,41 @@ describe("CLI OAuth authentication", () => {
   describe("retained bearers decided from the journal state", () => {
     const cleanupBackend = "clifn-oauth-keychain-cleanup-v1";
 
-    function retainedIds(profile?: credentialModule.CredentialProfile): string[] {
+    type Pending = { id: string; retained?: true; bearer?: { expiryTick?: number } }[];
+
+    function pendingOf(profile?: credentialModule.CredentialProfile): Pending {
       if (profile?.backend !== cleanupBackend) return [];
-      const { pending } = JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8")) as { pending: { id: string; retained?: object }[] };
-      return pending.filter(({ retained }) => retained).map(({ id }) => id);
+      return JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8")).pending;
     }
 
-    /** Fail every state write of this store that removes a retained record or flag. */
-    function failRetainedRemoval(keychain: CliAuthOptions["keychain"] = false) {
+    const retainedIds = (profile?: credentialModule.CredentialProfile) =>
+      pendingOf(profile).filter(({ retained }) => retained).map(({ id }) => id);
+    const removesRetained = (saved: Pending, next: Pending) =>
+      saved.some(({ id, retained }) => retained && !next.some((entry) => entry.id === id && entry.retained));
+    const changesDeadline = (saved: Pending, next: Pending) =>
+      next.some(({ id, bearer }) => bearer && saved.some((entry) => entry.id === id && entry.bearer?.expiryTick !== bearer.expiryTick));
+
+    /** Fail every state write of this store that matches. */
+    function failStateWrites(fails: (saved: Pending, next: Pending) => boolean, overrides: Partial<CliAuthOptions> = {}) {
       const file = credentials();
       const write = file.setProfile.bind(file);
       vi.spyOn(file, "setProfile").mockImplementation((name, profile) => {
-        const kept = retainedIds(profile);
         const saved = credentials().listProfiles().includes(name) ? credentials().getProfile(name) : undefined;
-        if (retainedIds(saved).some((id) => !kept.includes(id))) throw new Error("test-credential-write-failure");
+        if (fails(pendingOf(saved), pendingOf(profile))) throw new Error("test-credential-write-failure");
         write(name, profile);
       });
-      return createAuthWithStore(file, { keychain, onRevocationWarning: vi.fn() });
+      return createAuthWithStore(file, { onRevocationWarning: vi.fn(), ...overrides });
     }
 
-    async function refreshedWithUnreadableRetained(unreadable: "retained" | "active" = "retained") {
+    async function refreshedWithUnreadableRetained({ unreadable = "retained", sharedGrant = false }: {
+      unreadable?: "retained" | "active";
+      sharedGrant?: boolean;
+    } = {}) {
       provider.state.independentRevocation = true;
+      if (sharedGrant) provider.state.rotateRefreshToken = false;
       const { auth, keychain, entries } = await loggedInWithKeychain();
       const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      provider.state.reuseLoginRefreshToken = sharedGrant;
       // The state identifies the keychain-backed retained bearer by hash only.
       expect(JSON.stringify(readFileSession())).not.toContain(initialAccessToken);
       const [retainedKey] = retainedIds(credentials().getProfile("clifn-oauth"));
@@ -1510,9 +1522,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("never revokes an unreadable retained bearer that a failed same-grant login reissues", async () => {
-      provider.state.rotateRefreshToken = false;
-      const { auth, keychain, rotated, restore } = await refreshedWithUnreadableRetained();
-      provider.state.reuseLoginRefreshToken = true;
+      const { auth, keychain, rotated, restore } = await refreshedWithUnreadableRetained({ sharedGrant: true });
       provider.state.loginResponseOverrides = { access_token: initialAccessToken, expires_in: "not-a-number" };
       const next = createCliAuth({ ...options, keychain, onRevocationWarning: vi.fn() });
       await expect(next.login(login)).rejects.toMatchObject({ code: "invalid_response" });
@@ -1534,7 +1544,7 @@ describe("CLI OAuth authentication", () => {
           provider.state.failRevocation = initialAccessToken;
         }
         provider.state.refreshError = "expired";
-        const renewing = failure === "unreadable entry" ? auth : failRetainedRemoval(keychain);
+        const renewing = failure === "unreadable entry" ? auth : failStateWrites(removesRetained, { keychain });
         await expect(renewing.getAccessToken({ rejectedToken: rotated })).rejects.toMatchObject({ code: "login_required" });
         expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
         restore();
@@ -1560,9 +1570,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("keeps retained bearers when a login with the same refresh token replaces an unreadable session", async () => {
-      provider.state.rotateRefreshToken = false;
-      const { keychain, rotated, restore } = await refreshedWithUnreadableRetained("active");
-      provider.state.reuseLoginRefreshToken = true;
+      const { keychain, rotated, restore } = await refreshedWithUnreadableRetained({ unreadable: "active", sharedGrant: true });
       const next = createCliAuth({ ...options, keychain, onRevocationWarning: vi.fn() });
       await expect(next.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
       expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
@@ -1572,9 +1580,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("keeps a retained bearer protected when the journal fails after the login scan", async () => {
-      provider.state.rotateRefreshToken = false;
-      const { keychain, rotated, restore } = await refreshedWithUnreadableRetained();
-      provider.state.reuseLoginRefreshToken = true;
+      const { keychain, rotated, restore } = await refreshedWithUnreadableRetained({ sharedGrant: true });
       provider.state.loginResponseOverrides = { access_token: initialAccessToken };
       const file = credentials();
       const resolveAccount = async () => {
@@ -1591,20 +1597,47 @@ describe("CLI OAuth authentication", () => {
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
     });
 
-    it("journals a reissued bearer again when its retained native copy is gone", async () => {
-      const { auth, entries, retainedKey, rotated, restore } = await refreshedWithUnreadableRetained();
+    it.each(["supersession", "failed login"] as const)("journals a reissued bearer again when its retained native copy is gone (%s)", async (reissue) => {
+      const { auth, entries, retainedKey, rotated, restore } = await refreshedWithUnreadableRetained({ sharedGrant: reissue === "failed login" });
       restore();
       entries.delete(`clifn:${clientId}/${retainedKey}`);
-      provider.state.refreshResponseOverrides = { access_token: initialAccessToken };
-      await expect(auth.getAccessToken({ rejectedToken: rotated })).resolves.toBe(initialAccessToken);
-      provider.state.refreshResponseOverrides = {};
-      const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      let current = rotated;
+      if (reissue === "supersession") {
+        provider.state.refreshResponseOverrides = { access_token: initialAccessToken };
+        await expect(auth.getAccessToken({ rejectedToken: rotated })).resolves.toBe(initialAccessToken);
+        provider.state.refreshResponseOverrides = {};
+        current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      } else {
+        provider.state.loginResponseOverrides = { access_token: initialAccessToken, expires_in: "not-a-number" };
+        await expect(auth.login(login)).rejects.toMatchObject({ code: "invalid_response" });
+      }
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
       // The vanished record is reported; the bearer itself is revoked from its new record.
       await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
       for (const token of [initialAccessToken, rotated, current]) expect(await provider.tokenStatus(token)).toBe(401);
       await auth.logout();
       expect(credentials().listProfiles()).toEqual([]);
+    });
+
+    it("keeps retained bearers when the same bearer signs in again with a rotated refresh token", async () => {
+      provider.state.independentRevocation = true;
+      const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+      const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      provider.state.loginResponseOverrides = { access_token: rotated };
+      await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+      expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+      await expect(auth.getAccessToken()).resolves.toBe(rotated);
+      await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
+    });
+
+    it("rejects login output too long to screen against journaled bearers", async () => {
+      provider.state.independentRevocation = true;
+      const auth = await loggedInAuth();
+      await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      const next = createCliAuth({ ...options, resolveAccount: async () => "a".repeat(5000) });
+      await expect(next.login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
+      expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
     });
 
     it("revokes the replaced grant's retained bearers when a different grant signs in", async () => {
@@ -1643,6 +1676,27 @@ describe("CLI OAuth authentication", () => {
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated, current);
     });
 
+    it("revokes a reissued bearer whose renewed deadline could not be saved once a different grant signs in", async () => {
+      const at = steppedClock();
+      provider.state.independentRevocation = true;
+      provider.state.rotateRefreshToken = false;
+      const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+      at(10);
+      await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      at(40);
+      provider.state.reuseLoginRefreshToken = true;
+      provider.state.loginResponseOverrides = { access_token: initialAccessToken };
+      const onRevocationWarning = vi.fn();
+      const next = failStateWrites(changesDeadline, { onRevocationWarning, resolveAccount: async () => { throw new Error("test-account-lookup-failure"); } });
+      await expect(next.login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
+      expect(onRevocationWarning).toHaveBeenCalledWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      at(65);
+      provider.state.reuseLoginRefreshToken = false;
+      provider.state.loginResponseOverrides = {};
+      await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    });
+
     it("keeps a reissued bearer for logout until its renewed deadline when its old record survives", async () => {
       const at = steppedClock();
       provider.state.independentRevocation = true;
@@ -1652,7 +1706,7 @@ describe("CLI OAuth authentication", () => {
       at(20);
       provider.state.refreshResponseOverrides = { access_token: initialAccessToken };
       // The record from the first supersession survives the reissue.
-      await expect(failRetainedRemoval().getAccessToken({ rejectedToken: rotated })).resolves.toBe(initialAccessToken);
+      await expect(failStateWrites(removesRetained).getAccessToken({ rejectedToken: rotated })).resolves.toBe(initialAccessToken);
       provider.state.refreshResponseOverrides = {};
       at(30);
       const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });

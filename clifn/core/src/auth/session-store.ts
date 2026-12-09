@@ -45,7 +45,7 @@ export function tokenHash(token: string): string {
 function isRetainedBearer(value: unknown): value is RetainedBearer {
   const { issuer, clientId, hash, length, expiryTick } = requireObject(value);
   return typeof issuer === "string" && typeof clientId === "string" && typeof hash === "string" && hashPattern.test(hash) &&
-    Number.isSafeInteger(length) && (expiryTick === undefined || Number.isSafeInteger(expiryTick));
+    Number.isSafeInteger(length) && Number(length) > 0 && (expiryTick === undefined || Number.isSafeInteger(expiryTick));
 }
 
 export interface CliAuthKeychain {
@@ -404,7 +404,8 @@ export function createSessionStore(
       const now = monotonicMilliseconds();
       state.pending = state.pending.filter((candidate) => {
         const tick = candidate.id === extend?.id ? extend.expiryTick : candidate.bearer?.expiryTick;
-        if (candidate.retained && tick !== undefined && tick <= now) retire(state, candidate.profile);
+        // Released records are swept, not pruned, since a failed exchange may have renewed them.
+        if (!release && candidate.retained && tick !== undefined && tick <= now) retire(state, candidate.profile);
         else if (candidate !== entry) return true;
         return false;
       });
