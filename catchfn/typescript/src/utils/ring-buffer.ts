@@ -47,7 +47,7 @@ const MAX_COUNT = Number.MAX_SAFE_INTEGER;
 class EvictionHistory {
   // The ring uses only indices 0–511. Its own numeric slots need neither a
   // global constructor nor inherited setters from the page.
-  private readonly recent = { __proto__: null } as Record<number, number>;
+  private readonly recent = { __proto__: null } as Partial<Record<number, number>>;
   private next = 0;
   private size = 0;
   private olderCount = 0;
@@ -59,7 +59,9 @@ class EvictionHistory {
   record(timestamp: number): void {
     const oldest = this.recent[this.next];
     this.recent[this.next] = timestamp;
-    if (this.size === RECENT_EVICTIONS) {
+    if (this.size < RECENT_EVICTIONS) {
+      this.size += 1;
+    } else if (oldest !== undefined) {
       if (oldest !== oldest) {
         if (this.olderNaNCount < MAX_COUNT) this.olderNaNCount += 1;
       } else {
@@ -67,8 +69,6 @@ class EvictionHistory {
         if (oldest < this.olderMin) this.olderMin = oldest;
         if (oldest > this.olderMax) this.olderMax = oldest;
       }
-    } else {
-      this.size += 1;
     }
     this.next = (this.next + 1) % RECENT_EVICTIONS;
   }
@@ -78,7 +78,8 @@ class EvictionHistory {
 
     let count = 0;
     for (let index = 0; index < this.size; index += 1) {
-      if (inWindow(this.recent[index], window)) count += 1;
+      const timestamp = this.recent[index];
+      if (timestamp !== undefined && inWindow(timestamp, window)) count += 1;
     }
 
     const overlapsOlder = this.olderCount > 0 &&
