@@ -1,10 +1,30 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { expect, it } from "vitest";
 import { checkIcons } from "../src/check.js";
 import { generate } from "../src/generate/core.js";
+import { linkFixturePackage } from "./fixtures/icon-set.js";
 import { createNucleumConsumer, renderNucleumConsumer } from "./fixtures/nucleum-consumer.js";
+
+function checkConsumerTypes(project: string) {
+  for (const dependency of ["react", "@types/react"]) linkFixturePackage(project, dependency);
+  const variants = join(project, "variants.tsx");
+  writeFileSync(variants, [
+    'import { Heart } from "./react/index.js";',
+    'import { Icon } from "./sprite/Icon.js";',
+    "// @ts-expect-error Heart only provides its duotone variant.",
+    'void <Heart variant="micro" />;',
+    "// @ts-expect-error The sprite wrapper must also reject Bookmark-only variants for Heart.",
+    'void <Icon name="heart" hoverVariant="micro" />;',
+  ].join("\n"));
+  const program = ts.createProgram([join(project, "App.tsx"), variants], {
+    noEmit: true, strict: true, skipLibCheck: true, jsx: ts.JsxEmit.ReactJSX,
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Node16,
+  });
+  expect(ts.getPreEmitDiagnostics(program).map(({ messageText }) => messageText)).toEqual([]);
+}
 
 it("combines logical names, set selection, interaction and secondary paint in a local consumer", async () => {
   const project = mkdtempSync(join(tmpdir(), "iconfn-nucleum-"));
@@ -15,6 +35,7 @@ it("combines logical names, set selection, interaction and secondary paint in a 
     const clean = { missing: [], unknown: [], unused: [] };
     expect(checkIcons(configPath)).toEqual(clean);
     expect(await generate(configPath, { check: true })).toEqual([]);
+    checkConsumerTypes(project);
 
     const sprite = read("sprite/sprite.svg");
     const { html, css, imports } = await renderNucleumConsumer(project);
@@ -38,6 +59,7 @@ it("combines logical names, set selection, interaction and secondary paint in a 
     expect(checkIcons(configPath)).toEqual(clean);
     expect(read("react/index.ts")).toBe(exports);
     expect(read("react/Heart.tsx")).toBe(override);
+    expect(read("sprite/sprite.svg")).toMatch(/<symbol id="bookmark" viewBox="0 0 16 24"[^>]*><rect/);
     const switched = await renderNucleumConsumer(project);
     expect(switched.html).toMatch(/viewBox="0 0 16 24"[^>]*><title>Default bookmark<\/title><rect/);
     expect(switched.html.match(/<use href="([^"]+)"/g)).toEqual(html.match(/<use href="([^"]+)"/g));
@@ -49,4 +71,4 @@ it("combines logical names, set selection, interaction and secondary paint in a 
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
-});
+}, 20_000);

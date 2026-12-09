@@ -89,6 +89,7 @@ export async function renderNucleumConsumer(project: string) {
   const { outputFiles, metafile } = await build({
     absWorkingDir: project, entryPoints: ["App.tsx"], bundle: true, platform: "node",
     format: "cjs", outdir: "compiled", jsx: "automatic", packages: "external", write: false, metafile: true,
+    tsconfigRaw: { compilerOptions: { jsxImportSource: "react" } },
   });
   const script = outputFiles.find(({ path }) => path.endsWith(".js"))!;
   const css = outputFiles.find(({ path }) => path.endsWith(".css"))!.text;
