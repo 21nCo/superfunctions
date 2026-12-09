@@ -11,6 +11,18 @@ export interface CollectWindow {
   until?: number;
 }
 
+export interface EvictionStats {
+  /** Number of in-window FIFO overwrites established by this collector. */
+  count: number;
+  /** False when count is only a lower bound. */
+  exact: boolean;
+}
+
+export interface CollectResult<T> {
+  events: T[];
+  evictions: EvictionStats;
+}
+
 export function assertCapacity(capacity: number, name = "maxSize"): void {
   if (!Number.isSafeInteger(capacity) || capacity < 0) throw new RangeError(`${name} must be a nonnegative integer`);
 }
@@ -21,14 +33,83 @@ function bound(value: unknown, name: string): number | undefined {
   return value;
 }
 
+function readWindow(window: CollectWindow): CollectWindow {
+  return { since: bound(window.since, "since"), until: bound(window.until, "until") };
+}
+
+function inWindow(timestamp: number, { since, until }: CollectWindow): boolean {
+  return (since === undefined || timestamp >= since) && (until === undefined || timestamp <= until);
+}
+
+const RECENT_EVICTIONS = 512;
+const MAX_COUNT = Number.MAX_SAFE_INTEGER;
+
+class EvictionHistory {
+  private readonly recent = new Float64Array(RECENT_EVICTIONS);
+  private next = 0;
+  private size = 0;
+  private olderCount = 0;
+  private olderMin = Infinity;
+  private olderMax = -Infinity;
+  // NaN matches an unbounded query only and cannot contribute to a time range.
+  private olderNaNCount = 0;
+
+  record(timestamp: number): void {
+    if (this.size === RECENT_EVICTIONS) {
+      const oldest = this.recent[this.next];
+      if (Number.isNaN(oldest)) {
+        if (this.olderNaNCount < MAX_COUNT) this.olderNaNCount += 1;
+      } else {
+        if (this.olderCount < MAX_COUNT) this.olderCount += 1;
+        this.olderMin = Math.min(this.olderMin, oldest);
+        this.olderMax = Math.max(this.olderMax, oldest);
+      }
+    } else {
+      this.size += 1;
+    }
+    this.recent[this.next] = timestamp;
+    this.next = (this.next + 1) % RECENT_EVICTIONS;
+  }
+
+  query(window: CollectWindow): EvictionStats {
+    const { since, until } = window;
+    if (since !== undefined && until !== undefined && since > until) return { count: 0, exact: true };
+
+    let count = 0;
+    for (let index = 0; index < this.size; index += 1) {
+      if (inWindow(this.recent[index], window)) count += 1;
+    }
+
+    const overlapsOlder = this.olderCount > 0 &&
+      (since === undefined || since <= this.olderMax) && (until === undefined || until >= this.olderMin);
+    if (overlapsOlder && !(inWindow(this.olderMin, window) && inWindow(this.olderMax, window))) {
+      return { count, exact: false };
+    }
+
+    const olderMatches = overlapsOlder ? this.olderCount : 0;
+    const unorderedMatches = since === undefined && until === undefined ? this.olderNaNCount : 0;
+    const remaining = MAX_COUNT - count;
+    if (olderMatches > remaining || unorderedMatches > remaining - olderMatches) {
+      return { count: MAX_COUNT, exact: false };
+    }
+    return {
+      count: count + olderMatches + unorderedMatches,
+      exact: olderMatches < MAX_COUNT && unorderedMatches < MAX_COUNT,
+    };
+  }
+}
+
 export class RingBuffer<T extends { timestamp: number }> {
   private readonly slots: Array<T | undefined>;
+  private readonly trackEvictions: boolean;
+  private evictionHistory?: EvictionHistory;
   private start = 0;
   private count = 0;
 
-  constructor(readonly capacity: number) {
+  constructor(readonly capacity: number, options?: { trackEvictions?: boolean }) {
     assertCapacity(capacity, "capacity");
     this.slots = new Array<T | undefined>(capacity);
+    this.trackEvictions = options?.trackEvictions === true;
   }
 
   /** Append an entry, evicting the oldest one when the buffer is full. */
@@ -39,8 +120,12 @@ export class RingBuffer<T extends { timestamp: number }> {
       this.count += 1;
       return;
     }
+    const overwritten = this.slots[this.start] as T;
     this.slots[this.start] = entry;
     this.start = (this.start + 1) % this.capacity;
+    if (this.trackEvictions) {
+      (this.evictionHistory ??= new EvictionHistory()).record(overwritten.timestamp);
+    }
   }
 
   /** Entries in insertion order, oldest first. */
@@ -57,8 +142,17 @@ export class RingBuffer<T extends { timestamp: number }> {
    * stepped backwards cannot hide an entry.
    */
   query(window: CollectWindow = {}): T[] {
-    const since = bound(window.since, "since");
-    const until = bound(window.until, "until");
+    return this.queryEvents(readWindow(window));
+  }
+
+  /** Query retained events and the window's FIFO loss when tracking is enabled. */
+  queryWithStats(window: CollectWindow = {}): CollectResult<T> {
+    const bounds = readWindow(window);
+    const evictions = this.evictionHistory?.query(bounds) ?? { count: 0, exact: true };
+    return { events: this.queryEvents(bounds), evictions };
+  }
+
+  private queryEvents({ since, until }: CollectWindow): T[] {
     return this.toArray().filter(
       (entry) => (since === undefined || entry.timestamp >= since) && (until === undefined || entry.timestamp <= until)
     );
@@ -68,6 +162,7 @@ export class RingBuffer<T extends { timestamp: number }> {
     this.slots.fill(undefined);
     this.start = 0;
     this.count = 0;
+    this.evictionHistory = undefined;
   }
 
   get size(): number {
