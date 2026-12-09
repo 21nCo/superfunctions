@@ -1,0 +1,19 @@
+catchfn/typescript/test/eviction-evidence.test.ts
+  s_36056bb7641cda::t_8af7c9e1fc643f 148-155,158,162-173,184-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e81780a420cd2c0a6011f7d11c0e652fb712426d",
+  "prompts": {},
+  "sessions": {
+    "s_36056bb7641cda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ca71095b-f58f-4986-88b3-13328dd7b253",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
