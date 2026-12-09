@@ -5,8 +5,11 @@
   let input: HTMLInputElement;
   let trigger: HTMLButtonElement;
   let returnFocus: HTMLElement | null = null;
-  // Pointers (by pointerId) whose press started on the backdrop.
-  const pressedOutside = new Set<number>();
+  // For each pointer that is down, whether its press started on the backdrop; and for the
+  // pointer released last, whether it did. A click follows the release of the pointer that
+  // caused it, so the click reads that, with no need for a pointerId on the click itself.
+  const pressStartedOutside = new Map<number, boolean>();
+  let releaseStartedOutside = false;
   let query = $state("");
   let results = $state<DocsSearchRuntimeResultItem[]>([]);
   let pending = $state(false);
@@ -38,20 +41,21 @@
   }
 
   function pressOnBackdrop(event: PointerEvent) {
-    if (event.target === dialog && outside(event)) pressedOutside.add(event.pointerId);
-    else pressedOutside.delete(event.pointerId);
+    pressStartedOutside.set(event.pointerId, event.target === dialog && outside(event));
+  }
+
+  function release(event: PointerEvent) {
+    releaseStartedOutside = pressStartedOutside.get(event.pointerId) ?? false;
+    pressStartedOutside.delete(event.pointerId);
   }
 
   function forgetPress(event: PointerEvent) {
-    pressedOutside.delete(event.pointerId);
+    pressStartedOutside.delete(event.pointerId);
   }
 
   function closeOnBackdrop(event: MouseEvent) {
-    // Browsers that send click as a PointerEvent say which pointer it came from; match that one.
-    const id = "pointerId" in event && typeof event.pointerId === "number" && event.pointerId >= 0 ? event.pointerId : undefined;
-    const started = id === undefined ? pressedOutside.size > 0 : pressedOutside.has(id);
-    if (id === undefined) pressedOutside.clear();
-    else pressedOutside.delete(id);
+    const started = releaseStartedOutside;
+    releaseStartedOutside = false;
     if (started && event.target === dialog && outside(event)) dialog.close();
   }
 
@@ -92,7 +96,7 @@
   Search <span aria-hidden="true">⌘/Ctrl K</span>
 </button>
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} aria-labelledby="docs-search-title" onpointerdown={pressOnBackdrop} onpointercancel={forgetPress} onclick={closeOnBackdrop} onclose={restoreFocus}>
+<dialog bind:this={dialog} aria-labelledby="docs-search-title" onpointerdown={pressOnBackdrop} onpointerup={release} onpointercancel={forgetPress} onclick={closeOnBackdrop} onclose={restoreFocus}>
   <div class="search-panel">
     <div class="search-heading">
       <h2 id="docs-search-title">Search documentation</h2>
