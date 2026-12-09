@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv from "ajv";
-import { errorLocation } from "./config.js";
+import configSchema from "../schema/iconfn.config.schema.json";
+import { errorLocation, type IconMappings } from "./config.js";
 import { prepareIconBody } from "./generate/body.js";
 import { iconNamePattern, referencePattern, type ResolvedIcon } from "./resolve.js";
 
@@ -14,6 +15,7 @@ type LockedIcon = Pick<ResolvedIcon, "width" | "height"> & { bodySha256: string 
 interface ConfigLock {
   sets: Record<string, SetPin>;
   icons: Record<string, LockedIcon>;
+  bindings?: IconMappings;
 }
 
 interface IconLock {
@@ -58,11 +60,13 @@ const configLock = {
       propertyNames: { pattern: referencePattern.source },
       additionalProperties: lockedIcon,
     },
+    bindings: { $ref: "#/definitions/iconMappings" },
   },
 };
 
 const validLock = new Ajv({ ownProperties: true }).compile<IconLock>({
   type: "object",
+  definitions: configSchema.definitions,
   required: ["schemaVersion", "configs"],
   additionalProperties: false,
   properties: {
@@ -88,9 +92,18 @@ export function readLock(configDir: string, configName: string) {
       const issue = validLock.errors?.[0];
       throw new Error(issue ? `invalid lock format at ${errorLocation(issue)}: ${issue.message}` : "invalid lock format");
     }
-    for (const [name, { icons, sets }] of Object.entries(lock.configs)) {
+    for (const [name, { icons, sets, bindings }] of Object.entries(lock.configs)) {
       const unpinned = Object.keys(icons).find((ref) => !Object.hasOwn(sets, ref.split(":")[0]));
       if (unpinned) throw new Error(`invalid lock format: ${JSON.stringify(name)} has no set pin for ${JSON.stringify(unpinned)}`);
+      for (const [bindingName, binding] of Object.entries(bindings ?? {})) {
+        if (typeof binding !== "string" && !Object.hasOwn(binding.variants, binding.default)) {
+          throw new Error(`invalid lock format: ${JSON.stringify(bindingName)} has no default variant`);
+        }
+        const refs = typeof binding === "string" ? [binding] : Object.values(binding.variants);
+        if (refs.some((ref) => !Object.hasOwn(icons, ref))) {
+          throw new Error(`invalid lock format: ${JSON.stringify(bindingName)} refers to artwork without a snapshot`);
+        }
+      }
     }
     const current = Object.hasOwn(lock.configs, configName) ? lock.configs[configName] : undefined;
     return { lock, current, contents, pending: lock.pendingOutputs?.includes(configName) ?? false };
@@ -133,7 +146,7 @@ export function snapshotIcon(icon: ResolvedIcon): LockedIcon {
   return { bodySha256, width, height };
 }
 
-export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock) {
+export function renderLock(icons: ResolvedIcon[], configName: string, old?: IconLock, bindings: IconMappings = {}) {
   const sets = new Map<string, SetPin>();
   const snapshots = new Map<string, LockedIcon>();
   for (const icon of icons) {
@@ -146,6 +159,7 @@ export function renderLock(icons: ResolvedIcon[], configName: string, old?: Icon
   configs.set(configName, {
     sets: Object.fromEntries([...sets.keys()].sort().map((prefix) => [prefix, sets.get(prefix)!])),
     icons: Object.fromEntries([...snapshots.keys()].sort().map((ref) => [ref, snapshots.get(ref)!])),
+    ...(Object.keys(bindings).length ? { bindings } : {}),
   });
   const lock: IconLock = {
     schemaVersion: 1,

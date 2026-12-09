@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { addIcons } from "../src/add.js";
 import { checkIcons } from "../src/check.js";
-import { loadConfig, type IconFnConfig } from "../src/config.js";
+import { loadConfig, loadDeclaredConfig, type DeclaredIconFnConfig } from "../src/config.js";
 import { diffIcons } from "../src/diff.js";
 import { generate } from "../src/generate/core.js";
 import { fixtureSet } from "./fixtures/icon-set.js";
@@ -30,7 +30,7 @@ const iconSets = {
   overrides: { Star: "solar:special-star" },
 };
 
-const config: IconFnConfig = {
+const config: DeclaredIconFnConfig = {
   icons: [{ name: "Bookmark" }, { name: "Help" }, { name: "Star" }, "lucide:house"],
   iconSets,
   targets: [{ framework: "react", outDir: "icons", importPath: "$lib/icons" }],
@@ -41,7 +41,7 @@ let project: string;
 let configPath: string;
 
 beforeEach(() => {
-  project = mkdtempSync(join(tmpdir(), "iconfn-generic-names-"));
+  project = mkdtempSync(join(realpathSync(tmpdir()), "iconfn-generic-names-"));
   configPath = join(project, "iconfn.config.json");
   fixtureSet(project, "ph", "MIT", { icons: {
     bookmark: { body: "<circle/>" },
@@ -65,7 +65,7 @@ beforeEach(() => {
 
 afterEach(() => rmSync(project, { recursive: true, force: true }));
 
-function writeConfig(value: IconFnConfig) {
+function writeConfig(value: DeclaredIconFnConfig) {
   writeFileSync(configPath, JSON.stringify(value));
 }
 
@@ -107,12 +107,41 @@ it("switches pinned artwork while keeping generated names and explicit overrides
   }
 });
 
-it("preserves mappings when adding an exact icon and deduplicates the selected artwork", async () => {
+it("preserves mappings and keeps added exact icons independent of set selection", async () => {
   writeConfig(config);
-  await expect(addIcons(configPath, ["ph:bookmark-fill", "lucide:plus"], { report() {} })).resolves.toEqual(["lucide:plus"]);
-  const saved = loadConfig(configPath).config;
+  await expect(addIcons(configPath, ["ph:bookmark-fill", "lucide:plus", "lucide:house"], { report() {} }))
+    .resolves.toEqual(["ph:bookmark-fill", "lucide:plus"]);
+  const saved = loadDeclaredConfig(configPath).config;
   expect(saved.iconSets).toEqual(iconSets);
-  expect(saved.icons).toEqual(expect.arrayContaining([...config.icons, "lucide:plus"]));
+  expect(saved.icons).toEqual(expect.arrayContaining([...config.icons, "ph:bookmark-fill", "lucide:plus"]));
+  expect(loadConfig(configPath).config.icons).toContainEqual({
+    name: "Bookmark", ...iconSets.mappings.phosphor.Bookmark,
+  });
+});
+
+it("keeps logical names distinct when they share artwork and diffs remapped artwork", async () => {
+  const settings = {
+    default: "first",
+    selected: "first",
+    mappings: {
+      first: { Bookmark: "lucide:bookmark", Help: "lucide:help", Alias: "lucide:bookmark" },
+      second: { Bookmark: "lucide:help", Help: "lucide:bookmark", Alias: "lucide:bookmark" },
+    },
+  };
+  const aliases = { ...config, icons: [{ name: "Bookmark" }, { name: "Help" }, { name: "Alias" }], iconSets: settings };
+  writeConfig(aliases);
+  writeFileSync(join(project, "App.tsx"), 'import { Bookmark, Help } from "$lib/icons";');
+  expect(checkIcons(configPath)).toEqual({ missing: [], unknown: [], unused: ["Alias"] });
+  await generate(configPath);
+  writeConfig({ ...aliases, iconSets: { ...settings, selected: "second" } });
+  expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["lucide:bookmark", "lucide:help"] });
+});
+
+it("reports the source of a failed variant in the winning mapping", async () => {
+  writeConfig({ ...config, iconSets: { ...iconSets, overrides: {
+    Bookmark: { default: "outline", variants: { outline: "ph:missing" } },
+  } } });
+  await expect(generate(configPath)).rejects.toThrow(/\$\/iconSets\/overrides\/Bookmark\/variants\/outline: Unknown icon "ph:missing"/);
 });
 
 it.each([
@@ -122,7 +151,7 @@ it.each([
   [{ ...config, iconSets: { ...iconSets, overrides: {
     Star: { default: "bold", variants: { outline: "ph:star" } },
   } } }, /\$\/iconSets\/overrides\/Star\/default: "bold" must be defined/],
-] satisfies Array<[IconFnConfig, RegExp]>)("diagnoses invalid mapping configuration %#", (value, error) => {
+] satisfies Array<[DeclaredIconFnConfig, RegExp]>)("diagnoses invalid mapping configuration %#", (value, error) => {
   writeConfig(value);
   expect(() => loadConfig(configPath)).toThrow(error);
 });

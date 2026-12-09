@@ -164,7 +164,7 @@ export function listIcons(path: string | undefined, report: (message: string) =>
       url: metadata.license.url ?? null,
     } : null,
   }));
-  const configuredIcons = loaded?.icons.flatMap((item) =>
+  const configuredIcons = loaded?.icons.flatMap(({ entry: item }) =>
     [...new Set(iconReferences(item))].map((icon) => ({ icon, componentName: componentName(item) }))) ?? [];
   return { sets, configuredIcons };
 }

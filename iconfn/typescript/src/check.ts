@@ -90,9 +90,9 @@ export function checkIcons(configPath: string): CheckResult {
   const { config, icons, configDir } = readConfigSnapshot(configPath);
   const components = new Map<string, string>();
   const iconsByRef = new Map<string, Set<string>>();
-  for (const icon of icons) {
+  for (const { entry: icon, logical } of icons) {
     const name = componentName(icon);
-    const usage = isIconStyleFamily(icon) ? name : iconReference(icon);
+    const usage = logical || isIconStyleFamily(icon) ? name : iconReference(icon);
     components.set(name, usage);
     for (const ref of iconReferences(icon)) {
       const candidates = iconsByRef.get(ref) ?? new Set<string>();

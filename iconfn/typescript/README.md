@@ -243,6 +243,10 @@ license files. Exact entries such as `lucide:house` keep their configured
 references. If a logical name has no mapping, generation reports the name
 and its position in `icons`.
 
+In the SDK, `loadConfig` exposes resolved entries through the existing
+`IconFnConfig` type. Use `loadDeclaredConfig` to read the original names and
+set mappings as `DeclaredIconFnConfig`.
+
 ## Style families
 
 Name a family once and map each supported style to its exact local icon ID.

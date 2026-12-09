@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
+import { componentName, iconBindings, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
@@ -30,19 +30,22 @@ export async function generate(
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
-  if (previous?.current && !updateLock) checkSetPins(previous.current, configured.flatMap(iconReferences), resolver.pin);
-  const resolved = configured.map((item, index) => {
+  if (previous?.current && !updateLock) checkSetPins(previous.current, configured.flatMap(({ entry }) => iconReferences(entry)), resolver.pin);
+  const resolved = configured.map(({ entry: item, location, logical }) => {
     const name = componentName(item);
-    if (!isIconStyleFamily(item)) {
-      return { name, icon: resolver.resolve(iconReference(item))! };
-    }
-    const variants = Object.fromEntries(Object.keys(item.variants).sort().map((variant) => {
+    const resolve = (ref: string, field: string) => {
       try {
-        return [variant, resolver.resolve(item.variants[variant])!] as const;
+        return resolver.resolve(ref)!;
       } catch (error) {
-        throw new Error(`${configPath} $/icons/${index}/variants/${variant}: ${(error as Error).message}`, { cause: error });
+        if (!field && !logical) throw error;
+        throw new Error(`${location}${field}: ${(error as Error).message}`, { cause: error });
       }
-    }));
+    };
+    if (!isIconStyleFamily(item)) {
+      return { name, icon: resolve(iconReference(item), "") };
+    }
+    const variants = Object.fromEntries(Object.keys(item.variants).sort().map((variant) =>
+      [variant, resolve(item.variants[variant], `/variants/${variant}`)] as const));
     return { name, icon: variants[item.default], family: { default: item.default, variants } };
   });
   const icons = resolved.flatMap(({ icon, family }) => family ? Object.values(family.variants) : [icon]);
@@ -79,7 +82,7 @@ export async function generate(
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  const update = renderLock(icons, configName, previous?.lock);
+  const update = renderLock(icons, configName, previous?.lock, iconBindings(configured));
   return applyOutputs(outputs, check, {
     directory: configDir,
     path: lockName,
