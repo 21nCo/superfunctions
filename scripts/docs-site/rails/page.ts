@@ -1,6 +1,7 @@
 import { loadDocsPage } from "../page";
 import { railsHomeCards, type RailsHomeCard } from "./site";
 import { wrapTables } from "./scroll-tables";
+import { highlightCode } from "./highlight";
 
 type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
 
@@ -35,8 +36,8 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
   };
   // Wide tables on every page scroll inside their own focusable region, so a phone-width
-  // page never scrolls sideways.
-  const compiled = data.compiled ? wrapTables(data.compiled) : data.compiled;
+  // page never scrolls sideways; code blocks are highlighted on the server.
+  const compiled = data.compiled ? await highlightCode(wrapTables(data.compiled)) : data.compiled;
   return { ...data, compiled, rails };
 }
 

@@ -23,7 +23,12 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 
 Derive subject, home region, and placement epoch **only after** AuthFn session validation succeeds. Strip every incoming `x-authfn-routing-*` header. Ignore client-supplied subject, region, epoch, issuer, and audience values.
 
-## TypeScript
+## Issue and verify a context
+
+The TypeScript and Python issuers take the same inputs and produce the same context, except for API-key `scopes` (see the Python tab and the claims table).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
 
 ```ts
 import {
@@ -71,6 +76,38 @@ const remote = createAuthFnPlacementContextVerifier({
 const verified = remote.verifySigned(assertion);
 ```
 
+</Tab>
+<Tab value="Python">
+
+```python
+from authfn import create_placement_context_issuer, create_placement_context_verifier
+
+issuer = create_placement_context_issuer(
+    region_id="us-east-1",  # region owning config.database
+    config=config,
+    public_authority="https://account.example.com",
+    placement_directory=directory,
+    identity_key_for_user_id=identity_keys.from_user_id,
+    subject_secret=subject_secret,
+    audiences=["nucleum-datafn"],
+    keyring=keyring,
+)
+
+context = await issuer.derive(request)
+issued = await issuer.issue_signed(request)
+remote = create_placement_context_verifier(
+    audiences=["nucleum-datafn"],
+    public_authority="https://account.example.com",
+    keyring=keyring,
+)
+verified = remote.verify_signed(issued["assertion"])
+```
+
+The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
+
+</Tab>
+</Tabs>
+
 The context is frozen and contains:
 
 | Claim | Meaning |
@@ -98,33 +135,6 @@ For a user-owned API key, the derived and signed context keeps `actorType: 'api-
 
 Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
 
-## Python
-
-```python
-from authfn import create_placement_context_issuer, create_placement_context_verifier
-
-issuer = create_placement_context_issuer(
-    region_id="us-east-1",  # region owning config.database
-    config=config,
-    public_authority="https://account.example.com",
-    placement_directory=directory,
-    identity_key_for_user_id=identity_keys.from_user_id,
-    subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
-    keyring=keyring,
-)
-
-context = await issuer.derive(request)
-issued = await issuer.issue_signed(request)
-remote = create_placement_context_verifier(
-    audiences=["nucleum-datafn"],
-    public_authority="https://account.example.com",
-    keyring=keyring,
-)
-verified = remote.verify_signed(issued["assertion"])
-```
-
-The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
 
 ## Opaque subject lifecycle
 
