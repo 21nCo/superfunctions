@@ -221,8 +221,12 @@ export async function classifyLegacyGrantIdentities(
     where.push({ field: "grantIdentity", operator: "eq", value: previous });
     if (regionField) where.push({ field: regionField, operator: "eq", value: snapshot.resourceRegion });
     if (column) where.push({ field: column, operator: "eq", value: storagePartition });
-    const affected = await db.updateMany({ model, namespace, where, data: { grantIdentity } });
-    results.push(affected === 1
+    const guard = { model, namespace, where };
+    // A no-op update can report zero on adapters that count only changed rows.
+    const matched = unchanged
+      ? (await db.findMany({ ...guard, limit: 1 })).length === 1
+      : (await db.updateMany({ ...guard, data: { grantIdentity } })) === 1;
+    results.push(matched
       ? { id, status, outcome: unchanged ? "unchanged" : "written" }
       : { id, outcome: "changed" });
   }

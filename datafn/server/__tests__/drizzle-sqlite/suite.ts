@@ -113,10 +113,18 @@ export function describeDrizzleSqliteConformance(
       return drizzleAdapter({ db: harness.db, dialect: "sqlite" });
     }
 
-    it("rehearses additive grant classification and retries guarded writes", async () => {
+    it("retries guarded grant classification when the adapter counts only changed rows", async () => {
       const model = GLOBAL_PERMISSIONS_TABLE;
       const namespace = grantNamespace;
-      const db = await createLegacyGrantStore();
+      const store = await createLegacyGrantStore();
+      const db: Adapter = {
+        ...store,
+        async updateMany(params) {
+          const row = await store.findOne(params);
+          if (row && row.grantIdentity === params.data.grantIdentity) return 0;
+          return store.updateMany(params);
+        },
+      };
       await seedLegacyGrant(db, "a", "note-1", 1, { __ns: namespace });
       await seedLegacyGrant(db, "b", "note-2", 1, { __ns: namespace, resource_region: "region:before" });
       await seedLegacyGrant(db, "c", "note-3", 1, { __ns: "org:other" });
