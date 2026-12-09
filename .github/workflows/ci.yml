@@ -181,7 +181,8 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # The Blacksmith monthly quota is exhausted. Switch pull requests back from Depot (8 vCPU) on January 1, 2027.
+    # The Blacksmith monthly quota is exhausted. Switch pull requests back from Depot (8 vCPU) on January 1, 2027,
+    # and remove the temporary pull request cache restrictions below when switching back.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
     runs-on: ${{ github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
@@ -200,7 +201,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: "npm"
+          # Depot's Actions cache is shared across branches.
+          cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
 
       - name: Verify ReviewFn gate policy, live proof and display receipt contracts
         run: |
@@ -261,22 +263,21 @@ jobs:
       # changed a file outside its tasks' declared outputs (a replay would not restore that file) or that left no
       # record, and reports those files as warnings. The cache bookkeeping never changes a job's result: recording the
       # hashes, merging and saving continue on error, and a run whose record or merge failed saves nothing. The one
-      # fatal cache step is a run that cannot set its restored entries aside, since it must not replay them. A pull
-      # request replays each task whose Turbo inputs are unchanged, prunes the restored entries whose hash is not
-      # current and saves its entry even when a task failed. Every other run (a push, the nightly run, a manual run)
-      # replays nothing, because the release CI gate needs every task run on the release commit: it sets the restored
-      # entries aside, runs every selected task while Turbo writes the cache, then merges back the set-aside entries for
-      # current hashes the run did not rewrite. It saves only when every step passed, so a failed run leaves the last
-      # complete entry in place. Each runner provider serves actions/cache from its own store, so a pull request can
-      # reuse entries from earlier runs on the same provider. `--cache=local:w` would make each step rebuild every
-      # `^build` instead of reading the Build step's results. The Node major and the job are in the key,
-      # so another Node version or job never reuses an entry.
+      # fatal cache step is a run that cannot set its restored entries aside, since it must not replay them. On a
+      # push, nightly run or manual run the release CI gate needs every task run on the release commit, so the job
+      # sets the restored entries aside, runs every selected task, then merges back entries for current hashes it did
+      # not rewrite. A failed run leaves the last complete cache entry in place. Depot pull requests skip restoring
+      # and saving the cross-run cache while keeping job-local reads and writes. `--cache=local:w` would make each
+      # step rebuild every `^build` instead of reading the Build step's results. The cache key includes the Node major
+      # version and job name, so runs on a different Node major or in a different job have separate entries.
       - name: Turbo cache key
         id: turbo-cache-key
+        if: github.event_name != 'pull_request'
         run: echo "prefix=turbo-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Turbo cache
         id: turbo-cache-restore
+        if: github.event_name != 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
@@ -396,7 +397,7 @@ jobs:
       - name: Save Turbo cache
         continue-on-error: true
         if: >-
-          ${{ !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
+          ${{ github.event_name != 'pull_request' && !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
           steps.turbo-cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
