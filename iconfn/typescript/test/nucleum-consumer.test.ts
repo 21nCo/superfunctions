@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript";
 import { expect, it } from "vitest";
 import { checkIcons } from "../src/check.js";
 import { generate } from "../src/generate/core.js";
@@ -19,11 +20,11 @@ function checkConsumerTypes(project: string) {
     "// @ts-expect-error The sprite wrapper must also reject Bookmark-only variants for Heart.",
     'void <Icon name="heart" hoverVariant="micro" />;',
   ].join("\n"));
-  const program = ts.createProgram([join(project, "App.tsx"), variants], {
-    noEmit: true, strict: true, skipLibCheck: true, jsx: ts.JsxEmit.ReactJSX,
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Node16,
-  });
-  expect(ts.getPreEmitDiagnostics(program).map(({ messageText }) => messageText)).toEqual([]);
+  const require = createRequire(import.meta.url);
+  execFileSync(process.execPath, [
+    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck", "--target", "es2022",
+    "--module", "node16", "--jsx", "react-jsx", "App.tsx", variants,
+  ], { cwd: project, stdio: "pipe", timeout: 10_000 });
 }
 
 it("combines logical names, set selection, interaction and secondary paint in a local consumer", async () => {
