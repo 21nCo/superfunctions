@@ -453,7 +453,6 @@ function tokensOf(file, source) {
     else if (source[i] === "<" && /[A-Za-z]/.test(source[i + 1] ?? "")) i = tag(i);
     else if (source[i] === "<" && source[i + 1] === "/") i = skipPast(">", i, "an unclosed tag", i);
     else if (source[i] === "{") i = brace(i);
-    else if (!source.startsWith("{{", i)) i = expression(i, false);
     else i += 1;
   }
   return tokens;

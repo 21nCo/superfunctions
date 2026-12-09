@@ -621,7 +621,7 @@ test("reads in component markup and MDX expressions are found; comments, prose a
     'import X from "../../b/x.ts";',
     "---",
     "<ul>{items.map((i) => <li>{i}</li>)}</ul>",
-    '<p>{import("../../b/expr.mjs")}</p>',
+    '<p>It\'s loaded by {import("../../b/expr.mjs")}</p>',
     '<!-- {import("../../b/comment.mjs")} -->',
     '<script>import "../../b/client.ts";</script>',
   ].join("\n");
@@ -665,7 +665,7 @@ test("reads in component markup and MDX expressions are found; comments, prose a
   assert.throws(() => findReadsInSource("pkg/a/src/A.svelte", '<p>{import("../../b/x.mjs")\n</p>', "pkg/a"), {
     message: /^pkg\/a\/src\/A\.svelte:[12]: cannot read /,
   });
-  assert.throws(() => findReadsInSource("pkg/a/src/A.astro", "<template>\n<!-- never closed\n</template>", "pkg/a"), {
+  assert.throws(() => findReadsInSource("pkg/a/src/A.astro", "<main>\n<!-- never closed\n</main>", "pkg/a"), {
     message: "pkg/a/src/A.astro:2: cannot read an unterminated HTML comment",
   });
 });
