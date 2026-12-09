@@ -150,10 +150,11 @@ export function postgresHistoryReceiptMismatch(oid: string) {
   return `(SELECT pg_catalog.string_agg(problem, ', ' ORDER BY problem) FROM (
     SELECT 'column ' || COALESCE(expected.name, actual.name) AS problem
     FROM pg_catalog.unnest(ARRAY[${postgresHistoryReceiptColumns.map((name) => `'${name}'`).join(', ')}]) expected(name)
-    FULL JOIN (SELECT attname::pg_catalog.text AS name, atttypid, attnotnull, attgenerated, attidentity
-      FROM pg_catalog.pg_attribute WHERE attrelid = ${oid} AND attnum > 0 AND NOT attisdropped) actual USING (name)
+    FULL JOIN (SELECT attname::pg_catalog.text AS name, atttypid, attnotnull, attgenerated, attidentity, col.collisdeterministic
+      FROM pg_catalog.pg_attribute LEFT JOIN pg_catalog.pg_collation col ON col.oid = attcollation
+      WHERE attrelid = ${oid} AND attnum > 0 AND NOT attisdropped) actual USING (name)
     WHERE expected.name IS NULL OR NOT COALESCE(actual.atttypid = 'pg_catalog.text'::pg_catalog.regtype
-      AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '', false)
+      AND actual.attnotnull AND actual.attgenerated = '' AND actual.attidentity = '' AND actual.collisdeterministic, false)
     UNION ALL SELECT 'constraint ' || conname::pg_catalog.text
       FROM pg_catalog.pg_constraint WHERE conrelid = ${oid} AND contype <> 'n'
     UNION ALL SELECT 'index ' || idx.relname::pg_catalog.text
@@ -308,9 +309,9 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
   return { schema, table, namespace, version, timestamps, label };
 }
 
-export function resolvePostgresVersionTracker(db: any, config: AdapterConfig): Promise<PostgresVersionTracker>;
-export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required: false): Promise<PostgresVersionTracker | undefined>;
-export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required = true): Promise<PostgresVersionTracker | undefined> {
+export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required?: true, namespaces?: string[]): Promise<PostgresVersionTracker>;
+export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required: false, namespaces?: string[]): Promise<PostgresVersionTracker | undefined>;
+export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required = true, namespaces: string[] = []): Promise<PostgresVersionTracker | undefined> {
   const { schema, table, namespace, version, timestamps, label } = await postgresTrackerDefinition(config);
   const unresolved = `Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`;
   if (!table) {
@@ -343,6 +344,10 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
         WHERE batch.relpersistence = 'p' AND pg_catalog.starts_with(batch.relname, '_superfunctions_migration_')
           AND pg_catalog.starts_with(record.description, $6)
           AND (($1::pg_catalog.text IS NULL AND batch.relname = $4 AND batch.relnamespace IS DISTINCT FROM c.relnamespace)
+            OR ($1 IS NOT NULL AND batch.relname = $4 AND batch.relnamespace IS DISTINCT FROM c.relnamespace
+              AND NOT EXISTS (SELECT FROM pg_catalog.pg_class original WHERE original.relnamespace = batch.relnamespace
+                AND original.relname = $2 AND original.oid::pg_catalog.text = pg_catalog.substring(record.description, ':([0-9]+)$'))
+              AND NOT EXISTS (SELECT FROM pg_catalog.pg_class own_batch WHERE own_batch.relnamespace = c.relnamespace AND own_batch.relname = $4))
             OR (batch.relname <> $4 AND record.description LIKE '%:' || c.oid::pg_catalog.text))
         ORDER BY batch.relnamespace
       ) AS displaced_batches
@@ -357,15 +362,21 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     throw new Error(`${unresolved} Found ${visible}; other tracker candidates: ${other}.`);
   }
   if (resolved?.displaced_batches?.length) {
-    const recorded = resolved.displaced_batches.map((comment: string) => {
-      const identity = /^\["(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*"\]/.exec(comment.slice(postgresBatchCommentPrefix.length))?.[0];
+    const recorded = resolved.displaced_batches.flatMap((comment: string) => {
+      const identity = /^(\["(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*"\]):(\{.*\}):\d+:\d+$/.exec(comment.slice(postgresBatchCommentPrefix.length));
       try {
-        return identity ? JSON.parse(identity).join('.') : table;
+        if (!identity) return [table];
+        const [originalSchema, originalTable] = JSON.parse(identity[1]);
+        const original = `${originalSchema}.${originalTable}`;
+        if (!schema || originalTable !== table || schema === originalSchema) return [original];
+        // A qualified tracker without its own verified batch cannot replace the tracker of an overlapping member.
+        const batch: PostgresMigrationBatch = JSON.parse(identity[2]);
+        return batch.members.some(({ namespace }) => namespaces.includes(namespace)) ? [`${original} for application schema ${batch.schema}`] : [];
       } catch {
-        return table;
+        return [table];
       }
     }).join(', ');
-    throw new Error(`${unresolved} A migration batch still references tracker ${recorded}. Restore the original tracker before retrying.`);
+    if (recorded) throw new Error(`${unresolved} A migration batch still references tracker ${recorded}. Restore the original tracker before retrying.`);
   }
   if (!resolved?.schema || !resolved.persistent_tracker || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
     if (!required) {

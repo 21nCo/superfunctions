@@ -1269,9 +1269,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
           async transformResult({ result }) { return result; },
         };
         await withKyselyMigrator(client, trackingName, async (migrator) => {
+          await client.query(`CREATE COLLATION ${sibling}.test_nondeterministic (provider = icu, locale = 'und', deterministic = false)`);
           for (const [column, alteration, problem] of [
             ['operation_renamed text', '', 'column operation'],
             ['operation integer', '', 'column operation'],
+            [`operation text COLLATE ${sibling}.test_nondeterministic`, '', 'column operation'],
             ['operation text', `ALTER TABLE ${receipts} ADD CONSTRAINT test_reject_receipt CHECK (false) NOT VALID`, 'constraint test_reject_receipt'],
             ['operation text', `CREATE UNIQUE INDEX test_single_receipt ON ${receipts} ((true))`, 'index test_single_receipt'],
             ['operation text', `CREATE INDEX test_receipt_expr ON ${receipts} ((1 / (length(operation) - length(operation))))`, 'index test_receipt_expr'],
@@ -1459,16 +1461,24 @@ describe('generate-migration AuthFn v4 preflight', () => {
             [rename, trackerName],
             [rename, `${schemaName}.test_displaced_tracker`],
             [`SET LOCAL search_path TO ${sibling}, pg_catalog; DROP TABLE ${tracker}`, trackerName],
+            [`DROP TABLE ${tracker}; UPDATE ${sibling}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}'`, `${sibling.slice(1, -1)}.${trackerName}`],
           ]) {
             useAdapter('kysely', configured);
             await client.query(ddl);
-            const renamed = configured !== trackerName;
-            version.mockImplementation(readVersion(renamed ? `${schema}.test_displaced_tracker` : trackerName));
+            const renamed = configured.endsWith('.test_displaced_tracker');
+            const replacement = configured.startsWith(sibling.slice(1, -1));
+            version.mockImplementation(readVersion(renamed ? `${schema}.test_displaced_tracker` : replacement ? `${sibling}.${trackerName}` : trackerName));
             const diagnostic = renamed ? /tracker .*test_displaced_tracker.*tracker .*AuthFn Fixture.*_superfunctions_schema_versions/
-              : /tracker .*AuthFn Fixture.*_superfunctions_schema_versions/;
+              : replacement ? /tracker AuthFn Sibling.*_superfunctions_schema_versions.*tracker AuthFn Fixture.*for application schema AuthFn Fixture/
+                : /tracker .*AuthFn Fixture.*_superfunctions_schema_versions/;
             await expectPostgresRefusal(diagnostic, {
-              args: ['plugfn'], versions: { read: versions, expected: renamed ? [4, 1] : [3, 1] },
+              args: ['plugfn'], versions: { read: versions, expected: renamed || replacement ? [4, 1] : [3, 1] },
             });
+            if (replacement) {
+              const independent = await runCli({ mixed: true, plugNamespace: 'tenant', args: ['plugfn', '--dry-run'] });
+              expect(independent.stderr).toBe('');
+              expect(independent.stdout).toMatch(/File: .*_tenant_v2\.ts/);
+            }
             await client.query('ROLLBACK TO test_tracker');
           }
           postgresAdapter = originalAdapter;
@@ -1487,6 +1497,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await versions()).toEqual([4, 2]);
         const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = 'plugfn'`);
         expect(shadow.rows).toEqual([{ version: 1 }]);
+      }), 60_000);
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('installs AuthFn with physical DDL and no tracker row', () =>
+      withPostgresFixture(async ({ client, schema, version }) => {
+        await client.query(`SET LOCAL search_path TO ${schema}; DELETE FROM ${schema}.${trackerName} WHERE namespace = '${authNamespace}'`);
+        authFnCliTables = [authFnApiKeyTable];
+        expect((await runCli({ mixed: false })).stderr).toBe('');
+        const [file] = fs.readdirSync(migrationsDir);
+        await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+        expect(await version(authNamespace)).toBe(4);
+        expect((await client.query('SELECT to_regclass($1) AS relation', [`${schema}.${authNamespace}_api_keys`])).rows[0].relation).toBeTruthy();
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(['drizzle', 'prisma'] as const)(
@@ -1618,7 +1639,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
           const prisma = postgresAdapter!.prisma!;
           const modelMap = prisma.modelMap;
           delete prisma.modelMap;
-          const versionOnly = await runCli({ mixed: false, authCall: 'authfn({ namespace: "__tenant" });' });
+          const authCall = 'authfn({ namespace: "__tenant" });';
+          await client.query(`SAVEPOINT absent_namespace; DELETE FROM ${schema}.${trackerName} WHERE namespace = '__tenant'`);
+          await expectPostgresRefusal(/tracker .*_superfunctions_schema_versions.*: missing namespace __tenant/, {
+            args: ['authfn'], authCall, versions: { read: () => version('__tenant'), expected: 0 },
+          });
+          await client.query('ROLLBACK TO absent_namespace; RELEASE absent_namespace');
+          const versionOnly = await runCli({ mixed: false, authCall });
           expect(versionOnly.stderr).toBe('');
           expect(versionOnly.stdout).toContain('version-only migration');
           prisma.modelMap = modelMap;

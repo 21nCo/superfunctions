@@ -542,6 +542,7 @@ export async function generateMigrations(
     }
     const plannableLibraries = librarySchemas.filter((lib) => lib.pluginDiscoveryError === undefined);
     if (plannableLibraries.length === 0) throw new Error('No valid schemas generated');
+    const namespaces = plannableLibraries.map(({ namespace }) => namespace);
 
     // Introspect current database schema
     console.log('🔍 Introspecting database schema...');
@@ -574,8 +575,8 @@ export async function generateMigrations(
       }
       const pendingCount = plannableLibraries.filter((lib) => (preflightVersions.get(lib) ?? lib.version) < lib.version).length;
       const selectedTracker = pendingCount > 0
-        ? await resolvePostgresVersionTracker(db, config.adapter)
-        : await resolvePostgresVersionTracker(db, config.adapter, false);
+        ? await resolvePostgresVersionTracker(db, config.adapter, true, namespaces)
+        : await resolvePostgresVersionTracker(db, config.adapter, false, namespaces);
       batch = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
       if (selectedTracker && (batch || pendingCount > 0)) {
         if (plannableLibraries.length > 1 && !selectedTracker.exactNamespace) {
@@ -619,7 +620,7 @@ export async function generateMigrations(
         }
       }
     } else if (connection.dialect === 'postgres') {
-      const selectedTracker = await resolvePostgresVersionTracker(db, config.adapter, false);
+      const selectedTracker = await resolvePostgresVersionTracker(db, config.adapter, false, namespaces);
       const active = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
       if (selectedTracker && active) {
         const selection = libraryFilter ? `with library filter ${libraryFilter}` : 'without the original libraries';
@@ -668,7 +669,12 @@ export async function generateMigrations(
       const tableDiffs = plan.changes;
       plan.postgresTracker = tracker;
       if (postgresSchema) {
-        claims.push(...postgresPlanClaims(lib, tableDiffs));
+        const planClaims = postgresPlanClaims(lib, tableDiffs);
+        if (tracker && currentVersion === 0 && needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion) && !planClaims.length) {
+          assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
+          await readPostgresTrackedVersion(db, tracker, lib.namespace, true); // NOSONAR S9382: Verify a version-only upgrade before planning the next library.
+        }
+        claims.push(...planClaims);
       }
 
       if (tableDiffs.length === 0) {
