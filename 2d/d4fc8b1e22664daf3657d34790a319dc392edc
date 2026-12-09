@@ -25,6 +25,7 @@ scripts/verify-uifn-package-graph.mjs
   s_b86144c2f225a2::t_2b30b6c776cadf 183
 uifn/shell/package.json
   s_b86144c2f225a2::t_ee65b979433624 1-22,24-56
+  s_b86144c2f225a2::t_6fe5cacb00cb73 23
 uifn/package-graph.json
   s_b86144c2f225a2::t_2b30b6c776cadf 27-28
 uifn/shell/src/index.ts
