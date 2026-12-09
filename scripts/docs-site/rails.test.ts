@@ -195,11 +195,15 @@ describe("Rails docs helpers", () => {
     expect(await highlightCode(plain)).toBe(plain);
   });
 
-  it("resolves fence languages through aliases and falls back for unknown ones", () => {
-    const loaded = ["ts", "bash", "python"];
-    expect(resolveLang("TypeScript", loaded)).toBe("ts");
-    expect(resolveLang("sh", loaded)).toBe("bash");
-    expect(resolveLang("py", loaded)).toBe("python");
+  it("resolves fence languages through the loaded grammars and their aliases", () => {
+    // The highlighter reports grammar names and their own aliases (ts, sh, py, ...).
+    const loaded = ["typescript", "ts", "shellscript", "bash", "sh", "python", "py", "dotenv", "javascript"];
+    expect(resolveLang("TypeScript", loaded)).toBe("typescript");
+    expect(resolveLang("ts", loaded)).toBe("ts");
+    expect(resolveLang(" sh ", loaded)).toBe("sh");
+    expect(resolveLang("console", loaded)).toBe("shellscript");
+    expect(resolveLang("env", loaded)).toBe("dotenv");
+    expect(resolveLang("js", loaded)).toBe("javascript");
     expect(resolveLang("", loaded)).toBeNull();
     expect(resolveLang(undefined, loaded)).toBeNull();
     expect(resolveLang("cobol", loaded)).toBeNull();

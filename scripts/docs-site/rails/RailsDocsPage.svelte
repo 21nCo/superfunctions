@@ -7,6 +7,7 @@
   import InstallBar from "./InstallBar.svelte";
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
+  import { tabKeydown } from "./tab-keys";
 
   interface Props {
     site: RailsSite;
@@ -41,6 +42,8 @@
     }).replaceAll("<", "\\u003c")}<\/script>`,
   );
 </script>
+
+<svelte:document onkeydown={tabKeydown} />
 
 <svelte:head>
   <title>{pageTitle}</title>

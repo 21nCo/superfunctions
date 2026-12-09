@@ -56,6 +56,8 @@ on:
       - superfunctions-logfn-docs-live-*
       - superfunctions-uifn-docs-live-*
       - superfunctions-watchfn-docs-live-*
+      - superfunctions-billfn-docs-live-*
+      - superfunctions-hostfn-docs-live-*
       - superfunctions-apifn-docs-live-*
     paths:
       - datafn/docs/**
