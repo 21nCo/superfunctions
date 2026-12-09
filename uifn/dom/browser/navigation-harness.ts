@@ -187,10 +187,20 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
     controller.actions.setItems(items.map((item) => ({ ...item, disabled: item.id !== lastAction.dataset.value })));
     trigger.focus();
     trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, key: 'F10', shiftKey: true }));
-    invariant(await waitUntil(() => (
+    const keyboardActionVisible = await waitUntil(() => (
       controller.state.open && document.activeElement === lastAction && content.scrollTop > 0
         && lastAction.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1
-    )), 'ContextMenu keyboard open did not reveal the first enabled action');
+    ));
+    invariant(keyboardActionVisible, `ContextMenu keyboard open did not reveal the first enabled action: ${JSON.stringify({
+      open: controller.state.open,
+      active: controller.state.activeItem,
+      focused: (document.activeElement as HTMLElement | null)?.id,
+      scrollTop: content.scrollTop,
+      scrollHeight: content.scrollHeight,
+      clientHeight: content.clientHeight,
+      menuBottom: content.getBoundingClientRect().bottom,
+      itemBottom: lastAction.getBoundingClientRect().bottom,
+    })}`);
   }
   controller.actions.close();
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
