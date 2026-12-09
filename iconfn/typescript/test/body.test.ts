@@ -157,7 +157,6 @@ describe("prepareIconBody", () => {
     '<defs><path id="leaf" mask="url(#host-mask)"/></defs><use href="#leaf" display="none" stroke="currentColor"/>',
     '<defs><path id="leaf"/></defs><use href="#leaf" display="none"><set href="#host-shape" attributeName="display" to="inline"/></use>',
     '<defs><path id="leaf" stroke-width="6"/></defs><use href="#leaf" stroke="red"/>',
-    '<defs><path id="leaf" stroke-width="calc(2px * 3)"/></defs><use href="#leaf" stroke="red"/>',
     '<path stroke="red" stroke-width="2"><set attributeName="stroke" to="currentColor"/></path>',
     '<path stroke="currentColor" stroke-width="6" style="stroke:bogus !important"/>',
     '<path stroke="currentColor" stroke-width="6" style="stroke:blacK !important"/>',
@@ -170,6 +169,15 @@ describe("prepareIconBody", () => {
     expect(prepared.scopedStroke).toBe(false);
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 4)"');
     expect(prepared.body).toContain('<path stroke="currentColor" display="none"/>');
+  });
+
+  it("keeps the existing cascade when a referenced definition has a complex width", () => {
+    const body = '<defs><path id="leaf" stroke-width="calc(2px * 3)"/></defs><use href="#leaf" stroke="red"/>'
+      + '<path display="none" stroke="currentColor"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
+    expect(prepared.scopedStroke).toBe(false);
+    expect(prepared.tokenStroke).toBe(false);
+    expect(prepared.body).toContain('<path display="none" stroke="currentColor"/>');
   });
 
   it("reads a reusable definition once for many visible and hidden uses", () => {
