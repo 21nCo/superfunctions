@@ -135,3 +135,15 @@ describe("content tab anchors", () => {
     expect(addTabAnchors(compiled)).toBe(compiled);
   });
 });
+
+describe("content tab anchors and headings in panels", () => {
+  it("never adds an anchor with the id of a heading inside a panel", async () => {
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const tabs = { type: "tabs", tabs: [{ label: "Python", nodes: [{ type: "heading", slug: "python" }] }, { label: "Ruby", nodes: [] }] };
+    const result = addTabAnchors({ blocks: [tabs] });
+    expect(result.blocks).toEqual([
+      { type: "list", html: '<span id="ruby" class="rails-tab-anchor" data-rails-tab-anchor></span>' },
+      tabs,
+    ]);
+  });
+});

@@ -37,23 +37,9 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
   };
   // Wide tables on every page scroll inside their own focusable region, so a phone-width
-  // page never scrolls sideways; code blocks are highlighted on the server. The result is kept
-  // per compiled page, so a cached page is highlighted once, not on every request.
-  const compiled = data.compiled ? await renderCompiled(data.compiled) : data.compiled;
+  // page never scrolls sideways; code blocks are highlighted on the server.
+  const compiled = data.compiled ? addTabAnchors(await highlightCode(wrapTables(data.compiled))) : data.compiled;
   return { ...data, compiled, rails };
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const rendered = new WeakMap<object, Promise<any>>();
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function renderCompiled<T extends { blocks: any[] }>(compiled: T): Promise<T> {
-  let result = rendered.get(compiled);
-  if (!result) {
-    result = highlightCode(wrapTables(compiled)).then(addTabAnchors);
-    rendered.set(compiled, result);
-    result.catch(() => rendered.delete(compiled));
-  }
-  return result;
 }
 
 type RailsDocsPageDeps = Omit<LoadDocsPageInput, "slug" | "source"> & {
