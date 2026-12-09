@@ -430,7 +430,7 @@ When another runner holds a live receipt claim, a queued `webhook-event` or
 expired. A later delivery can take over the expired claim and finish the event.
 If the receipt is already finalized, `webhook-event` acknowledges the delivery
 without applying the event again. `webhook-replay` still needs its own claim
-and uses the queue's 40-delivery cap for held receipts.
+and uses the queue's 40-delivery cap when either its job or receipt lease is held.
 
 Without a queue, a run that records a missing receipt or missing provider event
 identity attempts to mark its deferred history retry `exhausted`. A successful

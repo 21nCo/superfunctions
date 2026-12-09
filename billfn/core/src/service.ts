@@ -165,22 +165,17 @@ export const BILLFN_IMPORT_REPLAY_UNFINISHED_REASON = 'import_replay_unfinished'
 const RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS = 5;
 const CHECKOUT_WRITE_ATTEMPTS = 3;
 
-/**
- * Lease conflicts raised during reconciliation. Receipt conflicts use their
- * own retry handling for webhook replays, and domain conflicts use neither.
- */
-type ReconciliationLeaseKind = 'reconciliation' | 'webhook-receipt';
-const reconciliationLeaseConflicts = new WeakMap<object, ReconciliationLeaseKind>();
+/** Lease conflicts are retryable by the worker. Domain conflicts can share their error code. */
+const reconciliationLeaseConflicts = new WeakSet<object>();
 
-function reconciliationLeaseConflict(message: string, kind: ReconciliationLeaseKind = 'reconciliation') {
+function reconciliationLeaseConflict(message: string) {
   const error = createBillFnError({ code: 'BILLFN_CONFLICT', message });
-  reconciliationLeaseConflicts.set(error, kind);
+  reconciliationLeaseConflicts.add(error);
   return error;
 }
 
-function isReconciliationLeaseConflict(error: unknown, kind?: ReconciliationLeaseKind): boolean {
-  const actualKind = typeof error === 'object' && error !== null ? reconciliationLeaseConflicts.get(error) : undefined;
-  return actualKind !== undefined && (kind === undefined || kind === actualKind);
+function isReconciliationLeaseConflict(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
 
 /** Only failures BillFn can identify as permanent for this stored webhook job. */
@@ -2266,11 +2261,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
     createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
-  async function runQueuedJob(job: BillFnQueuedJob, onLeaseRenewed?: ReconciliationLeaseGuard) {
-    if (job.jobId) {
-      return runReconciliationJob(job.jobId, onLeaseRenewed);
-    }
-
+  async function enqueueQueuedJob(job: BillFnQueuedJob) {
     const enqueued = await service.enqueueReconciliationJob({
       kind: job.type,
       provider: 'provider' in job ? job.provider : undefined,
@@ -2279,15 +2270,13 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
       providerEventId: 'providerEventId' in job ? job.providerEventId : undefined,
       cursor: 'cursor' in job ? job.cursor : undefined
     });
-    if (!enqueued.ok) {
-      return null;
-    }
-    return runReconciliationJob(enqueued.data.job.id, onLeaseRenewed);
+    return enqueued.ok ? enqueued.data.job.id : undefined;
   }
 
   return {
     async run(job: BillFnQueuedJob) {
-      return runQueuedJob(job);
+      const jobId = job.jobId || await enqueueQueuedJob(job);
+      return jobId ? runReconciliationJob(jobId) : null;
     },
     async runNext() {
       if (!queue) {
@@ -2337,25 +2326,30 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         return spent;
       }
       let result: BillFnReconciliationJob | null;
+      let jobId: string | undefined;
       try {
-        result = await runQueuedJob(claimed.payload, extendQueueLease);
+        jobId = claimed.payload.jobId || await enqueueQueuedJob(claimed.payload);
+        result = jobId ? await runReconciliationJob(jobId, extendQueueLease) : null;
       } catch (error) {
         // The queue rejects an empty dead-letter reason, which would mask the run's error.
         const reason =
           (error instanceof Error ? error.message || error.name : String(error)) || 'reconciliation run failed';
+        const leaseConflict = isReconciliationLeaseConflict(error);
         try {
           if (isProductiveReplayBound(error)) {
             // A replay that finished events before its bound continues in a fresh message, so a long
             // backlog never uses up the lease-conflict budget; one that finished none counts against it.
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
             await queue.ack(claimed.id, fence);
+          } else if (leaseConflict && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId) {
+            // The enqueued replay with a job ID owns the retries. Redelivering the original would create another job.
+            await queue.ack(claimed.id, fence);
           } else if (
             webhookJobId &&
-            (isRefundSettlementDeferred(error) ||
-              isReconciliationLeaseConflict(error, claimed.payload.type === 'webhook-event' ? undefined : 'webhook-receipt'))
+            (isRefundSettlementDeferred(error) || leaseConflict)
           ) {
             // The job record keeps the settlement deadline and the event job's receipt-conflict budget.
-            // A replay uses the delivery cap for receipt conflicts. A spent job is marked before dead-lettering,
+            // A replay uses the delivery cap for lease conflicts. A spent job is marked before dead-lettering,
             // so an interrupted dead-letter is retried without running the job again (`exhaustedWebhookRetry`).
             // The delivery cap ends the message even when another run owns the job or its last failure.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
@@ -2378,7 +2372,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
           } else if (
-            isReconciliationLeaseConflict(error) &&
+            leaseConflict &&
             claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS
           ) {
             // Another runner holds or took over the job's processing lease; retry once it has finished or expired.
@@ -2449,17 +2443,20 @@ async function processReconciliationJob(
       });
       if (!claimedReceipt) {
         if (job.kind === 'webhook-event') {
-          // Another runner may have finalized the receipt since the initial read.
-          const currentReceipt = await deps.db.findOne<BillFnWebhookReceipt>({
-            model: TABLES.webhookReceipts,
-            where: [{ field: 'id', operator: 'eq', value: receipt.id }],
-            namespace: deps.namespace
-          });
-          if (currentReceipt?.processedAt) {
-            return;
+          try {
+            const currentReceipt = await deps.db.findOne<BillFnWebhookReceipt>({
+              model: TABLES.webhookReceipts,
+              where: [{ field: 'id', operator: 'eq', value: receipt.id }],
+              namespace: deps.namespace
+            });
+            if (currentReceipt?.processedAt) {
+              return;
+            }
+          } catch {
+            // A failed read cannot establish that another runner has finalized the receipt.
           }
         }
-        throw reconciliationLeaseConflict('Webhook receipt is held by another runner', 'webhook-receipt');
+        throw reconciliationLeaseConflict('Webhook receipt is held by another runner');
       }
       const parsed = deserializeParsedWebhookEvent(asRecord(receipt.rawPayload)?.parsed);
       let deferred: unknown = null;

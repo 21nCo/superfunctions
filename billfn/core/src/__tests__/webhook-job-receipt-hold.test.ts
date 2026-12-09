@@ -75,6 +75,11 @@ async function setup() {
   const [delivery] = await queue.peek(queueName, 1);
   const jobId = delivery?.payload.jobId;
   if (!jobId) throw new Error('expected a persisted webhook job');
+  const replayDelivery = () => {
+    const queue = makeQueue();
+    const replayConfig = { ...config, queue };
+    return { queue, billfn: createBillFn(replayConfig), worker: createBillFnReconciliationWorker(replayConfig) };
+  };
 
   return {
     db, queue, now, jobId, receipt,
@@ -82,12 +87,12 @@ async function setup() {
     worker: createBillFnReconciliationWorker(config),
     subscription: () => lookup<BillFnSubscription>('subscriptions', 'id', subscriptionId),
     job: (id = jobId) => lookup<BillFnReconciliationJob>('reconciliationJobs', 'id', id),
+    replayDelivery,
     async replay() {
-      const replayQueue = makeQueue();
-      const replayConfig = { ...config, queue: replayQueue };
-      const enqueued = await createBillFn(replayConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId });
+      const { billfn, queue, worker } = replayDelivery();
+      const enqueued = await billfn.enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId });
       if (!enqueued.ok) throw new Error('expected a replay job');
-      return { jobId: enqueued.data.job.id, queue: replayQueue, worker: createBillFnReconciliationWorker(replayConfig) };
+      return { jobId: enqueued.data.job.id, queue, worker };
     }
   };
 }
@@ -146,7 +151,7 @@ it.each([false, true])('acknowledges a superseded event job (already finalized b
   const env = await setup();
   const { db, queue, jobId, worker, advance } = env;
   // Use a queued history retry to distinguish the race from the old unconditional conflict for these jobs.
-  await markHistoryRetry(env);
+  await patchJob(env, jobId, { deferredHistoryRetry: 'queued' });
   advance(leaseMs);
   const replay = await env.replay();
   const finalize = async () => {
@@ -174,12 +179,60 @@ it.each([false, true])('acknowledges a superseded event job (already finalized b
 
 it('keeps a queued history retry pending while a receipt claim is live', async () => {
   const env = await setup();
-  await markHistoryRetry(env);
+  await patchJob(env, env.jobId, { deferredHistoryRetry: 'queued' });
   await holdReceipt(env, 1);
 
   await expect(env.worker.runNext()).rejects.toMatchObject(heldReceiptConflict);
   expect(await env.job()).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
   expect(await env.queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
+});
+
+it('retries when a refused event claim cannot be checked for supersession', async () => {
+  const env = await setup();
+  await holdReceipt(env, 1);
+  const findOne = env.db.findOne.bind(env.db);
+  let receiptReadsById = 0;
+  const lookup = vi.spyOn(env.db, 'findOne').mockImplementation((args) => {
+    if (args.model === 'webhookReceipts' && args.where.some(({ field }) => field === 'id') && ++receiptReadsById === 2) {
+      throw new Error('test receipt read failed');
+    }
+    return findOne(args);
+  });
+
+  await expect(env.worker.runNext()).rejects.toMatchObject(heldReceiptConflict);
+  expect(receiptReadsById).toBe(2);
+  lookup.mockRestore();
+  expect(await env.queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
+  expect(await env.receipt()).toMatchObject({ processedAt: null });
+
+  env.advance(leaseMs);
+  await expect(env.worker.runNext()).resolves.toMatchObject({ id: env.jobId, status: 'succeeded', attempts: 2 });
+});
+
+it('hands a replay submitted without a job ID to one persisted delivery on a receipt conflict', async () => {
+  const env = await setup();
+  const { queue, worker } = env.replayDelivery();
+  await queue.enqueue(queueName, { type: 'webhook-replay', provider: 'dodo', providerEventId });
+  await holdReceipt(env, 1);
+
+  await expect(worker.runNext()).rejects.toMatchObject(heldReceiptConflict);
+  const pending = await queue.peek(queueName, 2);
+  expect(pending).toMatchObject([{ state: 'pending', attempt: 0, payload: { jobId: expect.any(String) } }]);
+  const jobId = pending[0]?.payload.jobId;
+  if (!jobId) throw new Error('expected a persisted replay job');
+  expect(await env.job(jobId)).toMatchObject({ kind: 'webhook-replay', status: 'failed', attempts: 1 });
+
+  env.advance(leaseMs);
+  await expect(worker.runNext()).resolves.toMatchObject({ id: jobId, status: 'succeeded', attempts: 2 });
+  expect(await env.receipt()).toMatchObject({ processedAt: env.now().toISOString() });
+  expect(await env.subscription()).toMatchObject({ status: 'canceled' });
+  expect(await worker.runNext()).toBeNull();
+  const jobs = await env.db.findMany({
+    model: 'reconciliationJobs',
+    where: [{ field: 'kind', operator: 'eq', value: 'webhook-replay' }],
+    namespace: 'billfn'
+  });
+  expect(jobs).toMatchObject([{ id: jobId }]);
 });
 
 it.each([
@@ -190,24 +243,31 @@ it.each([
   const { jobId, queue, worker } = kind === 'webhook-replay' ? await env.replay() : env;
   if (kind === 'webhook-replay') {
     // An older version stored caller payloads before reserving the retry keys.
-    await env.db.updateMany({
-      model: 'reconciliationJobs',
-      where: [{ field: 'id', operator: 'eq', value: jobId }],
-      data: { payload: { receiptConflicts: 5 } },
-      namespace: 'billfn'
-    });
+    await patchJob(env, jobId, { payload: { receiptConflicts: 5 } });
   }
   const fail = vi.spyOn(queue, 'fail');
 
+  let runs = 0;
   for (let delivery = 1; delivery <= limit; delivery++) {
+    if (kind === 'webhook-replay' && delivery === 6) {
+      // A competing runner holds the job after the message has retried five receipt conflicts.
+      await patchJob(env, jobId, { status: 'running', updatedAt: env.now().toISOString() });
+      await expect(worker.runNext()).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', message: 'Reconciliation job is already running'
+      });
+      expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: delivery }]);
+      env.advance(leaseMs);
+      continue;
+    }
     // A new competing attempt claims the receipt as the previous claim expires.
     await holdReceipt(env, delivery);
     await expect(worker.runNext()).rejects.toMatchObject(heldReceiptConflict);
+    runs += 1;
     expect(fail).toHaveBeenLastCalledWith(expect.any(String), delivery < limit
       ? { retryAt: env.now().getTime() + leaseMs, reason: heldReceiptConflict.message, attempt: delivery }
       : { deadLetter: true, reason: heldReceiptConflict.message, attempt: delivery });
     expect(await env.job(jobId)).toMatchObject({
-      status: 'failed', attempts: delivery,
+      status: 'failed', attempts: runs,
       ...(kind === 'webhook-event' ? { payload: { receiptConflicts: delivery } } : {})
     });
     env.advance(leaseMs);
@@ -218,11 +278,11 @@ it.each([
   expect(await worker.runNext()).toBeNull();
 });
 
-async function markHistoryRetry(env: Awaited<ReturnType<typeof setup>>) {
+async function patchJob(env: Awaited<ReturnType<typeof setup>>, jobId: string, data: Partial<BillFnReconciliationJob>) {
   await env.db.updateMany({
     model: 'reconciliationJobs',
-    where: [{ field: 'id', operator: 'eq', value: env.jobId }],
-    data: { deferredHistoryRetry: 'queued' },
+    where: [{ field: 'id', operator: 'eq', value: jobId }],
+    data,
     namespace: 'billfn'
   });
 }
