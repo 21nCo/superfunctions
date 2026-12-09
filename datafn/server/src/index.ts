@@ -200,4 +200,17 @@ export type {
   RecomputeAncestorInactiveResult,
   RecomputeAncestorInactiveAllResult,
 } from "./execution/migration/ancestor-inactive.js";
+export { resolveQualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export type { QualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export {
+  ADD_GRANT_IDENTITY_SQL,
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "./execution/migration/grant-identity.js";
+export type {
+  ClassifyLegacyGrantIdentitiesOptions,
+  LegacyGrantClassification,
+  LegacyGrantClassificationResult,
+  QualifiedRecordGrantIdentity,
+} from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

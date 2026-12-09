@@ -8,6 +8,7 @@ import {
 } from "../access-resolver.js";
 import {
   resolveEffectivePrincipals,
+  resolveQualifiedGrantRecipient,
   type PrincipalHierarchyEdge,
   type PrincipalResolverStore,
 } from "../principal-resolver.js";
@@ -42,6 +43,25 @@ function buildStore(input: {
 }
 
 describe("principal resolver", () => {
+  it("keeps a server-selected namespace attached to the actor principal", () => {
+    const caller = { namespace: "org:east", actorId: "sam", principalId: "user:other" };
+    expect(resolveQualifiedGrantRecipient(caller)).toEqual({
+      namespace: "org:east", principalId: "user:sam",
+    });
+    expect(resolveQualifiedGrantRecipient({ ...caller, namespace: "org:west" })).toEqual({
+      namespace: "org:west", principalId: "user:sam",
+    });
+  });
+
+  it.each([
+    { namespace: "", actorId: "sam" },
+    { namespace: "org:east" },
+    { namespace: "org:east", actorId: " user:sam" },
+    { namespace: "org:east", actorId: "user:" },
+  ])("rejects incomplete or malformed caller context %o", (context) => {
+    expect(resolveQualifiedGrantRecipient(context)).toBeNull();
+  });
+
   it("expands direct memberships using hierarchy and returns deterministic effective principals", async () => {
     const store = buildStore({
       memberships: ["project:atlas"],

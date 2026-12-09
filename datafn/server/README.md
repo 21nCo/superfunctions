@@ -833,3 +833,24 @@ Run repair with ancestor/link mutations quiesced. The compare-and-set protects
 each derived field from a concurrent propagation write; it does not provide an
 atomic snapshot across all ancestor records. Resume and verify after concurrent
 activity settles before relying on repaired values for a consumer migration.
+
+## Classifying legacy record grants
+
+Existing PostgreSQL and SQLite SPV2 installations can add the nullable
+`grant_identity` field with `ADD_GRANT_IDENTITY_SQL` or the equivalent generated
+Drizzle migration. Apply the schema migration once before using the updated
+Drizzle table mapping. V1-only installations first need canonical SPV2 rows.
+
+Use `classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun })`
+from server-side migration code. The verifier supplies recipient identities
+from authoritative evidence about the exact historical grant passed to it.
+The grant's resource namespace and a matching directory name alone are
+insufficient evidence. Missing evidence, conflicting recipients, and grants
+without a direct record scope are classified for quarantine.
+
+Dry runs return proposed changes. A write sweep updates only the classification
+field and reports `changed` when the row or marker has changed since it was
+read. After an interruption or concurrent edit, rerun the sweep and verify
+the evidence against the current row snapshot.
+`readLegacyGrantClassification` treats a stale marker as unclassified. Existing
+authorization continues to use the legacy lookup until the qualified cutover.

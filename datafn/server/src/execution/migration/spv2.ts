@@ -6,7 +6,7 @@ export type Spv2ShareLevel = "viewer" | "editor" | "owner";
 export type Spv2ReadMode = "v1" | "v2" | "dual";
 export type Spv2WriteMode = "v2" | "dual";
 
-const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
+export const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
 
 const LEVEL_RANK: Record<Spv2ShareLevel, number> = {
   viewer: 1,

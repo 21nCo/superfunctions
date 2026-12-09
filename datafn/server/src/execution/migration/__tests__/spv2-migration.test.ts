@@ -9,6 +9,10 @@ import {
   setSpv2MigrationRuntimeConfig,
 } from "../spv2.js";
 import { DatafnExecutionError } from "../../errors.js";
+import {
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "../grant-identity.js";
 
 const NAMESPACE = "user:alice";
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
@@ -115,6 +119,36 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
   afterEach(async () => {
     await harness?.server?.close?.();
     setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
+  });
+
+  it.each([
+    { id: "proven-group", changes: { principalId: "team-blue" }, status: "qualified" },
+    { id: "unproven", changes: {}, namespaces: [] },
+    { id: "ambiguous", changes: {}, namespaces: ["org:east", "org:west"] },
+    { id: "wrong-principal", changes: {}, namespaces: ["org:east"], principalId: "user:other" },
+    { id: "broad", changes: { resourceId: null, grantKind: "scope" } },
+    { id: "malformed", changes: { resourceId: " " } },
+    { id: "inherited", changes: { grantKind: "relation_inherited", sourceRef: "note-1" } },
+  ])("classifies the $id grant without modifying its access fields", async (fixture) => {
+    const row = {
+      id: fixture.id, resourceType: "notes", resourceNs: NAMESPACE, resourceId: "note-1",
+      principalId: "user:sam", grantKind: "record", level: "viewer", grantedBy: "user:owner",
+      sourceRef: null, grantedAt: 1, revokedAt: null, ...fixture.changes,
+    };
+    const model = GLOBAL_PERMISSIONS_TABLE;
+    await harness.db.create({ model, data: row, namespace: NAMESPACE });
+    const result = await classifyLegacyGrantIdentities(harness.db, {
+      namespace: NAMESPACE,
+      verifyRecipients: async () => (fixture.namespaces ?? ["org:east"])
+        .map((namespace) => ({ namespace, principalId: fixture.principalId ?? row.principalId })),
+    });
+    const status = fixture.status ?? "quarantined";
+    expect(result).toEqual([{ id: row.id, status, outcome: "written" }]);
+    const persisted = await harness.db.findOne({
+      model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq", value: row.id }],
+    });
+    expect(persisted).toMatchObject(row);
+    expect(readLegacyGrantClassification(persisted)).toMatchObject({ status });
   });
 
   it("TV-COMP-001-P: idempotent backfill canonicalizes active legacy grants and preserves decisions across read modes", async () => {

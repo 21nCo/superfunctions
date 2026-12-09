@@ -8,8 +8,9 @@
 
 import { customType, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm/sqlite-core";
-import { is, SQL, sql } from "drizzle-orm";
+import { getTableColumns, getTableName, is, SQL, sql } from "drizzle-orm";
 import type { DatafnSchema } from "@datafn/core";
+import { __datafn_permissions_global as sharingAppGrantTable } from "../../../examples/sharing-app/server/src/datafn-schema.drizzle.js";
 
 export const conformanceSchema: DatafnSchema = {
   resources: [
@@ -163,7 +164,28 @@ export const schema = { __datafn_changes, __datafn_idempotency, __datafn_join_ta
 
 // END GENERATED
 
-export const drizzleSchema = schema;
+const grantTableName = getTableName(sharingAppGrantTable);
+
+function legacyGrantColumns() {
+  // Use the shipping app's storage mapping for the migration rehearsal.
+  return Object.fromEntries(Object.entries(getTableColumns(sharingAppGrantTable))
+    .filter(([field]) => field !== "grantIdentity")
+    .map(([field, column]) => {
+      const builder = column.dataType === "number" ? integer(column.name) : text(column.name);
+      return [field, column.notNull ? builder.notNull() : builder];
+    }));
+}
+
+export const legacyGrantTable = sqliteTable(grantTableName, {
+  ...legacyGrantColumns(), id: text("id").primaryKey(),
+});
+export const drizzleSchema = {
+  ...schema,
+  [grantTableName]: sqliteTable(grantTableName, {
+    ...legacyGrantColumns(),
+    grantIdentity: text("grant_identity"),
+  }),
+};
 
 /**
  * The upgrade the codegen docs give for JSON columns written by `@datafn/cli`
@@ -175,7 +197,7 @@ export const legacyJsonUpgradeSql = `UPDATE "kv" SET "value" = json_quote("value
 export const resourceTables: SQLiteTable[] = [datafnTimezoneChange, kv, project, tag, task, __datafn_join_task_tags];
 
 /** Every table drizzle-kit would migrate from the generated schema. */
-export const allTables: SQLiteTable[] = Object.values(drizzleSchema);
+export const allTables: SQLiteTable[] = Object.values(schema);
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const dialect = new SQLiteSyncDialect();
