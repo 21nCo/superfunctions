@@ -112,7 +112,7 @@ export function buildSearchPolicy(options: SearchPolicyOptions): SearchPolicy {
   }
   const requestedResources = resources && new Set(resources);
   const requestedFields = fields && new Set(fields);
-  const requestedProjection = select && new Set(select);
+  const requestedProjection = select?.length ? new Set(select) : undefined;
   const schemaResources = new Map(schema?.resources.map((resource) => [resource.name, resource]));
   const sources = new Map<string, SearchSourcePolicy | undefined>();
 
@@ -180,6 +180,7 @@ function coversSearchPolicy(policy: SearchPolicy, capabilities?: SearchPolicyCap
     capabilities.filterFields === true &&
     capabilities.sortFields === true &&
     capabilities.rankFields === true &&
+    capabilities.scopedRankingStatistics === true &&
     capabilities.projection === true &&
     (capabilities.recordIds === true || policy.sources.every((source) => source.records.kind === "all"));
 }

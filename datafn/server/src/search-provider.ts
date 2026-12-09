@@ -16,6 +16,8 @@ export interface SearchPolicyCapabilities {
   readonly filterFields?: true;
   readonly sortFields?: true;
   readonly rankFields?: true;
+  /** Ranking statistics, including cached or precomputed values, respect the allowed corpus. */
+  readonly scopedRankingStatistics?: true;
   readonly projection?: true;
 }
 
@@ -45,8 +47,12 @@ export interface SearchProviderPolicy {
    * Execute using the exact policy mode.
    * Apply source and row restrictions before matching, scoring and limiting.
    * Match and rank only on their respective fields, including query syntax,
-   * boosts and derived index statistics. Reject filters or sorts that cannot
-   * be evaluated on the listed fields without traversing relations.
+   * boosts and derived index statistics. Compute any ranking statistics only
+   * from records within the policy's region, sources and record scopes, using
+   * their allowed ranking fields. Changes outside that corpus must not affect
+   * scores, ordering or which candidates survive a limit.
+   * Reject filters or sorts that cannot be evaluated on the listed fields
+   * without traversing relations.
    * Return the actual source namespace so the server can hydrate with the same policy.
    */
   searchWithPolicy?(request: PolicySearchRequest): Promise<readonly PolicySearchCandidate[]>;

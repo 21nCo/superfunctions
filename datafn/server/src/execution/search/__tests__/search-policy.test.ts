@@ -132,6 +132,15 @@ describe("search field policy", () => {
       expect(selectSearchPolicyBackend(policy)).toBe("empty");
     },
   );
+
+  it("projects all readable fields when select is empty", () => {
+    const options = { visibility: [visibility] };
+    const [source] = buildSearchPolicy({ ...options, select: [] }).sources;
+    const [defaultSource] = buildSearchPolicy(options).sources;
+
+    expect(source?.projection).toEqual(["id", "title", "status"]);
+    expect(source?.projection).toEqual(defaultSource?.projection);
+  });
 });
 
 describe("search policy backend selection", () => {
@@ -145,6 +154,7 @@ describe("search policy backend selection", () => {
     filterFields: true,
     sortFields: true,
     rankFields: true,
+    scopedRankingStatistics: true,
     projection: true,
   } as const satisfies SearchPolicyCapabilities;
   const capabilities = { ...textCapabilities, semantic: true } as const;
@@ -173,6 +183,7 @@ describe("search policy backend selection", () => {
     { mode: "fullText", missing: "semantic", hasMethod: true, fallback: undefined, backend: "provider" },
     { mode: "fullText", missing: undefined, hasMethod: false, fallback: capabilities, backend: "native" },
     { mode: "fullText", missing: "rankFields", hasMethod: true, fallback: capabilities, backend: "native" },
+    { mode: "fullText", missing: "scopedRankingStatistics", hasMethod: true, fallback: capabilities, backend: "native" },
     { mode: "fullText", missing: "recordIds", hasMethod: true, fallback: { matchFields: true }, backend: "unavailable" },
     { mode: "fullText", missing: "all", hasMethod: true, fallback: undefined, backend: "unavailable" },
     { mode: "semantic", missing: "fullText", hasMethod: true, fallback: undefined, backend: "provider" },
