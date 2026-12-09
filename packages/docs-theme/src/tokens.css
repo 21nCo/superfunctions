@@ -75,3 +75,11 @@ pre.shiki {
   border: 1px solid var(--color-fd-border);
   box-shadow: none;
 }
+
+/* Touchpad overscroll stops at the page edge, and the canvas past it (if any
+   shows) is the theme background in light and dark, not the browser default. */
+html,
+body {
+  overscroll-behavior: none;
+  background: var(--color-fd-background);
+}
