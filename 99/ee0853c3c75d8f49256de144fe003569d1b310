@@ -1,0 +1,33 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_84420d4f593f07::t_8d87fe706512bf 9,882,893,895,897,904,910-911,918-935,943,967-971,1066-1073,1099-1232,1241,1243-1247,1294,1326
+packages/cli/src/commands/generate.ts
+  s_f22c0076f76c45::t_8272dd2c6b728e 36-37,177,213,234-237,568-569,575,633,681-685,687-688
+packages/cli/src/utils/generators.ts
+  s_f22c0076f76c45::t_0a955afda44285 5,7-9,33,46,88,93-94,96,373-393,398,785-820,833-839,846-848,860,863,865,1162-1163
+packages/cli/src/utils/introspection.ts
+  s_f22c0076f76c45::t_c6acc54caaa63b 93,100-103,107,126-146,249,394,401-405,412,431-433,438,443,484,497,500-503,505,508-511,517,520,523,525,538,553-554,556-561,563,565-568,570-572,574,576-577,579-580,602
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "99ee0853c3c75d8f49256de144fe003569d1b310",
+  "prompts": {},
+  "sessions": {
+    "s_84420d4f593f07": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255e5-2086-78a2-bbc3-5c0361832750",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_f22c0076f76c45": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255d9-1427-7972-8b5d-e644c060edda",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

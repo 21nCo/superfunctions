@@ -1,0 +1,782 @@
+.github/workflows/ci.yml
+  h_2d4740d904158b 92,187-190,207-208,210,215-216,270-276,279,284,404
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  h_2d4740d904158b 34,57,60-61,83,90,105-106,128
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  h_2d4740d904158b 17-18,40,116
+apifn/docs/.gitignore
+  h_2d4740d904158b 1-13
+apifn/docs/README.md
+  h_2d4740d904158b 1-20
+apifn/docs/content/docs/collections-and-tests.md
+  h_2d4740d904158b 1-21
+apifn/docs/content/docs/diff-and-ci.md
+  h_2d4740d904158b 1-25
+apifn/docs/content/docs/getting-started.md
+  h_2d4740d904158b 1-44
+apifn/docs/content/docs/index.md
+  h_2d4740d904158b 1-26
+apifn/docs/content/docs/interactive-reference.md
+  h_2d4740d904158b 1-10
+apifn/docs/content/docs/meta.json
+  h_2d4740d904158b 1-15
+apifn/docs/content/docs/mocking.md
+  h_2d4740d904158b 1-14
+apifn/docs/content/docs/openapi-from-router.md
+  h_2d4740d904158b 1-19
+apifn/docs/content/docs/python.md
+  h_2d4740d904158b 1-8
+apifn/docs/content/docs/reference/cli.md
+  h_2d4740d904158b 1-348
+apifn/docs/content/docs/reference/collections.md
+  h_2d4740d904158b 1-255
+apifn/docs/content/docs/reference/contracts.md
+  h_2d4740d904158b 1-158
+apifn/docs/content/docs/reference/core.md
+  h_2d4740d904158b 1-338
+apifn/docs/content/docs/reference/docsfn.md
+  h_2d4740d904158b 1-127
+apifn/docs/content/docs/reference/index.md
+  h_2d4740d904158b 1-6
+apifn/docs/content/docs/reference/meta.json
+  h_2d4740d904158b 1-17
+apifn/docs/content/docs/reference/mock.md
+  h_2d4740d904158b 1-154
+apifn/docs/content/docs/reference/overview.md
+  h_2d4740d904158b 1-246
+apifn/docs/content/docs/reference/react.md
+  h_2d4740d904158b 1-153
+apifn/docs/content/docs/reference/sdk.md
+  h_2d4740d904158b 1-127
+apifn/docs/content/docs/reference/snippets.md
+  h_2d4740d904158b 1-98
+apifn/docs/content/docs/reference/svelte.md
+  h_2d4740d904158b 1-136
+apifn/docs/content/docs/snippets.md
+  h_2d4740d904158b 1-14
+apifn/docs/docsfn.config.mjs
+  h_2d4740d904158b 1-7
+apifn/docs/package.json
+  h_2d4740d904158b 1-38
+apifn/docs/scripts/generate-llms.mjs
+  h_2d4740d904158b 1-8
+apifn/docs/src/app.css
+  h_2d4740d904158b 1-5
+apifn/docs/src/app.html
+  h_2d4740d904158b 1-12
+apifn/docs/src/hooks.server.ts
+  h_2d4740d904158b 1-5
+apifn/docs/src/lib/components/DocsSiteSearch.svelte
+  h_2d4740d904158b 1-5
+apifn/docs/src/lib/rails-site.ts
+  h_2d4740d904158b 1-8
+apifn/docs/src/lib/server/docs-site-source.ts
+  h_2d4740d904158b 1-11
+apifn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 1-12
+apifn/docs/src/routes/+layout.server.ts
+  h_2d4740d904158b 1-15
+apifn/docs/src/routes/+layout.svelte
+  h_2d4740d904158b 1-19
+apifn/docs/src/routes/+server.ts
+  h_2d4740d904158b 1-4
+apifn/docs/src/routes/docs/[...slug]/+page.server.ts
+  h_2d4740d904158b 1-11
+apifn/docs/src/routes/docs/[...slug]/+page.svelte
+  h_2d4740d904158b 1-9
+apifn/docs/src/routes/docs/llms-full.txt/+server.ts
+  h_2d4740d904158b 1-7
+apifn/docs/src/routes/docs/llms.txt/+server.ts
+  h_2d4740d904158b 1-7
+apifn/docs/src/routes/docs/search.json/+server.ts
+  h_2d4740d904158b 1-8
+apifn/docs/static/llms-full.txt
+  h_2d4740d904158b 1-2419
+apifn/docs/static/llms.txt
+  h_2d4740d904158b 1-27
+apifn/docs/svelte.config.js
+  h_2d4740d904158b 1-6
+apifn/docs/tsconfig.json
+  h_2d4740d904158b 1-63
+apifn/docs/turbo.json
+  h_2d4740d904158b 1-20
+apifn/docs/vite.config.ts
+  h_2d4740d904158b 1-12
+billfn/docs/.gitignore
+  h_2d4740d904158b 10-12
+billfn/docs/app/api/docs/raw/[...slug]/route.ts
+  h_2d4740d904158b 3-11
+billfn/docs/app/docs/[[...slug]]/page.tsx
+  h_2d4740d904158b 1,57
+billfn/docs/app/layout.tsx
+  h_2d4740d904158b 4,13-15,18,20-21
+billfn/docs/app/opengraph-image.tsx
+  h_2d4740d904158b 3
+billfn/docs/next.config.mjs
+  h_2d4740d904158b 2,6-7,9
+datafn/docs/.gitignore
+  h_2d4740d904158b 6-8
+datafn/docs/app/docs/[[...slug]]/page.tsx
+  h_2d4740d904158b 1,71
+datafn/docs/app/layout.tsx
+  h_2d4740d904158b 4,16-18,21,23-24
+datafn/docs/next.config.mjs
+  h_2d4740d904158b 2,7,9
+hostfn/docs/.gitignore
+  h_2d4740d904158b 8-10
+hostfn/docs/app/docs/[[...slug]]/page.tsx
+  h_2d4740d904158b 1,48
+hostfn/docs/app/layout.tsx
+  h_2d4740d904158b 4,22-24,27,29-30
+hostfn/docs/app/opengraph-image.tsx
+  h_2d4740d904158b 3
+hostfn/docs/components/mdx/mermaid.tsx
+  h_2d4740d904158b 7-8,16,30-43,45,53,56,58,68
+hostfn/docs/next.config.mjs
+  h_2d4740d904158b 2,7,9
+mcpfn/auth/README.md
+  h_2d4740d904158b 152-472
+mcpfn/auth/package.json
+  h_2d4740d904158b 3
+mcpfn/auth/src/oauth-client.ts
+  h_2d4740d904158b 5-10,17-24,29,31-47,74-91,98-217,226-274,287-319,324-336,340-514,516-517,521-561,567-568,570-573,587-595,597-598,603,607-609,614-626,630,632-637,639,650-657,659,674-679,683-705,707-708,712-716,718-738,740-755,759-774,778-796,817,828-1630,1670-2064
+mcpfn/auth/src/oauth-session-store.ts
+  h_2d4740d904158b 1-1317
+mcpfn/auth/src/sha256.ts
+  h_2d4740d904158b 1-12
+mcpfn/auth/tests/oauth-platform-legacy-store.test.ts
+  h_2d4740d904158b 1-56
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  h_2d4740d904158b 1-4390
+mcpfn/cli/package.json
+  h_2d4740d904158b 26-27
+mcpfn/client/CHANGELOG.md
+  h_2d4740d904158b 3-27
+mcpfn/client/package.json
+  h_2d4740d904158b 3
+mcpfn/client/src/targets.ts
+  h_2d4740d904158b 6,27-31,76-78,81-84,101-184,203-274,277-282,284-287
+mcpfn/client/tests/transports.test.ts
+  h_2d4740d904158b 7,103-105,108,117-121,126,133-628
+mcpfn/docs/content/docs/reference/auth.md
+  h_2d4740d904158b 66-351
+mcpfn/docs/static/llms-full.txt
+  h_2d4740d904158b 501-786
+mcpfn/inspector/package.json
+  h_2d4740d904158b 24
+mcpfn/testing/package.json
+  h_2d4740d904158b 33-34
+mcpfn/testing/tests/oauth-session-workers.test.ts
+  h_2d4740d904158b 1-469
+mdfn/components-react/package.json
+  h_2d4740d904158b 5
+mdfn/components-solid/package.json
+  h_2d4740d904158b 5
+mdfn/components-svelte/package.json
+  h_2d4740d904158b 5
+package-lock.json
+  h_2d4740d904158b 396-786,13958-13967,14545-14553,21512,22106-22107,22563,23972,24438-24439,25002,25382,25736,30077-30080,66136,66142,71042,71755,71758,71969,71972,71978,73048,73052,73329,73334,73389,73394,74506,74724-74726,75131,75135,75710,75713-75715,76236,76472,76475-76477,76533,76536,78518,78521-78523
+packages/docs-theme/src/index.ts
+  h_2d4740d904158b 4-11
+packages/docs-theme/src/metadata.ts
+  h_2d4740d904158b 1-152
+packages/docs-theme/tests/theme.test.mjs
+  h_2d4740d904158b 4-14,56-118
+packages/storage-r2/README.md
+  h_2d4740d904158b 3-8,22-54,56,87,100
+packages/storage-r2/package.json
+  h_2d4740d904158b 3,20,37
+packages/storage-r2/src/adapter.test.ts
+  h_2d4740d904158b 3,34-51,127-269
+packages/storage-r2/src/adapter.ts
+  h_2d4740d904158b 13,26,34-36,51-60,187,227-306,309,311,313-314,316
+packages/storage-r2/src/binding.ts
+  h_2d4740d904158b 1-113
+packages/storage-r2/src/index.ts
+  h_2d4740d904158b 4,9
+packages/storage-r2/tests/consumer/binding.typecheck.ts
+  h_2d4740d904158b 1-10
+packages/storage-r2/tests/consumer/tsconfig.json
+  h_2d4740d904158b 1-10
+packages/storage-r2/tests/workers/config.typecheck.ts
+  h_2d4740d904158b 1-30
+packages/storage-r2/tests/workers/worker.ts
+  h_2d4740d904158b 9,12,16,23-70,170
+packages/storage-r2/tests/workers/workers.test.ts
+  h_2d4740d904158b 65,96-127
+reviewfn/core/src/context/code-references.ts
+  h_2d4740d904158b 13,16
+reviewfn/core/src/context/source-references.ts
+  h_2d4740d904158b 1-24
+reviewfn/core/src/coordinator.ts
+  h_2d4740d904158b 6,31,196-219,224-235,241-261,288,304-307,309,318,350,357,400-405
+reviewfn/core/src/panel/coordinator.ts
+  h_2d4740d904158b 7,11,156,355,368,529,533-535,539,556,560,564,590-603,606,608-610,679,723,754,759,903,906-907,950-951,961-962
+reviewfn/core/src/redaction.ts
+  h_2d4740d904158b 1-5,50-59,61-62,65-339
+reviewfn/core/src/validator.ts
+  h_2d4740d904158b 3,6-7,75,78-79,81-93,195,197
+reviewfn/core/test/fixtures/rev37-redaction.json
+  h_2d4740d904158b 1-52
+reviewfn/core/test/fixtures/rev37-source-context.json
+  h_2d4740d904158b 1-15
+reviewfn/core/test/fixtures/rev37-structured.json
+  h_2d4740d904158b 1-44
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  h_2d4740d904158b 1-369
+reviewfn/docs/content/docs/reference/security.md
+  h_2d4740d904158b 18
+reviewfn/docs/security.md
+  h_2d4740d904158b 15
+reviewfn/docs/static/llms-full.txt
+  h_2d4740d904158b 448
+reviewfn/testing/src/fakes.ts
+  h_2d4740d904158b 9-13
+reviewfn/testing/test/coordinator.test.ts
+  h_2d4740d904158b 1-3,17,19-69,104-156,165-187
+reviewfn/testing/test/panel-coordinator.test.ts
+  h_2d4740d904158b 11,61,63,507,561,997-1142,1229
+scripts/cloudflare-docs/config.mjs
+  h_2d4740d904158b 134-143,250-269,283-285,288-292,294-295,310-312,328-330
+scripts/cloudflare-docs/deploy.mjs
+  h_2d4740d904158b 5,35,126-128,140-146
+scripts/cloudflare-docs/select-products.mjs
+  h_2d4740d904158b 5,25,30,58-61,65-66,88,106-107
+scripts/cloudflare-docs/sync-routes.mjs
+  h_2d4740d904158b 14
+scripts/docs-site/origin.test.mjs
+  h_2d4740d904158b 8,61,78-94
+scripts/docs-site/rails.test.ts
+  h_2d4740d904158b 43,139-143
+scripts/docs-site/rails/page.ts
+  h_2d4740d904158b 37-39
+scripts/docs-site/rails/rails.css
+  h_2d4740d904158b 430-432,442-443
+scripts/fumadocs-next-config.mjs
+  h_2d4740d904158b 1-29
+scripts/fumadocs-next-config.test.mjs
+  h_2d4740d904158b 1-20
+searchfn/docs/.gitignore
+  h_2d4740d904158b 4-6
+searchfn/docs/app/docs/[[...slug]]/page.tsx
+  h_2d4740d904158b 1,57
+searchfn/docs/app/layout.tsx
+  h_2d4740d904158b 4,11-13,16,18-19
+searchfn/docs/next.config.mjs
+  h_2d4740d904158b 2,7,9
+superconsole/package.json
+  h_2d4740d904158b 31
+uifn/adapter-kit/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/adapter-kit/package.json
+  h_2d4740d904158b 3,24
+uifn/bare/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/bare/package.json
+  h_2d4740d904158b 3,30,33
+uifn/components-react/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/components-react/package.json
+  h_2d4740d904158b 3,19
+uifn/components-solid/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/components-solid/package.json
+  h_2d4740d904158b 3,19
+uifn/components-svelte/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/components-svelte/package.json
+  h_2d4740d904158b 3,21
+uifn/core/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/core/package.json
+  h_2d4740d904158b 3
+uifn/core/src/primitives/status-feedback-controllers.ts
+  h_2d4740d904158b 179-181,184,190
+uifn/core/src/primitives/toast-buttons.test.ts
+  h_2d4740d904158b 1-15
+uifn/create/package.json
+  h_2d4740d904158b 26-27,31
+uifn/docs/generated/docs-coverage.json
+  h_2d4740d904158b 10
+uifn/dom/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/dom/package.json
+  h_2d4740d904158b 3,28
+uifn/evidence/generated/phase-18/automation-manifest.json
+  h_2d4740d904158b 5
+uifn/evidence/generated/phase-18/manual-handoff.json
+  h_2d4740d904158b 5
+uifn/evidence/generated/phase-18/normative-ledger.json
+  h_2d4740d904158b 6
+uifn/react/CHANGELOG.md
+  h_2d4740d904158b 3-7
+uifn/react/package.json
+  h_2d4740d904158b 3,44-46
+uifn/react/src/__tests__/toast-buttons.test.tsx
+  h_2d4740d904158b 1-133
+uifn/react/src/utils/slot.tsx
+  h_2d4740d904158b 29-31,83-84,89-100
+uifn/registry/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/registry/generated/catalog-signature.json
+  h_2d4740d904158b 6-7
+uifn/registry/generated/catalog.json
+  h_2d4740d904158b 67,166,206,274,418,458,526,616,656,724,850,890,958,1030,1070,1138,1219,1259,1327,1444,1484,1552,1642,1682,1750,1858,1898,1966,2038,2078,2146,2218,2258,2326,2479,2519,2587,2740,2780,2848,2992,3032,3100,3190,3230,3298,3478,3518,3586,3712,3752,3820,3955,3995,4063,4189,4229,4297,4396,4436,4504,4594,4634,4702,4855,4895,4963,5098,5138,5206,5278,5318,5386,5476,5516,5584,5692,5732,5800,5854,5894,5962,6079,6119,6187,6268,6308,6376,6520,6560,6628,6736,6776,6844,6934,6974,7042,7159,7199,7267,7393,7433,7501,7609,7649,7717,7816,7856,7924,8023,8063,8131,8257,8297,8365,8464,8504,8572,8644,8684,8752,8860,8900,8968,9076,9116,9184,9283,9323,9391,9490,9530,9598,9778,9818,9886,9940,9980,10048,10156,10196,10264,10381,10421,10489,10570,10610,10678,10795,10835,10903,10993,11033,11101,11191,11231,11299,11434,11474,11542,11641,11681,11749,11848,11888,11956,12010,12050,12118,12181,12221,12289,12379,12419,12487,12577,12617,12685,12847,12887,12955,13072,13112,13180,13234,13274,13342,13450,13490,13558,13666,13706,13774,13936,13976,14044,14152,14192,14260,14314,14354,14422,14548,14588,14656,14710,14750,14771
+uifn/registry/generated/delivery-manifest.json
+  h_2d4740d904158b 6
+uifn/registry/package.json
+  h_2d4740d904158b 3
+uifn/registry/src/generated/catalog.ts
+  h_2d4740d904158b 69,168,208,276,420,460,528,618,658,726,852,892,960,1032,1072,1140,1221,1261,1329,1446,1486,1554,1644,1684,1752,1860,1900,1968,2040,2080,2148,2220,2260,2328,2481,2521,2589,2742,2782,2850,2994,3034,3102,3192,3232,3300,3480,3520,3588,3714,3754,3822,3957,3997,4065,4191,4231,4299,4398,4438,4506,4596,4636,4704,4857,4897,4965,5100,5140,5208,5280,5320,5388,5478,5518,5586,5694,5734,5802,5856,5896,5964,6081,6121,6189,6270,6310,6378,6522,6562,6630,6738,6778,6846,6936,6976,7044,7161,7201,7269,7395,7435,7503,7611,7651,7719,7818,7858,7926,8025,8065,8133,8259,8299,8367,8466,8506,8574,8646,8686,8754,8862,8902,8970,9078,9118,9186,9285,9325,9393,9492,9532,9600,9780,9820,9888,9942,9982,10050,10158,10198,10266,10383,10423,10491,10572,10612,10680,10797,10837,10905,10995,11035,11103,11193,11233,11301,11436,11476,11544,11643,11683,11751,11850,11890,11958,12012,12052,12120,12183,12223,12291,12381,12421,12489,12579,12619,12687,12849,12889,12957,13074,13114,13182,13236,13276,13344,13452,13492,13560,13668,13708,13776,13938,13978,14046,14154,14194,14262,14316,14356,14424,14550,14590,14658,14712,14752,14773,14775
+uifn/registry/src/generated/signature.ts
+  h_2d4740d904158b 7-8
+uifn/registry/src/preset/compiler.ts
+  h_2d4740d904158b 284-285,293-294,301,303
+uifn/solid/CHANGELOG.md
+  h_2d4740d904158b 3-7
+uifn/solid/package.json
+  h_2d4740d904158b 3,49-51
+uifn/solid/src/__tests__/toast-buttons.test.tsx
+  h_2d4740d904158b 1-108
+uifn/solid/src/internal/compound.tsx
+  h_2d4740d904158b 548-561,584
+uifn/storybook/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/storybook/generated/story-inventory.json
+  h_2d4740d904158b 14,16
+uifn/storybook/package.json
+  h_2d4740d904158b 3,45
+uifn/storybook/workbenches/react/stories/accordion.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/alert-dialog.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/angle-slider.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/autocomplete.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/avatar.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/badge.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/breadcrumb.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/button.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/card.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/carousel.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/checkbox-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/checkbox.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/clipboard.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/collapsible.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/color-picker.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/combobox.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/command.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/context-menu.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/date-input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/date-picker.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/dialog.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/drawer.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/editable.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/field.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/fieldset.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/file-upload.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/floating-panel.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/form.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/hover-card.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/image-cropper.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/input-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/listbox.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/marquee.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/menu.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/menubar.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/meter.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/navigation-menu.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/number-input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/pagination.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/password-input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/pin-input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/popover.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/progress.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/qr-code.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/radio-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/rating-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/scroll-area.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/segment-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/select.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/separator.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/signature-pad.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/skeleton.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/slider.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/splitter.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/steps.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/switch.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/table.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/tabs.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/tags-input.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/textarea.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/timer.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/toast.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/toggle-group.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/toggle.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/toolbar.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/tooltip.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/tour.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/react/stories/tree-view.stories.tsx
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/solid/stories/accordion.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/alert-dialog.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/angle-slider.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/autocomplete.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/avatar.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/badge.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/breadcrumb.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/button.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/card.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/carousel.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/checkbox-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/checkbox.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/clipboard.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/collapsible.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/color-picker.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/combobox.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/command.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/context-menu.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/date-input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/date-picker.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/dialog.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/drawer.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/editable.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/field.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/fieldset.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/file-upload.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/floating-panel.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/form.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/hover-card.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/image-cropper.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/input-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/listbox.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/marquee.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/menu.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/menubar.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/meter.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/navigation-menu.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/number-input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/pagination.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/password-input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/pin-input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/popover.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/progress.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/qr-code.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/radio-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/rating-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/scroll-area.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/segment-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/select.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/separator.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/signature-pad.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/skeleton.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/slider.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/splitter.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/steps.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/switch.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/table.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/tabs.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/tags-input.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/textarea.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/timer.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/toast.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/toggle-group.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/toggle.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/toolbar.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/tooltip.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/tour.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/solid/stories/tree-view.stories.tsx
+  h_2d4740d904158b 11
+uifn/storybook/workbenches/svelte/stories/accordion.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/alert-dialog.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/angle-slider.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/autocomplete.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/avatar.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/badge.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/breadcrumb.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/button.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/card.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/carousel.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/checkbox-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/checkbox.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/clipboard.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/collapsible.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/color-picker.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/combobox.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/command.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/context-menu.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/date-input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/date-picker.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/dialog.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/drawer.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/editable.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/field.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/fieldset.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/file-upload.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/floating-panel.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/form.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/hover-card.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/image-cropper.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/input-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/listbox.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/marquee.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/menu.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/menubar.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/meter.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/navigation-menu.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/number-input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/pagination.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/password-input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/pin-input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/popover.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/progress.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/qr-code.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/radio-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/rating-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/scroll-area.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/segment-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/select.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/separator.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/signature-pad.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/skeleton.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/slider.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/splitter.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/steps.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/switch.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/table.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/tabs.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/tags-input.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/textarea.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/timer.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/toast.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/toggle-group.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/toggle.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/toolbar.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/tooltip.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/tour.stories.ts
+  h_2d4740d904158b 12
+uifn/storybook/workbenches/svelte/stories/tree-view.stories.ts
+  h_2d4740d904158b 12
+uifn/svelte/CHANGELOG.md
+  h_2d4740d904158b 3-6
+uifn/svelte/package.json
+  h_2d4740d904158b 3,57-59
+uifn/svelte/tests/fixtures/ToastFormHarness.svelte
+  h_2d4740d904158b 1-20
+uifn/svelte/tests/toast-buttons.test.ts
+  h_2d4740d904158b 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae45055dc8da141c144a3306ac6d66281da9da0e",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

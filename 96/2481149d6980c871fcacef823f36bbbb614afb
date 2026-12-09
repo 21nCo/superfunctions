@@ -1,0 +1,25 @@
+datafn/server/src/execution/search/__tests__/search-policy.test.ts
+  s_4970ab05c79301::t_6b86d5a6d463a0 18,23-26,29-30,38-39,46-49,56-58,63,67,69,74,76-80,114-115,123-124,138-139,150-151,154-155,157-164,166-169,173-182,184-185,190,195
+datafn/server/src/execution/search/search-policy.ts
+  s_4970ab05c79301::t_604b16fe7b1949 7,22,24-25,42,51,91,107-109,111,136-139,146-147,154,172,176
+datafn/server/src/index.ts
+  s_4970ab05c79301::t_78f1e75d2a39bd 167
+datafn/server/src/search-provider.ts
+  s_4970ab05c79301::t_8ea054ad4991ef 5-7,9-10,45,65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "962481149d6980c871fcacef823f36bbbb614afb",
+  "prompts": {},
+  "sessions": {
+    "s_4970ab05c79301": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b491e910-4cd7-4f7a-9ed2-c170bee014d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

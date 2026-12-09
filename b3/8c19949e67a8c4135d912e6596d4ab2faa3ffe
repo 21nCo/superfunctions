@@ -1,0 +1,25 @@
+uifn/shell/src/commands.test.ts
+  s_b86144c2f225a2::t_6df3be82a31652 45-46,50,52,151-241
+uifn/shell/src/commands.ts
+  s_b86144c2f225a2::t_30d5233dcf9fc0 50-52,74,76-77,87-102,104-118,124,155-156,158,165,167,169,175,177-216,218-220,227-228,233,239,246,254
+uifn/shell/README.md
+  s_b86144c2f225a2::t_6df3be82a31652 43-63
+uifn/shell/CHANGELOG.md
+  s_b86144c2f225a2::t_6df3be82a31652 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b38c19949e67a8c4135d912e6596d4ab2faa3ffe",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

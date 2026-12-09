@@ -1,0 +1,35 @@
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_b86144c2f225a2::t_62998ceccf76f1 23-24,72
+uifn/components/src/generated/catalog.ts
+  s_b86144c2f225a2::t_83adf0bb6c29bf 3271-3274
+uifn/components/src/styles.css
+  s_b86144c2f225a2::t_c7fef7d9beb06b 253,279-280,300,350,406,410-412,416-420,496-499,558,568-579,684,689,996,1018-1030,2651,3234,3243-3244
+uifn/components/styles.css
+  s_b86144c2f225a2::t_804574a1a93036 253,279-280,300,350,406,410-412,416-420,496-499,558,568-579,684,689,996,1018-1030,2651,3234,3243-3244
+uifn/docs/generated/docs-coverage.json
+  s_b86144c2f225a2::t_1d798b7aad27bf 10706-10707
+uifn/docs/generated/primitives/context-menu.md
+  s_b86144c2f225a2::t_fbcd908d1a7846 152
+uifn/docs/generated/site/primitives/context-menu.html
+  s_b86144c2f225a2::t_4b12fcbb52ab2f 90
+uifn/examples/browser-qa/src/runner.mjs
+  s_b86144c2f225a2::t_88aea0ea1afbeb 1289-1292,1296-1298,1318-1319,1323,1328,1343,1370-1371,1373-1374
+uifn/registry/generated/delivery-manifest.json
+  s_b86144c2f225a2::t_7f1ff84765169b 3393-3394,3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "62177686be69d8438d097abc9a989238e98577e2",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
