@@ -1,0 +1,20 @@
+docsfn/examples/sveltekit-docs-site/proof-routes.test.ts
+  s_37fe05d949cb1e::t_d63407f1561b98 1-2,88-92,94-100,192,204,229
+  s_37fe05d949cb1e::t_8cc4882d58a49d 62-63,93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a7ca86ab467c29f5ab5309adeec28e81e5d1bce9",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
