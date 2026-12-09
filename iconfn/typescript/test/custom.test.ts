@@ -212,6 +212,7 @@ describe("local SVG sets", () => {
     ["escaped brace in a selector", String.raw`.mark\{other`],
     ["comment within a selector", ".ma/**/rk"],
     ["empty selector list entry", ".mark,"],
+    ["empty selector", " "],
   ])("refuses an embedded stylesheet with %s", async (_form, selector) => {
     linkIconifyTools(project);
     source("Mark.svg", `<style><![CDATA[${selector} { stroke: blue }]]></style><path id="shape" class="mark" fill="red" d="M1 1L10 1L10 10z"/>`);
@@ -243,12 +244,13 @@ describe("local SVG sets", () => {
     linkIconifyTools(project);
     source("Mark.svg", [
       '<style type="text/css"><![CDATA[.a.b { stroke: blue } .a { fill: red }',
-      'path.a { stroke: green } path.a { stroke: teal } #last { fill: #abcdef }]]></style>',
+      'path.a { stroke: green } path.a { stroke: teal } #last { fill: #abcdef } .-special { fill: navy }]]></style>',
       '<path class="a b" fill="yellow" d="M1 1h9v6z"/>',
       '<path class="a" d="M1 9h9v6z"/>',
-      '<path class="a b" style="fill:orange" d="M1 17h9v6z"/>',
+      '<path class="a b mark&gt;part" style="fill:rgb(0,0,255)" d="M1 17h9v6z"/>',
       '<path id="last" class="a" d="M1 25h9v6z"/>',
       '<circle fill="pink" cx="12" cy="12" r="2"/>',
+      '<ellipse class="-special" cx="6" cy="6" rx="2" ry="1"/>',
     ].join(""));
     config({ targets: [
       { framework: "svg", outDir: "svg" },
@@ -266,10 +268,11 @@ describe("local SVG sets", () => {
       expect(paints, file).toEqual([
         { fill: "red", stroke: "blue" },
         { fill: "red", stroke: "teal" },
-        { fill: "orange", stroke: "blue" },
+        { fill: "rgb(0,0,255)", stroke: "blue" },
         { fill: "#abcdef", stroke: "teal" },
       ]);
       expect(output).toContain('fill="pink"');
+      expect(output).toContain('fill="navy"');
       expect(output).not.toContain('<style');
     }
   });

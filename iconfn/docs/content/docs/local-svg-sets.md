@@ -26,10 +26,10 @@ directory. Use a separate folder for generated output. Icon names come from
 filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names.
 An invalid SVG filename stops generation and reports a suggested name. It skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
-A root-level \`<style>\` can set \`fill\` and \`stroke\` using a single type, class,
-or ID selector or a compound such as \`path.mark.highlight\`. Rules honor
+A root-level `<style>` can set `fill` and `stroke` using a single type, class,
+or ID selector or a compound such as `path.mark.highlight`. Rules honor
 specificity and source order. Inline declarations take precedence. Use
-named colors, hex colors, \`currentColor\`, \`inherit\`, or \`none\`. Inline any
+named colors, hex colors, `currentColor`, `inherit`, or `none`. Inline any
 stylesheet using combinators, attribute selectors, selector lists, at-rules,
 or other unsupported CSS before importing.
 IconFn accepts declarations that the importer can preserve

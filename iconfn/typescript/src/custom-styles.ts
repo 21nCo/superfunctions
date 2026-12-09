@@ -1,4 +1,4 @@
-import { colorKeywords } from "@iconify/utils";
+import { colorKeywords, stringToColor } from "@iconify/utils";
 import { SaxesParser, type SaxesTagNS } from "saxes";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -9,6 +9,11 @@ type Declaration = { property: string; value: string };
 type Rewrite = { start: number; end: number; replacement: string };
 type Selector = { element?: string; classes: string[]; ids: string[] };
 type Rule = { selector: Selector; declarations: Declaration[] };
+const cssSpace = "[ \\t\\r\\n\\f]";
+const classOrId = "(?:-?[_a-zA-Z]|--)[_a-zA-Z0-9-]*";
+const compoundSelector = new RegExp("^([A-Za-z][\\w-]*)?((?:[.#]" + classOrId + ")*)$");
+const selectorPart = new RegExp("([.#])(" + classOrId + ")", "g");
+const cssTrim = new RegExp("^" + cssSpace + "+|" + cssSpace + "+$", "g");
 
 function unsupported(detail: string): never {
   throw new Error("unsupported embedded SVG stylesheets: " + detail + ". Inline the styles directly on the SVG elements.");
@@ -20,24 +25,30 @@ function supportedPaint(value: string): boolean {
     paintKeywords.has(color) || Object.hasOwn(colorKeywords, color);
 }
 
+function supportedInlinePaint(value: string): boolean {
+  const localPaint = /^url\([ \t\r\n]*("|')?#[A-Za-z_][A-Za-z0-9_.:-]*\1[ \t\r\n]*\)(?:\s+(.+))?$/i.exec(value);
+  if (localPaint) return !localPaint[2] || supportedPaint(localPaint[2]) || !!stringToColor(localPaint[2]);
+  return supportedPaint(value) || !!stringToColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
+}
+
 function readRules(css: string): Rule[] {
   const rules: Rule[] = [];
-  const block = /\s*([^{}]+)\{([^{}]*)\}/y;
+  const block = new RegExp(cssSpace + "*([^{}]+)\\{([^{}]*)\\}", "y");
   let end = 0;
-  while (css.slice(end).trim()) {
+  while (css.slice(end).replace(cssTrim, "")) {
     block.lastIndex = end;
     const match = block.exec(css);
     if (!match) unsupported("expected a flat list of rules");
     end = block.lastIndex;
-    const source = match[1].trim();
-    const parts = /^([A-Za-z][\w-]*)?((?:[.#][A-Za-z_][\w-]*)*)$/.exec(source);
-    if (!parts) unsupported("unsupported selector " + JSON.stringify(source));
+    const source = match[1].replace(cssTrim, "");
+    const parts = compoundSelector.exec(source);
+    if (!source || !parts) unsupported("unsupported selector " + JSON.stringify(source));
     const selector: Selector = { element: parts[1], classes: [], ids: [] };
-    for (const [, marker, name] of parts[2].matchAll(/([.#])([A-Za-z_][\w-]*)/g)) {
+    for (const [, marker, name] of parts[2].matchAll(selectorPart)) {
       (marker === "." ? selector.classes : selector.ids).push(name);
     }
-    const declarations = match[2].split(";").filter((part) => part.trim()).map((part) => {
-      const declaration = /^\s*([A-Za-z-]+)\s*:\s*([#A-Za-z0-9]+)\s*$/.exec(part);
+    const declarations = match[2].split(";").map((part) => part.replace(cssTrim, "")).filter(Boolean).map((part) => {
+      const declaration = /^([A-Za-z-]+)[ \t\r\n\f]*:[ \t\r\n\f]*([#A-Za-z0-9]+)$/.exec(part);
       const property = declaration?.[1].toLowerCase();
       if (!declaration || !property || !paintProperties.has(property) || !supportedPaint(declaration[2])) {
         unsupported("unsupported paint declaration " + JSON.stringify(part.trim()));
@@ -55,7 +66,7 @@ function specificity(left: Selector, right: Selector): number {
 }
 
 function attributeValue(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;")
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
     .replaceAll("\t", "&#9;").replaceAll("\n", "&#10;").replaceAll("\r", "&#13;");
 }
 
@@ -121,7 +132,7 @@ export function inlineSourceStyles(
     const authored = attributes.get("style");
     if (authored !== undefined) {
       const inline = readInlineStyle(authored, tag.local);
-      if (inline.some(({ property, value }) => winners.has(property) && !supportedPaint(value))) {
+      if (inline.some(({ property, value }) => winners.has(property) && !supportedInlinePaint(value))) {
         unsupported("overlapping inline paint uses an unsupported value");
       }
       for (const { property } of inline) winners.delete(property);
