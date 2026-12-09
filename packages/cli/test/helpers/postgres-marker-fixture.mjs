@@ -47,7 +47,7 @@ export function postgresMarkerFixture({
   return async (sql, params) => {
     if (sql.includes('AS batch_comment')) return { rows: [] };
     if (sql.includes('AS tracker_columns')) {
-      return { rows: [{ schema: params[0] ?? 'test_tracking', table: params[1], persistent_tracker: true, numeric_version: true, tracker_columns: ['namespace', 'version', 'updated_at'] }] };
+      return { rows: [{ schema: params[0] ?? 'test_tracking', table: params[1], persistent_tracker: true, version_type: 'integer', exact_namespace: true, tracker_columns: ['namespace', 'version', 'updated_at'] }] };
     }
     if (sql.includes('AS target(name, position)')) {
       const names = params[0].length ? params[0] : [null];

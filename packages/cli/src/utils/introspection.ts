@@ -80,6 +80,8 @@ export interface PostgresVersionTracker {
   namespace: string;
   version: string;
   timestamp?: string;
+  versionType?: string;
+  exactNamespace?: boolean;
 }
 
 export interface PostgresMigrationBatch {
@@ -205,6 +207,18 @@ export function postgresSchemaVersion(value: unknown, namespace: string): number
   return version;
 }
 
+export function assertPostgresTrackerVersion(tracker: PostgresVersionTracker, version: number) {
+  const type = tracker.versionType;
+  const numeric = /^numeric\((\d+),(-?\d+)\)$/.exec(type ?? '');
+  const limit = type === 'smallint' ? 32767 : type === 'integer' ? 2147483647 : Number.MAX_SAFE_INTEGER;
+  const scale = numeric ? Number(numeric[2]) : 0;
+  const digits = String(version);
+  if (!Number.isSafeInteger(version) || version < 0 || version > limit || (numeric && version !== 0 &&
+    (digits.length > Number(numeric[1]) - scale || (scale < 0 && !digits.endsWith('0'.repeat(-scale)))))) {
+    throw new Error(`PostgreSQL tracker version column ${tracker.schema}.${tracker.table}.${tracker.version} (${type}) cannot store version ${version} exactly.`);
+  }
+}
+
 export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string, requireRow = false): Promise<number> {
   const [schema, table, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
   const { rows } = await postgresQuery(db, `SELECT ${version} AS version FROM ${schema}.${table} WHERE ${key} = $1 LIMIT 2`, [namespace]);
@@ -304,8 +318,14 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns,
-      EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = $5
-        AND a.atttypid = ANY (ARRAY['pg_catalog.int2', 'pg_catalog.int4', 'pg_catalog.int8', 'pg_catalog.numeric']::pg_catalog.regtype[])) AS numeric_version,
+      (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = c.oid AND a.attname = $5 AND NOT a.attisdropped
+        AND a.atttypid = ANY (ARRAY['pg_catalog.int2', 'pg_catalog.int4', 'pg_catalog.int8', 'pg_catalog.numeric']::pg_catalog.regtype[])) AS version_type,
+      EXISTS (SELECT FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+        LEFT JOIN pg_catalog.pg_collation col ON col.oid = a.attcollation
+        WHERE a.attrelid = c.oid AND a.attname = $7 AND NOT a.attisdropped
+          AND (t.typtype = 'e' OR (col.collisdeterministic AND
+            t.oid IN ('pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.varchar'::pg_catalog.regtype)))) AS exact_namespace,
       (c.relkind IN ('r', 'p') AND c.relpersistence IN ('p', 'u')) AS persistent_tracker,
       ${postgresRelationKind} AS kind,
       ARRAY(SELECT sn.nspname::pg_catalog.text
@@ -317,15 +337,17 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
       ) AS other_schemas,
       ARRAY(SELECT bn.nspname::pg_catalog.text
         FROM pg_catalog.pg_class batch JOIN pg_catalog.pg_namespace bn ON bn.oid = batch.relnamespace
-        WHERE $1::pg_catalog.text IS NULL AND bn.nspname = ANY (pg_catalog.current_schemas(false))
+        -- The original tracker schema may no longer be on search_path.
+        WHERE $1::pg_catalog.text IS NULL AND batch.relpersistence = 'p'
           AND batch.relnamespace IS DISTINCT FROM c.relnamespace AND batch.relname = $4
           AND pg_catalog.starts_with(pg_catalog.obj_description(batch.oid, 'pg_class'), $6)
+        ORDER BY bn.nspname
       ) AS displaced_batch_schemas
     FROM (SELECT pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END) AS oid) visible
     LEFT JOIN pg_catalog.pg_class c ON c.oid = visible.oid
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  `, [schema ?? null, table, required, postgresBatchTable({ table }), version, postgresBatchCommentPrefix]);
+  `, [schema ?? null, table, required, postgresBatchTable({ table }), version, postgresBatchCommentPrefix, namespace]);
   if (resolved?.other_schemas?.length) {
     const visible = resolved.schema ? `${resolved.kind} ${resolved.schema}.${table}` : 'no visible relation';
     const other = resolved.other_schemas.map((name: string) => `${name}.${table}`).join(', ');
@@ -342,8 +364,9 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     }
     throw new Error(unresolved);
   }
-  if (required && !resolved.numeric_version) throw new Error(`Cannot verify PostgreSQL tracker version column ${resolved.schema}.${table}.${version}: expected integer or numeric storage.`);
+  if (required && !resolved.version_type) throw new Error(`Cannot verify PostgreSQL tracker version column ${resolved.schema}.${table}.${version}: expected integer or numeric storage.`);
   return { schema: resolved.schema, table: resolved.table, namespace, version,
+    versionType: resolved.version_type, exactNamespace: resolved.exact_namespace,
     timestamp: timestamps.find((name) => resolved.tracker_columns.includes(name)) };
 }
 

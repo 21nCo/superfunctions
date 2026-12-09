@@ -35,6 +35,7 @@ import {
   postgresBatchTable,
   postgresHistoryReceiptTable,
   postgresSchemaVersion,
+  assertPostgresTrackerVersion,
   assertPostgresHistoryReceiptTarget,
   readPostgresMigrationBatch,
   readPostgresTrackedVersion,
@@ -577,7 +578,12 @@ export async function generateMigrations(
         : await resolvePostgresVersionTracker(db, config.adapter, false);
       batch = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
       if (selectedTracker && (batch || pendingCount > 0)) {
+        if (plannableLibraries.length > 1 && !selectedTracker.exactNamespace) {
+          const names = plannableLibraries.map(({ namespace }) => namespace).join(', ');
+          throw new Error(`Cannot verify distinct PostgreSQL tracker rows for ${names} in ${selectedTracker.schema}.${selectedTracker.table}.${selectedTracker.namespace}. Use a namespace column with exact equality.`);
+        }
         for (const lib of plannableLibraries) {
+          if ((preflightVersions.get(lib) ?? lib.version) < lib.version) assertPostgresTrackerVersion(selectedTracker, lib.version);
           const requireRow = batch?.members.some(({ namespace }) => namespace === lib.namespace);
           const version = await readPostgresTrackedVersion(db, selectedTracker, lib.namespace, requireRow); // NOSONAR S9382: Read versions in planning order.
           if (preflightVersions.get(lib) !== version) {

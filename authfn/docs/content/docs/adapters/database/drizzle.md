@@ -204,8 +204,9 @@ establish the application schema.
 Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
 use a model schema or a resolvable datasource schema. The CLI refuses a retry or version-only
 upgrade when it cannot verify the tracker relation or the namespace row read by the adapter.
-Restore the original tracker and its recorded rows if it was renamed or dropped. The version
-column must use integer or numeric storage and contain nonnegative safe integers.
+Restore the original tracker and its recorded rows if it was renamed or dropped. Its version
+column must store the current and target versions exactly as nonnegative safe integers.
+For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
 Mixed AuthFn upgrades record the identities of the application schema and the tracker until
 all files apply. If either is renamed or replaced during the upgrade, restore it under its
 original name before resuming. The migration

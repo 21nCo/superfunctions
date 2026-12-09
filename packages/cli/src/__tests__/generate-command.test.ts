@@ -81,6 +81,7 @@ vi.mock('../utils/discover-packages.js', async (importOriginal) => {
 let authFnCliTables: TableSchema[];
 let plugFnCliTables: TableSchema[];
 let authFnTargetVersion: number;
+let plugFnTargetVersion: number;
 vi.mock('authfn', () => ({
   get AUTHFN_SCHEMA_VERSION() { return authFnTargetVersion; },
   getSchema: ({ plugins }: { plugins?: unknown[] }) => {
@@ -88,7 +89,7 @@ vi.mock('authfn', () => ({
     return { version: authFnTargetVersion, schemas: authFnCliTables };
   },
 }));
-vi.mock('plugfn', () => ({ getSchema: () => ({ version: 2, schemas: plugFnCliTables }) }));
+vi.mock('plugfn', () => ({ getSchema: () => ({ version: plugFnTargetVersion, schemas: plugFnCliTables }) }));
 
 function column(
   dialect: 'postgres' | 'mysql' | 'sqlite',
@@ -197,6 +198,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     postgresAdapter = undefined;
     authFnCliTables = authFnTables;
     authFnTargetVersion = 4;
+    plugFnTargetVersion = 2;
     plugFnCliTables = [];
     authVersion = 3;
     originalExitCode = process.exitCode;
@@ -976,6 +978,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const planningPath = `SET LOCAL search_path TO public, ${schema}, pg_catalog`;
         const reversedPath = `SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`;
         const versions = () => Promise.all([authNamespace, 'plugfn'].map(version));
+        const refuseWithVersions = (diagnostic: RegExp, expected: unknown = [3, 1], options?: Parameters<typeof expectPostgresRefusal>[1]) =>
+          expectPostgresRefusal(diagnostic, { ...options, versions: { read: versions, expected } });
         const records = async () => (await client.query(`
           SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = $1 AND left(c.relname, 26) = '_superfunctions_migration_'
@@ -999,8 +1003,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         plugFnCliTables = [siblingWithIndex(siblingIndex, existingSibling ? plugTable : newPlugTable)];
         for (const searchPath of [`SET LOCAL search_path TO ${schema}, ${sibling}, pg_catalog`, reversedPath]) {
           await client.query(searchPath);
-          await expectPostgresRefusal(/Cannot verify the PostgreSQL application schema.*AuthFn Fixture.*AuthFn Sibling.*match/);
-          expect(await versions()).toEqual([3, 1]);
+          await refuseWithVersions(/Cannot verify the PostgreSQL application schema.*AuthFn Fixture.*AuthFn Sibling.*match/);
         }
         await client.query(planningPath);
         const drizzleConfig = postgresAdapter!;
@@ -1011,10 +1014,26 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await expectPostgresRefusal(/idx_authfn_api_keys_user_id_created_at.*occupied by sequence/, { dryRun: true });
         expect(await version(authNamespace)).toBe(3);
         await client.query('DROP SEQUENCE idx_authfn_api_keys_user_id_created_at');
+        if (existingSibling) {
+          const tracker = `${schema}.${trackerName}`;
+          await client.query(`SAVEPOINT tracker_storage; CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;
+            ALTER TABLE ${tracker} ALTER COLUMN namespace TYPE public.citext USING namespace::pg_catalog.text::public.citext`);
+          plugFnTargetVersion = 4;
+          plugFnCliTables = [siblingSchema];
+          const alias = authNamespace.toUpperCase();
+          expect(await version(alias)).toBe(3);
+          await refuseWithVersions(new RegExp(`tracker rows for .*(${authNamespace}.*${alias}|${alias}.*${authNamespace}).*${trackerName}\\.namespace`), [3, 1], { plugNamespace: alias });
+          plugFnCliTables = [siblingWithIndex(siblingIndex)];
+          await client.query(`ROLLBACK TO tracker_storage; ALTER TABLE ${tracker} ALTER COLUMN version TYPE numeric(2,1);
+            UPDATE ${tracker} SET version = 9 WHERE namespace = 'plugfn'`);
+          plugFnTargetVersion = 10;
+          await refuseWithVersions(/tracker version column .*\.version \(numeric\(2,1\)\) cannot store version 10 exactly/, ['3.0', '9.0']);
+          await client.query('ROLLBACK TO tracker_storage; RELEASE tracker_storage');
+          plugFnTargetVersion = 2;
+        }
         for (const claim of [`${apiKeys}_pkey`, `${apiKeys}_user_id_key`, `${authAnchor}_test_alias_key`]) {
           plugFnCliTables = [siblingWithIndex(claim)];
-          await expectPostgresRefusal(new RegExp(`${claim}.*also claimed by`), { authFirst, dryRun: authFirst });
-          expect(await versions()).toEqual([3, 1]);
+          await refuseWithVersions(new RegExp(`${claim}.*also claimed by`), [3, 1], { authFirst, dryRun: authFirst });
         }
         plugFnCliTables = [siblingWithIndex(siblingIndex, existingSibling ? plugTable : newPlugTable)];
         const files = await generateMixedFiles(authFirst);
@@ -1074,8 +1093,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         postgresAdapter = drizzleConfig;
         if (authFirst) {
           plugFnCliTables = [];
-          await expectPostgresRefusal(/Cannot resume PostgreSQL migration batch.*models differ/);
-          expect(await versions()).toEqual(afterFirst);
+          await refuseWithVersions(/Cannot resume PostgreSQL migration batch.*models differ/, afterFirst);
           await client.query(planningPath);
           useAdapter('kysely', `${schemaName}.${trackerName}`);
           plugFnCliTables = [siblingWithIndex(siblingIndex)];
@@ -1091,8 +1109,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(await versions()).toEqual(afterFirst);
           postgresAdapter = drizzleConfig;
           await client.query(`SAVEPOINT claimed; DROP INDEX ${schema}.${siblingIndex}; CREATE SEQUENCE ${schema}.${siblingIndex}`);
-          await expectPostgresRefusal(new RegExp(`${siblingIndex}.*occupied by sequence`));
-          expect(await versions()).toEqual(afterFirst);
+          await refuseWithVersions(new RegExp(`${siblingIndex}.*occupied by sequence`), afterFirst);
           await client.query('ROLLBACK TO claimed');
         }
         for (const searchPath of [planningPath, reversedPath]) {
@@ -1433,7 +1450,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
           await client.query('ROLLBACK TO test_tracker');
           const originalAdapter = postgresAdapter!;
           useAdapter('kysely', trackerName);
-          for (const ddl of [`ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`, `DROP TABLE ${tracker}`]) {
+          version.mockImplementation(readVersion(trackerName));
+          for (const ddl of [
+            `ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`,
+            `SET LOCAL search_path TO ${sibling}, pg_catalog; DROP TABLE ${tracker}`,
+          ]) {
             await client.query(ddl);
             const shadowVersion = readVersion(`${sibling}.${trackerName}`);
             await expectPostgresRefusal(/tracker .*AuthFn Fixture.*_superfunctions_schema_versions/, {
@@ -1442,6 +1463,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
             await client.query('ROLLBACK TO test_tracker');
           }
           postgresAdapter = originalAdapter;
+          version.mockImplementation(readVersion(tracker));
           await client.query('RELEASE test_tracker');
         }
         const pending = files.find((file) => file !== applied)!;
