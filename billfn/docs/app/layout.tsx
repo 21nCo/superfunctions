@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
 import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout, docsRobots } from "@superfunctions/docs-theme";
+import { DocsRootLayout, docsRootMetadata } from "@superfunctions/docs-theme";
 import type { Metadata } from "next";
 
 const siteUrl =
@@ -10,40 +10,15 @@ const siteUrl =
     ? "http://localhost:6004"
     : "https://billfn.com");
 
-export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
-  // Only live builds are indexable; previews and local builds are noindex.
-  robots: docsRobots(process.env),
-  title: {
-    default: "BillFn Docs",
-    template: "%s | BillFn Docs",
-  },
-  description:
-    "Documentation for BillFn, the billing, subscriptions, and entitlement system in Superfunctions.",
-  openGraph: {
-    type: "website",
-    url: siteUrl,
-    siteName: "BillFn Docs",
-    title: "BillFn Docs",
+export const metadata: Metadata = docsRootMetadata(
+  {
+    name: "BillFn Docs",
     description:
       "Documentation for BillFn, the billing, subscriptions, and entitlement system in Superfunctions.",
-    images: [
-      {
-        url: "/opengraph-image",
-        width: 1200,
-        height: 630,
-        alt: "BillFn Docs",
-      },
-    ],
+    siteUrl,
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "BillFn Docs",
-    description:
-      "Documentation for BillFn, the billing, subscriptions, and entitlement system in Superfunctions.",
-    images: ["/opengraph-image"],
-  },
-};
+  process.env,
+);
 
 type DocsRootLayoutProps = Parameters<typeof DocsRootLayout>[0];
 type RootProviderProps = Parameters<typeof RootProvider>[0];

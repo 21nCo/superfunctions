@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.21
+
+- `Toast.Action` and `Toast.Close` render as `type="button"` without a redundant `role`, so a toast inside a form no longer submits it.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
 ## 0.0.19
 
 - Align the core version with the updated registry and UIfn front-door package.

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
+import { OG_IMAGE_PATH } from "../fumadocs-next-config.mjs";
 import {
   devAccountId,
   docsProducts,
@@ -31,7 +32,7 @@ if (environment === "dev") {
   }
 }
 
-const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false });
+const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false, environment });
 const dryRun = hasFlag("dry-run");
 const skipBuild = hasFlag("skip-build");
 
@@ -122,6 +123,9 @@ function deployNextStatic(productId, docsDir, name) {
   copyDir(outDir, stageDir);
 
   for (const name of ["llms.txt", "llms-full.txt"]) {
+    // Sites whose SEO step generates the llms files (scripts/fumadocs-static-seo.mjs --llms)
+    // already export them under /docs; the others publish them at the export root.
+    if (fs.existsSync(path.join(outDir, "docs", name))) continue;
     const source = path.join(outDir, name);
     assertFile(source, `Missing generated docs artifact: ${source}`);
     fs.mkdirSync(path.join(stageDir, "docs"), { recursive: true });
@@ -132,6 +136,13 @@ function deployNextStatic(productId, docsDir, name) {
   if (fs.existsSync(nextAssets)) {
     copyDir(nextAssets, path.join(stageDir, "docs", "_next"));
   }
+
+  // The routes only send /docs* to this Worker, so the site metadata points at a copy
+  // of the exported Open Graph image under /docs (OG_IMAGE_PATH).
+  // Every next-static site has app/opengraph-image.tsx, so a missing export is a build fault.
+  const ogImage = path.join(outDir, "opengraph-image");
+  assertFile(ogImage, `Missing exported Open Graph image: ${ogImage}`);
+  fs.copyFileSync(ogImage, path.join(stageDir, ...OG_IMAGE_PATH.split("/").filter(Boolean)));
 
   const apiAssets = path.join(outDir, "api");
   if (fs.existsSync(apiAssets)) {

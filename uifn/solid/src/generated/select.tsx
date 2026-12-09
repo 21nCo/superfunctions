@@ -267,5 +267,23 @@ export function SelectHiddenInput(props: SelectHiddenInputProps): JSX.Element {
   );
 }
 
+function SelectNativeElement(props: JSX.IntrinsicElements['select']): JSX.Element {
+  return <select {...props} />;
+}
+
+export type SelectNativeProps = SolidPrimitivePartProps<SelectController['parts']['native'], 'select', false>;
+export function SelectNative(props: SelectNativeProps): JSX.Element {
+  return (
+    <SolidPrimitivePart
+      definition={SelectDefinition as never}
+      part="native"
+      element="select"
+      renderElement={SelectNativeElement as never}
+      many={false}
+      props={props as never}
+    />
+  );
+}
+
 export const SelectProvider = SelectRoot;
-export const Select = /* @__PURE__ */ Object.assign(SelectRoot, { Provider: SelectProvider, Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput });
+export const Select = /* @__PURE__ */ Object.assign(SelectRoot, { Provider: SelectProvider, Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput, Native: SelectNative });

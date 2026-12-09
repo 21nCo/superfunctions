@@ -2,6 +2,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 import {
   existingProductIds,
+  hasHost,
   jsonArray,
   normalizeEnvironment,
   parseProducts,
@@ -21,12 +22,12 @@ if (eventName === "workflow_dispatch") {
   environment = normalizeEnvironment(inputEnvironment);
   if (!environment) fail(`Invalid docs environment: ${inputEnvironment}`);
   if (environment === "live") assertLiveTag(refType, refName);
-  products = parseProducts(inputProduct, { existingOnly: inputProduct === "all" });
+  products = parseProducts(inputProduct, { existingOnly: inputProduct === "all", environment });
 } else if (refType === "tag") {
   environment = "live";
   const product = productFromLiveTag(refName);
   if (!product) fail(`Tag '${refName}' does not match a Superfunctions docs deploy target.`);
-  products = product === "all" ? existingProductIds() : [product];
+  products = product === "all" ? existingProductIds("live") : [product];
 } else {
   environment = "dev";
   products = productsFromChangedFiles();
@@ -54,13 +55,15 @@ function productsFromChangedFiles() {
       continue;
     }
     if (/^(apifn\/docsfn|docsfn)\//.test(file)) return existingProductIds();
-    // The fumadocs sites (datafn, searchfn) run this generator in their prebuild.
-    if (file === "scripts/fumadocs-static-seo.mjs") {
-      selectExisting("datafn");
-      selectExisting("searchfn");
+    // The fumadocs sites (datafn, searchfn, billfn, hostfn) run the SEO generator in their prebuild
+    // and share the Next.js export config.
+    if (file === "scripts/fumadocs-static-seo.mjs" || file === "scripts/fumadocs-next-config.mjs") {
+      for (const productId of ["datafn", "searchfn", "billfn", "hostfn"]) selectExisting(productId);
       continue;
     }
     if (/^datafn\/docs\//.test(file)) selectExisting("datafn");
+    if (/^billfn\/docs\//.test(file)) selectExisting("billfn");
+    if (/^hostfn\/docs\//.test(file)) selectExisting("hostfn");
     if (/^extfn\/docs\//.test(file)) selectExisting("extfn");
     if (/^reviewfn\/docs\//.test(file)) selectExisting("reviewfn");
     if (/^memoryfn\/docs\//.test(file)) selectExisting("memoryfn");
@@ -82,6 +85,7 @@ function productsFromChangedFiles() {
     if (/^logfn\/docs\//.test(file)) selectExisting("logfn");
     if (/^uifn\/docs\//.test(file)) selectExisting("uifn");
     if (/^watchfn\/docs\//.test(file)) selectExisting("watchfn");
+    if (/^apifn\/docs\//.test(file)) selectExisting("apifn");
   }
 
   return [...selected];
@@ -99,7 +103,8 @@ function resolveBeforeRef() {
 function productFromLiveTag(tag) {
   if (/^superfunctions-docs-live-/.test(tag)) return "all";
 
-  for (const productId of productIds()) {
+  // Only products with a live host have live tags.
+  for (const productId of productIds().filter((id) => hasHost(id, "live"))) {
     const accepted = [
       `superfunctions-docs-${productId}-live-`,
       `superfunctions-${productId}-docs-live-`,

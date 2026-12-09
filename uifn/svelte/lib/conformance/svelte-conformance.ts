@@ -3,7 +3,7 @@ export const svelteConformance = Object.freeze({
   runtime: 'svelte-5-runes',
   packageName: '@uifn/svelte',
   primitiveCount: 69,
-  anatomyCount: 465,
+  anatomyCount: 466,
   ownership: Object.freeze({
     state: '@uifn/core',
     dom: '@uifn/dom',
