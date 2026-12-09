@@ -170,6 +170,23 @@ describe('createShellLayout', () => {
     expect(layout.state).toMatchObject({ sidebar: 'collapsed', sidebarWidth: 256, topBar: 'minimal' });
   });
 
+  it('merges pending preferences after storage recovers', () => {
+    const memory = createMemoryProfileStorage();
+    createShellLayout({ storage: memory, rightPanel: {} }).setRightPanelOpen(true);
+    let readable = false;
+    const shell = createShellLayout({ storage: { ...memory, get: key => readable ? memory.get(key) : undefined } });
+
+    shell.resizeSidebar(310);
+    expect(shell.state.sidebarWidth).toBe(310);
+    expect(JSON.parse(memory.get(SHELL_LAYOUT_STORAGE_KEY)!).sidebarWidth).toBeUndefined();
+
+    readable = true;
+    shell.setTopBarMode('minimal');
+    expect(createShellLayout({ storage: memory, rightPanel: {} }).state).toMatchObject({
+      sidebarWidth: 310, rightPanelOpen: true, topBar: 'minimal',
+    });
+  });
+
   it('keeps working when storage throws', () => {
     const unavailable = () => { throw new Error('test storage unavailable'); };
     const layout = createShellLayout({ storage: { get: unavailable, set: unavailable, remove: unavailable } });

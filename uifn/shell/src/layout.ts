@@ -61,12 +61,27 @@ function isTopBarMode(value: unknown): value is TopBarMode {
   return value === 'full' || value === 'minimal';
 }
 
-function readStoredLayout(storage: AppearanceProfileStorage | undefined, key: string): Partial<Record<keyof ShellLayoutState, unknown>> {
+type ShellPreferences = Pick<ShellLayoutState, 'sidebar' | 'sidebarWidth' | 'rightPanelOpen' | 'topBar'>;
+
+function readStoredLayout(storage: AppearanceProfileStorage, key: string): Partial<ShellPreferences> | undefined {
+  let raw: string | null | undefined;
   try {
-    const raw = storage?.get(key);
-    if (raw == null) return {};
+    raw = storage.get(key);
+  } catch {
+    return undefined;
+  }
+  if (raw === undefined) return undefined;
+  if (raw === null) return {};
+
+  try {
     const parsed = JSON.parse(raw);
-    return parsed?.version === storageVersion ? parsed : {};
+    if (parsed?.version !== storageVersion) return {};
+    return {
+      sidebar: isSidebarMode(parsed.sidebar) ? parsed.sidebar : undefined,
+      sidebarWidth: positivePixels(parsed.sidebarWidth),
+      rightPanelOpen: typeof parsed.rightPanelOpen === 'boolean' ? parsed.rightPanelOpen : undefined,
+      topBar: isTopBarMode(parsed.topBar) ? parsed.topBar : undefined,
+    };
   } catch {
     return {};
   }
@@ -83,38 +98,46 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
   const narrowBreakpoint = positivePixels(options.narrow) ?? 768;
   const matchMedia = options.matchMedia ?? globalThis.matchMedia?.bind(globalThis);
   const media = matchMedia?.(`(width < ${narrowBreakpoint}px)`);
+  const storage = options.storage;
   const storageKey = options.storageKey ?? SHELL_LAYOUT_STORAGE_KEY;
-  const stored = readStoredLayout(options.storage, storageKey);
+  const stored = (storage ? readStoredLayout(storage, storageKey) : undefined) ?? {};
   const hasRightPanel = options.rightPanel !== undefined;
   const defaultPanelOpen = options.rightPanel?.open === true;
-  const savedPanelOpen = typeof stored.rightPanelOpen === 'boolean' ? stored.rightPanelOpen : undefined;
   const listeners = new Set<(state: ShellLayoutState) => void>();
 
   let destroyed = false;
+  let pendingPreferences: Partial<ShellPreferences> = {};
   let state: ShellLayoutState = Object.freeze({
-    sidebar: isSidebarMode(stored.sidebar) ? stored.sidebar : defaultSidebar,
-    sidebarWidth: clampWidth(positivePixels(stored.sidebarWidth) ?? defaultWidth),
-    rightPanelOpen: hasRightPanel && (savedPanelOpen ?? defaultPanelOpen),
-    topBar: isTopBarMode(stored.topBar) ? stored.topBar : defaultTopBar,
+    sidebar: stored.sidebar ?? defaultSidebar,
+    sidebarWidth: clampWidth(stored.sidebarWidth ?? defaultWidth),
+    rightPanelOpen: hasRightPanel && (stored.rightPanelOpen ?? defaultPanelOpen),
+    topBar: stored.topBar ?? defaultTopBar,
     narrow: media?.matches ?? false,
     sidebarOverlayOpen: false,
   });
 
-  function apply(change: Partial<ShellLayoutState>, persist = false): boolean {
+  function persistPreferences(changed: Partial<ShellPreferences>): void {
+    if (!storage) return;
+    pendingPreferences = { ...pendingPreferences, ...changed };
+    const current = readStoredLayout(storage, storageKey);
+    if (current === undefined) return;
+
+    try {
+      const record = { version: storageVersion, ...current, ...pendingPreferences };
+      const result: unknown = storage.set(storageKey, JSON.stringify(record));
+      if (result !== false) pendingPreferences = {};
+    } catch {
+      // Retain changes in memory until a later write can read and update the record.
+    }
+  }
+
+  function apply(change: Partial<ShellLayoutState>, preferences?: Partial<ShellPreferences>): boolean {
     if (destroyed || Object.entries(change).every(([key, value]) => state[key as keyof ShellLayoutState] === value)) {
       return false;
     }
 
     state = Object.freeze({ ...state, ...change });
-    if (persist && options.storage) {
-      const { sidebar, sidebarWidth, topBar } = state;
-      const rightPanelOpen = hasRightPanel ? state.rightPanelOpen : savedPanelOpen;
-      try {
-        options.storage.set(storageKey, JSON.stringify({ version: storageVersion, sidebar, sidebarWidth, rightPanelOpen, topBar }));
-      } catch {
-        // The in-memory layout remains usable if storage is unavailable.
-      }
-    }
+    if (preferences) persistPreferences(preferences);
     const snapshot = state;
     for (const listener of [...listeners]) {
       if (state !== snapshot) break;
@@ -123,13 +146,18 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     return true;
   }
 
+  function updatePreferences(change: Partial<ShellPreferences>): void {
+    const changed = apply(change, change);
+    if (!changed && !destroyed && Object.keys(pendingPreferences).length > 0) persistPreferences({});
+  }
+
   function resizeSidebar(width: number): void {
-    if (Number.isFinite(width)) apply({ sidebarWidth: clampWidth(width) }, true);
+    if (Number.isFinite(width)) updatePreferences({ sidebarWidth: clampWidth(width) });
   }
 
   function setSidebarMode(sidebar: SidebarMode): void {
     if (!isSidebarMode(sidebar)) return;
-    apply({ sidebar }, true);
+    updatePreferences({ sidebar });
   }
 
   function setSidebarOverlayOpen(open: boolean): void {
@@ -179,10 +207,10 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     },
     setSidebarOverlayOpen,
     setRightPanelOpen(open) {
-      if (hasRightPanel) apply({ rightPanelOpen: open }, true);
+      if (hasRightPanel) updatePreferences({ rightPanelOpen: open });
     },
     setTopBarMode(topBar) {
-      if (isTopBarMode(topBar)) apply({ topBar }, true);
+      if (isTopBarMode(topBar)) updatePreferences({ topBar });
     },
     onNavigate() {
       setSidebarOverlayOpen(false);
