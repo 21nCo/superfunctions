@@ -581,7 +581,9 @@ function enhanceBox(box: HTMLElement, route: WorkbenchRoute): void {
     activateDataRichFixture(box, root, route.slug ?? root.dataset.uifnComponent ?? 'component');
   }
   if (profile === 'overlay') {
-    activateOverlayFixture(box, root, fixtureId, { qaStressFixture: isQaRoute });
+    const isOverlayPresentation = fixtureId === 'themes' &&
+      new URLSearchParams(window.location.search).get('qa-mode') === 'overlay-presentation';
+    activateOverlayFixture(box, root, fixtureId, { qaStressFixture: isQaRoute && !isOverlayPresentation });
   }
 }
 

@@ -1304,6 +1304,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
+  if (openOverlay) params.set("qa-mode", "overlay-presentation");
   const url = `${baseUrl}${route.path}?${params}`;
   const selector = routeSelector(route);
   await navigateToWorkbenchRoute(page, { url, framework, selector });
