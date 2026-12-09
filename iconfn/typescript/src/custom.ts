@@ -33,7 +33,7 @@ const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"
 const pathNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
 const pathPair = `${pathNumber}(?:[\\s,]+|(?=[+-]))${pathNumber}`;
 const straightPath = new RegExp(
-  `^\\s*[Mm]\\s*${pathPair}\\s*(?:[Ll]\\s*${pathPair}|[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
+  `^\\s*[Mm]\\s*${pathPair}(?:\\s*[Ll]\\s*${pathPair}|(?:[\\s,]+|(?=[+-]))${pathPair}|\\s*[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
 );
 
 async function loadTools(require: NodeRequire): Promise<Tools> {

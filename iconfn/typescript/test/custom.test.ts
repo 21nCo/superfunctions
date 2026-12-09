@@ -91,6 +91,9 @@ describe("local SVG sets", () => {
     ["referenced line", '<defs><line id="shape" stroke="red" x2="10" y2="10"/></defs><use href="#shape" fill="blue"/>', true],
     ["referenced rectangle", '<defs><rect id="shape" stroke="red" width="10" height="10"/></defs><use href="#shape" fill="blue"/>', false],
     ["straight segment", '<path stroke="red" d="M1 1L10 10"/>', true],
+    ["implicit absolute segment", '<path stroke="red" d="M0 0 10 10"/>', true],
+    ["implicit relative segment", '<path stroke="red" d="m1 1-4 4"/>', true],
+    ["implicit open triangle", '<path stroke="red" d="M1 1 10 10 6 1"/>', false],
     ["open triangle", '<path stroke="red" d="M1 1L10 10L6 1"/>', false],
     ["animated segment", '<path id="shape" stroke="red" d="M1 1L10 10"/><set href="#shape" attributeName="d" to="M1 1L10 10L6 1"/>', false],
   ])("accounts for the painted fill of a %s", async (_label, artwork, monochrome) => {
