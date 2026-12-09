@@ -79,8 +79,27 @@ test('schema and namespace wrappers forward the bound delete and decode rows onc
   });
 });
 
+test('a schema applied directly to a transaction encodes the predicate and decodes rows once', async () => {
+  // Like the driver adapters, expose the method as an own property.
+  const tx = { calls: [], deleteManyReturning: RecordingTransaction.prototype.deleteManyReturning };
+  const wrapped = withSchema(withSchema(tx));
+  const active = { field: 'active', operator: 'eq', value: true };
+  const metadata = { field: 'metadata', operator: 'eq', value: jsonString };
+  const params = { model: 'item', where: [active, metadata] };
+
+  assert.deepEqual(await wrapped.deleteManyReturning(params), [{
+    ...stored, active: true, metadata: jsonString, updatedAt: new Date(isoDate),
+  }]);
+  assert.deepEqual(tx.calls, [{
+    ...params,
+    where: [{ ...active, value: 1 }, { ...metadata, value: stored.metadata }],
+  }]);
+});
+
 test('wrappers preserve the absence of the transaction capability', async () => {
-  const root = rootFor({ deleteManyReturning: undefined });
+  const tx = { deleteManyReturning: undefined };
+  assert.equal('deleteManyReturning' in withSchema(tx), false);
+  const root = rootFor(tx);
   for (const wrap of [withSchema, namespaced, (adapter) => namespaced(withSchema(adapter))]) {
     await wrap(root).transaction(async (trx) => {
       assert.equal('deleteManyReturning' in trx, false);
