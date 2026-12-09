@@ -3,7 +3,7 @@ import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js
 
 export const reactSpriteComponent = (hasFamilies: boolean) => `// ${generatedBy}
 import * as React from "react";
-import { iconSizes, spriteUrl, ${hasFamilies ? "resolveSymbol, type IconVariant" : "type IconName"} } from "./index.js";
+import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { resolveSymbol, type IconVariant } from "./variants.js";' : ""}
 
 export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {${hasFamilies ? "" : "\n  name: IconName;"}
   size?: string | number;

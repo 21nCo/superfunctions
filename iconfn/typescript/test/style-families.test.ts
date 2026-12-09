@@ -155,10 +155,12 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
     expect(warnings).toEqual([]);
     writeFileSync(join(project, `${file}.js`), js.code);
   }
-  const index = ts.transpileModule(read("sprite/index.ts"), {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  });
-  writeFileSync(join(project, "sprite/index.js"), index.outputText);
+  for (const module of ["index", "variants"]) {
+    const index = ts.transpileModule(read("sprite/" + module + ".ts"), {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    writeFileSync(join(project, "sprite", module + ".js"), index.outputText);
+  }
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", [
     'import { render } from "svelte/server";',
     'import Bookmark from "./svelte/Bookmark.js";',

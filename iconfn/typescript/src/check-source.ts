@@ -7,7 +7,6 @@ export interface SourceUse {
   offset: number;
   name?: string;
   module?: string;
-  canImportType?: boolean;
 }
 
 type SyntaxNode = Record<string, unknown> & { type: string };
@@ -89,10 +88,7 @@ function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (u
     if (!specifier || specifier.importKind === "type" || specifier.exportKind === "type") continue;
     const member = node.type === "ImportDeclaration" ? specifier.imported
       : specifier.type === "ExportSpecifier" ? specifier.local : undefined;
-    emit({
-      kind: "import", offset: offset(specifier), name: identifier(member) ?? stringLiteral(member), module: source,
-      canImportType: true,
-    });
+    emit({ kind: "import", offset: offset(specifier), name: identifier(member) ?? stringLiteral(member), module: source });
   }
 }
 

@@ -5,7 +5,7 @@ export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generated
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconSizes, spriteUrl, ${hasFamilies ? "resolveSymbol, type IconVariant" : "type IconName"} } from "./index.js";
+  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { resolveSymbol, type IconVariant } from "./variants.js";' : ""}
 
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {${hasFamilies ? "" : "\n    name: IconName;"}
     size?: string | number;

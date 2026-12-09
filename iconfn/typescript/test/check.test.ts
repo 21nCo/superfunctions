@@ -46,10 +46,8 @@ afterEach(() => {
 });
 
 describe("iconfn check", () => {
-  it("credits families that share artwork and validates family-only sprite exports", async () => {
-    file("src/app.tsx", "import { resolveSymbol } from '$lib/sprite';\nexport const app = <Tile icon=\"test:shared\" />;");
-    expect(await run("--json")).toBe(1);
-    expect(output().missing).toContainEqual(expect.objectContaining({ name: "resolveSymbol" }));
+  it("credits both families when they share artwork used by a string prop", async () => {
+    file("src/app.tsx", "export const app = <Tile icon=\"test:shared\" />;");
     const icons = ["Home", "Star"].map((name) => ({
       name, default: "outline", variants: { outline: `test:${name.toLowerCase()}`, solid: "test:shared" },
     }));
@@ -73,13 +71,6 @@ describe("iconfn check", () => {
       unknown: [],
     });
     expect(new Ajv().validate(cliSchema, output())).toBe(true);
-  });
-
-  it("accepts an implicit sprite type import in TypeScript", async () => {
-    configure({ icons: [{ name: "Bookmark", default: "outline", variants: { outline: "test:house" } }] });
-    file("src/app.ts", "import { IconVariant } from '$lib/sprite'; export type Variant = IconVariant;");
-    expect(await run("--json")).toBe(0);
-    expect(output().missing).toEqual([]);
   });
 
   it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {

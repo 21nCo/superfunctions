@@ -43,7 +43,13 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
       ? `export type IconName = ${defaults.map(({ id }) => JSON.stringify(id)).join(" | ")};`
       : "export type IconName = keyof typeof sizes;",
     "export const iconSizes: Readonly<Record<string, { width: number; height: number; tokenStroke?: true } | undefined>> = sizes;",
-    ...(hasFamilies ? [
+    "",
+  ].join("\n");
+  const variants = hasFamilies ? [{
+    path: "variants.ts",
+    contents: [
+      `// ${generatedBy}`,
+      'import type { IconName } from "./index.js";',
       `const variants = ${JSON.stringify(families, null, 2)} as const;`,
       "export type IconVariant = { name: IconName; variant?: never } | {",
       "  [Name in keyof typeof variants]: { name: Name; variant: keyof (typeof variants)[Name] };",
@@ -53,12 +59,13 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
       "  const family = (variants as Readonly<Record<string, Readonly<Record<string, string>>>>)[name];",
       "  return family && variant && Object.prototype.hasOwnProperty.call(family, variant) ? family[variant] ?? name : name;",
       "}",
-    ] : []),
-    "",
-  ].join("\n");
+      "",
+    ].join("\n"),
+  }] : [];
   return [
     { path: "sprite.svg", contents: svg },
     { path: "index.ts", contents: index },
+    ...variants,
     { path: "Icon.tsx", contents: reactSpriteComponent(hasFamilies) },
     { path: "Icon.svelte", contents: svelteSpriteComponent(hasFamilies) },
   ];
