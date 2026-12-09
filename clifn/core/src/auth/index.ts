@@ -33,8 +33,9 @@ export interface CliAuthOptions {
   promptDevice?: (prompt: DevicePrompt) => void;
   openBrowser?: (url: string) => void | Promise<void>;
   /** Report incomplete revocation or outstanding native keychain cleanup during login
-   * or token retrieval. Outstanding grants and native keys are saved for retry. Defaults to stderr.
-   * Logout reports failures by throwing. */
+   * or token retrieval. Outstanding grants (including unreadable keychain sessions)
+   * and native keys are saved for retry. Login reports each distinct warning at most once.
+   * Defaults to stderr. Logout reports failures by throwing. */
   onRevocationWarning?: (warning: CliAuthError) => void;
   /** Resolve account identity with the app's authenticated account API.
    * The login result uses null when no resolver is supplied. */
@@ -279,13 +280,21 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     return warning;
   }
 
-  async function withSessionWarnings<T>(operation: (reportCleanup: ReportCleanup) => Promise<T>): Promise<T> {
+  async function withSessionWarnings<T>(
+    operation: (reportCleanup: ReportCleanup) => Promise<T>,
+    reported?: Set<string>,
+  ): Promise<T> {
     const warnings: CliAuthError[] = [];
     const reportCleanup: ReportCleanup = (warning) => { warnings.push(warning); };
     try {
       return await store.lock(() => operation(reportCleanup), reportCleanup);
     } finally {
-      for (const warning of warnings) reportWarning(warning, options.onRevocationWarning);
+      for (const warning of warnings) {
+        const key = `${warning.code}:${warning.message}`;
+        if (reported?.has(key)) continue;
+        reported?.add(key);
+        reportWarning(warning, options.onRevocationWarning);
+      }
     }
   }
 
@@ -325,6 +334,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       const client = { issuer, clientId, resource };
       const endpoints = await discover(fetcher, issuer, signal);
       const grant: GrantOptions = { client, scopes: [...new Set(scopes)], fetcher, endpoints, signal };
+      const reported = new Set<string>();
       const handleExchange = (send: () => Promise<OAuthTokenExchange>) => withSessionWarnings(async (reportCleanup) => {
         const exchange = await send();
         const { id, session, error } = await stageExchange(exchange, client, [...grant.scopes],
@@ -365,7 +375,8 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(id, session);
           checkCancellation(signal);
-          await store.install(id, { retainPrevious: !!previousSession && !shared, signal });
+          const retainPrevious = previous?.keychainUnreadable || (previousSession !== undefined && !shared);
+          await store.install(id, { retainPrevious, signal });
         } catch (loginError) {
           if (id) {
             const warning = !previousRead || previous?.keychainUnreadable ? "revocation_unavailable" :
@@ -378,10 +389,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         }
         const warning = revocationError(await revokeStagedGrants(store.pendingIds(), session,
           priorEndpoints && previous?.session ? { issuer: previous.session.issuer, endpoints: priorEndpoints } : { issuer, endpoints }));
-        if (previous && !previous.session) reportCleanup(unreadableSession());
+        if (previous && !previous.session && !previous.keychainUnreadable) reportCleanup(unreadableSession());
         if (warning) reportCleanup(warning);
         return { account: session.account, scopes: session.scopes };
-      });
+      }, reported);
       return flow === "device" ? deviceGrant(grant, options.promptDevice ?? writeDevicePrompt, handleExchange) :
         browserGrant(grant, options.openBrowser ?? openSystemBrowser, handleExchange);
     },

@@ -254,6 +254,19 @@ describe("CLI OAuth authentication", () => {
     expect(await createCliAuth(options).getAccessToken()).toBe(initialAccessToken);
   }, 16_000);
 
+  it("reports an outstanding native cleanup warning only once across device polls", async () => {
+    const { auth, keychain, onRevocationWarning } = await loggedInWithKeychain();
+    keychain.delete.mockRejectedValue(new Error("test-keychain-delete-failure"));
+    await expect(auth.logout({ revoke: false })).rejects.toMatchObject({ code: "keychain_cleanup_incomplete" });
+    provider.state.pollErrors.push(...Array<string>(3).fill("authorization_pending"));
+    const { expectNoStdout } = captureOutput();
+
+    await expect(deviceLogin({ keychain, onRevocationWarning })).resolves.toMatchObject({ scopes: ["memotron:read"] });
+    expect(provider.state.polls).toHaveLength(4);
+    expectKeychainCleanupWarning(onRevocationWarning);
+    expectNoStdout();
+  }, 10_000);
+
   it("stops polling on device denial and keeps provider descriptions out of errors", async () => {
     provider.state.pollErrors.push("access_denied");
     await expect(deviceLogin()).rejects.toMatchObject({
@@ -571,24 +584,17 @@ describe("CLI OAuth authentication", () => {
   });
 
   describe.each(["disabled", "locked", "missing"] as const)("with a %s keychain session", (failure) => {
-    it("reports incomplete revocation and stores the replacement using the available backend", async () => {
+    it("serves only the replacement and retries revocation when the previous grant becomes readable", async () => {
+      provider.state.independentRevocation = true;
       const { auth, keychain } = await unavailableKeychainAuth(failure);
       const { stderr, expectNoStdout } = captureOutput();
       await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "keychain_error" });
 
-      const inKeychain = failure === "missing";
-      const reader = createCliAuth({ ...options, keychain: inKeychain ? keychain : false });
-      await expectReplacementLogin(auth, reader);
-      expect(stderr).toHaveBeenCalledWith(
-        "The previous keychain session could not be read. Its OAuth grant may remain active.\n",
-      );
-      if (failure === "disabled") {
-        expect(stderr).toHaveBeenCalledWith(`The native keychain entry under clifn:${clientId} may still hold OAuth credentials.\n`);
-      }
-      expectNoStdout();
+      const missing = failure === "missing";
+      await expectReplacementLogin(auth);
       const file = credentials();
-      expect(keychain.set).toHaveBeenCalledTimes(inKeychain ? 2 : 1);
-      if (inKeychain) {
+      expect(keychain.set).toHaveBeenCalledTimes(missing ? 2 : 1);
+      if (missing) {
         expect(keychain.set).toHaveBeenLastCalledWith(
           `clifn:${clientId}`, file.getProfile("clifn-oauth").key, expect.stringContaining(replacementAccessToken),
         );
@@ -597,8 +603,36 @@ describe("CLI OAuth authentication", () => {
         expectPrivateFile(file.path);
       }
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
-      await expectLoggedOutAndRevoked(createCliAuth({ ...options, keychain }), replacementAccessToken);
+
+      keychain.get.mockReset();
+      const restored = createCliAuth({ ...options, keychain });
+      if (failure === "disabled") {
+        await restored.login(login);
+        await expect(restored.getAccessToken()).resolves.toBe("test-login-access-token-2");
+      } else {
+        await expectLoggedOutAndRevoked(restored, replacementAccessToken);
+      }
+      expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(missing);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(missing ? 204 : 401);
+      expect(stderr).toHaveBeenCalledWith(missing
+        ? "The previous keychain session could not be read. Its OAuth grant may remain active.\n"
+        : "The issuer could not complete access token revocation. The bearer may stay valid until it expires.\n");
+      expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("may still hold OAuth credentials"));
+      expectNoStdout();
     });
+  });
+
+  it("clears a pending unreadable grant on local-only logout without contacting the issuer", async () => {
+    const { auth, keychain } = await unavailableKeychainAuth("locked");
+    const { key } = credentials().getProfile("clifn-oauth");
+    captureOutput();
+    await expectReplacementLogin(auth);
+    keychain.delete.mockClear();
+
+    await auth.logout({ revoke: false });
+    expect(keychain.delete).toHaveBeenCalledExactlyOnceWith(`clifn:${clientId}`, key);
+    expectLocalProfileRemovedWithoutRevocation();
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
   });
 
   it("clears the local pointer and reports incomplete revocation for a missing keychain entry", async () => {
