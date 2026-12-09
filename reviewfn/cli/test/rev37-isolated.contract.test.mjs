@@ -28,7 +28,7 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.equal(create.args[create.args.indexOf("--mount") + 1], `type=bind,source=${archive},target=/input/source.tar,readonly`);
   const [shell, mode, script, argZero, ...argv] = create.args.slice(create.args.indexOf(image) + 1);
   assert.deepEqual([shell, mode, argZero], ["sh", "-c", "reviewfn-test"]);
-  assert.match(script, /exec -- "\$@"$/);
+  assert.match(script, /exec "\$@"$/);
   assert.deepEqual(argv, request.gate.argv);
   const name = create.args[create.args.indexOf("--name") + 1];
   assert.ok(create.budget > Buffer.byteLength(createWarning));

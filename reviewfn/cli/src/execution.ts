@@ -14,7 +14,10 @@ const MISSING = "reviewfn:exec:0\n";
 // Only the trusted wrapper can write the first attached stderr record. Setup runs separately.
 const GATE_SCRIPT = `tar --no-same-owner -xf /input/source.tar -C /workspace >/dev/null 2>&1 || exit 125
 has_executable() {
-  case "$1" in */*) [ -f "$1" ] && [ -x "$1" ]; return ;; esac
+  case "$1" in
+    -*) return 1 ;;
+    */*) [ -f "$1" ] && [ -x "$1" ]; return ;;
+  esac
   search_path=\${PATH-}
   while :; do
     directory=\${search_path%%:*}
@@ -25,7 +28,7 @@ has_executable() {
 }
 if ! has_executable "$1"; then printf '%s' '${MISSING}' >&2; exit 127; fi
 printf '%s' '${STARTED}' >&2
-exec -- "$@"`;
+exec "$@"`;
 const TEST_SCRIPT = 'tar --no-same-owner -xf /input/source.tar -C /workspace && exec "$@"';
 
 interface ProcessResult {

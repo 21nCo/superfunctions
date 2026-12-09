@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -40,21 +41,33 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
   expect(sha256(bytes)).toBe(receipt.stdout.digest);
 });
-it.skipIf(process.platform === "win32").each([
-  { command: "true", code: 0, record: "reviewfn:exec:1\n" },
-  { command: "/usr/bin/true", code: 0, record: "reviewfn:exec:1\n" },
-  { command: "exit", code: 127, record: "reviewfn:exec:0\n" },
-  { command: "reviewfn-fixture-missing-tool", code: 127, record: "reviewfn:exec:0\n" },
-])("reports the correct launch record for $command", async ({ command, code, record }) => {
-  const { request, host, store, calls, image } = isolatedFixture();
-  request.gate.argv = [command];
-  await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-  const { args } = calls.find(({ args }) => args[0] === "create")!;
-  const [, mode, script, ...argv] = args.slice(args.indexOf(image) + 1);
-  // Stub the archive extraction and run the actual wrapper with the approved argv.
-  const wrapper = exec("/bin/sh", [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000, env: { PATH: "/usr/bin:/bin" } });
-  if (code === 0) await expect(wrapper).resolves.toMatchObject({ stderr: record });
-  else await expect(wrapper).rejects.toMatchObject({ code, stderr: record });
+const wrapperShells = ["/bin/sh"];
+if (existsSync("/bin/dash")) wrapperShells.push("/bin/dash");
+describe.skipIf(process.platform === "win32").each(wrapperShells)("isolated gate wrapper under %s", shell => {
+  it.each([
+    { command: "true", code: 0, record: "reviewfn:exec:1\n" },
+    { command: "/usr/bin/true", code: 0, record: "reviewfn:exec:1\n" },
+    { command: "exit", code: 127, record: "reviewfn:exec:0\n" },
+    { command: "reviewfn-fixture-missing-tool", code: 127, record: "reviewfn:exec:0\n" },
+    { command: "-x", code: 127, record: "reviewfn:exec:0\n" },
+  ])("reports the correct launch record for $command", async ({ command, code, record }) => {
+    const { request, host, store, calls, image } = isolatedFixture();
+    request.gate.argv = [command];
+    await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
+    const { args } = calls.find(({ args }) => args[0] === "create")!;
+    const [, mode, script, ...argv] = args.slice(args.indexOf(image) + 1);
+    let searchPath = "/usr/bin:/bin";
+    if (command === "-x") {
+      const bin = await mkdtemp(path.join(tmpdir(), "reviewfn-wrapper-bin-"));
+      roots.push(bin);
+      await symlink("/usr/bin/true", path.join(bin, command));
+      searchPath = `${bin}:${searchPath}`;
+    }
+    // Stub archive extraction and run the actual wrapper with the approved argv.
+    const wrapper = exec(shell, [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000, env: { PATH: searchPath } });
+    if (code === 0) await expect(wrapper).resolves.toMatchObject({ stderr: record });
+    else await expect(wrapper).rejects.toMatchObject({ code, stderr: record });
+  });
 });
 it("retains the launch record when the child exceeds the stdout budget", async () => {
   const launch = "reviewfn:exec:1\n";
