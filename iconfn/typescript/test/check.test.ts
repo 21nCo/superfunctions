@@ -553,7 +553,7 @@ ${source}
     file(path, [
       "namespace Consumer {",
       "  namespace require { export const enum Flags { A } }",
-      "  const { iconSizes } = require('$lib/' + 'sprite');",
+      "  const { iconSizes } = require('$lib/' + 'sprite'); if (typeof require === 'function') require('$lib/' + 'icons').Possible;",
       "}",
       "(require('$lib/' + 'icons') as any).Missing;",
       "require(('$lib/' + 'icons') as string).TestHouse;",

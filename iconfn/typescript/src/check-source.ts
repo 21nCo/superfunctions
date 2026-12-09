@@ -7,6 +7,7 @@ export interface SourceUse {
   offset: number;
   name?: string;
   module?: string;
+  possible?: boolean;
 }
 
 type SyntaxNode = Record<string, unknown> & { type: string };
@@ -481,7 +482,9 @@ export function scanIconSource(
     }
   }
   for (const { node, expression, scope, source, parent, container } of requires) {
-    if (!bindingScope(scope, "require", false)) scanRequire(node, expression, parent, container, source, emit);
+    if (bindingScope(scope, "require", false)) continue;
+    const possible = bindingScope(scope, "require") !== undefined;
+    scanRequire(node, expression, parent, container, source, (use) => emit({ ...use, possible }));
   }
   // Learn explicit configured props from the same component binding in this
   // file. A spread on an unobserved component is unrelated to icon usage.

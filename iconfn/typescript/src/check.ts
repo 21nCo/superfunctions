@@ -140,7 +140,7 @@ export function checkIcons(configPath: string): CheckResult {
     // source order without sorting all the usages.
     for (const atOffset of uses) {
       if (!atOffset) continue;
-      for (const { kind, offset, name, module } of atOffset) {
+      for (const { kind, offset, name, module, possible } of atOffset) {
         const location = { file, line: lines[offset] ?? 1, kind };
         if (name === undefined) {
           result.unknown.push(location);
@@ -151,7 +151,7 @@ export function checkIcons(configPath: string): CheckResult {
           : kind === "sprite" ? symbols.get(name) : iconsByRef.get(name);
         if (typeof refs === "string") used.add(refs);
         else if (refs) for (const ref of refs) used.add(ref);
-        else if (!exports?.support.has(name)) {
+        else if (!possible && !exports?.support.has(name)) {
           result.missing.push({ ...location, name });
         }
       }
