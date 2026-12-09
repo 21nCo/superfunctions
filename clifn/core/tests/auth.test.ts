@@ -150,7 +150,7 @@ describe("CLI OAuth authentication", () => {
   function failProfileWrite(
     operation: "setProfile" | "removeProfile",
     calls: number | number[],
-    { afterCommit = false, onRevocationWarning }: Pick<CliAuthOptions, "onRevocationWarning"> & {
+    { afterCommit = false, keychain = options.keychain, onRevocationWarning }: Pick<CliAuthOptions, "keychain" | "onRevocationWarning"> & {
       afterCommit?: boolean;
     } = {},
   ) {
@@ -166,7 +166,7 @@ describe("CLI OAuth authentication", () => {
       if (failing) throw new Error("test-credential-unlock-failure");
     });
     const factory = vi.spyOn(credentialModule, "createCredentialStore").mockReturnValueOnce(file);
-    const auth = createCliAuth({ ...options, onRevocationWarning });
+    const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
     factory.mockRestore();
     return auth;
   }
@@ -696,6 +696,72 @@ describe("CLI OAuth authentication", () => {
     await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
     expectLocalProfileRemovedWithoutRevocation();
     await expect(auth.logout()).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["login", "cancelled", "unique"],
+    ["login", "account_lookup_failed", "unique"],
+    ["login", "invalid_response", "unique"],
+    ["login", "credential_store_error", "unique"],
+    ["refresh", "credential_store_error", "unique"],
+    ["refresh", "invalid_response", "unique"],
+    ["login", "account_lookup_failed", "shared"],
+    ["refresh", "invalid_response", "retry"],
+  ] as const)("revokes a vanished native %s candidate after %s (%s)", async (operation, code, variant) => {
+    provider.state.independentRevocation = true;
+    const { auth: reader, keychain, entries, onRevocationWarning } = await loggedInWithKeychain();
+    const renewing = operation === "refresh";
+    const newBearer = renewing ? rotatedAccessToken : replacementAccessToken;
+    const newRefresh = renewing ? rotatedRefreshToken : replacementRefreshToken;
+    const abort = new AbortController();
+    let candidateVanished = false;
+    keychain.set.mockImplementation(async (service, account, value) => {
+      const key = `${service}/${account}`;
+      entries.set(key, value);
+      if (candidateVanished || !value.includes(newBearer)) return;
+      candidateVanished = entries.delete(key);
+      if (code === "cancelled") abort.abort();
+    });
+    provider.state.reuseLoginRefreshToken = variant === "shared";
+    if (variant === "retry") provider.state.failRevocation = newRefresh;
+    if (code === "invalid_response") {
+      const overrides = { expires_in: undefined };
+      if (renewing) provider.state.refreshResponseOverrides = overrides;
+      else provider.state.loginResponseOverrides = overrides;
+    }
+    const auth = code === "credential_store_error"
+      ? failProfileWrite("setProfile", 2, { keychain, onRevocationWarning })
+      : createCliAuth({
+        ...options, keychain, onRevocationWarning,
+        resolveAccount: code === "account_lookup_failed" ? async () => { throw new Error(); } : undefined,
+      });
+    const { expectNoStdout } = captureOutput();
+    const result = renewing
+      ? auth.getAccessToken({ rejectedToken: initialAccessToken })
+      : auth.login({ ...login, signal: abort.signal });
+
+    await expect(result).rejects.toMatchObject({ code });
+    expect(candidateVanished).toBe(true);
+    expect(await provider.tokenStatus(newBearer)).toBe(401);
+    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(variant === "retry");
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    else await expect(reader.getAccessToken()).resolves.toBe(initialAccessToken);
+
+    if (variant === "retry") {
+      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expect(entries.size).toBe(2);
+      provider.state.failRevocation = false;
+    } else {
+      expect(onRevocationWarning).not.toHaveBeenCalled();
+      expect(entries.size).toBe(1);
+      expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-v1");
+    }
+    await reader.logout();
+    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
+    expectNativeAndLocalStoresEmpty(entries);
+    expectNoStdout();
   });
 
   describe.each(["locked", "disabled"] as const)("with a %s keychain", (failure) => {
