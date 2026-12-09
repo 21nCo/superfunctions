@@ -20,6 +20,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 const noEvictions: EvictionStats = { count: 0, exact: true };
 
+function expectStats(buffer: RingBuffer<{ timestamp: number }>, window: CollectWindow, expected: EvictionStats) {
+  expect(buffer.queryWithStats(window).evictions).toEqual(expected);
+}
+
 it.each([
   [999, 0],
   [1000, 1],
@@ -117,7 +121,71 @@ it("captures and counts evictions through a wrap even if the page replaces globa
   expect(collector.collectWithStats({ until: 1 }).evictions).toEqual({ count: 2, exact: true });
 });
 
-it("retains only a fixed array of numeric timestamps and a scalar summary on repeated wraps", () => {
+it("keeps capture and known counts when a malformed timestamp reaches an overwrite after a wrap", () => {
+  const collector = new BreadcrumbCollector(1);
+  for (let timestamp = 0; timestamp <= 511; timestamp += 1) {
+    clock.mockReturnValue(timestamp);
+    collector.add({ type: "custom" });
+  }
+
+  const valueOf = vi.fn(() => { throw new Error("timestamp coerced"); });
+  clock.mockReturnValue({ valueOf } as unknown as number);
+  collector.add({ type: "custom" });
+  for (const timestamp of [600, 601]) {
+    clock.mockReturnValue(timestamp);
+    collector.add({ type: "custom" });
+  }
+
+  expect(valueOf).not.toHaveBeenCalled();
+  expect(collector.collect()).toMatchObject([{ timestamp: 601 }]);
+  expect(collector.collectWithStats({ until: 1 }).evictions).toEqual({ count: 2, exact: false });
+  expect(collector.collectWithStats({ since: 600 }).evictions).toEqual({ count: 1, exact: false });
+  expect(collector.collectWithStats({ since: 601, until: 600 }).evictions).toEqual(noEvictions);
+});
+
+it.each(["read", "push", "clear", "throw"] as const)("keeps the FIFO consistent when an evicted timestamp getter can %s", (operation) => {
+  const buffer = new RingBuffer(1, { trackEvictions: true });
+  let observed: CollectResult<{ timestamp: number }> | undefined;
+  const original = {
+    get timestamp(): number {
+      observed = buffer.queryWithStats();
+      if (operation === "push") buffer.push({ timestamp: 200 });
+      if (operation === "clear") buffer.clear();
+      if (operation === "throw") throw new Error("timestamp unavailable");
+      return 100;
+    },
+  };
+  buffer.push(original);
+  const replacement = { timestamp: 300 };
+  buffer.push(replacement);
+
+  expect(observed?.events[0]).toBe(original);
+  expect(observed?.evictions).toEqual(noEvictions);
+  const expected = {
+    read: { count: 1, exact: true },
+    push: { count: 0, exact: false },
+    clear: noEvictions,
+    throw: { count: 0, exact: false },
+  };
+  expect(buffer.queryWithStats()).toEqual({ events: [replacement], evictions: expected[operation] });
+  buffer.clear();
+  expectStats(buffer, {}, noEvictions);
+});
+
+it("keeps the first overwrite exact even if the page replaces the timestamp array constructor before import", async () => {
+  const construct = vi.fn(() => { throw new RangeError("timestamp array allocation failed"); });
+  vi.resetModules();
+  vi.stubGlobal("Float64Array", new Proxy(Float64Array, { construct }));
+  const { RingBuffer: FreshRingBuffer } = await import("../src/utils/ring-buffer.js");
+  const buffer = new FreshRingBuffer(1, { trackEvictions: true });
+  buffer.push({ timestamp: 100 });
+  buffer.push({ timestamp: 200 });
+
+  expect(construct).not.toHaveBeenCalled();
+  expect(buffer.queryWithStats()).toEqual({ events: [{ timestamp: 200 }], evictions: { count: 1, exact: true } });
+});
+
+it("retains only 512 numeric timestamps and a scalar summary on repeated wraps", () => {
   const buffer = new RingBuffer<{ timestamp: number; message: string }>(1, { trackEvictions: true });
   buffer.push({ timestamp: 0, message: "overwritten" });
   expect(Reflect.get(buffer, "evictionHistory")).toBeUndefined();
@@ -126,22 +194,26 @@ it("retains only a fixed array of numeric timestamps and a scalar summary on rep
   }
 
   const history = Reflect.get(buffer, "evictionHistory");
-  expect(history.recent).toBeInstanceOf(Float64Array);
-  expect(history.recent.length).toBe(512);
+  expect(Object.values(history.recent)).toHaveLength(512);
+  expect(Object.values(history.recent).every((value) => typeof value === "number")).toBe(true);
   expect(Object.values(history).filter((value) => typeof value !== "number")).toEqual([history.recent]);
-  expect(buffer.queryWithStats({ since: 1088, until: 1599 }).evictions).toEqual({ count: 512, exact: true });
-  expect(buffer.queryWithStats().evictions).toEqual({ count: 1600, exact: true });
-  expect(buffer.queryWithStats({ until: -1 }).evictions).toEqual(noEvictions);
-  expect(buffer.queryWithStats({ since: 0, until: 1087 }).evictions).toEqual({ count: 1088, exact: true });
-  expect(buffer.queryWithStats({ since: 1087, until: 1088 }).evictions).toEqual({ count: 1, exact: false });
+  const wrappedWindows: [CollectWindow, EvictionStats][] = [
+    [{ since: 1088, until: 1599 }, { count: 512, exact: true }],
+    [{}, { count: 1600, exact: true }],
+    [{ until: -1 }, noEvictions],
+    [{ since: 0, until: 1087 }, { count: 1088, exact: true }],
+    [{ since: 1087, until: 1088 }, { count: 1, exact: false }],
+  ];
+  for (const [window, expected] of wrappedWindows) expectStats(buffer, window, expected);
 
   // Seed the aged count near its ceiling to exercise saturation without billions of writes.
   history.olderCount = Number.MAX_SAFE_INTEGER - 1;
-  expect(buffer.queryWithStats().evictions).toEqual({ count: Number.MAX_SAFE_INTEGER, exact: false });
+  const saturated = { count: Number.MAX_SAFE_INTEGER, exact: false };
+  expectStats(buffer, {}, saturated);
   buffer.push({ timestamp: 1601, message: "observation" });
   buffer.push({ timestamp: 1602, message: "observation" });
-  expect(buffer.queryWithStats({ until: 1089 }).evictions).toEqual({ count: Number.MAX_SAFE_INTEGER, exact: false });
-  expect(buffer.queryWithStats({ since: 1090 }).evictions).toEqual({ count: 512, exact: true });
+  expectStats(buffer, { until: 1089 }, saturated);
+  expectStats(buffer, { since: 1090 }, { count: 512, exact: true });
 
   buffer.clear();
   expect(Reflect.get(buffer, "evictionHistory")).toBeUndefined();

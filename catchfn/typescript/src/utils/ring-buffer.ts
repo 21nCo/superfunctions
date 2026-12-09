@@ -43,10 +43,11 @@ function inWindow(timestamp: number, { since, until }: CollectWindow): boolean {
 
 const RECENT_EVICTIONS = 512;
 const MAX_COUNT = Number.MAX_SAFE_INTEGER;
-const TimestampArray = Float64Array;
 
 class EvictionHistory {
-  private readonly recent = new TimestampArray(RECENT_EVICTIONS);
+  // The ring uses only indices 0–511. Its own numeric slots need neither a
+  // global constructor nor inherited setters from the page.
+  private readonly recent = { __proto__: null } as Record<number, number>;
   private next = 0;
   private size = 0;
   private olderCount = 0;
@@ -56,8 +57,9 @@ class EvictionHistory {
   private olderNaNCount = 0;
 
   record(timestamp: number): void {
+    const oldest = this.recent[this.next];
+    this.recent[this.next] = timestamp;
     if (this.size === RECENT_EVICTIONS) {
-      const oldest = this.recent[this.next];
       if (oldest !== oldest) {
         if (this.olderNaNCount < MAX_COUNT) this.olderNaNCount += 1;
       } else {
@@ -68,7 +70,6 @@ class EvictionHistory {
     } else {
       this.size += 1;
     }
-    this.recent[this.next] = timestamp;
     this.next = (this.next + 1) % RECENT_EVICTIONS;
   }
 
@@ -103,6 +104,8 @@ export class RingBuffer<T extends { timestamp: number }> {
   private readonly slots: Array<T | undefined>;
   private readonly trackEvictions: boolean;
   private evictionHistory?: EvictionHistory;
+  private evictionHistoryIncomplete = false;
+  private evictionTimestampRead?: "reading" | "interrupted";
   private start = 0;
   private count = 0;
 
@@ -115,16 +118,43 @@ export class RingBuffer<T extends { timestamp: number }> {
   /** Append an entry, evicting the oldest one when the buffer is full. */
   push(entry: T): void {
     if (this.capacity === 0) return;
+    let timestamp: number | undefined;
+    if (this.trackEvictions && this.count === this.capacity) {
+      try {
+        timestamp = this.readEvictionTimestamp();
+      } catch {
+        // An unreadable timestamp leaves a lower bound and must not stop capture.
+      }
+    }
+    // A timestamp getter may have cleared or pushed to this buffer.
     if (this.count < this.capacity) {
       this.slots[(this.start + this.count) % this.capacity] = entry;
       this.count += 1;
       return;
     }
-    const overwritten = this.slots[this.start] as T;
+    if (this.trackEvictions) {
+      try {
+        if (timestamp === undefined) this.evictionHistoryIncomplete = true;
+        else (this.evictionHistory ??= new EvictionHistory()).record(timestamp);
+      } catch {
+        this.evictionHistoryIncomplete = true;
+      }
+    }
     this.slots[this.start] = entry;
     this.start = (this.start + 1) % this.capacity;
-    if (this.trackEvictions) {
-      (this.evictionHistory ??= new EvictionHistory()).record(overwritten.timestamp);
+  }
+
+  private readEvictionTimestamp(): number | undefined {
+    if (this.evictionTimestampRead) {
+      this.evictionTimestampRead = "interrupted";
+      return undefined;
+    }
+    this.evictionTimestampRead = "reading";
+    try {
+      const timestamp = this.slots[this.start]?.timestamp;
+      return this.evictionTimestampRead === "reading" && typeof timestamp === "number" ? timestamp : undefined;
+    } finally {
+      this.evictionTimestampRead = undefined;
     }
   }
 
@@ -154,6 +184,7 @@ export class RingBuffer<T extends { timestamp: number }> {
     const evictions = emptyWindow
       ? { count: 0, exact: true }
       : this.evictionHistory?.query(bounds) ?? { count: 0, exact: !mayHaveUntrackedEvictions };
+    if (!emptyWindow && this.evictionHistoryIncomplete) evictions.exact = false;
     return { events: this.queryEvents(bounds), evictions };
   }
 
@@ -168,6 +199,8 @@ export class RingBuffer<T extends { timestamp: number }> {
     this.start = 0;
     this.count = 0;
     this.evictionHistory = undefined;
+    this.evictionHistoryIncomplete = false;
+    if (this.evictionTimestampRead) this.evictionTimestampRead = "interrupted";
   }
 
   get size(): number {

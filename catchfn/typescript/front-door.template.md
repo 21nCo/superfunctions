@@ -90,6 +90,8 @@ ones by count and time range. A window that contains the whole older range
 includes its count. A window that partially overlaps it can only count
 matching recent evictions. A count that reaches its tracking limit is also
 reported as a lower bound, capped at `Number.MAX_SAFE_INTEGER`.
+If an overwritten event's timestamp cannot be recorded, any non-inverted
+window reports a lower bound until the collector is cleared.
 
 Reads are repeatable. `clear()` resets both events and eviction history, and
 `maxSize: 0` results in zero evictions. Activity that never entered the buffer
