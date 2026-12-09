@@ -1,0 +1,52 @@
+packages/db/src/adapters/drizzle/drizzle.test.ts
+  s_81811d240fab8d::t_d9450359a3bb66 701-709
+packages/db/src/adapters/kysely/dialects.test.ts
+  s_81811d240fab8d::t_b8398dfc1a289d 12,169-173
+packages/db/src/adapter/row-level-namespace.ts
+  s_81811d240fab8d::t_577e080210d5b9 10,173,316-318,322-332,358
+packages/db/README.md
+  s_81811d240fab8d::t_82b9f9011bfa37 102-119
+packages/db/src/adapter/schema-codecs.ts
+  s_23c0200602304d::t_c05716355783b1 328-329,331-334,336-340
+  s_23c0200602304d::t_0369523e79a1aa 341
+packages/db/CHANGELOG.md
+  s_81811d240fab8d::t_5259d47d5dce97 3-8
+packages/db/src/adapters/kysely/index.ts
+  s_81811d240fab8d::t_33668e47699efc 13,29,191,200-202,348-349,462-471
+packages/db/src/testing/pglite-pool.mjs
+  s_81811d240fab8d::t_9c451e8c78b7a6 1-25
+packages/db/src/adapter/types.ts
+  s_81811d240fab8d::t_d6d5fae939b33d 93-94
+packages/db/src/testing/postgres-delete-returning.acceptance.test.mjs
+  s_81811d240fab8d::t_0746a78d9aca4b 1-89
+packages/db/src/adapter/factory.ts
+  s_81811d240fab8d::t_023a7d16951b10 12,15,47-61
+packages/db/src/adapters/drizzle/index.ts
+  s_81811d240fab8d::t_e534c620549a38 31,170,172,196-201,324-325,430-433
+packages/db/src/adapters/postgres-delete-returning.test.ts
+  s_81811d240fab8d::t_d3d20fa10c3106 1-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bd1c32a692e7c71596fadc1d5c253a13403ba21a",
+  "prompts": {},
+  "sessions": {
+    "s_23c0200602304d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25c48-79bf-7db2-9707-6a415c5f5592",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_81811d240fab8d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25c47-d113-76f2-ab8a-a79322d18bff",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
