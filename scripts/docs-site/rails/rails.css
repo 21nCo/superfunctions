@@ -427,6 +427,9 @@ body {
   border: 1px solid var(--border);
   padding: 0.05em 0.35em;
   font-size: 0.88em;
+  /* A long identifier or path breaks inside the column instead of widening the page on phones.
+     break-word (not anywhere) leaves table columns' min-content widths alone, so tables scroll. */
+  overflow-wrap: break-word;
 }
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
@@ -436,8 +439,8 @@ body {
   min-width: 0;
   max-width: 100%;
 }
-/* The server wraps each home overview table (rails/scroll-tables.ts) in a focusable region
-   that scrolls; the table keeps its native display. */
+/* The server wraps each table (rails/scroll-tables.ts) in a focusable region that scrolls;
+   the table keeps its native display. */
 .rails-table-scroll {
   max-width: 100%;
   overflow-x: auto;

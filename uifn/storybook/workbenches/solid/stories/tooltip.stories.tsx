@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Tooltip",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tooltip","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"e161098aa78eaadd186eee5bd3d1975b95c3a7aedc6f9d1b801e71fa83bd60aa","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tooltip","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"575edd4362e6969587e8ea18234cdc95c77dbebf7bf82366a7bd3cb0b5421161","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

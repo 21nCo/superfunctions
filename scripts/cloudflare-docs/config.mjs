@@ -131,6 +131,16 @@ export const docsProducts = {
       live: "watchfn.com",
     },
   },
+  apifn: {
+    packageName: "@apifn/docs",
+    docsDir: "apifn/docs",
+    kind: "sveltekit-cloudflare",
+    zoneName: "apifn.dev",
+    hosts: {
+      dev: "apifn.21n.site",
+      live: "apifn.dev",
+    },
+  },
   botfn: {
     packageName: "@superfunctions/botfn-docs",
     docsDir: "botfn/docs",
@@ -237,6 +247,26 @@ export const docsProducts = {
       live: "authfn.com",
     },
   },
+  // BillFn and HostFn docs run on Cloudflare in dev only. Their production docs stay
+  // where they are until moving them is approved, so they have no live host.
+  billfn: {
+    packageName: "@billfn/docs",
+    docsDir: "billfn/docs",
+    kind: "next-static",
+    zoneName: "billfn.com",
+    hosts: {
+      dev: "billfn.21n.site",
+    },
+  },
+  hostfn: {
+    packageName: "@hostfn/docs",
+    docsDir: "hostfn/docs",
+    kind: "next-static",
+    zoneName: "hostfn.com",
+    hosts: {
+      dev: "hostfn.21n.site",
+    },
+  },
 };
 
 export const environments = ["dev", "live"];
@@ -250,13 +280,19 @@ export function productIds() {
   return Object.keys(docsProducts);
 }
 
-export function existingProductIds() {
-  return productIds().filter((productId) => hasDocsPackage(productId));
+/** With an environment, only products that have a host there (billfn and hostfn have no live host yet). */
+export function existingProductIds(environment) {
+  return productIds().filter((productId) => hasDocsPackage(productId) && (!environment || hasHost(productId, environment)));
 }
 
-export function parseProducts(value, { existingOnly = false } = {}) {
+export function hasHost(productId, environment) {
+  return typeof docsProducts[productId].hosts[environment] === "string";
+}
+
+export function parseProducts(value, { existingOnly = false, environment } = {}) {
   const raw = String(value ?? "all").trim();
-  const available = existingOnly ? existingProductIds() : productIds();
+  const available = (existingOnly ? existingProductIds() : productIds())
+    .filter((productId) => !environment || hasHost(productId, environment));
   if (raw === "all") return available;
 
   const selected = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
@@ -270,6 +306,9 @@ export function parseProducts(value, { existingOnly = false } = {}) {
     }
     if (existingOnly && !hasDocsPackage(productId)) {
       throw new Error(`Docs package is missing for ${productId}: ${docsProducts[productId].docsDir}/package.json`);
+    }
+    if (environment && !hasHost(productId, environment)) {
+      throw new Error(`${productId} docs have no ${environment} host in scripts/cloudflare-docs/config.mjs.`);
     }
   }
 
@@ -286,6 +325,9 @@ export function workerName(productId, environment) {
 
 export function routeDefinition(productId, environment) {
   const product = docsProducts[productId];
+  if (!hasHost(productId, environment)) {
+    throw new Error(`${productId} docs have no ${environment} host in scripts/cloudflare-docs/config.mjs.`);
+  }
   return {
     product: productId,
     zoneName: zoneNameFor(productId, environment),
