@@ -12,7 +12,7 @@ describe('@uifn/components-react', () => {
     expect(Button.Root).toBe(ButtonRoot);
     expect(componentsReactPackageBoundary).toMatchObject({
       componentCount: 69,
-      partCount: 465,
+      partCount: 466,
       behaviorOwner: '@uifn/core',
       headlessOwner: '@uifn/react',
       stylingOwner: '@uifn/components',

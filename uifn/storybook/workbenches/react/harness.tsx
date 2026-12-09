@@ -66,6 +66,7 @@ export function StoryHarness({ Root, parts, primitive, scenario, rootId, rootEle
       && !(primitive === 'color-picker' && part.id === 'swatch')
       && !(primitive === 'command' && part.id === 'separator')
     ) children = [`${part.id} fixture`];
+    // A native select gets no children: it renders its own options from the items.
     return React.createElement(part.Component, {
       key: `${part.id}-${part.instanceKey ?? 'default'}`,
       ...(part.many ? { value: part.value } : {}),
@@ -74,7 +75,7 @@ export function StoryHarness({ Root, parts, primitive, scenario, rootId, rootEle
         ? { 'aria-label': `Input group ${part.id}` }
         : {}),
       'data-uifn-story-anatomy': part.id,
-    }, part.voidElement ? undefined : children);
+    }, part.voidElement || part.element === 'select' ? undefined : children);
   };
   const rootChildren = childrenFor(rootId).flatMap((part) => instancesFor(part).map(renderPart));
   const component = primitive === 'table' ? renderTable() : React.createElement(Root, {

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { devAccountId, docsProducts } from "../cloudflare-docs/config.mjs";
+import { devAccountId, docsProducts, existingProductIds, hasHost, parseProducts, routesFor } from "../cloudflare-docs/config.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const consumerPackage = process.env.DOCS_SITE_DIR
@@ -58,7 +58,7 @@ it.each(["extfn", "authfn", "filefn"])("%s generator owns public URLs independen
 it.skipIf(process.platform === "win32")("actual deploy CLI forwards public targets and Node compatibility for all consumers", () => {
   const base = mkdtempSync(join(tmpdir(), "docs-deploy-origin-"));
   try {
-    for (const file of ["scripts/cloudflare-docs/config.mjs", "scripts/cloudflare-docs/deploy.mjs"]) put(base, file, readFileSync(join(root, file)));
+    for (const file of ["scripts/cloudflare-docs/config.mjs", "scripts/cloudflare-docs/deploy.mjs", "scripts/fumadocs-next-config.mjs"]) put(base, file, readFileSync(join(root, file)));
     for (const product of ["extfn", "authfn", "filefn"]) {
       put(base, `${product}/docs/package.json`, readFileSync(join(root, product, "docs/package.json")));
       put(base, `${product}/docs/.svelte-kit/cloudflare/_worker.js`, "// controlled built fixture\n");
@@ -74,4 +74,21 @@ it.skipIf(process.platform === "win32")("actual deploy CLI forwards public targe
       expect(config.compatibility_flags).toContain("nodejs_compat");
     }
   } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+it("selects and routes BillFn and HostFn docs in dev only, and rejects them for live", () => {
+  for (const product of ["billfn", "hostfn"]) {
+    expect(hasHost(product, "dev")).toBe(true);
+    expect(hasHost(product, "live")).toBe(false);
+    expect(parseProducts("all", { environment: "dev" })).toContain(product);
+    expect(parseProducts("all", { environment: "live" })).not.toContain(product);
+    expect(existingProductIds("live")).not.toContain(product);
+    expect(() => parseProducts(product, { environment: "live" })).toThrow(`${product} docs have no live host`);
+    expect(() => routesFor("live", [product])).toThrow(`${product} docs have no live host`);
+    expect(routesFor("dev", [product])).toEqual([
+      { product, zoneName: "21n.site", pattern: `${product}.21n.site/docs*`, script: `superfunctions-${product}-docs-dev` },
+    ]);
+  }
+  expect(parseProducts("all", { environment: "live" })).toContain("datafn");
+  expect(parseProducts("billfn,datafn", { environment: "dev" })).toEqual(["billfn", "datafn"]);
 });

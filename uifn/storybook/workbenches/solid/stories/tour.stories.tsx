@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Tour",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tour","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"3185a671483e813f1eb1c3302fa51503a9dc8e966f68d7470a5855f845838e15","registryCatalogSha256":"09d3a92f3bb030ddb119ab1ace264c3754e264dfc5895f695753b1f047f61418","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tour","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"62bcf153a220ea25254a672ae1d4959f577cbcc9d95fad32457a4324a8f90aff","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

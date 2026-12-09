@@ -18,7 +18,10 @@ import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
   mergePartProps,
   resolveUIFnDefaultPartContent,
+  observeUIFnNativeSelectOptions,
+  syncUIFnNativeSelectOptions,
   type UIFnDefaultPartContent,
+  type UIFnSelectOptionContent,
   type UIFnPartProps,
   type UIFnPartRef,
 } from '@uifn/core/parts';
@@ -521,6 +524,14 @@ function renderSolidDefaultPartContent(content: UIFnDefaultPartContent | undefin
   if (content && typeof content === 'object' && content.kind === 'svg-path') {
     return <path d={content.d} fill="currentColor" />;
   }
+  if (content && typeof content === 'object' && content.kind === 'select-options') {
+    const option = (entry: UIFnSelectOptionContent) => (
+      <option value={entry.value} data-uifn-key={entry.key} selected={entry.selected} disabled={entry.disabled}>{entry.label}</option>
+    );
+    return content.options.map((entry) => (entry.kind === 'optgroup'
+      ? <optgroup label={entry.label}>{entry.options.map(option)}</optgroup>
+      : option(entry)));
+  }
   return typeof content === 'string' ? content : undefined;
 }
 
@@ -534,6 +545,20 @@ interface SolidPrimitiveElementRuntimeProps {
   readonly source: Accessor<AnyRecord>;
 }
 
+// A button-like part rendered `as` an element with no `type` attribute (a
+// `<span>`) takes the button role in place of a dead `type="button"`. A
+// `render` callback picks its own element, so its props stay as the part
+// gives them, and so does a custom element (a tag with a hyphen, or a
+// customized built-in with `is`), which may forward `type` to a button it
+// renders.
+function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIFnPartProps {
+  if (typeof component !== 'string' || component === 'button' || component === 'input' || component.includes('-')) return partProps;
+  if (partProps.attributes?.type !== 'button' || typeof partProps.attributes.is === 'string') return partProps;
+  const { type: _type, ...attributes } = partProps.attributes;
+  const nativeRole = component === 'select' || component === 'textarea' || (component === 'a' && typeof attributes.href === 'string');
+  return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };
+}
+
 function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.Element {
   const initial = untrack(runtime.source);
   const render = initial.render as SolidPrimitiveCompositionProps['render'];
@@ -543,6 +568,11 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
   let registeredContainer: UIFnPortalTarget | undefined;
   let currentRef: UIFnPartRef<SolidElement>;
   let partPropsBinding: SolidPartPropsBinding | null = null;
+  let stopObservingOptions: (() => void) | undefined;
+  const nativeSelect = runtime.bridge.definition.name === 'Select' && runtime.part === 'native';
+  const syncNativeOptions = (): void => {
+    if (node) syncUIFnNativeSelectOptions(node, runtime.bridge.getSnapshot().state);
+  };
 
   const value = () => runtime.many ? runtime.source().value : undefined;
   const userProps = createMemo(() => toSolidUserPartProps(runtime.source()));
@@ -551,7 +581,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     if (runtime.many && value() === undefined) {
       throw new TypeError(`${runtime.bridge.definition.name}.${runtime.part} requires a value prop.`);
     }
-    const next = runtime.bridge.getPartProps(runtime.part, value(), userProps());
+    const next = withElementSemantics(render ? undefined : component, runtime.bridge.getPartProps(runtime.part, value(), userProps()));
     if (runtime.source().forceMount && next.hidden !== undefined) {
       const forced = { ...next };
       delete forced.hidden;
@@ -571,6 +601,9 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     runtime.bridge.registerElement(runtime.part, registeredValue, node, registeredContainer);
     partPropsBinding?.destroy();
     partPropsBinding = createSolidPartPropsBinding(node, projected());
+    // Options added or removed later (the app's own) follow the selection too.
+    stopObservingOptions?.();
+    stopObservingOptions = nativeSelect ? observeUIFnNativeSelectOptions(node, syncNativeOptions) : undefined;
   };
 
   createEffect(() => {
@@ -597,7 +630,15 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     runtime.bridge.registerElement(runtime.part, registeredValue, node, registeredContainer);
   });
 
+  // A native select's options (generated or the app's own) follow the
+  // selection: live selectedness and the form-reset default, matched by item.
+  createEffect(() => {
+    runtime.version();
+    if (nativeSelect) syncNativeOptions();
+  });
+
   onCleanup(() => {
+    stopObservingOptions?.();
     partPropsBinding?.destroy();
     partPropsBinding = null;
     if (currentRef) assignRef(currentRef, null);
@@ -630,6 +671,12 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
   if (render) return render(payload);
   const elementProps: AnyRecord = { ...spreadProps(), ref: register };
   if (!VOID_ELEMENTS.has(runtime.element)) {
+    // A native select keeps its option nodes while the option list itself is
+    // unchanged: selection is put on them by the option sync, so a state
+    // change (focus, a new value) must not replace the options under an open
+    // picker.
+    let optionsSignature: string | undefined;
+    let optionNodes: JSX.Element;
     Object.defineProperty(elementProps, 'children', {
       configurable: true,
       enumerable: true,
@@ -637,13 +684,20 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
         const children = runtime.source().children as JSX.Element;
         if (children !== undefined) return children;
         runtime.version();
-        return renderSolidDefaultPartContent(
-          resolveUIFnDefaultPartContent(
-            runtime.bridge.definition.name,
-            runtime.part,
-            runtime.bridge.getSnapshot().state,
-          ),
+        const content = resolveUIFnDefaultPartContent(
+          runtime.bridge.definition.name,
+          runtime.part,
+          runtime.bridge.getSnapshot().state,
         );
+        if (!nativeSelect || !content || typeof content !== 'object' || content.kind !== 'select-options') {
+          return renderSolidDefaultPartContent(content);
+        }
+        const signature = JSON.stringify(content.options, (key, value) => (key === 'selected' ? undefined : value));
+        if (signature !== optionsSignature) {
+          optionsSignature = signature;
+          optionNodes = renderSolidDefaultPartContent(content);
+        }
+        return optionNodes;
       },
     });
   }

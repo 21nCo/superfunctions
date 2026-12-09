@@ -1,6 +1,6 @@
 {
   "name": "@uifn/recipes",
-  "version": "0.0.14",
+  "version": "0.0.15",
   "description": "Typed multi-target style recipes for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

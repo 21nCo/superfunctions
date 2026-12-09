@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.0.21
+## 0.0.23
 
 - Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+- `asChild` children keep their own props, such as `role` and `tabIndex`, wherever a part leaves that prop unset. A part that asks for `type="button"` on an element without a `type` attribute (a `<span>`) gives it `role="button"` instead. A custom element (a tag with a hyphen, or a customized built-in with `is`) keeps `type="button"`, since it may forward it to a button it renders.
+
+## 0.0.21
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
 
 ## 0.0.20
 

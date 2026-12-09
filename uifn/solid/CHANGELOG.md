@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.0.19
+## 0.0.21
 
 - Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the Toast button fix.
+- A part that asks for `type="button"`, rendered `as` an element without a `type` attribute (a `<span>`), gives it `role="button"` instead. A custom element (a tag with a hyphen, or a customized built-in with `is`) keeps `type="button"`, since it may forward it to a button it renders. A `render` callback chooses its own element, so its props keep `type="button"`.
+
+## 0.0.19
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
 
 ## 0.0.18
 

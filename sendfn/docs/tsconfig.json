@@ -38,6 +38,10 @@
         "./node_modules/@docsfn/core",
         "../../node_modules/@docsfn/core"
       ],
+      "@docsfn/svelte/*": [
+        "./node_modules/@docsfn/svelte/src/*",
+        "../../node_modules/@docsfn/svelte/src/*"
+      ],
       "@docsfn/sveltekit": [
         "./node_modules/@docsfn/sveltekit",
         "../../node_modules/@docsfn/sveltekit"

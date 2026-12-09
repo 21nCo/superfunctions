@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.16
+## 0.0.17
 
 - Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.16
+
+- Update exact UIfn package versions for `Select.Native`.
 
 ## 0.0.15
 
