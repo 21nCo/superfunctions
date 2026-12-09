@@ -1,8 +1,9 @@
 # IconFn examples
 
 Each directory has a configuration and a small entry that uses two Lucide icons.
-Copy an example directory into your project. From the project root, replace
-`./examples/react` below with the path to the copied directory.
+Copy an example directory into your project. Run the commands from the project
+root, replacing `./examples/react` or `./examples/svelte` with the path to the
+corresponding copy.
 
 ```sh
 npm install --save-dev @iconfn/cli @iconify-json/lucide
@@ -12,7 +13,8 @@ npx @iconfn/cli generate --check --config ./examples/react/iconfn.config.json
 
 For the React and Svelte component examples, run the source check from the
 example directory after generation. The config matches the import in the example
-and includes its source file.
+and includes its source file. The Svelte check loads the compiler from your
+project, so install Svelte 5.20 or later there before running it.
 
 ```sh
 (cd ./examples/react && npx @iconfn/cli check --unused-fail)
