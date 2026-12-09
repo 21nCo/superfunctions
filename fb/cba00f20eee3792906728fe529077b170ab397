@@ -1,0 +1,34 @@
+iconfn/typescript/src/targets/sprite.ts
+  s_9083e7dd5824c3::t_d0667f3875ac35 71
+iconfn/typescript/src/targets/interaction.ts
+  s_9083e7dd5824c3::t_d0667f3875ac35 3,12,20-35,54,58-59,64-65,107
+  s_9083e7dd5824c3::t_cc15d215c62b8b 19
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_9083e7dd5824c3::t_91d74ed6a6e711 8,24,31,36
+iconfn/typescript/src/targets/react.ts
+  s_9083e7dd5824c3::t_d0667f3875ac35 32,67-68,76-77,95
+iconfn/typescript/src/targets/svelte.ts
+  s_9083e7dd5824c3::t_d0667f3875ac35 18,56-57,65-66,80
+iconfn/typescript/src/targets/sprite-react.ts
+  s_9083e7dd5824c3::t_91d74ed6a6e711 6,26,32,37
+iconfn/typescript/src/component-tokens.ts
+  s_9083e7dd5824c3::t_f3aa4641ceda25 3,6
+iconfn/typescript/test/interaction-variants.test.ts
+  s_9083e7dd5824c3::t_91d74ed6a6e711 41,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fbcba00f20eee3792906728fe529077b170ab397",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
