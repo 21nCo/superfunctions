@@ -410,7 +410,7 @@ ${source}
   });
 
   it("ignores ambient import-equals aliases while reporting genuinely unused icons", async () => {
-    file("src/icons.d.ts", "declare module 'icon-extension' { import icons = require('$lib/icons'); export type Names = keyof typeof icons; }");
+    file("src/icons.d.ts", "declare module 'icon-extension' { import icons = require('$lib/icons'); import * as related from '$lib/icons'; export type Names = keyof typeof icons | keyof typeof related; }");
     file("src/app.tsx", "import { TestHouse } from '$lib/icons';");
     expect(await run("--json", "--unused-fail")).toBe(1);
     expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
@@ -511,6 +511,8 @@ ${source}
   it.each([
     ["export const enum Flags { A }", true],
     ["export enum Flags { A }", false],
+    ["export const enum Flags { A };", false],
+    ["export const enum Flags { A } export declare const runtime: string;", false],
   ])("accounts for optional TypeScript namespace emission with %s", async (declaration, ambiguous) => {
     const path = "src/namespace-const-enum.tsx";
     file(path, [
@@ -528,6 +530,54 @@ ${source}
       unknown: ambiguous ? [{ file: path, line: 6, kind: "prop" }] : [],
       unused: ambiguous ? [] : ["test:arrow", "test:star", "test:unused"],
     });
+  });
+
+  it("learns props from an optional namespace when checking a spread on the outer component", async () => {
+    const path = "src/outer-spread.tsx";
+    file(path, [
+      "const Tile = renderTile;",
+      "const summary = <Tile {...props}/>;",
+      "namespace Preview {",
+      "  namespace Tile { export const enum Flags { A } }",
+      "  export const view = <Tile icon='test:house'/>;",
+      "}",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 2, kind: "prop" }] });
+  });
+
+  it("accounts for conditional shadowing and type-only CommonJS wrappers", async () => {
+    const path = "src/commonjs-wrappers.ts";
+    file(path, [
+      "namespace Consumer {",
+      "  namespace require { export const enum Flags { A } }",
+      "  require('$lib/' + 'icons').Maybe;",
+      "}",
+      "(require('$lib/' + 'icons') as any).Missing;",
+      "require(('$lib/' + 'icons') as string).TestHouse;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 5, kind: "import", name: "Missing" }],
+      unused: [],
+      unknown: [{ file: path, line: 3, kind: "import" }],
+    });
+  });
+
+  it("checks optional calls inside Svelte without treating reactive require as global", async () => {
+    const path = "src/svelte-optional.svelte";
+    linkFixturePackage(project, "svelte");
+    file(path, [
+      "<script module>",
+      "const { TestHouse } = require?.('$lib/' + 'icons');",
+      "</script>",
+      "<script>",
+      "$: require = lookup;",
+      "const unrelated = require('$lib/' + 'icons').Missing;",
+      "</script>",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
   });
 
   it("recognizes optional CommonJS loads of the configured specifier", async () => {
