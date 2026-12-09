@@ -4,15 +4,20 @@ import Ajv, { type ErrorObject } from "ajv";
 import schema from "../schema/iconfn.config.schema.json";
 import { isPortableOutputName, isWithinDirectory } from "./paths.js";
 
-export interface IconStyleFamily {
-  name: string;
+export interface IconStyleVariants {
   default: string;
   variants: Record<string, string>;
 }
 
-export type IconEntry = string | { icon: string; name: string } | IconStyleFamily;
+export interface IconStyleFamily extends IconStyleVariants {
+  name: string;
+}
 
-export function isIconStyleFamily(item: IconEntry): item is IconStyleFamily {
+export type IconEntry = string | { icon: string; name: string } | IconStyleFamily;
+type DeclaredIconEntry = IconEntry | { name: string };
+export type IconMappings = Record<string, string | IconStyleVariants>;
+
+export function isIconStyleFamily(item: DeclaredIconEntry): item is IconStyleFamily {
   return typeof item === "object" && "variants" in item;
 }
 
@@ -26,13 +31,29 @@ export interface IconFnConfig {
   custom?: Record<string, { dir: string; license: string; author: string; monochrome?: boolean }>;
 }
 
+export interface DeclaredIconFnConfig extends Omit<IconFnConfig, "icons"> {
+  icons: DeclaredIconEntry[];
+  iconSets?: {
+    selected: string;
+    default: string;
+    mappings: Record<string, IconMappings>;
+    overrides?: IconMappings;
+  };
+}
+
+interface ConfiguredIcon {
+  entry: IconEntry;
+  location: string;
+  logical: boolean;
+}
+
 export interface LoadedIconFnConfig {
   config: IconFnConfig;
   /** Canonical directory to use when resolving relative config paths. */
   readonly configDir: string;
 }
 
-const validate = new Ajv({ allErrors: true, ownProperties: true }).compile<IconFnConfig>(schema);
+const validate = new Ajv({ allErrors: true, ownProperties: true }).compile<DeclaredIconFnConfig>(schema);
 
 export function errorLocation(error: ErrorObject): string {
   const field = error.keyword === "required" ? error.params.missingProperty
@@ -41,26 +62,70 @@ export function errorLocation(error: ErrorObject): string {
   return `$${error.instancePath}${suffix}`;
 }
 
-export function componentName(item: IconFnConfig["icons"][number]): string {
+export function componentName(item: DeclaredIconEntry): string {
   return typeof item === "string"
     ? item.split(/[:-]/).map((part) => part[0].toUpperCase() + part.slice(1)).join("")
     : item.name;
 }
 
-function validateComponentNames(icons: IconFnConfig["icons"], path: string): void {
+function validateStyleVariants(family: IconStyleVariants, location: string): void {
+  if (!Object.hasOwn(family.variants, family.default)) {
+    throw new Error(`${location}/default: "${family.default}" must be defined in variants`);
+  }
+}
+
+function validateComponentNames(icons: ConfiguredIcon[], path: string): void {
   const used = new Map<string, number>();
-  icons.forEach((item, index) => {
-    const name = componentName(item);
+  icons.forEach(({ entry, location: source }, index) => {
+    const name = componentName(entry);
     const location = `${path} $/icons/${index}`;
-    if (isIconStyleFamily(item) && !Object.hasOwn(item.variants, item.default)) {
-      throw new Error(`${location}/default: "${item.default}" must be defined in variants`);
-    }
+    if (isIconStyleFamily(entry)) validateStyleVariants(entry, source);
     if (!/^[A-Z]/.test(name)) throw new Error(`${location}: use a PascalCase name override for "${name}"`);
     // Component files share a namespace on case-insensitive filesystems.
     const key = name.toLowerCase();
     const previous = used.get(key);
     if (previous !== undefined) throw new Error(`${location}: duplicate component name "${name}" conflicts with $/icons/${previous}`);
     used.set(key, index);
+  });
+}
+
+function resolveConfiguredIcons({ icons, iconSets }: DeclaredIconFnConfig, path: string): ConfiguredIcon[] {
+  const location = `${path} $/iconSets`;
+  if (iconSets) {
+    for (const key of ["selected", "default"] as const) {
+      if (!Object.hasOwn(iconSets.mappings, iconSets[key])) {
+        throw new Error(`${location}/${key}: "${iconSets[key]}" must be defined in mappings`);
+      }
+    }
+    for (const [set, mapping] of Object.entries(iconSets.mappings)) {
+      for (const [name, entry] of Object.entries(mapping)) {
+        if (typeof entry !== "string") validateStyleVariants(entry, `${location}/mappings/${set}/${name}`);
+      }
+    }
+    for (const [name, entry] of Object.entries(iconSets.overrides ?? {})) {
+      if (typeof entry !== "string") validateStyleVariants(entry, `${location}/overrides/${name}`);
+    }
+  }
+  const selected = iconSets?.mappings[iconSets.selected];
+  const fallback = iconSets?.mappings[iconSets.default];
+  return icons.map((item, index) => {
+    const iconLocation = `${path} $/icons/${index}`;
+    if (typeof item === "string" || "icon" in item || isIconStyleFamily(item)) {
+      return { entry: item, location: iconLocation, logical: false };
+    }
+    const { name } = item;
+    const sources = [
+      [iconSets?.overrides?.[name], `${location}/overrides/${name}`],
+      [selected?.[name], `${location}/mappings/${iconSets?.selected}/${name}`],
+      [fallback?.[name], `${location}/mappings/${iconSets?.default}/${name}`],
+    ] as const;
+    for (const [mapping, source] of sources) {
+      if (mapping !== undefined) {
+        const entry = typeof mapping === "string" ? { name, icon: mapping } : { name, ...mapping };
+        return { entry, location: source, logical: true };
+      }
+    }
+    throw new Error(`${iconLocation}/name: no icon mapping for "${name}"`);
   });
 }
 
@@ -125,7 +190,7 @@ export function resolveOutputDirectory(base: string, outDir: string, location: s
   return directory;
 }
 
-export function validateConfig(config: unknown, path: string, configDir: string): asserts config is IconFnConfig {
+export function validateConfig(config: unknown, path: string, configDir: string): { config: DeclaredIconFnConfig; icons: ConfiguredIcon[] } {
   if (!validate(config)) {
     const details = validate.errors?.map((error) => `${errorLocation(error)}: ${error.message}`).join("\n") ?? "";
     throw new Error(`${path}: invalid IconFn config\n${details}`);
@@ -144,11 +209,13 @@ export function validateConfig(config: unknown, path: string, configDir: string)
       throw new Error(`${path} $/spriteUrl: use a relative path or an explicit HTTP(S) sprite URL without credentials, whitespace, or a fragment`);
     }
   }
-  validateComponentNames(config.icons, path);
+  const icons = resolveConfiguredIcons(config, path);
+  validateComponentNames(icons, path);
   config.targets.forEach(({ outDir }, index) => resolveOutputDirectory(configDir, outDir, `${path} $/targets/${index}/outDir`));
+  return { config, icons };
 }
 
-export function readConfigSnapshot(path: string): LoadedIconFnConfig & { file: string; contents: Buffer } {
+export function readConfigSnapshot(path: string) {
   let file: string;
   let contents: Buffer;
   let config: unknown;
@@ -161,20 +228,36 @@ export function readConfigSnapshot(path: string): LoadedIconFnConfig & { file: s
     throw new Error(`${path} $: ${message}`, { cause: error });
   }
   const configDir = dirname(file);
-  validateConfig(config, path, configDir);
-  return { config, configDir, file, contents };
+  return { ...validateConfig(config, path, configDir), configDir, file, contents };
 }
 
 /** Read and validate the JSON configuration without executing project code. */
 export function loadConfig(path: string): LoadedIconFnConfig {
+  const { config: { iconSets: _iconSets, ...config }, icons, configDir } = readConfigSnapshot(path);
+  return { config: { ...config, icons: icons.map(({ entry }) => entry) }, configDir };
+}
+
+/** Read name-only icon declarations and their set mappings. */
+export function loadDeclaredConfig(path: string): { config: DeclaredIconFnConfig; configDir: string } {
   const { config, configDir } = readConfigSnapshot(path);
   return { config, configDir };
 }
 
-export function iconReference(item: IconFnConfig["icons"][number]): string {
+export function iconReference(item: IconEntry): string {
   return typeof item === "string" ? item : isIconStyleFamily(item) ? item.variants[item.default] : item.icon;
 }
 
 export function iconReferences(item: IconEntry): string[] {
   return isIconStyleFamily(item) ? Object.values(item.variants) : [iconReference(item)];
+}
+
+export function iconBindings(icons: ConfiguredIcon[]): IconMappings {
+  const entries = icons.filter(({ logical }) => logical).map(({ entry }) => {
+    const binding = isIconStyleFamily(entry) ? {
+      default: entry.default,
+      variants: Object.fromEntries(Object.keys(entry.variants).sort().map((variant) => [variant, entry.variants[variant]])),
+    } : iconReference(entry);
+    return [componentName(entry), binding] as const;
+  });
+  return Object.fromEntries(entries.sort(([left], [right]) => left < right ? -1 : Number(left > right)));
 }

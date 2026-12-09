@@ -30,7 +30,8 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | Field | Meaning |
 | --- | --- |
 | `$schema` | Optional schema URL for editor validation and completion. |
-| `icons` | Icon references in `prefix:name` form, named icons with `icon` and `name`, or style families with `name`, `default`, and `variants`. |
+| `icons` | Exact references in `prefix:name` form, named icons with `icon` and `name`, style families with `name`, `default`, and `variants`, or logical names with only `name`. |
+| `iconSets` | App-defined artwork `mappings`, a `selected` set, a `default` set, and optional per-icon `overrides`. |
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
@@ -214,6 +215,38 @@ Instances within one Svelte root get distinct IDs automatically. If you combine
 independently server-rendered roots in one document, pass a distinct `idNamespace`
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
+
+## App icon names
+
+Use a name-only entry to keep the same component import or sprite name when
+changing sets. IconFn looks up the name in `overrides`, then the `selected`
+set, then the `default` set. Both sets must be declared in `mappings`.
+Each mapping supplies an exact reference or a style family with `default`
+and `variants`. A winning entry supplies the entire icon or family.
+
+```json
+{
+  "icons": [{ "name": "Bookmark" }, "lucide:house"],
+  "iconSets": {
+    "selected": "solar",
+    "default": "lucide",
+    "mappings": {
+      "lucide": { "Bookmark": "lucide:bookmark" },
+      "solar": { "Bookmark": "solar:bookmark-outline" }
+    }
+  },
+  "targets": [{ "framework": "react", "outDir": "src/icons" }]
+}
+```
+
+Change `selected` and rerun `iconfn generate` to update the artwork, lock and
+license files. Exact entries such as `lucide:house` keep their configured
+references. If a logical name has no mapping, generation reports the name
+and its position in `icons`.
+
+In the SDK, `loadConfig` exposes resolved entries through the existing
+`IconFnConfig` type. Use `loadDeclaredConfig` to read the original names and
+set mappings as `DeclaredIconFnConfig`.
 
 ## Style families
 

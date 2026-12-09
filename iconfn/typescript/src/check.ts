@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, iconReferences, isIconStyleFamily, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -61,8 +61,7 @@ export interface CheckResult {
   unknown: Location[];
 }
 
-function projectFiles(configDir: string, config: IconFnConfig, configPath: string): string[] {
-  const include = config.check?.include ?? defaultIncludes;
+function projectFiles(configDir: string, configPath: string, include = defaultIncludes): string[] {
   for (const entry of include) {
     const pattern = entry.replace(/^!/, "");
     if (!pattern || /^(?:[A-Za-z]:|\/)|[\\\u0000]|(?:^|[\/{,])\.\.(?:$|[\/,}])/.test(pattern)) {
@@ -87,12 +86,12 @@ function lineNumbers(source: string): Uint32Array {
 }
 
 export function checkIcons(configPath: string): CheckResult {
-  const { config, configDir } = loadConfig(configPath);
+  const { config, icons, configDir } = readConfigSnapshot(configPath);
   const components = new Map<string, string>();
   const iconsByRef = new Map<string, Set<string>>();
-  for (const icon of config.icons) {
+  for (const { entry: icon, logical } of icons) {
     const name = componentName(icon);
-    const usage = isIconStyleFamily(icon) ? name : iconReference(icon);
+    const usage = logical || isIconStyleFamily(icon) ? name : iconReference(icon);
     components.set(name, usage);
     for (const ref of iconReferences(icon)) {
       const candidates = iconsByRef.get(ref) ?? new Set<string>();
@@ -109,7 +108,7 @@ export function checkIcons(configPath: string): CheckResult {
   const used = new Set<string>();
   const require = createRequire(join(configDir, "iconfn.config.json"));
   let svelte: typeof import("svelte/compiler") | undefined;
-  for (const file of projectFiles(configDir, config, configPath)) {
+  for (const file of projectFiles(configDir, configPath, config.check?.include)) {
     const extension = extname(file).toLowerCase();
     if (!supported.has(extension)) continue;
     const path = realpathSync.native(join(configDir, file));
