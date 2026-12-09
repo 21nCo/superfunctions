@@ -115,7 +115,8 @@ function scanRequire(
     return;
   }
   const binding = parent?.type === "VariableDeclarator" && parent.init === expression ? syntax(parent.id)
-    : parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.right === expression ? syntax(parent.left) : undefined;
+    : (parent?.type === "AssignmentPattern" || (parent?.type === "AssignmentExpression" && parent.operator === "=")) &&
+      parent.right === expression ? syntax(parent.left) : undefined;
   if (binding?.type === "ObjectPattern") {
     for (const item of items(binding.properties)) {
       const property = syntax(item);
@@ -123,7 +124,9 @@ function scanRequire(
       const name = property.computed ? staticSpecifier(property.key) : identifier(property.key) ?? stringLiteral(property.key);
       use(property, name);
     }
-    if (parent?.type === "AssignmentExpression" && container?.type !== "ExpressionStatement") use(node);
+    const discarded = container?.type === "ExpressionStatement" ||
+      (container?.type === "UnaryExpression" && container.operator === "void");
+    if (parent?.type === "AssignmentExpression" && !discarded) use(node);
     return;
   }
   use(node);
@@ -478,8 +481,7 @@ export function scanIconSource(
     }
   }
   for (const { node, expression, scope, source, parent, container } of requires) {
-    if (!bindingScope(scope, "require")) scanRequire(node, expression, parent, container, source, emit);
-    else if (!bindingScope(scope, "require", false)) emit({ kind: "import", offset: offset(node) });
+    if (!bindingScope(scope, "require", false)) scanRequire(node, expression, parent, container, source, emit);
   }
   // Learn explicit configured props from the same component binding in this
   // file. A spread on an unobserved component is unrelated to icon usage.

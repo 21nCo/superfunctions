@@ -553,7 +553,7 @@ ${source}
     file(path, [
       "namespace Consumer {",
       "  namespace require { export const enum Flags { A } }",
-      "  require('$lib/' + 'icons').Maybe;",
+      "  const { iconSizes } = require('$lib/' + 'sprite');",
       "}",
       "(require('$lib/' + 'icons') as any).Missing;",
       "require(('$lib/' + 'icons') as string).TestHouse;",
@@ -565,13 +565,17 @@ ${source}
         { file: path, line: 5, kind: "import", name: "Missing" },
         { file: path, line: 7, kind: "import", name: "AlsoMissing" },
       ],
-      unused: [],
-      unknown: [{ file: path, line: 3, kind: "import" }],
+      unused: ["test:arrow", "test:star", "test:unused"],
+      unknown: [],
     });
   });
 
-  it("keeps unused results when a cast discards a destructured assignment", async () => {
-    file("src/discarded.ts", "let TestHouse; (({ TestHouse } = require('$lib/' + 'icons')) as unknown);");
+  it.each([
+    "let TestHouse; (({ TestHouse } = require('$lib/' + 'icons')) as unknown);",
+    "let TestHouse; void ({ TestHouse } = require('$lib/' + 'icons'));",
+    "function render({ TestHouse } = require('$lib/' + 'icons')) { return TestHouse; }",
+  ])("keeps unused results for a named destructure in %s", async (source) => {
+    file("src/destructure.ts", source);
     expect(await run("--json")).toBe(0);
     expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
   });
