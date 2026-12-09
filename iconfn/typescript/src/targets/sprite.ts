@@ -2,6 +2,7 @@ import { generatedBy, svgAttribution } from "../generate/headers.js";
 import type { Emitter } from "./index.js";
 import { reactSpriteComponent } from "./sprite-react.js";
 import { svelteSpriteComponent } from "./sprite-svelte.js";
+import { interactionFiles } from "./interaction.js";
 
 export function symbolName(name: string): string {
   return name.replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
@@ -50,14 +51,15 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     contents: [
       `// ${generatedBy}`,
       'import type { IconName } from "./index.js";',
+      'import { findVariant } from "./iconfn-interaction.js";',
       `const variants = ${JSON.stringify(families, null, 2)} as const;`,
-      "export type IconVariant = { name: IconName; variant?: never } | {",
-      "  [Name in keyof typeof variants]: { name: Name; variant: keyof (typeof variants)[Name] };",
+      "type States<Variant = never> = { variant?: Variant; hoverVariant?: Variant; activeVariant?: Variant };",
+      "export type IconVariant = ({ name: IconName } & States) | {",
+      "  [Name in keyof typeof variants]: { name: Name } & States<keyof (typeof variants)[Name]>;",
       "}[keyof typeof variants];",
-      "export function resolveSymbol(name: IconName, variant?: string): string {",
-      "  if (!Object.prototype.hasOwnProperty.call(variants, name)) return name;",
-      "  const family = (variants as Readonly<Record<string, Readonly<Record<string, string>>>>)[name];",
-      "  return family && variant && Object.prototype.hasOwnProperty.call(family, variant) ? family[variant] ?? name : name;",
+      "export function findSymbol(name: IconName, variant?: string): string | undefined {",
+      "  const family = findVariant<Readonly<Record<string, string>>>(variants, name);",
+      "  return family ? findVariant(family, variant) : undefined;",
       "}",
       "",
     ].join("\n"),
@@ -66,6 +68,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     { path: "sprite.svg", contents: svg },
     { path: "index.ts", contents: index },
     ...variants,
+    ...(hasFamilies ? interactionFiles(icons) : []),
     { path: "Icon.tsx", contents: reactSpriteComponent(hasFamilies) },
     { path: "Icon.svelte", contents: svelteSpriteComponent(hasFamilies) },
   ];

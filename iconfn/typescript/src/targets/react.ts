@@ -1,6 +1,7 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
+import { interactionFiles } from "./interaction.js";
 import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
@@ -28,17 +29,18 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
     'import * as React from "react";',
     'import type { IconProps } from "./types.js";',
+    ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
     styles?.declaration ?? (withIds
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
       : `const body = ${JSON.stringify(icon.body)};`),
-    ...(styles ? [`type Props = IconProps & { ${styles.prop} };`] : []),
+    ...(styles ? [`type Props = IconProps & { ${styles.props.join(" ")} };`] : []),
     "",
     sizeLookup,
     strokeLookup,
     "",
     `const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, ${styles ? "Props" : "IconProps"}>(function renderIcon(`,
-    `  { ${styles ? `variant = ${styles.default}, ` : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },`,
+    `  { ${styles ? `variant = ${styles.default}, hoverVariant, activeVariant, ` : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },`,
     "  ref,",
     ") {",
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
@@ -48,7 +50,10 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     ] : styles ? ["  const body = selected.parts[0];"] : []),
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
-    ...(styles && hasTokenStroke ? ["  const tokenWidth = selected.tokenStroke ? strokeToken : undefined;"] : []),
+    ...(styles ? [
+      `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
+      ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
+    ] : []),
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
     "  return (",
     "    <svg",
@@ -56,19 +61,25 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "      ref={ref}",
     '      xmlns="http://www.w3.org/2000/svg"',
     ...((styles?.hasXlink ?? icon.body.includes("xlink:href=")) ? ['      xmlnsXlink="http://www.w3.org/1999/xlink"'] : []),
-    `      viewBox={props.viewBox ?? ${styles ? "selected.viewBox" : `"0 0 ${icon.width} ${icon.height}"`}}`,
+    `      viewBox={${styles ? "props.viewBox ?? (interaction ? undefined : selected.viewBox)" : `props.viewBox ?? "0 0 ${icon.width} ${icon.height}"`}}`,
+    ...(styles ? [
+      "      data-iconfn-interaction={interaction?.flags}",
+      "      data-iconfn-ratio={interaction?.aspectRatio}",
+      "      data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}",
+      "      preserveAspectRatio={interaction && props.viewBox == null ? undefined : props.preserveAspectRatio}",
+    ] : []),
     "      width={width === undefined ? iconSize : width}",
     "      height={height === undefined ? iconSize : height}",
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
-      `      strokeWidth={${tokenWidth} ?? props.strokeWidth}`,
+      `      strokeWidth={${styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth} ?? props.strokeWidth}`,
       `      style={${tokenWidth} ? { ...props.style, "${strokeProperty}": ${tokenWidth} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',
     '      focusable={title ? props.focusable : "false"}',
     "      tabIndex={title ? tabIndex : undefined}",
-    '      dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + body }}',
+    `      dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + ${styles ? "(interaction?.markup ?? body)" : "body"} }}`,
     "    />",
     "  );",
     "});",
@@ -81,6 +92,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
 export const emitReact: Emitter = (icons) => {
   return [
     ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon) })),
+    ...(icons.some(({ family }) => family) ? interactionFiles(icons) : []),
     { path: "types.ts", contents: types },
     {
       path: "index.ts",
