@@ -56,10 +56,11 @@ export async function startAuthProvider() {
     const grantError = (error = "invalid_grant", status = 400) => {
       json({ error, error_description: initialRefreshToken }, status);
     };
-    const tokens = (accessToken: string, grant: TestGrant, includeRefreshToken = true, overrides = {}) => {
+    const tokens = (accessToken: string, grant: TestGrant, includeRefreshToken = true, overrides: Record<string, unknown> = {}) => {
       const lifetime = "expires_in" in overrides ? overrides.expires_in : 60;
       const expiresAt = typeof lifetime === "number" && lifetime > 0 ? state.now() + lifetime * 1000 : Infinity;
-      accessGrants.set(accessToken, { grant, expiresAt });
+      // A reissued bearer gets the new lifetime.
+      accessGrants.set(typeof overrides.access_token === "string" ? overrides.access_token : accessToken, { grant, expiresAt });
       if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
         access_token: accessToken, refresh_token: includeRefreshToken ? grant.refreshToken : undefined,

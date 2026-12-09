@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createCredentialStore, MissingProfileError, type CredentialProfile } from "../credentials.js";
 import type { StoreAppPathsOptions } from "../store-options.js";
-import { CliAuthError, isBearer, isOpaqueCredential, isScopes, requireObject, type OAuthClient, type OAuthCredentials, type OAuthTokens } from "./oauth.js";
+import {
+  CliAuthError, isBearer, isOpaqueCredential, isScopes, monotonicMilliseconds, requireObject, type OAuthClient,
+  type OAuthCredentials, type OAuthTokens,
+} from "./oauth.js";
 import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
@@ -19,8 +22,28 @@ interface StagedGrant {
   id: string;
   profile: CredentialProfile;
   wasActive?: true;
-  /** Superseded bearers of the installed grant, revoked only at logout or after the grant fails. */
-  retained?: true;
+  /** A superseded bearer of the installed grant, revoked only at logout or once the grant ends.
+   * The state keeps its non-secret identity so no decision depends on reading the native value. */
+  retained?: RetainedBearer;
+}
+
+export interface RetainedBearer {
+  issuer: string;
+  clientId: string;
+  hash: string;
+  expiryTick?: number;
+}
+
+const hashPattern = /^[A-Za-z0-9_-]{43}$/u;
+
+export function tokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("base64url");
+}
+
+function isRetainedBearer(value: unknown): value is RetainedBearer {
+  const { issuer, clientId, hash, expiryTick } = requireObject(value);
+  return typeof issuer === "string" && typeof clientId === "string" && typeof hash === "string" && hashPattern.test(hash) &&
+    (expiryTick === undefined || Number.isSafeInteger(expiryTick));
 }
 
 export interface CliAuthKeychain {
@@ -67,7 +90,7 @@ function readCleanupProfile(key: string): StoredProfile {
     if (!Array.isArray(pending) || !pending.every((value): value is StagedGrant => {
       const entry = requireObject(value);
       return typeof entry.id === "string" && isActiveProfile(entry.profile) &&
-        (entry.wasActive === undefined || entry.wasActive === true) && (entry.retained === undefined || entry.retained === true);
+        (entry.wasActive === undefined || entry.wasActive === true) && (entry.retained === undefined || isRetainedBearer(entry.retained));
     }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
     const liveKeys = [active, ...pending.map(({ profile }) => profile)]
       .filter((profile) => profile?.backend === keychainBackend).map((profile) => profile?.key);
@@ -135,7 +158,7 @@ function storedSession(value: string): Session {
         (accessExpiryTick === undefined || (typeof accessExpiryTick === "number" && Number.isSafeInteger(accessExpiryTick))) &&
         isScopes(scopes) && (account === null || typeof account === "string") &&
         (previousAccessTokenHash === undefined ||
-          (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
+          (typeof previousAccessTokenHash === "string" && hashPattern.test(previousAccessTokenHash))) &&
         (refreshPending === undefined || refreshPending === true) &&
         (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken))) &&
         (cleanupBearers === undefined || isCleanupBearers(cleanupBearers))) {
@@ -301,14 +324,10 @@ export function createSessionStore(
     const state = readState();
     const entry = stagedGrant(state, id);
     if (value) {
-      // Credentials left after a revocation attempt are ordinary cleanup that login retries.
-      const released = entry.retained === true;
-      delete entry.retained;
       const encoded = JSON.stringify(value);
       if (entry.profile.backend === keychainBackend) {
         try {
           await useKeychain((backend) => backend.set(service, entry.profile.key, encoded));
-          if (released) await writeState(state);
           return;
         } catch {
           // A private file copy supersedes the native entry only after it commits.
@@ -343,13 +362,13 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async stage(grant: CleanupGrant, { preserveBackend = false, retained = false } = {}) {
+    async stage(grant: CleanupGrant, { preserveBackend = false, retained }: { preserveBackend?: boolean; retained?: RetainedBearer } = {}) {
       const state = readState();
       const value = JSON.stringify(grant);
       const useFile = preserveBackend && state.active?.backend === fileBackend;
       const backend = useFile ? undefined : await resolveKeychain();
       const id = randomUUID();
-      const flags = retained ? { retained: true as const } : {};
+      const flags = retained ? { retained } : {};
       if (backend && await keychainEntryMissing(id)) {
         const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id }, ...flags };
         state.pending.push(entry);
@@ -367,11 +386,29 @@ export function createSessionStore(
       await writeState(state);
       return id;
     },
-    async install(id: string, { retainPrevious = false, signal }: { retainPrevious?: boolean; signal?: AbortSignal } = {}) {
+    /** One write installs the grant and updates retained bearers: expired records are pruned, a
+     * reissued bearer's record moves to its later deadline (extend), and release turns the replaced
+     * grant's records into ordinary cleanup. */
+    async install(id: string, { retainPrevious = false, release = false, extend, signal }: {
+      retainPrevious?: boolean;
+      release?: boolean;
+      extend?: { id: string; expiryTick?: number };
+      signal?: AbortSignal;
+    } = {}) {
       const state = readState();
       const entry = stagedGrant(state, id);
       const previous = retainPrevious && state.active ? retiredGrant(state.active) : undefined;
-      state.pending = state.pending.filter((candidate) => candidate !== entry);
+      const now = monotonicMilliseconds();
+      state.pending = state.pending.filter((candidate) => {
+        const tick = candidate.id === extend?.id ? extend.expiryTick : candidate.retained?.expiryTick;
+        if (candidate.retained && tick !== undefined && tick <= now) retire(state, candidate.profile);
+        else if (candidate !== entry) return true;
+        return false;
+      });
+      for (const candidate of state.pending) {
+        if (release) delete candidate.retained;
+        else if (candidate.retained && candidate.id === extend?.id) candidate.retained.expiryTick = extend.expiryTick;
+      }
       if (previous) state.pending.push(previous);
       else retire(state, state.active);
       state.active = entry.profile;
@@ -385,10 +422,18 @@ export function createSessionStore(
       await writeState({ ...state, active: undefined, pending: [grant, ...state.pending] });
       return grant.id;
     },
-    pendingIds(kind: "all" | "cleanup" | "retained" = "all") {
-      return readState().pending
-        .filter(({ retained }) => kind === "all" || (kind === "retained") === (retained === true))
-        .map(({ id }) => id);
+    pendingIds(kind: "all" | "cleanup" = "all") {
+      return readState().pending.filter(({ retained }) => kind === "all" || !retained).map(({ id }) => id);
+    },
+    retainedBearers() {
+      return readState().pending.flatMap(({ id, retained }) => retained ? [{ id, ...retained }] : []);
+    },
+    /** The grant has ended: one write turns its retained bearers into ordinary cleanup. */
+    async releaseRetained() {
+      const state = readState();
+      if (!state.pending.some(({ retained }) => retained)) return;
+      for (const entry of state.pending) delete entry.retained;
+      await writeState(state);
     },
     readStaged(id: string) {
       const entry = stagedGrant(readState(), id);

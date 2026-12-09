@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import type { CredentialProfile } from "../credentials.js";
 import { browserGrant, openSystemBrowser } from "./browser.js";
 import { deviceGrant, type DevicePrompt, type GrantOptions } from "./device.js";
 import {
@@ -9,8 +7,8 @@ import {
 } from "./oauth.js";
 import { storeError } from "./session-lock.js";
 import {
-  createSessionStore, KeychainAccessError, type CleanupBearer, type CleanupGrant, type CliAuthKeychain,
-  type ReportCleanup, type Session,
+  createSessionStore, KeychainAccessError, tokenHash, type CleanupBearer, type CleanupGrant, type CliAuthKeychain,
+  type ReportCleanup, type RetainedBearer, type Session,
 } from "./session-store.js";
 
 export { CliAuthError } from "./oauth.js";
@@ -82,10 +80,6 @@ function writeDevicePrompt({ verificationUri, userCode }: DevicePrompt): void {
   process.stderr.write(`Open ${verificationUri} and enter the code ${userCode}.\n`);
 }
 
-function tokenHash(token: string): string {
-  return createHash("sha256").update(token).digest("base64url");
-}
-
 function sameGrant(previous: Session, next: Session): boolean {
   if (previous.issuer !== next.issuer || previous.clientId !== next.clientId) return false;
   return previous.refreshToken !== undefined
@@ -100,6 +94,8 @@ const revocationWarnings = {
 
 type RevocationWarning = keyof typeof revocationWarnings;
 type StagedCleanupGrant = { id: string; grant: CleanupGrant };
+/** The installed grant, with the journaled identities of its retained bearers. */
+type ProtectedGrant = CleanupGrant & { retained?: readonly RetainedBearer[] };
 const unreadableSession = () => new CliAuthError(
   "revocation_unavailable", "The previous keychain session could not be read. Its OAuth grant may remain active.",
 );
@@ -124,7 +120,7 @@ async function revokeGrant(
   fetcher: typeof fetch,
   grant: CleanupGrant,
   endpointsFor: (issuer: string) => Promise<OAuthEndpoints>,
-  protectedGrant?: CleanupGrant,
+  protectedGrant?: ProtectedGrant,
 ) {
   const { issuer, clientId, accessToken, refreshToken, cleanupBearers = [] } = grant;
   const sharedRefreshToken = protectedGrant?.issuer === issuer && protectedGrant.clientId === clientId &&
@@ -134,7 +130,9 @@ async function revokeGrant(
     const { issuer, clientId, accessToken } = protectedGrant;
     protectedBearers.push({ issuer, clientId, accessToken });
   }
-  const isProtected = (bearer: CleanupBearer) => protectedBearers.some((saved) => sameBearer(saved, bearer));
+  const isProtected = (bearer: CleanupBearer) => protectedBearers.some((saved) => sameBearer(saved, bearer)) ||
+    (protectedGrant?.retained ?? []).some((saved) => saved.issuer === bearer.issuer && saved.clientId === bearer.clientId &&
+      saved.hash === tokenHash(bearer.accessToken));
   let warning: RevocationWarning | undefined;
 
   async function revoke(issuer: string, clientId: string, token: string, hint: "access_token" | "refresh_token") {
@@ -258,55 +256,44 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
 
   /** Journal a still-live superseded bearer for logout in its own entry, so the active
    * native value keeps its sign-in size. Never revoke it here: revoking a bearer can
-   * revoke its whole grant (RFC 7009). Entries whose bearers have expired are pruned. */
+   * revoke its whole grant (RFC 7009). The install write prunes expired records and moves
+   * a reissued bearer's record to its later deadline (extend). */
   async function retainSupersededBearer(previous: Session, nextAccessToken: string, preserveBackend = false) {
-    const now = monotonicMilliseconds();
-    const isLive = ({ accessExpiryTick }: CleanupBearer) => accessExpiryTick === undefined || accessExpiryTick > now;
     const { issuer, clientId, accessToken, accessExpiryTick } = previous;
-    const bearer = { issuer, clientId, accessToken, accessExpiryTick };
-    const next = { issuer, clientId, accessToken: nextAccessToken };
-    let held = !isLive(bearer) || accessToken === nextAccessToken;
-    const reissuedIds: string[] = [];
-    for (const id of store.pendingIds("retained")) {
-      // An unreadable entry stays for logout, which reports what it cannot revoke.
-      const saved = (await store.readStaged(id).catch(() => undefined))?.cleanupBearers;
-      if (saved && !saved.some(isLive)) await store.saveStaged(id, undefined).catch(() => undefined);
-      // A bearer that becomes current again is retained with its new deadline once superseded.
-      // Drop its old record only after the replacement commits (dropReissued).
-      else if (saved && !saved.some((entry) => isLive(entry) && !sameBearer(entry, next))) reissuedIds.push(id);
-      else held ||= saved?.some((entry) => isLive(entry) && sameBearer(entry, bearer)) ?? false;
+    if (accessToken === nextAccessToken || (accessExpiryTick !== undefined && accessExpiryTick <= monotonicMilliseconds())) return {};
+    const hash = tokenHash(accessToken);
+    const saved = store.retainedBearers().find((entry) => entry.issuer === issuer && entry.clientId === clientId && entry.hash === hash);
+    if (saved) {
+      const covered = saved.expiryTick === undefined || (accessExpiryTick !== undefined && saved.expiryTick >= accessExpiryTick);
+      return covered ? {} : { extend: { id: saved.id, expiryTick: accessExpiryTick } };
     }
-    const retainedId = held ? undefined
-      : await store.stage({ issuer, clientId, cleanupBearers: [bearer] }, { preserveBackend, retained: true });
-    const dropReissued = async () => {
-      for (const id of reissuedIds) await store.saveStaged(id, undefined).catch(() => undefined);
-    };
-    return { retainedId, dropReissued };
+    const retainedId = await store.stage(
+      { issuer, clientId, cleanupBearers: [{ issuer, clientId, accessToken, accessExpiryTick }] },
+      { preserveBackend, retained: { issuer, clientId, hash, expiryTick: accessExpiryTick } },
+    );
+    return { retainedId };
   }
 
-  /** Extend the installed grant's protection to its journaled logout-only bearers. */
-  async function withRetainedBearers(grant: CleanupGrant | undefined, scanned?: ReadonlyMap<string, CleanupGrant>) {
-    if (!grant) return grant;
-    const copies = [...(scanned?.values() ?? [])];
-    const cleanupBearers = [grant, ...copies].flatMap((saved) => saved.cleanupBearers ?? []);
+  /** Protect the installed grant and its retained bearers, identified from the journal state.
+   * An unreadable journal leaves the copies this operation already read protected. */
+  function protect(grant: CleanupGrant | undefined, copies?: ReadonlyMap<string, CleanupGrant>): ProtectedGrant | undefined {
+    if (!grant) return;
+    const cleanupBearers = [grant, ...(copies?.values() ?? [])].flatMap((saved) => saved.cleanupBearers ?? []);
+    let retained: RetainedBearer[] | undefined;
     try {
-      for (const id of store.pendingIds("retained")) {
-        if (scanned?.has(id)) continue;
-        const saved = await store.readStaged(id).catch(() => undefined);
-        cleanupBearers.push(...(saved?.cleanupBearers ?? []));
-      }
+      retained = store.retainedBearers();
     } catch {
-      // An unreadable journal leaves only the bearers already in memory protected.
+      // Keep the in-memory protection.
     }
-    return { ...grant, cleanupBearers };
+    return { ...grant, cleanupBearers, retained };
   }
 
   async function revokeStagedGrants({ protectedGrant, known, cachedGrant, sweep, scannedGrants }: {
-    protectedGrant?: CleanupGrant;
+    protectedGrant?: ProtectedGrant;
     known?: { issuer: string; endpoints: OAuthEndpoints };
     cachedGrant?: StagedCleanupGrant;
-    /** Login sweeps cleanup entries only; retained bearers wait for logout or a failed grant. */
-    sweep?: "all" | "cleanup" | "retained";
+    /** Login sweeps cleanup entries only; retained bearers wait for logout or the end of their grant. */
+    sweep?: "all" | "cleanup";
     /** Journal entries this operation already read, revoked from memory instead of a second read. */
     scannedGrants?: ReadonlyMap<string, CleanupGrant>;
   }) {
@@ -403,6 +390,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         let previous: Awaited<ReturnType<typeof loadForSessionChange>> = undefined;
         let previousId: string | undefined;
         let retainedId: string | undefined;
+        let shared = false;
         let priorEndpoints: OAuthEndpoints | undefined;
         const scannedGrants = new Map<string, CleanupGrant>();
         const scannedRetained = new Map<string, CleanupGrant>();
@@ -413,7 +401,8 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           checkCancellation(signal);
           if (error || !session || !staged) throw error;
           const priorGrants: CleanupGrant[] = previousSession ? [previousSession] : [];
-          const retainedIds = new Set(store.pendingIds("retained"));
+          const retainedRecords = store.retainedBearers();
+          const retainedIds = new Set(retainedRecords.map(({ id }) => id));
           for (const id of store.pendingIds()) {
             if (id === staged.id) continue;
             try {
@@ -428,14 +417,19 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             checkCancellation(signal);
           }
           const previousCredentials = priorGrants.flatMap((grant) => [grant, ...(grant.cleanupBearers ?? [])]);
+          // Retained bearers are screened by their journaled hash, so an unreadable native entry cannot leak.
+          const screenedHashes = new Set(retainedRecords.map(({ hash }) => hash));
+          if (previousSession?.previousAccessTokenHash) screenedHashes.add(previousSession.previousAccessTokenHash);
+          const echoesRetained = (text: string) =>
+            [text, ...text.split(/[^A-Za-z0-9._~+/=-]+/u)].some((part) => part && screenedHashes.has(tokenHash(part)));
           const scopeText = session.scopes.join(" ");
-          if (previousCredentials.some((credentials) => includesCredential(scopeText, credentials))) {
+          if (echoesRetained(scopeText) || previousCredentials.some((credentials) => includesCredential(scopeText, credentials))) {
             throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
           }
           if (options.resolveAccount) {
             try {
               const account = await options.resolveAccount({ issuer, accessToken: session.accessToken, signal });
-              if (account !== null && (typeof account !== "string" ||
+              if (account !== null && (typeof account !== "string" || echoesRetained(account) ||
                   [session, ...previousCredentials].some((credentials) => includesCredential(account, credentials)))) {
                 throw new Error();
               }
@@ -446,27 +440,27 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             }
             checkCancellation(signal);
           }
-          const shared = previousSession !== undefined && sameGrant(previousSession, session);
+          shared = previousSession !== undefined && sameGrant(previousSession, session);
           if (previousSession && !shared && previousSession.issuer !== issuer) {
             priorEndpoints = await discover(fetcher, previousSession.issuer, signal).catch(() => undefined);
             checkCancellation(signal);
           }
-          if (previousSession?.cleanupBearers) session.cleanupBearers = previousSession.cleanupBearers;
-          const retention = previousSession && shared
+          if (shared && previousSession?.cleanupBearers) session.cleanupBearers = previousSession.cleanupBearers;
+          const retention = shared && previousSession
             ? await retainSupersededBearer(previousSession, session.accessToken) : undefined;
           retainedId = retention?.retainedId;
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(staged.id, session);
           checkCancellation(signal);
           const retainPrevious = previousSession ? !shared : previous?.keychainUnreadable;
-          previousId = await store.install(staged.id, { retainPrevious, signal });
-          await retention?.dropReissued();
+          // A replaced grant's retained bearers become cleanup in the install write.
+          previousId = await store.install(staged.id, { retainPrevious, release: !shared, extend: retention?.extend, signal });
         } catch (loginError) {
           // The installed session still holds this bearer, so drop the entry without revoking it.
           if (retainedId) await store.saveStaged(retainedId, undefined).catch(() => undefined);
           if (staged || unstaged) {
             let warning: RevocationWarning | undefined;
             let remaining: CleanupGrant | undefined;
-            const protectedGrant = await withRetainedBearers(previousSession, scannedRetained);
+            const protectedGrant = protect(previousSession, scannedRetained);
             if (protectionUnreadable) {
               warning = "revocation_unavailable";
               remaining = unstaged;
@@ -490,11 +484,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           throw unstaged ? error : loginError;
         }
         const { warning } = await revokeStagedGrants({
-          protectedGrant: await withRetainedBearers(session, scannedRetained),
+          protectedGrant: protect(session, shared ? scannedRetained : undefined),
           known: priorEndpoints && previousSession ? { issuer: previousSession.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
           cachedGrant: previousId && previousSession ? { id: previousId, grant: previousSession } : undefined,
           sweep: "cleanup",
-          scannedGrants,
+          scannedGrants: shared ? scannedGrants : new Map([...scannedGrants, ...scannedRetained]),
         });
         if (previous && !previousSession && !previous.keychainUnreadable) reportCleanup(unreadableSession());
         const cleanup = revocationError(warning);
@@ -517,12 +511,15 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         if (Date.now() < session.refreshAfter && session.accessToken !== rejectedToken) return session.accessToken;
         async function clearUnrenewableSession(endpoints?: OAuthEndpoints): Promise<never> {
           const known = endpoints && { issuer: session.issuer, endpoints };
+          // The grant cannot be renewed: before any revocation, one write turns its retained
+          // bearers into cleanup that re-login retries. If it fails, the next install releases them.
+          let storeFailed = false;
+          await store.releaseRetained().catch(() => { storeFailed = true; });
           const { warning, remaining } = await revokeGrant(fetcher, session, revocationEndpoints(known));
-          // The grant cannot be renewed, so its retained bearers no longer need protection.
-          const retained = await revokeStagedGrants({ known, sweep: "retained" });
+          const retained = await revokeStagedGrants({ known, sweep: "all" });
           const cleanup = revocationError(warning === "revocation_unavailable" ? warning : retained.warning ?? warning);
           if (cleanup) reportCleanup(cleanup);
-          let storeFailed = retained.journalWriteFailed;
+          storeFailed ||= retained.journalWriteFailed;
           try {
             if (remaining) {
               const id = await store.stageActive();
@@ -570,8 +567,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           if (error || !staged || !replacement) throw error;
           const retention = await retainSupersededBearer(session, replacement.accessToken, true);
           retainedId = retention.retainedId;
-          await store.install(staged.id);
-          await retention.dropReissued();
+          await store.install(staged.id, { extend: retention.extend });
         } catch (refreshError) {
           // The saved session still holds the superseded bearer, so drop its entry without revoking it.
           if (retainedId) await store.saveStaged(retainedId, undefined).catch(() => undefined);
@@ -580,7 +576,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             // The saved, unusable session still owns the superseded bearer. Retained entries stay for logout.
             const { issuer, clientId, accessToken, cleanupBearers } = session;
             warning = (await revokeStagedGrants({
-              protectedGrant: await withRetainedBearers({
+              protectedGrant: protect({
                 issuer, clientId, cleanupBearers,
                 accessToken: staged.grant.accessToken === accessToken ? undefined : accessToken,
               }),
@@ -589,7 +585,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             })).warning;
           } else if (unstaged) {
             const { warning: unstagedWarning, remaining } = await revokeGrant(
-              fetcher, unstaged, async () => endpoints, await withRetainedBearers(session),
+              fetcher, unstaged, async () => endpoints, protect(session),
             );
             warning = unstagedWarning;
             if (remaining) await store.stage(remaining).catch(() => undefined);
