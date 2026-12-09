@@ -10,6 +10,7 @@ function stateRules(host: string, state: "hover" | "active") {
 }
 
 const statesCss = [
+  'svg[data-iconfn-interaction] > svg[data-iconfn-state]{width:100%;height:100%}',
   'svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}',
   stateRules("button:focus-visible", "hover"),
   "@media (hover:hover){" + stateRules("button:hover", "hover") + "}",

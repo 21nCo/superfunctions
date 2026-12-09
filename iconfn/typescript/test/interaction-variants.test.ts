@@ -46,6 +46,7 @@ it("generates ordered native button states while keeping the single-symbol path"
     expect(sprite.flags).toBe("hover active");
     const css = read("sprite/iconfn-interaction.css");
     expect(css).toContain("@layer iconfn-layout {");
+    expect(css).toContain('svg[data-iconfn-interaction] > svg[data-iconfn-state]{width:100%;height:100%}');
     expect(css).toContain('svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}');
     expect(css.indexOf('button:focus-visible > svg[data-iconfn-interaction~="hover"]')).toBeGreaterThan(0);
     expect(css.indexOf("button:hover > svg")).toBeGreaterThan(0);
