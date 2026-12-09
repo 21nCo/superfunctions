@@ -7,7 +7,7 @@ import {
 } from './sqlite-inspection-fixture.mjs';
 
 const hideDdl = [/SELECT sql FROM/g, 'SELECT NULL FROM'];
-const unverifiedForeignKeys = 'Could not confirm that the SQLite table has no foreign keys';
+const unverifiedForeignKeys = 'Could not verify complete SQLite foreign-key metadata';
 const unverifiedCatalogOrder = 'Could not verify the SQLite catalog lookup order';
 
 function rewriteQuery(query, ...replacements) {
@@ -157,9 +157,11 @@ test('uses native SQLite lookup for case-variant table and catalog names', async
 
   const hiddenName = [/pragma_table_list\(r\.name\)/g,
     '(SELECT NULL AS name, schema, type, ncol FROM pragma_table_list(r.name))'];
-  const redacted = rewriteQuery(captured, hiddenName);
-  await assert.rejects(readSqliteModel(redacted, unqualified),
-    { message: 'Could not confirm absence in the SQLite catalogs' });
+  const redacted = rewriteQuery(captured, hiddenName, [/COLLATE NOCASE/gi, 'COLLATE BINARY']);
+  for (const mapping of [qualified, unqualified]) {
+    await assert.rejects(readSqliteModel(redacted, mapping),
+      { message: 'Could not confirm absence in the SQLite catalogs' });
+  }
   assertNoCollation(statements);
 });
 
@@ -196,22 +198,27 @@ test('fails if a temp table shadows the selected table between metadata reads', 
     { message: 'SQLite table resolution changed during inspection' });
 });
 
-test('rejects missing SQLite metadata and keeps hidden target columns unresolved', async (t) => {
+test('rejects missing and incomplete SQLite metadata', async (t) => {
   const bomTable = 'bom_reference';
   const { query } = openNodeSqlite(t, [...seedStatements, `
     CREATE TABLE ${bomTable} (id INTEGER PRIMARY KEY, parent INTEGER,
       FOREIGN KEY (parent) \uFEFFREFERENCES ${bomTable}(id) ON DELETE RESTRICT);
+    CREATE TABLE implicit_composite (a INTEGER, b INTEGER, ref_a INTEGER, ref_b INTEGER,
+      PRIMARY KEY (a, b), FOREIGN KEY (ref_a, ref_b) REFERENCES implicit_composite);
     CREATE INDEX missing ON ${bomTable}(parent);
     ATTACH ':memory:' AS "aux?";
     CREATE TABLE "aux?".attached_only (id INTEGER PRIMARY KEY);
   `]);
   const restrict = await readSqliteModel(query, { table: bomTable, columns: {} });
   assert.equal(restrict.inspection.foreignKeys[0].onDelete, 'RESTRICT');
+  const implicit = await readSqliteModel(query, { table: 'implicit_composite', columns: {} });
+  assert.deepEqual(implicit.inspection.foreignKeys[0].targetColumns, [null, null]);
   assert.deepEqual(await readSqliteModel(query, { table: 'missing', columns: {} }), { status: 'missing-table' });
 
   const hideTableListForName = [/pragma_table_list\((r\.name)\)/g, "pragma_table_list($1 || '-hidden')"];
   const hideTableXinfo = [/pragma_table_xinfo\(([^,]+)/g, "pragma_table_xinfo($1 || '-hidden'"];
   const hideForeignKeys = [/pragma_foreign_key_list\(([^,]+)/g, "pragma_foreign_key_list($1 || '-hidden'"];
+  const hideTrailingColumn = [/AS f\)\)/g, 'AS f WHERE f.seq = 0))'];
   const unverifiedAbsence = 'Could not confirm absence in the SQLite catalogs';
   const unverifiedAttachedAbsence = 'Could not confirm absence in the attached SQLite catalogs';
 
@@ -225,6 +232,13 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     ['foreign_key_list', table, unverifiedForeignKeys, hideForeignKeys],
     ['foreign_key_list with BOM-prefixed REFERENCES', bomTable, unverifiedForeignKeys, hideForeignKeys],
     ['schema DDL', 'no_references', unverifiedForeignKeys, hideDdl],
+    ['schema DDL with visible foreign keys', table, unverifiedForeignKeys, hideDdl],
+    ['explicit target columns', table, unverifiedForeignKeys, ['f."to"', 'NULL']],
+    ['one explicit target column', table, unverifiedForeignKeys,
+      ['f."to"', 'CASE WHEN f.seq = 0 THEN NULL ELSE f."to" END']],
+    ['a whole foreign key', table, unverifiedForeignKeys, [/AS f\)\)/g, 'AS f WHERE f."from" <> \'passive_parent\'))']],
+    ['the last column of an explicit composite key', table, unverifiedForeignKeys, hideTrailingColumn],
+    ['the last column of an implicit composite key', 'implicit_composite', unverifiedForeignKeys, hideTrailingColumn],
     ['schema names', 'missing', unverifiedAbsence, [/FROM "main"\.sqlite_schema/g,
       'FROM (SELECT NULL AS name, type FROM "main".sqlite_schema)']],
     ['database_list', 'attached_only', unverifiedCatalogOrder,
@@ -234,12 +248,5 @@ test('rejects missing SQLite metadata and keeps hidden target columns unresolved
     const suppressed = rewriteQuery(query, ...replacements);
     await assert.rejects(readSqliteModel(suppressed, { table: name, columns: {} }), { message }, source);
   }
-  const hideTargetColumns = rewriteQuery(query, ['f."to"', 'NULL']);
-  const hidden = await readSqliteModel(hideTargetColumns, { table, columns: {} });
-  const composite = hidden.inspection.foreignKeys.find((key) => key.sourceColumns[0] === 'right_ref');
-  assert.deepEqual(composite, {
-    sourceTable: table, targetTable: table, sourceColumns: ['right_ref', 'left_ref'],
-    targetColumns: [null, null], onDelete: 'SET NULL', onUpdate: 'CASCADE',
-  });
   await assert.rejects(readSqliteModel(async () => [], { table, columns: {} }), /Invalid SQLite metadata result/);
 });

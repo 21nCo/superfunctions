@@ -262,8 +262,9 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 ### SQLite model inspection
 
 `inspectSqliteModel` is optional on `Adapter`. Drizzle exposes it for SQLite
-and D1, and Kysely exposes it for SQLite. Local SQLite needs version 3.37 or
-later with JSON functions enabled.
+and D1, and Kysely exposes it for SQLite. Inspection is unavailable on Drizzle
+`withReplicas` instances, where reads and writes use different connections.
+Local SQLite needs version 3.37 or later with JSON functions enabled.
 
 ```typescript
 import type { Adapter, SqliteModelInspection } from '@superfunctions/db';
@@ -290,16 +291,16 @@ supports it. Inspection reads schema metadata shared by all rows in the table.
 The result includes the SQLite schema and table name, a `columns` map, and the
 outgoing `foreignKeys`. Each key includes its physical source and target
 tables, source and target column arrays in constraint order, and the declared
-`onDelete` and `onUpdate` actions. A `null` target column is unresolved. SQLite
-returns no name for an implicit primary-key reference and can also withhold
-the target column metadata. Treat a `null` entry as unverified. Targets outside
-the inspected table use the names from the declaration. The method reports
-the declared actions without checking whether enforcement is enabled.
+`onDelete` and `onUpdate` actions. A `null` target column represents an implicit
+primary-key reference whose physical target column was left unresolved.
+Targets outside the inspected table use the names from the declaration.
+The method reports the declared actions without checking whether enforcement
+is enabled.
 
 An empty `foreignKeys` array confirms that the table has no outgoing keys.
-For ordinary and shadow tables, inspection checks the table definition for
-foreign-key declarations before returning an empty result. SQLite virtual
-tables cannot declare foreign keys.
+For ordinary and shadow tables, inspection checks the table definition to
+detect missing constraints, truncated keys and withheld target column names.
+SQLite virtual tables cannot declare foreign keys.
 It verifies a missing table against the relevant SQLite catalogs before
 reporting `NOT_FOUND`.
 Check for the method before calling it. An invalid request, unresolved mapping,

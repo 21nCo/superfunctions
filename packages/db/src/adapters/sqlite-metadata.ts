@@ -16,7 +16,7 @@ type TableCandidate = {
 };
 
 function sqliteCatalog(schema: string): string {
-  return `"${schema.replace(/"/g, '""')}".sqlite_schema`;
+  return `"${schema.replaceAll('"', '""')}".sqlite_schema`;
 }
 
 function snapshotStatement(platform: SqlitePlatform, selected?: TableCandidate, checkedSchemas: readonly string[] = []): string {
@@ -79,32 +79,7 @@ export async function readSqliteModel(
   const initial = await readMetadata(query, snapshotStatement(platform), [mapping.table]);
   const { table: selected, schemas } = resolveTable(initial, mapping);
   if (selected === undefined) {
-    if (isCatalogAlias(mapping.table)) throw new Error('Could not confirm absence in the SQLite catalogs');
-    if (schemas.length === 0) return { status: 'missing-table' };
-
-    // table_list can be hidden by an authorizer. Check the same search set
-    // against sqlite_schema before reporting a table absent.
-    // Keep redacted (NULL) names so they prevent a confirmed absence.
-    const uppercaseName = mapping.table.replace(/[a-z]/g, (letter) => letter.toUpperCase());
-    const requestedName = foldIdentifier(mapping.table);
-    const absence = await readMetadata(query, snapshotStatement(platform, undefined, schemas),
-      [mapping.table, uppercaseName, requestedName]);
-    const current = resolveTable(absence, mapping);
-    const checked = absence.checkedCatalogs;
-    if (current.table !== undefined || !Array.isArray(checked) || checked.length !== schemas.length ||
-      current.schemas.some((schema) => !schemas.includes(schema))) {
-      throw new Error('Could not confirm absence in the SQLite catalogs');
-    }
-    for (const schema of current.schemas) {
-      const entries = checked[schemas.indexOf(schema)];
-      if (!Array.isArray(entries) || entries.some((entry) => !Array.isArray(entry) || entry.length !== 2 ||
-        !isName(entry[0]) || (foldIdentifier(entry[0]) === requestedName &&
-          (entry[1] === 'table' || entry[1] === 'view' || entry[1] === null)))) {
-        throw new Error(schema === 'main' || schema === 'temp'
-          ? 'Could not confirm absence in the SQLite catalogs'
-          : 'Could not confirm absence in the attached SQLite catalogs');
-      }
-    }
+    await confirmTableAbsent(query, mapping, platform, schemas);
     return { status: 'missing-table' };
   }
 
@@ -130,12 +105,8 @@ export async function readSqliteModel(
   if (physicalColumns.size === 0 || physicalColumns.size !== columnCount) {
     throw new Error('SQLite returned incomplete column metadata for the table');
   }
-  // Virtual tables cannot declare foreign keys. Their module arguments can
-  // still contain the word REFERENCES, for example as an FTS column name.
-  if (storedKeys.length === 0 &&
-    (typeof ddl !== 'string' || !ddl.trim() || (type !== 'virtual' && hasReferencesKeyword(ddl)))) {
-    throw new Error('Could not confirm that the SQLite table has no foreign keys');
-  }
+  const foreignKeys = groupForeignKeys(name, physicalColumns, storedKeys);
+  verifyForeignKeys(ddl, type, foreignKeys);
 
   const columns: [string, string][] = [];
   for (const [field, name] of Object.entries(mapping.columns)) {
@@ -144,11 +115,43 @@ export async function readSqliteModel(
     columns.push([field, physicalName]);
   }
 
-  const foreignKeys = groupForeignKeys(name, physicalColumns, storedKeys);
   return {
     status: 'ok',
     inspection: { table: name, schema: schemaName, columns: Object.fromEntries(columns), foreignKeys },
   };
+}
+
+async function confirmTableAbsent(
+  query: RawSqlExecutor['query'],
+  mapping: SqliteModelMapping,
+  platform: SqlitePlatform,
+  schemas: readonly string[],
+): Promise<void> {
+  if (isCatalogAlias(mapping.table)) throw new Error('Could not confirm absence in the SQLite catalogs');
+  if (schemas.length === 0) return;
+
+  // table_list can be hidden by an authorizer. Check the same search set
+  // against sqlite_schema, retaining redacted names to fail closed.
+  const uppercaseName = mapping.table.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+  const requestedName = foldIdentifier(mapping.table);
+  const absence = await readMetadata(query, snapshotStatement(platform, undefined, schemas),
+    [mapping.table, uppercaseName, requestedName]);
+  const current = resolveTable(absence, mapping);
+  const checked = absence.checkedCatalogs;
+  if (current.table !== undefined || !Array.isArray(checked) || checked.length !== schemas.length ||
+    current.schemas.some((schema) => !schemas.includes(schema))) {
+    throw new Error('Could not confirm absence in the SQLite catalogs');
+  }
+  for (const schema of current.schemas) {
+    const entries = checked[schemas.indexOf(schema)];
+    if (!Array.isArray(entries) || entries.some((entry) => !Array.isArray(entry) || entry.length !== 2 ||
+      !isName(entry[0]) || (foldIdentifier(entry[0]) === requestedName &&
+        (entry[1] === 'table' || entry[1] === 'view' || entry[1] === null)))) {
+      throw new Error(schema === 'main' || schema === 'temp'
+        ? 'Could not confirm absence in the SQLite catalogs'
+        : 'Could not confirm absence in the attached SQLite catalogs');
+    }
+  }
 }
 
 function resolveTable(metadata: Record<string, unknown>, mapping: SqliteModelMapping) {
@@ -192,7 +195,8 @@ function catalogOrder(catalogs: unknown): string[] {
   }
   if (!names.has('main')) throw new Error('Could not verify the SQLite catalog lookup order');
   // SQLite can omit temp from database_list until it is initialized.
-  return ['temp', 'main', ...attached.sort((a, b) => a[1] - b[1]).map(([name]) => name)];
+  attached.sort((a, b) => a[1] - b[1]);
+  return ['temp', 'main', ...attached.map(([name]) => name)];
 }
 
 function isCatalogAlias(name: string): boolean {
@@ -214,16 +218,88 @@ async function readMetadata(
   return metadata as Record<string, unknown>;
 }
 
-function hasReferencesKeyword(ddl: string): boolean {
-  // SQLite can suppress PRAGMA rows through its authorizer. To verify an
-  // empty list, check for REFERENCES outside comments and quoted SQL tokens.
-  // SQLite accepts non-ASCII characters in identifiers. A BOM at the start
-  // of a token is whitespace, while a BOM inside an identifier is part of it.
-  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[\w$\u0080-\uFEFE\uFF00-\uFFFF][\w$\u0080-\uFFFF]*/g;
-  for (const [token] of ddl.matchAll(tokens)) {
-    if (foldIdentifier(token) === 'references') return true;
+export function* scanSqliteTokens(sql: string): Generator<{ token: string; start: number }> {
+  const word = /[\w$\u0080-\uFFFF]+/y;
+  const whitespace = /[\t\n\v\f\r \uFEFF]/;
+  for (let start = 0; start < sql.length;) {
+    const first = sql[start];
+    if (whitespace.test(first)) {
+      start++;
+      continue;
+    }
+    if (sql.startsWith('--', start)) {
+      const newline = sql.indexOf('\n', start + 2);
+      start = newline === -1 ? sql.length : newline + 1;
+      continue;
+    }
+    if (sql.startsWith('/*', start)) {
+      const end = sql.indexOf('*/', start + 2);
+      start = end === -1 ? sql.length : end + 2;
+      continue;
+    }
+    word.lastIndex = start;
+    const end = quotedTokenEnd(sql, start) ?? (word.test(sql) ? word.lastIndex : start + 1);
+    yield { token: sql.slice(start, end), start };
+    start = end;
   }
-  return false;
+}
+
+function quotedTokenEnd(sql: string, start: number): number | undefined {
+  const first = sql[start];
+  if (first !== "'" && first !== '"' && first !== '`' && first !== '[') return undefined;
+  const delimiter = first === '[' ? ']' : first;
+  let end = sql.indexOf(delimiter, start + 1);
+  while (end !== -1 && first !== '[' && sql[end + 1] === delimiter) {
+    end = sql.indexOf(delimiter, end + 2);
+  }
+  return end === -1 ? sql.length : end + 1;
+}
+
+function declaredForeignKeyShapes(ddl: string): number[] {
+  const tokens = Array.from(scanSqliteTokens(ddl), ({ token }) => foldIdentifier(token));
+  const shapes: number[] = [];
+  let depth = 0;
+  let sourceArity = 0;
+  for (const [index, token] of tokens.entries()) {
+    if (token === '(') {
+      if (depth === 1) {
+        sourceArity = Number(tokens[index - 2] === 'foreign' && tokens[index - 1] === 'key');
+      }
+      depth++;
+    } else if (token === ')') {
+      depth--;
+    } else if (token === ',' && depth === 2 && sourceArity > 0) {
+      sourceArity++;
+    } else if (token === 'references' && depth === 1) {
+      // A table constraint follows FOREIGN KEY (...). An inline REFERENCES
+      // always has one source column, even after another column constraint.
+      const arity = tokens[index - 1] === ')' ? Math.max(sourceArity, 1) : 1;
+      shapes.push(foreignKeyShape(arity, tokens[index + 2] === '('));
+    }
+  }
+  return shapes;
+}
+
+function foreignKeyShape(arity: number, explicitTarget: boolean): number {
+  return arity * 2 + Number(explicitTarget);
+}
+
+function verifyForeignKeys(ddl: unknown, type: string, keys: SqliteForeignKey[]): void {
+  const message = 'Could not verify complete SQLite foreign-key metadata';
+  if (typeof ddl !== 'string' || !ddl.trim()) throw new Error(message);
+  // Virtual table arguments belong to the module, so they cannot declare FKs.
+  const declared = type === 'virtual' ? [] : declaredForeignKeyShapes(ddl);
+  if (declared.length !== keys.length) throw new Error(message);
+  const reported = keys.map(({ targetColumns }) => {
+    const explicit = targetColumns.filter((column) => column !== null).length;
+    if (explicit !== 0 && explicit !== targetColumns.length) throw new Error(message);
+    return foreignKeyShape(targetColumns.length, explicit > 0);
+  });
+  // Suppression can remove a whole key, omit trailing rows or mask named
+  // targets as NULL. All three change the multiset of key shapes.
+  declared.sort((a, b) => a - b);
+  reported.sort((a, b) => a - b);
+  if (declared.some((shape, index) => shape !== reported[index])) throw new Error(message);
 }
 
 function foldIdentifier(name: string): string {

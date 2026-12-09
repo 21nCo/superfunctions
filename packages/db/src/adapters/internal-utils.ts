@@ -3,6 +3,7 @@ import type {
   InternalCrudOperator,
   InternalWhereClause,
 } from '../adapter/types.js';
+import { scanSqliteTokens } from './sqlite-metadata.js';
 
 export type InternalSqlDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -123,11 +124,10 @@ export function splitRawSqlPlaceholders(
 function splitSqlitePlaceholders(sql: string): string[] {
   const chunks: string[] = [];
   let start = 0;
-  const tokens = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|\?/g;
-  for (const match of sql.matchAll(tokens)) {
-    if (match[0] !== '?') continue;
-    chunks.push(sql.slice(start, match.index));
-    start = match.index + 1;
+  for (const { token, start: position } of scanSqliteTokens(sql)) {
+    if (token !== '?') continue;
+    chunks.push(sql.slice(start, position));
+    start = position + 1;
   }
   chunks.push(sql.slice(start));
   return chunks;

@@ -59,8 +59,8 @@ describe.each(targets)('rawSql on %s', (_name, create) => {
 
   it('binds SQLite parameters beside quoted question marks and comments', async () => {
     const { rawSql } = create();
-    const sql = `SELECT '?' AS "literal?", ? AS [bound?] /* ? */ -- ?`;
-    expect(await rawSql!.query(sql, [9])).toEqual([{ 'literal?': '?', 'bound?': 9 }]);
+    const sql = `SELECT 'it''s ?' AS "literal""?", ? AS [bound?] /* ? */ -- ?`;
+    expect(await rawSql!.query(sql, [9])).toEqual([{ 'literal"?': "it's ?", 'bound?': 9 }]);
   });
 
   it('survives the schema and row-level namespace wrappers', async () => {

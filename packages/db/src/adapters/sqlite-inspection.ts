@@ -10,7 +10,7 @@ export function createSqliteModelInspector(
   return async (params) => {
     const model = params?.model;
     const fields = Array.isArray(params?.fields) ? Array.from(params.fields) : undefined;
-    if (!isIdentifier(model) || !fields || !fields.every(isIdentifier)) {
+    if (!isIdentifier(model) || !fields?.every(isIdentifier)) {
       throw new AdapterError(AdapterErrorCode.INVALID_QUERY, 'SQLite inspection requires a model and a list of field names');
     }
 

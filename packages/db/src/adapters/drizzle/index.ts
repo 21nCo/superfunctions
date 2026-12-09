@@ -163,6 +163,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
   const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, dialect, schemaVersionsTable } = config;
+    // withReplicas routes reads and writes to different SQLite connections.
+    const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
+    const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
 
     const resolveTable = (model: string) => {
       // Read schema from Drizzle's internal registry
@@ -191,7 +194,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     };
 
     return {
-      inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+      inspectSqliteModel: canInspectSqlite ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
         const table = resolveTable(model);
         if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
           throw new Error('SQLite inspection requires a Drizzle SQLite table');
@@ -207,7 +210,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           return [field, columnNames[field]];
         }));
         return { table: tableName, columns };
-      }, drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite') : undefined,
+      }, sqlitePlatform) : undefined,
 
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const tbl = resolveTable(model);

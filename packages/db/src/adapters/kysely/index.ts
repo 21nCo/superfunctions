@@ -5,7 +5,9 @@
  * Kysely is a type-safe SQL query builder for TypeScript.
  */
 
-import type { SelectionNode, SelectQueryNode, TableNode } from 'kysely';
+import type {
+  DeleteQueryNode, InsertQueryNode, OperationNode, SelectionNode, SelectQueryNode, TableNode, UpdateQueryNode,
+} from 'kysely';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -139,6 +141,31 @@ function inspectProjectionColumn({ selection }: SelectionNode): string {
   return selection.column.column.name;
 }
 
+function compareIdentifiers(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function validateSqliteMutationTargets(
+  db: KyselyAdapterConfig['db'],
+  modelTable: string,
+  table: string,
+  schema: string | undefined,
+): void {
+  // toOperationNode applies the same identifier plugins without running SQL.
+  const insert: InsertQueryNode = db.insertInto(modelTable).toOperationNode();
+  const update: UpdateQueryNode = db.updateTable(modelTable).toOperationNode();
+  const remove: DeleteQueryNode = db.deleteFrom(modelTable).toOperationNode();
+  const matches = (node: OperationNode | undefined) => {
+    const target = node as TableNode | undefined;
+    return target?.kind === 'TableNode' && target.table.identifier.name === table && target.table.schema?.name === schema;
+  };
+  if (insert.with || update.with || remove.with || remove.from.froms.length !== 1 ||
+    ![insert.into, update.table, remove.from.froms[0]].every(matches)) {
+    throw new Error('Kysely plugin changed the SQLite table across CRUD operations');
+  }
+}
+
 /**
  * Apply RETURNING to an insert/update builder (Postgres and SQLite).
  * No select or an empty select returns every column; otherwise only the
@@ -165,7 +192,8 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
 
     return {
       inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
-        const query = db.selectFrom(resolveTable(model));
+        const modelTable = resolveTable(model);
+        const query = db.selectFrom(modelTable);
         const readProjection = (select: string[]) => {
           const node: SelectQueryNode = applySelect(query, select).toOperationNode();
           const from = node.from?.froms;
@@ -180,7 +208,10 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
         };
         const { table, schema, selections } = readProjection([...fields]);
-        const projectedColumns = fields.length > 0 ? (selections ?? []).map(inspectProjectionColumn).sort() : [];
+        validateSqliteMutationTargets(db, modelTable, table, schema);
+        const projectedColumns = fields.length > 0
+          ? (selections ?? []).map(inspectProjectionColumn).sort(compareIdentifiers)
+          : [];
         // Resolve fields individually to tolerate reordering, then check that
         // the combined projection still uses the same columns and counts.
         const columnEntries = fields.map((field) => {
@@ -190,7 +221,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           }
           return [field, inspectProjectionColumn(projection.selections[0])] as const;
         });
-        const mappedColumns = columnEntries.map(([, column]) => column).sort();
+        const mappedColumns = columnEntries.map(([, column]) => column).sort(compareIdentifiers);
         if (projectedColumns.length !== mappedColumns.length ||
           projectedColumns.some((column, index) => column !== mappedColumns[index])) {
           throw new Error('Kysely plugin changed the columns in the combined projection');

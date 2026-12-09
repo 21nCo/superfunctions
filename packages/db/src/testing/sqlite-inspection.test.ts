@@ -1,10 +1,10 @@
 import Database from 'better-sqlite3';
 import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
-import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, withReplicas } from 'drizzle-orm/sqlite-core';
 import {
   CamelCasePlugin, ColumnNode, CommonTableExpressionNameNode, CommonTableExpressionNode, Kysely,
-  ParseJSONResultsPlugin, ReferenceNode, SelectModifierNode, SetOperationNode, SqliteDialect, WithNode, sql,
+  ParseJSONResultsPlugin, ReferenceNode, SelectModifierNode, SetOperationNode, SqliteDialect, TableNode, WithNode, sql,
   type KyselyPlugin,
 } from 'kysely';
 import { Miniflare } from 'miniflare';
@@ -57,10 +57,10 @@ interface Driver {
   parentField: string;
 }
 
-function openLocalSqlite() {
+function openLocalSqlite(seed = driverSeedStatements) {
   const database = new Database(':memory:');
   onTestFinished(() => { database.close(); });
-  for (const sql of driverSeedStatements) database.exec(sql);
+  for (const sql of seed) database.exec(sql);
   const query: Query = async (sql) => database.prepare(sql).all();
   return { database, query };
 }
@@ -186,6 +186,21 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
 
+it('leaves inspection unavailable on Drizzle read replicas with a different FK action', async () => {
+  const { db: primary } = await openDrizzleLocal();
+  const { database, query } = openLocalSqlite(driverSeedStatements.map((statement) =>
+    statement.replace('ON DELETE RESTRICT', 'ON DELETE CASCADE')));
+  const replica = drizzleLocal(database, drizzleOptions([]));
+  await query(`UPDATE ${table} SET restrict_parent = 1 RETURNING entry_id`);
+  const adapter = drizzleAdapter({ db: withReplicas(primary, [replica]), ...namespacedSqlite });
+
+  expect(await query(`PRAGMA foreign_key_list(${table})`)).toContainEqual(expect.objectContaining({
+    from: 'restrict_parent', on_delete: 'CASCADE',
+  }));
+  expect(await adapter.findMany({ model, select: ['restrictParent'] })).toEqual([{ restrictParent: 1 }]);
+  expect(adapter.inspectSqliteModel).toBeUndefined();
+});
+
 const decoyRows = sql`SELECT entry_id, restrict_parent FROM ${sql.table(model)}`;
 const compoundRows = [{ entryId: 1, restrictParent: null }, { entryId: 50, restrictParent: null }];
 
@@ -251,6 +266,38 @@ it.each<{
   await expectInspectionRejects(adapter, { model, fields }, AdapterErrorCode.SCHEMA_INVALID);
   expect(statements).toHaveLength(statementCount);
 });
+
+it.each(['InsertQueryNode', 'UpdateQueryNode', 'DeleteQueryNode'] as const)(
+  'rejects inspection when a Kysely plugin redirects %s to the decoy',
+  async (kind) => {
+    const target = TableNode.create(model);
+    const { adapter, query, statements } = await openKysely([{
+      transformQuery({ node }) {
+        if (node.kind !== kind) return node;
+        if (node.kind === 'InsertQueryNode') return { ...node, into: target };
+        return node.kind === 'UpdateQueryNode'
+          ? { ...node, table: target }
+          : { ...node, from: { ...node.from, froms: [target] } };
+      },
+      async transformResult({ result }) { return result; },
+    }]);
+    if (kind === 'InsertQueryNode') {
+      await adapter.create({ model, data: { entryId: 51 } });
+      expect(await query(`SELECT entry_id FROM ${model} ORDER BY entry_id`)).toEqual([{ entry_id: 50 }, { entry_id: 51 }]);
+    } else if (kind === 'UpdateQueryNode') {
+      expect(await adapter.updateMany({ model, data: { entryId: 51 } })).toBe(1);
+      expect(await query(`SELECT entry_id FROM ${model}`)).toEqual([{ entry_id: 51 }]);
+    } else {
+      expect(await adapter.deleteMany({ model })).toBe(1);
+      expect(await query(`SELECT entry_id FROM ${model}`)).toEqual([]);
+    }
+    expect(await query(`SELECT entry_id FROM ${table}`)).toEqual([{ entry_id: 1 }]);
+
+    const statementCount = statements.length;
+    await expectInspectionRejects(adapter, { model, fields: ['entryId'] }, AdapterErrorCode.SCHEMA_INVALID);
+    expect(statements).toHaveLength(statementCount);
+  },
+);
 
 it('keeps wrapped Kysely inspection on the transaction connection and scopes CRUD', async () => {
   const { adapter } = await openKysely();
