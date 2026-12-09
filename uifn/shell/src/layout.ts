@@ -75,6 +75,8 @@ function readStoredLayout(storage: AppearanceProfileStorage, key: string): Parti
 
   try {
     const parsed = JSON.parse(raw);
+    // A newer client may still be using this key. Preserve its record.
+    if (Number.isInteger(parsed?.version) && parsed.version > storageVersion) return undefined;
     if (parsed?.version !== storageVersion) return {};
     return {
       sidebar: isSidebarMode(parsed.sidebar) ? parsed.sidebar : undefined,

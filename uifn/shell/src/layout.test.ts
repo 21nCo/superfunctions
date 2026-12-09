@@ -170,6 +170,18 @@ describe('createShellLayout', () => {
     expect(layout.state).toMatchObject({ sidebar: 'collapsed', sidebarWidth: 256, topBar: 'minimal' });
   });
 
+  it('keeps a newer stored record intact when preferences change', () => {
+    const storage = createMemoryProfileStorage();
+    const newer = JSON.stringify({ version: 2, sidebar: 'hidden', extra: 'example-setting' });
+    storage.set(SHELL_LAYOUT_STORAGE_KEY, newer);
+    const layout = createShellLayout({ storage });
+
+    expect(layout.state.sidebar).toBe('open');
+    layout.resizeSidebar(310);
+    expect(layout.state.sidebarWidth).toBe(310);
+    expect(storage.get(SHELL_LAYOUT_STORAGE_KEY)).toBe(newer);
+  });
+
   it('merges pending preferences after storage recovers', () => {
     const memory = createMemoryProfileStorage();
     createShellLayout({ storage: memory, rightPanel: {} }).setRightPanelOpen(true);
