@@ -1,0 +1,38 @@
+iconfn/typescript/src/targets/interaction.ts
+  s_9083e7dd5824c3::t_66b5097507fee2 40,44-46,79,83-86,98,100-101
+  s_9083e7dd5824c3::t_dd9d067542a7e8 41-43
+  s_9083e7dd5824c3::t_f8f2788056eff9 99
+  s_9083e7dd5824c3::t_a8be493fd7e625 47-64
+iconfn/typescript/src/targets/svelte.ts
+  s_9083e7dd5824c3::t_66b5097507fee2 64-65
+  s_9083e7dd5824c3::t_a005e71bb8f828 18,44
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_9083e7dd5824c3::t_66b5097507fee2 36,44
+  s_9083e7dd5824c3::t_a005e71bb8f828 8,24
+iconfn/typescript/src/component-tokens.ts
+  s_9083e7dd5824c3::t_66b5097507fee2 3,6
+iconfn/typescript/src/targets/react.ts
+  s_9083e7dd5824c3::t_a005e71bb8f828 33,56-57
+  s_9083e7dd5824c3::t_66b5097507fee2 27,77-78
+iconfn/typescript/src/targets/sprite-react.ts
+  s_9083e7dd5824c3::t_a005e71bb8f828 6,26
+  s_9083e7dd5824c3::t_66b5097507fee2 37,45
+iconfn/typescript/test/interaction-variants.test.ts
+  s_9083e7dd5824c3::t_dd9d067542a7e8 40-41,56-58,60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0ae5d7a323a36f130258ae17df2adca66002170",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
