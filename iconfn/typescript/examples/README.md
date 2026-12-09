@@ -10,6 +10,15 @@ npx @iconfn/cli generate --config ./examples/react/iconfn.config.json
 npx @iconfn/cli generate --check --config ./examples/react/iconfn.config.json
 ```
 
+For the React and Svelte component examples, run the source check from the
+example directory after generation. The config matches the import in the example
+and includes its source file.
+
+```sh
+cd ./examples/react
+npx @iconfn/cli check --unused-fail
+```
+
 | Example | How to use it |
 | --- | --- |
 | [React](react/example.tsx) | Install it in a React project and render the exported `Example` component. |
@@ -18,7 +27,7 @@ npx @iconfn/cli generate --check --config ./examples/react/iconfn.config.json
 | [Sprite React](sprite/example.tsx) and [Sprite Svelte](sprite/Example.svelte) | Serve the `generated` directory alongside the page and render either wrapper with its typed icon names. |
 
 From a repository checkout, the packed consumer runs generation, `--check`, and
-framework validation for these examples. Run it after `npm ci`.
+framework validation for these examples, plus the React and Svelte source checks. Run it after `npm ci`.
 
 ```sh
 node iconfn/typescript/scripts/packed-consumer.mjs
