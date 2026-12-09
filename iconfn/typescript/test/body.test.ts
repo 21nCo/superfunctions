@@ -93,6 +93,7 @@ describe("prepareIconBody", () => {
     ['display="none" style="display:bogus"', false],
     ['style="display:none;display:bogus"', false],
     ['display="none" style="display:inline"', true],
+    ['display="none" style="display:-webkit-flex"', true],
     ['style="display:none !important;display:inline"', false],
     ['style="display:none;display:inline !important"', true],
     ['display="none" style="display:bogus !important;display:inline"', true],

@@ -16,7 +16,7 @@ const singleDisplay = new Set([
   "inline-block", "inline-table", "inline-flex", "inline-grid",
   "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-cell",
   "table-column-group", "table-column", "table-caption", "ruby-base", "ruby-text",
-  "ruby-base-container", "ruby-text-container", "-webkit-box", "-webkit-inline-box",
+  "ruby-base-container", "ruby-text-container", "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
 ]);
 const displayOutside = new Set(["block", "inline", "run-in"]);
 const displayInside = new Set(["flow", "flow-root", "table", "flex", "grid", "ruby", "math"]);
