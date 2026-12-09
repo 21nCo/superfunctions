@@ -157,6 +157,7 @@ describe("prepareIconBody", () => {
     '<defs><path id="leaf" mask="url(#host-mask)"/></defs><use href="#leaf" display="none" stroke="currentColor"/>',
     '<defs><path id="leaf"/></defs><use href="#leaf" display="none"><set href="#host-shape" attributeName="display" to="inline"/></use>',
     '<defs><path id="leaf" stroke-width="6"/></defs><use href="#leaf" stroke="red"/>',
+    '<defs><path id="leaf" stroke-width="calc(2px * 3)"/></defs><use href="#leaf" stroke="red"/>',
     '<path stroke="red" stroke-width="2"><set attributeName="stroke" to="currentColor"/></path>',
     '<path stroke="currentColor" stroke-width="6" style="stroke:bogus !important"/>',
     '<path stroke="currentColor" stroke-width="6" style="stroke:blacK !important"/>',

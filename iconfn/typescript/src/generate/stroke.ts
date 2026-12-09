@@ -217,6 +217,7 @@ export function revealedStrokeTargets(
       const paint = presentationValue(target, "stroke");
       if (!knownStroke(paint) || hasComplexPresentation(target, localUrl) || presentationValue(target, "display")?.toLowerCase() === "none") return;
       definition = { paint, width: ownWidth(target) };
+      if (complexWidth(definition.width)) return;
       paintByDefinition.set(target, definition);
     }
     if (definition.width !== undefined) {
