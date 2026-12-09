@@ -20,3 +20,7 @@ Pass `zoneId` to address a zone directly. Name lookup requires exactly one
 matching zone. Cloudflare API failures throw `CloudflareApiError` with the
 HTTP status and any API error details. You can pass a `cloudflare` transport
 for testing that returns the unwrapped API result.
+
+Use the exact spelling of an existing pattern. When only the hostname case
+differs, the sync stops before writing so it cannot repoint a legacy route
+with different matching rules.

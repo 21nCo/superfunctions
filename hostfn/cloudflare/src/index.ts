@@ -108,7 +108,9 @@ async function request(
   try {
     return await transport(path, token, options);
   } catch (error) {
-    if (error instanceof CloudflareApiError && transport === fetchCloudflare) throw error;
+    if (error instanceof CloudflareApiError) {
+      throw new CloudflareApiError(redact(error.message, token), error.status, getErrorDetails(error, token));
+    }
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error';
     throw new CloudflareApiError(redact(`Cloudflare API request failed: ${message}`, token));
   }
@@ -125,6 +127,12 @@ function isExistingRoute(value: unknown): value is ExistingRoute {
     && 'id' in value && typeof value.id === 'string' && cloudflareId.test(value.id)
     && 'pattern' in value && typeof value.pattern === 'string'
     && (!('script' in value) || value.script === null || typeof value.script === 'string');
+}
+
+function foldHostname(pattern: string): string {
+  return pattern.replace(/^((?:https?:\/\/)?)([^/]+)/i, (_match, scheme: string, hostname: string) => (
+    scheme + hostname.toLowerCase()
+  ));
 }
 
 async function resolveZoneId(
@@ -147,14 +155,15 @@ async function resolveZoneId(
 
 /** Reconcile the specified routes. Routes outside the desired list are unaffected. */
 export async function syncZoneRoutes(options: SyncZoneRoutesOptions): Promise<RouteSyncSummary> {
-  const { zoneId, zoneName, accountId, routes, token, cloudflare = fetchCloudflare, dryRun = false, log } = options;
-  if (!token?.trim()) throw new TypeError('A Cloudflare API token is required');
+  const { zoneId, zoneName, accountId, routes, cloudflare = fetchCloudflare, dryRun = false, log } = options;
+  const token = options.token?.trim();
+  if (!token) throw new TypeError('A Cloudflare API token is required');
   if ((zoneId === undefined) === (zoneName === undefined) || !(zoneId ?? zoneName)?.trim()) {
     throw new TypeError('Specify exactly one Cloudflare zone ID or zone name');
   }
   if (zoneId !== undefined && !cloudflareId.test(zoneId)) throw new TypeError('Invalid Cloudflare zone ID');
-  if (new Set(routes.map(route => route.pattern)).size !== routes.length) {
-    throw new TypeError('Route patterns must be unique');
+  if (new Set(routes.map(route => foldHostname(route.pattern))).size !== routes.length) {
+    throw new TypeError('Route patterns must be unique regardless of hostname case');
   }
 
   const id = zoneId ?? await resolveZoneId(zoneName!, accountId, token, cloudflare);
@@ -164,6 +173,15 @@ export async function syncZoneRoutes(options: SyncZoneRoutesOptions): Promise<Ro
     throw new CloudflareApiError('Cloudflare returned an invalid Workers route list');
   }
   const byPattern = new Map(existing.map(route => [route.pattern, route]));
+  // The list API has no creation date, and older routes match hostnames case-sensitively.
+  const existingWithFoldedHostname = new Set(existing.map(route => foldHostname(route.pattern)));
+  for (const { pattern } of routes) {
+    if (!byPattern.has(pattern) && existingWithFoldedHostname.has(foldHostname(pattern))) {
+      throw new CloudflareApiError(
+        `Route differs from an existing pattern only in hostname case: ${redact(pattern, token)}. Use the existing spelling.`,
+      );
+    }
+  }
   const summary: RouteSyncSummary = { zoneId: id, dryRun, created: 0, ok: 0, updated: 0, routes: [] };
 
   for (const { pattern, script } of routes) {

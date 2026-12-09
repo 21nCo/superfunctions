@@ -82,6 +82,20 @@ describe('syncZoneRoutes', () => {
     expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
   });
 
+  it.each([
+    { pattern: 'https://EXAMPLE.test/Docs/*', conflicts: true },
+    { pattern: 'https://EXAMPLE.test/docs/*', conflicts: false },
+  ])('preserves path case and checks for hostname case conflicts in $pattern', async ({ pattern, conflicts }) => {
+    const cloudflare = vi.fn().mockResolvedValue([{ id: 'test-route', pattern: 'https://example.test/Docs/*', script: 'docs' }]);
+    const result = syncZoneRoutes({ ...options, routes: [route, { pattern, script: 'other' }], dryRun: !conflicts, cloudflare });
+    if (conflicts) {
+      await expect(result).rejects.toThrow('only in hostname case');
+    } else {
+      await expect(result).resolves.toMatchObject({ created: 2, dryRun: true });
+    }
+    expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
+  });
+
   it('stops after a failed list request and redacts transport errors', async () => {
     const cloudflare = vi.fn().mockRejectedValue(new Error(`unavailable for ${token}`));
     await expect(syncZoneRoutes({ ...options, cloudflare })).rejects.toMatchObject({
@@ -89,6 +103,19 @@ describe('syncZoneRoutes', () => {
       message: 'Cloudflare API request failed: unavailable for [redacted]',
     });
     expect(cloudflare).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves status and redacted details from a transport API error', async () => {
+    const cloudflare = vi.fn().mockRejectedValue(new CloudflareApiError(
+      `Request throttled for ${token}`,
+      429,
+      [{ code: 10000, message: `Rate limit for ${token}` }],
+    ));
+    await expect(syncZoneRoutes({ ...options, cloudflare })).rejects.toMatchObject({
+      message: 'Request throttled for [redacted]',
+      status: 429,
+      errors: [{ code: 10000, message: 'Rate limit for [redacted]' }],
+    });
   });
 
   it('resumes a partial sync by reading the current routes again', async () => {
@@ -111,17 +138,19 @@ describe('syncZoneRoutes', () => {
   });
 
   it.each([200, 403])('surfaces a redacted API error on HTTP %s', async status => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    const transport = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       success: status !== 200,
       errors: [{ code: 10000, message: `invalid token ${token}` }],
       result: [],
-    }), { status })));
-    const promise = syncZoneRoutes(options);
+    }), { status }));
+    vi.stubGlobal('fetch', transport);
+    const promise = syncZoneRoutes({ ...options, token: ` ${token}\t` });
     await expect(promise).rejects.toBeInstanceOf(CloudflareApiError);
     await expect(promise).rejects.toMatchObject({
       status,
       errors: [{ code: 10000, message: 'invalid token [redacted]' }],
       message: expect.not.stringContaining(token),
     });
+    expect(transport.mock.calls[0][1].headers.authorization).toBe(`Bearer ${token}`);
   });
 });
