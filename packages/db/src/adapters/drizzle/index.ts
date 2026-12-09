@@ -28,7 +28,7 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
-import { createAdapterFactory } from '../../adapter/factory.js';
+import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -167,9 +167,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
     const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
 
-    const resolveTable = (model: string) => {
+    const resolveTable = (model: string, connection = db) => {
       // Read schema from Drizzle's internal registry
-      const schema = db._.fullSchema;
+      const schema = connection._.fullSchema;
 
       if (!schema) {
         throw new Error(
@@ -191,6 +191,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       }
 
       return tbl;
+    };
+
+    const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
+      const table = resolveTable(model, connection);
+      const condition = buildWhere(drizzleOps, table, where);
+      return connection.delete(table).where(condition);
     };
 
     return {
@@ -315,10 +321,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         await db.delete(tbl).where(cond).execute();
       },
 
-      async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
-        const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where);
-        const res = await db.delete(tbl).where(cond).execute();
+      async deleteMany(params: DeleteManyParams): Promise<number> {
+        const res = await buildDeleteMany(db, params).execute();
         return normalizeInternalResultCount(res);
       },
 
@@ -423,6 +427,10 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           const child = drizzleAdapter({ ...config, db: trx });
           const txAdapter: any = {
             ...child,
+            ...(dialect === 'postgres' && {
+              deleteManyReturning: wrapDeleteManyReturning(ctx, (params) =>
+                buildDeleteMany(trx, params).returning().execute()),
+            }),
             transaction: async () => {
               throw new OperationNotSupportedError('transaction', 'DrizzleAdapter (nested transaction)');
             },

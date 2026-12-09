@@ -155,20 +155,11 @@ export function transformWhereForStorage(
   });
 }
 
-export function wrapWithSchema(
-  adapter: Adapter,
-  schemaInput: AdapterSchemaInput,
-): Adapter {
-  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
-  const schema = unhandledCodecSchema(adapter, requestedSchema);
-
-  return registerAdapterCodecs({
-    ...adapter,
-    id: adapter.id,
-    name: adapter.name,
-    version: adapter.version,
-    capabilities: adapter.capabilities,
-    internal: adapter.internal,
+function wrapCrudWithSchema(
+  adapter: Omit<Adapter, "transaction" | "close">,
+  schema: TableSchemaMap,
+) {
+  return {
     create: async <T = any>(params: CreateParams): Promise<T> =>
       transformRecordForRuntime(
         schema,
@@ -271,6 +262,24 @@ export function wrapWithSchema(
         ...params,
         where: transformWhereForStorage(schema, params.model, params.where),
       }),
+  };
+}
+
+export function wrapWithSchema(
+  adapter: Adapter,
+  schemaInput: AdapterSchemaInput,
+): Adapter {
+  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
+  const schema = unhandledCodecSchema(adapter, requestedSchema);
+
+  return registerAdapterCodecs({
+    ...adapter,
+    id: adapter.id,
+    name: adapter.name,
+    version: adapter.version,
+    capabilities: adapter.capabilities,
+    internal: adapter.internal,
+    ...wrapCrudWithSchema(adapter, schema),
     transaction: <R>(
       callback: (trx: TransactionAdapter) => Promise<R>,
       options?: Parameters<Adapter["transaction"]>[1],
@@ -316,110 +325,20 @@ function wrapTransactionWithSchema(
   requestedSchema: TableSchemaMap,
 ): TransactionAdapter {
   const schema = unhandledCodecSchema(adapter, requestedSchema);
+  const { deleteManyReturning, ...transaction } = adapter;
+  const executeDelete = typeof deleteManyReturning === "function" ? deleteManyReturning.bind(adapter) : undefined;
   return registerAdapterCodecs({
-    ...adapter,
-    create: async <T = any>(params: CreateParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.create<T>({
+    ...transaction,
+    ...(executeDelete && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        const rows = await executeDelete<T>({
           ...params,
-          data: transformRecordForStorage(schema, params.model, params.data),
-        }),
-      ),
-    createMany: async <T = any>(params: CreateManyParams): Promise<T[]> =>
-      (
-        await adapter.createMany<T>({
-          ...params,
-          data: params.data.map((record) =>
-            transformRecordForStorage(schema, params.model, record),
-          ),
-        })
-      ).map((record) =>
-        transformRecordForRuntime(schema, params.model, record),
-      ),
-    findOne: async <T = any>(params: FindOneParams): Promise<T | null> => {
-      const result = await adapter.findOne<T>({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      });
-      return result
-        ? transformRecordForRuntime(schema, params.model, result)
-        : null;
-    },
-    findMany: async <T = any>(params: FindManyParams): Promise<T[]> =>
-      (
-        await adapter.findMany<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-        })
-      ).map((record) =>
-        transformRecordForRuntime(schema, params.model, record),
-      ),
-    update: async <T = any>(params: UpdateParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.update<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-          data: transformRecordForStorage(schema, params.model, params.data),
-        }),
-      ),
-    updateMany: (params: UpdateManyParams): Promise<number> =>
-      adapter.updateMany({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-        data: transformRecordForStorage(schema, params.model, params.data),
-      }),
-    delete: (params: DeleteParams): Promise<void> =>
-      adapter.delete({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      }),
-    deleteMany: (params: DeleteManyParams): Promise<number> =>
-      adapter.deleteMany({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      }),
-    upsert: async <T = any>(params: UpsertParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.upsert<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-          create: transformRecordForStorage(
-            schema,
-            params.model,
-            params.create,
-          ),
-          update: transformRecordForStorage(
-            schema,
-            params.model,
-            params.update,
-          ),
-        }),
-      ),
-    count: (params: CountParams): Promise<number> =>
-      adapter.count({
-        ...params,
-        where: transformWhereForStorage(schema, params.model, params.where),
-      }),
+          where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,
+        });
+        return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
+      },
+    }),
+    ...wrapCrudWithSchema(adapter, schema),
   }, combinedCodecSchema(adapter, requestedSchema));
 }
 

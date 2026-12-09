@@ -698,6 +698,15 @@ describe('DrizzleAdapter - Postgres/MySQL Dialect Support', () => {
   });
 });
 
+it('omits delete results in a MySQL transaction', async () => {
+  const adapter = drizzleAdapter({
+    db: { transaction: async (callback: (trx: object) => Promise<boolean>) => callback({}) },
+    dialect: 'mysql',
+  });
+  const supported = await adapter.transaction(async (trx) => 'deleteManyReturning' in trx);
+  expect(supported).toBe(false);
+});
+
 it('rejects per-call isolation when the dialect does not implement it', async () => {
   const callback = vi.fn();
   const transaction = vi.fn();

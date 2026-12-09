@@ -9,8 +9,10 @@ import type {
   AdapterFactoryOptions,
   AdapterContext,
   AdapterImplementation,
+  DeleteManyParams,
   LibraryOptions,
   Logger,
+  TransactionAdapter,
 } from './types.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
@@ -39,6 +41,21 @@ export function createAdapterFactory(
 
     // Wrap with factory enhancements
     return registerAdapterCodecs(wrapAdapter(implementation, context, config), context.schema);
+  };
+}
+
+/** Apply the factory's predicate and output transformations to a transaction-bound delete. */
+export function wrapDeleteManyReturning(
+  context: AdapterContext,
+  execute: (params: DeleteManyParams) => Promise<unknown[]>,
+): NonNullable<TransactionAdapter['deleteManyReturning']> {
+  return async (params) => {
+    context.log.debug('deleteManyReturning', params);
+    const rows = await execute({
+      ...params,
+      where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+    });
+    return Promise.all(rows.map((row) => context.transformOutput(row, params.model)));
   };
 }
 

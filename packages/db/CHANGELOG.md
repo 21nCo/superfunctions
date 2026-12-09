@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Add optional `TransactionAdapter.deleteManyReturning` for Kysely and Drizzle
+PostgreSQL. It returns the decoded rows deleted by a single statement and
+supports row-level namespace isolation.
+
 ## 0.4.2
 
 Add optional `inspectSqliteModel` support for Drizzle SQLite and D1 and Kysely

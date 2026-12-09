@@ -7,6 +7,7 @@
 
 import type {
   Adapter,
+  DeleteManyParams,
   RowLevelNamespaceConfig,
   TransactionAdapter,
   WhereClause,
@@ -169,10 +170,8 @@ type NamespaceWrappedSource = Omit<Adapter, 'transaction' | 'close'>;
 
 function createNamespaceWrappedBase(
   adapter: NamespaceWrappedSource,
-  config: RowLevelNamespaceConfig,
+  { columnName: col, mandatory }: ResolvedConfig,
 ): NamespaceWrappedSource {
-  const { columnName: col, mandatory } = resolveConfig(config);
-
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -314,10 +313,23 @@ function wrapTransactionAdapter(
   trx: TransactionAdapter,
   config: RowLevelNamespaceConfig,
 ): TransactionAdapter {
-  const wrapped = createNamespaceWrappedBase(trx, config);
+  const resolvedConfig = resolveConfig(config);
+  const wrapped = createNamespaceWrappedBase(trx, resolvedConfig);
+  const deleteManyReturning = trx.deleteManyReturning?.bind(trx);
 
   return inheritAdapterCodecs(trx, {
     ...wrapped,
+    ...(deleteManyReturning && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        const { columnName, mandatory } = resolvedConfig;
+        const namespace = resolveNamespace(params.namespace, mandatory);
+        const rows = await deleteManyReturning<T>({
+          ...params,
+          where: buildScopedWhere(params.where, columnName, namespace),
+        });
+        return stripColumnFromArray(rows, columnName);
+      },
+    }),
     commit: () => trx.commit(),
     rollback: () => trx.rollback(),
   });
@@ -343,7 +355,7 @@ export function wrapWithRowLevelNamespace(
 ): Adapter {
   if (!config.enabled) return adapter;
 
-  const wrappedBase = createNamespaceWrappedBase(adapter, config);
+  const wrappedBase = createNamespaceWrappedBase(adapter, resolveConfig(config));
 
   const wrapped: Adapter = {
     ...wrappedBase,
