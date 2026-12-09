@@ -117,6 +117,9 @@ it("preserves mappings and keeps added exact icons independent of set selection"
   expect(loadConfig(configPath).config.icons).toContainEqual({
     name: "Bookmark", ...iconSets.mappings.phosphor.Bookmark,
   });
+  writeConfig({ ...config, iconSets: { ...iconSets, selected: "solar" } });
+  await addIcons(configPath, ["ph:bookmark-fill", "lucide:plus"], { report() {} });
+  expect(loadDeclaredConfig(configPath).config.icons).toEqual(saved.icons);
 });
 
 it("keeps logical names distinct when they share artwork and diffs remapped artwork", async () => {
@@ -148,6 +151,11 @@ it("diffs a remapped variant without reporting the unchanged default artwork", a
     ...bookmark, variants: { ...bookmark.variants, solid: "ph:star" },
   } } } });
   expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["ph:star"] });
+  writeConfig({ ...fixture, iconSets: { ...iconSets, overrides: { ...iconSets.overrides, Bookmark: "ph:bookmark" } } });
+  expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["ph:bookmark-fill"] });
+  await generate(configPath);
+  writeConfig(fixture);
+  expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["ph:bookmark-fill"] });
 });
 
 it("reports the source of a failed variant in the winning mapping", async () => {

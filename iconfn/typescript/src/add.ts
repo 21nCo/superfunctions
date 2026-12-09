@@ -20,7 +20,10 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
   const { config, icons, configDir, file, contents } = readConfigSnapshot(path);
   const seen = new Set(icons.flatMap(({ entry, logical }) => logical ? [] : iconReferences(entry)));
   const added: string[] = [];
-  const items = config.icons.map((item, index) => ({ item, ref: iconReference(icons[index].entry) }));
+  const items = config.icons.map((item, index) => {
+    const { entry, logical } = icons[index];
+    return { item, ref: logical ? componentName(entry) : iconReference(entry) };
+  });
   for (const ref of refs) {
     if (seen.has(ref)) {
       report(`Already configured: ${ref}`);

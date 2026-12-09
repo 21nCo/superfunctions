@@ -52,5 +52,8 @@ function changedBindings(before: IconMappings[string], entry: IconEntry): string
   if (oldDefault !== newDefault || (typeof before !== "string" && isIconStyleFamily(entry) && before.default !== entry.default)) {
     changed.push(newDefault);
   }
+  if (oldDefault === newDefault && (typeof before === "string") === isIconStyleFamily(entry)) {
+    return changed.filter((ref) => ref !== newDefault);
+  }
   return changed;
 }
