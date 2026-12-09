@@ -171,7 +171,9 @@ export function prepareIconBody(
     let attributes = chunk.attributes;
     if (duotone && secondary?.has(chunk)) {
       const paint = duotone.paint;
-      attributes = [...attributes.filter(([name]) => name !== paint), [paint, "var(--iconfn-secondary-color, currentColor)"]];
+      const authored = attributes.some(([name]) => name === paint);
+      const fallback = authored ? "currentColor" : "inherit";
+      attributes = [...attributes.filter(([name]) => name !== paint), [paint, `var(--iconfn-secondary-color, ${fallback})`]];
     }
     const attrs = attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
