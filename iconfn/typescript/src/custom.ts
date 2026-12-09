@@ -127,12 +127,13 @@ function readInlineStyle(css: string, element: string, { getCssTokens, presentat
   if (css.toLowerCase().length !== css.length) {
     throw new Error("SVG inline style contains a character that changes length when lowercased. Use SVG attributes or replace that character.");
   }
-  const tokens = getCssTokens(`.iconfn-source { ${css} }`);
+  const source = ".iconfn-source { " + css + " }";
+  const tokens = getCssTokens(source);
   if (!Array.isArray(tokens)) throw new Error("invalid SVG inline style");
   if (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close") {
     throw new Error("expected only declarations in the SVG inline style");
   }
-  return tokens.slice(1, -1).map((token) => {
+  return tokens.slice(1, -1).map((token, index) => {
     if (token.type !== "rule") throw new Error("expected only declarations in the SVG inline style");
     const property = token.prop.trim().toLowerCase();
     if (token.prop.includes("\\") || token.value.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
@@ -146,7 +147,8 @@ function readInlineStyle(css: string, element: string, { getCssTokens, presentat
       throw new Error(`unsupported inline SVG property ${JSON.stringify(property)} on <${element}>`);
     }
     checkSvgStyleDeclaration(property, token.value);
-    return { property, value: token.value };
+    const original = source.slice(token.index, tokens[index + 2].index);
+    return { property, original };
   });
 }
 

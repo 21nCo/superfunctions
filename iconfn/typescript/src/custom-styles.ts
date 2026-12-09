@@ -47,7 +47,7 @@ function supportedInlineColor(value: string): boolean {
 function supportedInlinePaint(value: string): boolean {
   const localPaint = /^url\([ \t\r\n]*("|')?#[A-Za-z_][A-Za-z0-9_.:-]*\1[ \t\r\n]*\)(?:[ \t\r\n]*(.+))?$/i.exec(value);
   if (localPaint) {
-    const fallback = localPaint[2]?.trim();
+    const fallback = localPaint[2]?.replace(cssTrim, "");
     return !fallback || (fallback.toLowerCase() !== "inherit" && supportedInlineColor(fallback));
   }
   return supportedInlineColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
@@ -96,7 +96,7 @@ function attributeValue(value: string): string {
 // rewritten only after every selector has been parsed.
 export function inlineSourceStyles(
   contents: string,
-  readInlineStyle: (css: string, element: string) => Declaration[],
+  readInlineStyle: (css: string, element: string) => Array<{ property: string; original: string }>,
 ): string {
   if (!/<style[\s/>]/i.test(contents)) return contents;
   const parser = new SaxesParser({ xmlns: true });
@@ -154,11 +154,11 @@ export function inlineSourceStyles(
     const authored = attributes.get("style");
     if (authored !== undefined) {
       const inline = readInlineStyle(authored, tag.local);
-      if (authored.includes("/*") && inline.some(({ property }) => winners.has(property))) {
-        unsupported("a comment overlaps stylesheet paint in an inline declaration");
-      }
-      if (inline.some(({ property, value }) => winners.has(property) && !supportedInlinePaint(value))) {
-        unsupported("overlapping inline paint uses an unsupported value");
+      for (const { property, original } of inline) {
+        if (!winners.has(property)) continue;
+        if (original.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
+        const rawPaint = original.slice(original.indexOf(":") + 1).replace(cssTrim, "").replace(/;$/, "").replace(cssTrim, "");
+        if (!supportedInlinePaint(rawPaint)) unsupported("overlapping inline paint uses an unsupported value");
       }
       for (const { property } of inline) winners.delete(property);
     }
