@@ -29,7 +29,7 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
       {...props}
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
-      viewBox={${hasFamilies ? "interaction ? undefined : props.viewBox ?? viewBox" : "props.viewBox ?? viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}\n      data-iconfn-ratio={interaction?.aspectRatio}\n      data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}" : ""}
+      viewBox={${hasFamilies ? "props.viewBox ?? (interaction ? undefined : viewBox)" : "props.viewBox ?? viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}\n      data-iconfn-ratio={interaction?.aspectRatio}\n      data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n      preserveAspectRatio={interaction && props.viewBox == null ? undefined : props.preserveAspectRatio}" : ""}
       width={width === undefined ? iconSize : width}
       height={height === undefined ? iconSize : height}
       stroke={strokeToken ? undefined : stroke}
@@ -41,13 +41,17 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
       tabIndex={title ? tabIndex : undefined}
     >
       {title ? <title>{title}</title> : null}
-${hasFamilies ? `      {interaction ? interaction.layers.map((layer) => (
-        <svg key={layer.state} aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state={layer.state}
-          viewBox={layer.viewBox} preserveAspectRatio={props.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
-          strokeWidth={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
-          <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />
-        </svg>
-      )) : <use href={spriteUrl + "#" + symbol} width={icon?.width} height={icon?.height} />}`
+${hasFamilies ? `      {interaction ? interaction.layers.map((layer) => {
+        const Layer = layer.viewBox === undefined ? "g" : "svg";
+        return (
+          <Layer key={layer.state} aria-hidden="true" focusable="false" data-iconfn-state={layer.state}
+            overflow={layer.viewBox === undefined ? undefined : "visible"} viewBox={layer.viewBox}
+            preserveAspectRatio={layer.viewBox === undefined ? undefined : props.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
+            strokeWidth={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
+            <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />
+          </Layer>
+        );
+      }) : <use href={spriteUrl + "#" + symbol} width={icon?.width} height={icon?.height} />}`
     : '      <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />'}
     </svg>
   );

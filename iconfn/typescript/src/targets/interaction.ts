@@ -27,8 +27,6 @@ export function interactionFiles(icons: readonly PreparedIcon[]) {
     ':where(svg[data-iconfn-auto~="height"]){height:auto}',
     ...[...ratios].filter(Number.isFinite).sort((a, b) => a - b).map((ratio) =>
       ':where(svg[data-iconfn-ratio="' + ratio + '"]){aspect-ratio:' + ratio + '}'),
-    "@supports (aspect-ratio:attr(data-iconfn-ratio type(<number>))){"
-      + ":where(svg[data-iconfn-ratio]){aspect-ratio:attr(data-iconfn-ratio type(<number>))}}",
     "}",
     "",
   ].join("\n");
@@ -39,7 +37,7 @@ const interactionModule = {
   path: "iconfn-interaction.ts",
   contents: `// ${generatedBy}
 type State = "base" | "hover" | "active";
-type Artwork = { parts: readonly string[]; viewBox: string; tokenStroke?: boolean; scopedStroke?: boolean };
+type Artwork = { parts: readonly string[]; viewBox: string; tokenStroke?: boolean };
 type Dimensions = { width: number; height: number; tokenStroke?: boolean };
 
 function escapeXml(value: string): string {
@@ -80,14 +78,16 @@ export function renderInlineStates(
   if (!states) return;
   const markup = states.layers.map(({ state, artwork }) => {
     const display = state === "base" ? "" : ' display="none"';
-    const width = artwork.tokenStroke && !artwork.scopedStroke ? ' stroke-width="var(${strokeProperty}, inherit)"' : "";
+    const width = artwork.tokenStroke ? ' stroke-width="var(${strokeProperty}, inherit)"' : "";
+    const attributes = ' aria-hidden="true" focusable="false" data-iconfn-state="' + state + '"' + display + width;
+    const body = artwork.parts.join(namespace + state + "-");
+    if (viewBox != null) return "<g" + attributes + ">" + body + "</g>";
     const aspect = preserveAspectRatio == null ? "" : ' preserveAspectRatio="' + escapeXml(preserveAspectRatio) + '"';
-    return '<svg aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state="' + state + '" viewBox="'
-      + escapeXml(viewBox ?? artwork.viewBox) + '"' + aspect + display + width + '>'
-      + artwork.parts.join(namespace + state + "-") + '</svg>';
+    return '<svg' + attributes + ' overflow="visible" viewBox="' + escapeXml(artwork.viewBox) + '"'
+      + aspect + '>' + body + '</svg>';
   }).join("");
   return {
-    flags: states.flags, markup, aspectRatio: aspectRatio(viewBox ?? selected.viewBox),
+    flags: states.flags, markup, aspectRatio: viewBox == null ? aspectRatio(selected.viewBox) : undefined,
     tokenStroke: states.layers.some(({ artwork }) => artwork.tokenStroke),
   };
 }
@@ -99,7 +99,7 @@ export function spriteStates(sizes: Readonly<Record<string, Dimensions | undefin
   if (!states) return;
   const layers = states.layers.map(({ state, artwork: symbol }) => {
     const { width, height, tokenStroke } = sizes[symbol] ?? { width: 0, height: 0 };
-    return { state, symbol, width, height, tokenStroke, viewBox: viewBox ?? "0 0 " + width + " " + height };
+    return { state, symbol, width, height, tokenStroke, viewBox: viewBox == null ? "0 0 " + width + " " + height : undefined };
   });
   return {
     flags: states.flags, layers, aspectRatio: aspectRatio(layers[0]?.viewBox ?? ""),

@@ -33,7 +33,7 @@ it("generates ordered native button states while keeping the single-symbol path"
     load(output, output.exports);
     const { spriteStates, renderInlineStates } = output.exports as {
       spriteStates: (sizes: Record<string, { width: number; height: number }>,
-        selected: string, hover?: string, active?: string) =>
+        selected: string, hover?: string, active?: string, viewBox?: string) =>
         { flags: string; layers: Array<{ symbol: string; viewBox: string }> } | undefined;
       renderInlineStates: (variants: Record<string, { viewBox: string; parts: string[] }>,
         selected: { viewBox: string; parts: string[] }, hover: string, active: string,
@@ -54,12 +54,17 @@ it("generates ordered native button states while keeping the single-symbol path"
     expect(sprite.layers.map(({ symbol, viewBox }) => [symbol, viewBox])).toEqual([
       ["bookmark", "0 0 16 16"], ["bookmark--fill", "0 0 16 16"], ["bookmark--bold", "0 0 24 24"],
     ]);
+    expect(spriteStates(sizes, "bookmark", "bookmark--fill", "bookmark--bold", "10 10 25 50")?.layers
+      .map(({ viewBox }) => viewBox)).toEqual([undefined, undefined, undefined]);
     const part = { viewBox: "0 0 16 16", parts: ['<path id="', 'a"/>'] };
+    const implicit = renderInlineStates({ fill: part, bold: part }, part, "fill", "bold", "test-")!;
+    expect(implicit.aspectRatio).toBe(1);
+    expect(implicit.markup.match(/overflow="visible" viewBox="0 0 16 16"/g)).toHaveLength(3);
     const { markup, aspectRatio } = renderInlineStates({ fill: part, bold: part }, part, "fill", "bold", "test-", "10 10 25 50", "none")!;
-    expect(aspectRatio).toBe(0.5);
-    expect(markup.match(/overflow="visible"/g)).toHaveLength(3);
-    expect([...markup.matchAll(/viewBox="([^"]+)" preserveAspectRatio="none"/g)].map(([, viewBox]) => viewBox))
-      .toEqual(Array(3).fill("10 10 25 50"));
+    expect(aspectRatio).toBeUndefined();
+    expect(markup.match(/<g /g)).toHaveLength(3);
+    expect(markup).not.toContain("viewBox");
+    expect(markup).not.toContain("preserveAspectRatio");
     expect([...markup.matchAll(/<path id="([^"]+)"/g)].map(([, id]) => id)).toEqual([
       "test-base-a", "test-hover-a", "test-active-a",
     ]);

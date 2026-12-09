@@ -28,7 +28,7 @@ ${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, 
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
-  viewBox={${hasFamilies ? "interaction ? undefined : rest.viewBox ?? viewBox" : "rest.viewBox ?? viewBox"}}${hasFamilies ? "\n  data-iconfn-interaction={interaction?.flags}\n  data-iconfn-ratio={interaction?.aspectRatio}\n  data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n  preserveAspectRatio={interaction ? undefined : rest.preserveAspectRatio}" : ""}
+  viewBox={${hasFamilies ? "rest.viewBox ?? (interaction ? undefined : viewBox)" : "rest.viewBox ?? viewBox"}}${hasFamilies ? "\n  data-iconfn-interaction={interaction?.flags}\n  data-iconfn-ratio={interaction?.aspectRatio}\n  data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n  preserveAspectRatio={interaction && rest.viewBox == null ? undefined : rest.preserveAspectRatio}" : ""}
   width={width ?? iconSize}
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
@@ -41,11 +41,13 @@ ${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, 
   {#if title}<title>{title}</title>{/if}
 ${hasFamilies ? `  {#if interaction}
     {#each interaction.layers as layer (layer.state)}
-      <svg aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state={layer.state}
-        viewBox={layer.viewBox} preserveAspectRatio={rest.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
+      <svelte:element this={layer.viewBox === undefined ? "g" : "svg"} xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true" focusable="false" data-iconfn-state={layer.state}
+        overflow={layer.viewBox === undefined ? undefined : "visible"} viewBox={layer.viewBox}
+        preserveAspectRatio={layer.viewBox === undefined ? undefined : rest.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
         stroke-width={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
         <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />
-      </svg>
+      </svelte:element>
     {/each}
   {:else}
     <use href={spriteUrl + "#" + symbol} width={icon?.width} height={icon?.height} />
