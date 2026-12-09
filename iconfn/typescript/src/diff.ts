@@ -4,7 +4,7 @@ import { createProjectIconResolver, loadCustomSets } from "./custom.js";
 import { lockName, readLock, snapshotIcon } from "./lock.js";
 
 export async function diffIcons(configPath: string, report: (message: string) => void) {
-  const { config, configDir, file } = readConfigSnapshot(configPath);
+  const { config, icons, configDir, file } = readConfigSnapshot(configPath);
   const configName = basename(file);
   const snapshot = readLock(configDir, configName);
   if (snapshot?.pending) {
@@ -14,7 +14,7 @@ export async function diffIcons(configPath: string, report: (message: string) =>
   if (!lock) throw new Error(`Missing ${lockName} snapshot for ${configName}. Run iconfn generate to create it.`);
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report);
   const resolver = createProjectIconResolver(configDir, custom, (prefix) => lock.sets[prefix]?.package);
-  const configured = new Set(config.icons.flatMap(iconReferences));
+  const configured = new Set(icons.flatMap(iconReferences));
   const refs = new Set([...configured, ...Object.keys(lock.icons)]);
   const result = { added: [] as string[], removed: [] as string[], changed: [] as string[] };
   for (const ref of [...refs].sort()) {

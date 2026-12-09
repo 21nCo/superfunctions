@@ -17,10 +17,10 @@ function hash(contents: Buffer): string {
 }
 
 export async function addIcons(path: string, refs: string[], { name, report }: AddOptions): Promise<string[]> {
-  const { config, configDir, file, contents } = readConfigSnapshot(path);
-  const seen = new Set(config.icons.flatMap(iconReferences));
+  const { config, icons, configDir, file, contents } = readConfigSnapshot(path);
+  const seen = new Set(icons.flatMap(iconReferences));
   const added: string[] = [];
-  const items = [...config.icons];
+  const items = config.icons.map((item, index) => ({ item, ref: iconReference(icons[index]) }));
   for (const ref of refs) {
     if (seen.has(ref)) {
       report(`Already configured: ${ref}`);
@@ -28,19 +28,15 @@ export async function addIcons(path: string, refs: string[], { name, report }: A
     }
     seen.add(ref);
     added.push(ref);
-    items.push(name === undefined ? ref : { icon: ref, name });
+    items.push({ item: name === undefined ? ref : { icon: ref, name }, ref });
   }
   if (!added.length) return added;
-  const icons = items.sort((left, right) => {
-    const a = iconReference(left);
-    const b = iconReference(right);
-    return a < b ? -1 : Number(a > b);
-  });
-  const next = { ...config, icons };
-  validateConfig(next, path, configDir);
+  items.sort((left, right) => left.ref < right.ref ? -1 : Number(left.ref > right.ref));
+  const next = { ...config, icons: items.map(({ item }) => item) };
+  const validated = validateConfig(next, path, configDir);
   for (const { framework } of config.targets) {
     if (framework === "sprite") continue;
-    for (const item of next.icons) componentFile(framework, componentName(item));
+    for (const item of validated.icons) componentFile(framework, componentName(item));
   }
 
   const requestedPrefixes = new Set(added.map((ref) => ref.split(":")[0]));

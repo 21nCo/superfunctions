@@ -19,7 +19,7 @@ export async function generate(
   configPath: string, { check = false, updateLock = false, report = () => {} }: GenerateOptions = {},
 ): Promise<string[]> {
   if (check && updateLock) throw new Error("--check and --update-lock cannot be used together.");
-  const { config, configDir, file } = readConfigSnapshot(configPath);
+  const { config, icons: configured, configDir, file } = readConfigSnapshot(configPath);
   const configName = basename(file);
   const previous = readLock(configDir, configName);
   const targets = config.targets.map(({ framework, outDir }, index) => {
@@ -30,8 +30,8 @@ export async function generate(
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
-  if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.flatMap(iconReferences), resolver.pin);
-  const resolved = config.icons.map((item, index) => {
+  if (previous?.current && !updateLock) checkSetPins(previous.current, configured.flatMap(iconReferences), resolver.pin);
+  const resolved = configured.map((item, index) => {
     const name = componentName(item);
     if (!isIconStyleFamily(item)) {
       return { name, icon: resolver.resolve(iconReference(item))! };

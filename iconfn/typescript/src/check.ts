@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, iconReferences, isIconStyleFamily, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -87,10 +87,10 @@ function lineNumbers(source: string): Uint32Array {
 }
 
 export function checkIcons(configPath: string): CheckResult {
-  const { config, configDir } = loadConfig(configPath);
+  const { config, icons, configDir } = readConfigSnapshot(configPath);
   const components = new Map<string, string>();
   const iconsByRef = new Map<string, Set<string>>();
-  for (const icon of config.icons) {
+  for (const icon of icons) {
     const name = componentName(icon);
     const usage = isIconStyleFamily(icon) ? name : iconReference(icon);
     components.set(name, usage);
