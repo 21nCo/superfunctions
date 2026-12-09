@@ -206,6 +206,20 @@ describe('createShellLayout', () => {
     expect(widths).toEqual([256, 320]);
   });
 
+  it('notifies later subscribers when an earlier subscriber throws', () => {
+    const layout = createShellLayout();
+    const failure = new Error('test layout listener failure');
+    const listener = vi.fn();
+    layout.subscribe(state => {
+      if (state.sidebarWidth === 300) throw failure;
+    });
+    layout.subscribe(listener);
+
+    expect(() => layout.resizeSidebar(300)).toThrow(failure);
+    expect(listener).toHaveBeenLastCalledWith(layout.state);
+    expect(layout.state.sidebarWidth).toBe(300);
+  });
+
   it('emits immutable snapshots and detaches media and subscriber listeners on destroy', () => {
     const media = viewport();
     const layout = createShellLayout({ matchMedia: media.matchMedia });

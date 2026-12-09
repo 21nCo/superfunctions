@@ -139,10 +139,18 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     state = Object.freeze({ ...state, ...change });
     if (preferences) persistPreferences(preferences);
     const snapshot = state;
+    const errors: unknown[] = [];
     for (const listener of [...listeners]) {
       if (state !== snapshot) break;
-      if (listeners.has(listener)) listener(snapshot);
+      if (!listeners.has(listener)) continue;
+      try {
+        listener(snapshot);
+      } catch (error) {
+        errors.push(error);
+      }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'UIfn shell layout subscribers failed');
     return true;
   }
 
