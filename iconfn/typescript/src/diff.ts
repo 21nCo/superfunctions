@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { iconBindings, iconReferences, readConfigSnapshot, type IconMappings } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, type IconEntry, type IconMappings } from "./config.js";
 import { createProjectIconResolver, loadCustomSets } from "./custom.js";
 import { lockName, readLock, snapshotIcon } from "./lock.js";
 
@@ -17,9 +17,10 @@ export async function diffIcons(configPath: string, report: (message: string) =>
   const configured = new Set(icons.flatMap(({ entry }) => iconReferences(entry)));
   const remapped = new Set<string>();
   const prevBindings = lock.bindings ?? {};
-  for (const [name, binding] of Object.entries(iconBindings(icons))) {
-    if (!Object.hasOwn(prevBindings, name) || sameBinding(prevBindings[name], binding)) continue;
-    for (const ref of typeof binding === "string" ? [binding] : Object.values(binding.variants)) remapped.add(ref);
+  for (const { entry } of icons) {
+    const name = componentName(entry);
+    if (!Object.hasOwn(prevBindings, name)) continue;
+    for (const ref of changedBindings(prevBindings[name], entry)) remapped.add(ref);
   }
   const refs = new Set([...configured, ...Object.keys(lock.icons)]);
   const result = { added: [] as string[], removed: [] as string[], changed: [] as string[] };
@@ -39,9 +40,17 @@ export async function diffIcons(configPath: string, report: (message: string) =>
   return result;
 }
 
-function sameBinding(before: IconMappings[string], after: IconMappings[string]): boolean {
-  if (typeof before === "string" || typeof after === "string") return before === after;
-  const variants = Object.entries(after.variants);
-  return before.default === after.default && Object.keys(before.variants).length === variants.length &&
-    variants.every(([variant, ref]) => before.variants[variant] === ref);
+function changedBindings(before: IconMappings[string], entry: IconEntry): string[] {
+  const oldVariants: Readonly<Record<string, string>> = typeof before === "string" ? {} : before.variants;
+  const newVariants: Readonly<Record<string, string>> = isIconStyleFamily(entry) ? entry.variants : {};
+  const oldDefault = typeof before === "string" ? before : before.variants[before.default];
+  const newDefault = iconReference(entry);
+  const changed = Object.entries(newVariants).filter(([variant, ref]) => oldVariants[variant] !== ref).map(([, ref]) => ref);
+  for (const [variant, ref] of Object.entries(oldVariants)) {
+    if (!Object.hasOwn(newVariants, variant)) changed.push(ref);
+  }
+  if (oldDefault !== newDefault || (typeof before !== "string" && isIconStyleFamily(entry) && before.default !== entry.default)) {
+    changed.push(newDefault);
+  }
+  return changed;
 }

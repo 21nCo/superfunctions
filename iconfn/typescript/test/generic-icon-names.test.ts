@@ -135,6 +135,19 @@ it("keeps logical names distinct when they share artwork and diffs remapped artw
   await generate(configPath);
   writeConfig({ ...aliases, iconSets: { ...settings, selected: "second" } });
   expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["lucide:bookmark", "lucide:help"] });
+  writeConfig({ ...aliases, icons: [{ name: "Bookmark", icon: "lucide:help" }, { name: "Help" }, { name: "Alias" }] });
+  expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["lucide:help"] });
+});
+
+it("diffs a remapped variant without reporting the unchanged default artwork", async () => {
+  const fixture = { ...config, icons: [...config.icons, "ph:bookmark-fill", "ph:star"] };
+  writeConfig(fixture);
+  await generate(configPath);
+  const bookmark = iconSets.mappings.phosphor.Bookmark;
+  writeConfig({ ...fixture, iconSets: { ...iconSets, overrides: { ...iconSets.overrides, Bookmark: {
+    ...bookmark, variants: { ...bookmark.variants, solid: "ph:star" },
+  } } } });
+  expect(await diffIcons(configPath, () => {})).toEqual({ added: [], removed: [], changed: ["ph:star"] });
 });
 
 it("reports the source of a failed variant in the winning mapping", async () => {
