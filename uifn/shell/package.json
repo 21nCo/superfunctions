@@ -1,0 +1,56 @@
+{
+  "name": "@uifn/shell",
+  "version": "0.1.0-experimental.1",
+  "description": "Framework-neutral UIfn app shell controllers",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts",
+    "test": "vitest run --config vitest.config.ts",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@uifn/core": "0.0.23",
+    "@uifn/theme": "0.0.14"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.2.4"
+  },
+  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "author": "21n",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20 <23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "uifn/shell"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "experimental"
+  },
+  "uifn": {
+    "status": "experimental",
+    "layer": "shell",
+    "schemaVersion": 1,
+    "sourcePolicy": "clean-room",
+    "releaseLane": "experimental",
+    "stableBlocking": false,
+    "versionPolicy": "independent"
+  }
+}
