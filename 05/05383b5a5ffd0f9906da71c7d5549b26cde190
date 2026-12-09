@@ -1,0 +1,19 @@
+reviewfn/docs/static/llms-full.txt
+  s_d67df2242501f9::t_1f194a16013c3f 448
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0505383b5a5ffd0f9906da71c7d5549b26cde190",
+  "prompts": {},
+  "sessions": {
+    "s_d67df2242501f9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2512a-a6fe-7a71-99c5-ac78bcc8a41a",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

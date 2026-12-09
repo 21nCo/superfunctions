@@ -1,0 +1,21 @@
+uifn/react/src/__tests__/select-native.test.tsx
+  s_ed4735539b1f3f::t_45ce608efddfa8 111-133
+uifn/core/src/parts.ts
+  s_ed4735539b1f3f::t_fcde8e8deb01b6 480-484,527-528,531
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e699a1b6b0954241b7f052f418ad410ccd2ed468",
+  "prompts": {},
+  "sessions": {
+    "s_ed4735539b1f3f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0dc74d0f-d8d7-427f-a3ea-c8a36a4637b4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

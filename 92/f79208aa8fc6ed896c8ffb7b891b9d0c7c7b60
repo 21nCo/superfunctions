@@ -1,0 +1,23 @@
+iconfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_c75872103df90a 81
+iconfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_2f29314f1a541f 6
+iconfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_f8559790c6f3eb 201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "92f79208aa8fc6ed896c8ffb7b891b9d0c7c7b60",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

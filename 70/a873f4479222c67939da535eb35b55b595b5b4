@@ -1,0 +1,37 @@
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_b86144c2f225a2::t_b150ec57da8bb6 215
+  s_b86144c2f225a2::t_2d85789f3334c1 99,103,110-114
+uifn/components/src/styles.css
+  s_b86144c2f225a2::t_1bc2b490db481c 946,3002,3024-3026,3148-3154,3156-3159,3163-3166,3170-3173,3180,3190-3194
+  s_b86144c2f225a2::t_b13a702e9e7589 3195-3196
+uifn/examples/browser-qa/src/runner.mjs
+  s_b86144c2f225a2::t_d2982b14450033 1318,1481,1496-1497,1625-1629
+uifn/components/src/generated/catalog.ts
+  s_b86144c2f225a2::t_4daa481255f5a3 8690-8705
+uifn/components/styles.css
+  s_b86144c2f225a2::t_8eedabecead781 946,3002,3024-3026,3148-3154,3156-3159,3163-3166,3170-3173,3180,3190-3196
+uifn/docs/generated/docs-coverage.json
+  s_b86144c2f225a2::t_8e9e5d958a02ef 28198-28199
+uifn/docs/generated/primitives/password-input.md
+  s_b86144c2f225a2::t_182fae96444839 152-155
+uifn/docs/generated/site/primitives/password-input.html
+  s_b86144c2f225a2::t_34541cc04c9b36 90-93
+uifn/registry/generated/delivery-manifest.json
+  s_b86144c2f225a2::t_ccdf558b69e2cb 3393-3394,3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70a873f4479222c67939da535eb35b55b595b5b4",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

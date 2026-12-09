@@ -1,0 +1,47 @@
+reviewfn/core/src/coordinator.ts
+  s_08314f7d0f536c::t_b0b19e82091479 6,31,197,199-202,206-216,221-225,230,238-258,393
+reviewfn/core/src/panel/coordinator.ts
+  s_5bd255707c8687::t_adbea426c5e763 7,11,366,590,592-600
+reviewfn/core/src/redaction.ts
+  s_5bd255707c8687::t_cc66567c84554d 1,99,104,116-172,175-177,187-213,216-223,225-226,228-229
+reviewfn/core/src/validator.ts
+  s_5bd255707c8687::t_71b43a3d8fe7b7 99-110,210,212
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_5bd255707c8687::t_184dbd838d45ce 5,81-83,88-94,98-107,109-117,121-123,127-136,139-181
+reviewfn/testing/test/coordinator.test.ts
+  s_0b595a75d37fef::t_4aac3b0a533668 18-20,28
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_0b595a75d37fef::t_ff48a7b014d8b6 11,998-1000,1002-1003,1009-1010,1013-1015,1019-1020,1025-1030,1033-1037,1041-1042,1046-1048,1052
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5affba171ef1d97d6bc0abc16a39f04ee5dd83e2",
+  "prompts": {},
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_0b595a75d37fef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e857ee10-cfd4-4235-bc33-70734da0cee7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_5bd255707c8687": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53ccdc7a-a7ad-4135-9b38-a96125d66f88",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

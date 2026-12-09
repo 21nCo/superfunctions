@@ -1,0 +1,57 @@
+.github/workflows/ci.yml
+  s_baff4645bebecd::t_07220a14502e6e 91-93
+packages/docs-theme/tests/theme.test.mjs
+  s_baff4645bebecd::t_34669e0497bc54 3-21
+packages/docs-theme/src/robots.ts
+  s_baff4645bebecd::t_4f7314c8e9e048 1-24
+scripts/fumadocs-static-seo.mjs
+  s_baff4645bebecd::t_3155b235ef84d9 1-183
+packages/docs-theme/src/index.ts
+  s_baff4645bebecd::t_eacb5a86411999 3-4
+datafn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_c18ba85af729f0 69-107
+scripts/fumadocs-static-seo.test.mjs
+  s_baff4645bebecd::t_d7bdadd35d86ea 1-120
+billfn/docs/.gitignore
+  s_baff4645bebecd::t_eab732e208fee1 6-9
+billfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_88acd639fca494 4,9-11,15-16
+billfn/docs/package.json
+  s_baff4645bebecd::t_bd982d286965a6 7
+datafn/docs/.gitignore
+  s_baff4645bebecd::t_268fb8f7479332 2-5
+datafn/docs/app/layout.tsx
+  s_baff4645bebecd::t_fe7dc4ed2dcb4e 4,18-19
+datafn/docs/package.json
+  s_baff4645bebecd::t_8b35ad4a956f15 7
+hostfn/docs/.gitignore
+  s_baff4645bebecd::t_76708e20059565 4-7
+hostfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_d641c2a89d7eb0 4,24-25
+hostfn/docs/package.json
+  s_baff4645bebecd::t_f156c4fb5a20be 7
+packages/docs-theme/src/tokens.css
+  s_baff4645bebecd::t_be4c3dca607c35 1-10,13-75
+searchfn/docs/.gitignore
+  s_baff4645bebecd::t_249496849008df 1-3
+searchfn/docs/app/layout.tsx
+  s_baff4645bebecd::t_364b69467d132e 4,13-14
+searchfn/docs/package.json
+  s_baff4645bebecd::t_612878b33a3db7 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68086716bf43015d40aee047d190b43c89187ad3",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

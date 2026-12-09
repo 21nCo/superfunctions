@@ -1,0 +1,39 @@
+uifn/shell/src/layout.ts
+  s_b86144c2f225a2::t_f206588dc9e35b 2,38,89
+  s_b86144c2f225a2::t_136c3eed450173 90,97,110-111,132,136,173,176-177
+uifn/shell/src/layout.test.ts
+  s_b86144c2f225a2::t_f206588dc9e35b 51-54,91-93,121-137
+  s_b86144c2f225a2::t_12ab2441a919b1 138
+scripts/verify-uifn-provenance.mjs
+  s_b86144c2f225a2::t_f206588dc9e35b 20,37
+scripts/verify-uifn-secrets.mjs
+  s_b86144c2f225a2::t_f206588dc9e35b 20
+README.md
+  s_b86144c2f225a2::t_f206588dc9e35b 131
+scripts/verify-uifn-stable.mjs
+  s_b86144c2f225a2::t_f206588dc9e35b 57-59
+uifn/docs/content/docs/experimental-products.md
+  s_b86144c2f225a2::t_f206588dc9e35b 3,6
+uifn/README.md
+  s_b86144c2f225a2::t_f206588dc9e35b 34
+scripts/verify-uifn-package-graph.test.mjs
+  s_b86144c2f225a2::t_f206588dc9e35b 15-16
+uifn/shell/README.md
+  s_b86144c2f225a2::t_f206588dc9e35b 28,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49f4b1922780cf41e91ab0a80068bce97f84c0ae",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

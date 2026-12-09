@@ -1,0 +1,19 @@
+watchfn/docs/static/llms-full.txt
+  s_3ff6c97cf603fb::t_adbd2da805a474 121,127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b0b9cdadfd17112a6e19dd7a043f77daa474eee9",
+  "prompts": {},
+  "sessions": {
+    "s_3ff6c97cf603fb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2566c-a647-7bb2-9beb-21bb9b4a6a7a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
