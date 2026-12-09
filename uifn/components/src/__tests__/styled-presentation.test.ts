@@ -6,11 +6,14 @@ const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
 const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
 
-function declarationsFor(selector: string): string {
+function declarationBlocksFor(selector: string): string[] {
   return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
     .filter(([, selectors]) => selectors.includes(selector))
-    .map(([, , declarations]) => declarations)
-    .join('\n');
+    .map(([, , declarations]) => declarations);
+}
+
+function declarationsFor(selector: string): string {
+  return declarationBlocksFor(selector).join('\n');
 }
 
 describe('styled presentation contract', () => {
@@ -80,9 +83,10 @@ describe('styled presentation contract', () => {
     ['avatar', 'root', '--uifn-avatar-size'],
   ])('styles %s using public tokens', (component, part, token) => {
     const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
-    const declarations = declarationsFor(selector);
-    expect(declarations).toContain(`var(${token}`);
-    for (const [, property, value] of declarations.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)) {
+    const blocks = declarationBlocksFor(selector);
+    expect(blocks.join('\n')).toContain(`var(${token}`);
+    const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
+    for (const [, property, value] of declarations) {
       if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
       const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
       const unexpected = terms.filter(term => !(
