@@ -380,6 +380,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
               // Unreadable credentials stay in the journal for the cleanup sweep.
             }
           }
+          checkCancellation(signal);
           const previousCredentials = priorGrants.flatMap((grant) => [grant, ...(grant.cleanupBearers ?? [])]);
           const scopeText = session.scopes.join(" ");
           if (previousCredentials.some((credentials) => includesCredential(scopeText, credentials))) {

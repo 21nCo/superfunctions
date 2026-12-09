@@ -1229,6 +1229,32 @@ describe("CLI OAuth authentication", () => {
     await expectLoggedOutAndRevoked(auth, current);
   });
 
+  it("cancels re-login during the pending grant scan before resolving the account", async () => {
+    provider.state.independentRevocation = true;
+    const { keychain } = await loggedInWithKeychain();
+    const auth = createCliAuth({ ...options, keychain, onRevocationWarning: vi.fn() });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    provider.state.failRevocation = current;
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+
+    const controller = new AbortController();
+    const get = keychain.get.getMockImplementation()!;
+    keychain.get.mockImplementation(async (service, key) => {
+      const value = await get(service, key);
+      if (provider.state.codeExchanges === 2 && value?.includes(current)) controller.abort();
+      return value;
+    });
+    const resolveAccount = vi.fn(async () => null);
+    const replacement = createCliAuth({ ...options, keychain, resolveAccount, onRevocationWarning: vi.fn() });
+    await expect(replacement.login({ ...login, signal: controller.signal })).rejects.toMatchObject({ code: "cancelled" });
+    expect(resolveAccount).not.toHaveBeenCalled();
+    expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
+    expect(await provider.tokenStatus(current)).toBe(204);
+    provider.state.failRevocation = false;
+    await expectLoggedOutAndRevoked(auth, current);
+  });
+
   it.each([
     ["temporarily_unavailable", "temporarily_unavailable", true],
     ["unknown", "http_error", false],
