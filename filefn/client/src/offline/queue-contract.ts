@@ -135,9 +135,9 @@ export interface OfflineQueueOperationContext {
   assertPrincipal(): Promise<void>;
 }
 
-export type OfflineQueueVerification = { verified: true } | { verified: false; reason?: string };
+export type OfflineQueueVerification = { verified: true; reason?: never } | { verified: false; reason?: string };
 
-export type OfflineQueuePublicationCheck = { published: true; result?: unknown } | { published: false };
+export type OfflineQueuePublicationCheck = { published: true; result?: unknown } | { published: false; result?: never };
 
 /**
  * A verified outcome of one publication attempt, for `OfflineQueue.reconcile`.

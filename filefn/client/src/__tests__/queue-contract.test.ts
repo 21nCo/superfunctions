@@ -22,9 +22,7 @@ it('binds each queue partition to a service and a user or guest', () => {
     .toExtend<Partition>();
   expectTypeOf<{ serviceId: string }>().not.toExtend<Partition>();
   expectTypeOf<{ serviceId: string; principal: { kind: 'guest' } }>().not.toExtend<Partition>();
-  expectTypeOf<OfflineQueueOptions>().toExtend<{
-    currentPrincipal(signal: AbortSignal): unknown;
-  }>();
+  expectTypeOf<OfflineQueueOptions>().toExtend<{ currentPrincipal(signal: AbortSignal): unknown }>();
 });
 
 it('carries transport results and preprocessing metadata across a generation', () => {
@@ -41,23 +39,23 @@ it('carries transport results and preprocessing metadata across a generation', (
     checkPrincipal(): Promise<void>;
   }>();
 
-  const hooks = {
-    async verify({ generation, operationId, versionId }) {
-      expectTypeOf(generation).toEqualTypeOf<number>();
-      expectTypeOf(operationId).toEqualTypeOf<string>();
-      expectTypeOf(versionId).toEqualTypeOf<client.UploadResult['versionId']>();
-      return { verified: false };
-    },
-    publish: {
-      async run({ publicationAttemptId }) {
-        expectTypeOf(publicationAttemptId).toEqualTypeOf<string | undefined>();
-        return { published: true };
-      },
-    },
-  } satisfies OfflineQueueHooks;
-  expectTypeOf(hooks.verify).returns.toEqualTypeOf<Promise<{ verified: false }>>();
-  type PublishRun = NonNullable<OfflineQueueHooks['publish']>['run'];
-  expectTypeOf<{ published: false; result: null }>().not.toExtend<Awaited<ReturnType<PublishRun>>>();
+  type Verify = NonNullable<OfflineQueueHooks['verify']>;
+  type Publish = NonNullable<OfflineQueueHooks['publish']>;
+  type Verification = Awaited<ReturnType<Verify>>;
+  type Publication = Awaited<ReturnType<Publish['run']>>;
+  type PublicationCheck = Awaited<ReturnType<NonNullable<Publish['reconcile']>>>;
+  expectTypeOf<Pick<Parameters<Verify>[0], 'generation' | 'operationId' | 'versionId'>>().toEqualTypeOf<{
+    generation: number;
+    operationId: string;
+    versionId: client.UploadResult['versionId'];
+  }>();
+  expectTypeOf<Parameters<Publish['run']>[0]['publicationAttemptId']>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<{ verified: false } | { verified: false; reason: string }>().toExtend<Verification>();
+  expectTypeOf<{ verified: true; reason: string }>().not.toExtend<Verification>();
+  expectTypeOf<{ published: true }>().toExtend<Publication>();
+  expectTypeOf<{ published: false; result: null }>().not.toExtend<Publication>();
+  expectTypeOf<{ published: false; result: string }>().not.toExtend<PublicationCheck>();
+  expectTypeOf<{ published: false; result: string; attemptId: string }>().not.toExtend<OfflineQueuePublicationOutcome>();
   expectTypeOf<{ published: false; attemptId: string }>().toExtend<OfflineQueuePublicationOutcome>();
   expectTypeOf<{ published: false }>().not.toExtend<OfflineQueuePublicationOutcome>();
 });
