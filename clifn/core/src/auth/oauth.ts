@@ -166,7 +166,7 @@ export interface OAuthCredentials {
 
 export interface OAuthTokens extends OAuthCredentials {
   refreshAfter: number;
-  accessExpiresAt?: number;
+  accessExpiryTick?: number;
   scopes: string[];
 }
 
@@ -192,8 +192,13 @@ export function isScopes(value: unknown): value is string[] {
   return Array.isArray(value) && [...value].every((scope) => typeof scope === "string" && scopePattern.test(scope));
 }
 
-export function includesCredential(value: string, { accessToken, refreshToken }: OAuthCredentials): boolean {
-  return value.includes(accessToken) || (refreshToken !== undefined && value.includes(refreshToken));
+export function includesCredential(value: string, { accessToken, refreshToken }: Partial<OAuthCredentials>): boolean {
+  return (accessToken !== undefined && value.includes(accessToken)) ||
+    (refreshToken !== undefined && value.includes(refreshToken));
+}
+
+export function monotonicMilliseconds(): number {
+  return Number(process.hrtime.bigint() / 1_000_000n);
 }
 
 export function recognizableCredentials({ access_token, refresh_token }: Record<string, unknown>, previousRefreshToken?: string): Partial<OAuthCredentials> {
@@ -228,8 +233,9 @@ export function tokenResponse(
   return {
     ...credentials,
     refreshAfter: requestedAt + lifetime - Math.min(30_000, lifetime / 10),
-    // Use response receipt as the upper bound for keeping a bearer for revocation.
-    accessExpiresAt: Math.min(Date.now() + lifetime, Number.MAX_SAFE_INTEGER),
+    // Measure the deadline from receipt on the host's monotonic clock. Rounding
+    // up prevents dropping the bearer before the full issuer lifetime elapses.
+    accessExpiryTick: Math.min(monotonicMilliseconds() + lifetime + 1, Number.MAX_SAFE_INTEGER),
     scopes: [...new Set(grantedScopes)],
   };
 }

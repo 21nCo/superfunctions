@@ -17,6 +17,7 @@ interface TestGrant {
 
 export async function startAuthProvider() {
   const state = {
+    now: () => Date.now(),
     polls: [] as number[],
     pollErrors: [] as string[],
     deviceLifetime: 40,
@@ -57,7 +58,7 @@ export async function startAuthProvider() {
     };
     const tokens = (accessToken: string, grant: TestGrant, includeRefreshToken = true, overrides = {}) => {
       const lifetime = "expires_in" in overrides ? overrides.expires_in : 60;
-      const expiresAt = typeof lifetime === "number" && lifetime > 0 ? Date.now() + lifetime * 1000 : Infinity;
+      const expiresAt = typeof lifetime === "number" && lifetime > 0 ? state.now() + lifetime * 1000 : Infinity;
       accessGrants.set(accessToken, { grant, expiresAt });
       if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
@@ -87,7 +88,7 @@ export async function startAuthProvider() {
       state.resourceRequests++;
       const token = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
       const access = accessGrants.get(token);
-      response.writeHead(access && !access.grant.revoked && Date.now() < access.expiresAt ? 204 : 401).end();
+      response.writeHead(access && !access.grant.revoked && state.now() < access.expiresAt ? 204 : 401).end();
       return;
     }
     if (url.pathname === "/tenant/authorize") {

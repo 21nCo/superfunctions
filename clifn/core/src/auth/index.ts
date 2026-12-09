@@ -3,7 +3,7 @@ import type { CredentialProfile } from "../credentials.js";
 import { browserGrant, openSystemBrowser } from "./browser.js";
 import { deviceGrant, type DevicePrompt, type GrantOptions } from "./device.js";
 import {
-  CliAuthError, OAuthRequestError, clientForm, discover, includesCredential, isBearer, isScopes, postTokenForm,
+  CliAuthError, OAuthRequestError, clientForm, discover, includesCredential, isBearer, isScopes, monotonicMilliseconds, postTokenForm,
   recognizableCredentials, revokeToken, tokenResponse, type OAuthClient, type OAuthEndpoints, type OAuthTokenExchange,
   type OAuthTokens,
 } from "./oauth.js";
@@ -109,12 +109,12 @@ function sameBearer(a: CleanupBearer, b: CleanupBearer): boolean {
 }
 
 function retainSupersededBearer(previous: Session, next: CleanupBearer) {
-  const now = Date.now();
-  const isLive = ({ accessExpiresAt }: CleanupBearer) => accessExpiresAt === undefined || accessExpiresAt > now;
+  const now = monotonicMilliseconds();
+  const isLive = ({ accessExpiryTick }: CleanupBearer) => accessExpiryTick === undefined || accessExpiryTick > now;
   const retained = (previous.cleanupBearers ?? []).filter((bearer) => isLive(bearer) && !sameBearer(bearer, next));
   if (isLive(previous) && !sameBearer(previous, next) && !retained.some((bearer) => sameBearer(bearer, previous))) {
-    const { issuer, clientId, accessToken, accessExpiresAt } = previous;
-    retained.push({ issuer, clientId, accessToken, accessExpiresAt });
+    const { issuer, clientId, accessToken, accessExpiryTick } = previous;
+    retained.push({ issuer, clientId, accessToken, accessExpiryTick });
   }
   return retained.length ? retained : undefined;
 }
@@ -255,22 +255,25 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     }
   }
 
+  function revocationEndpoints(known?: { issuer: string; endpoints: OAuthEndpoints }) {
+    const discoveries = new Map<string, Promise<OAuthEndpoints>>();
+    if (known) discoveries.set(known.issuer, Promise.resolve(known.endpoints));
+    return (issuer: string) => {
+      const existing = discoveries.get(issuer);
+      if (existing) return existing;
+      const endpoints = discover(fetcher, issuer);
+      discoveries.set(issuer, endpoints);
+      return endpoints;
+    };
+  }
+
   async function revokeStagedGrants({ protectedGrant, known, cachedGrant, sweepPending = false }: {
     protectedGrant?: CleanupGrant;
     known?: { issuer: string; endpoints: OAuthEndpoints };
     cachedGrant?: StagedCleanupGrant;
     sweepPending?: boolean;
   }) {
-    const discoveries = new Map<string, Promise<OAuthEndpoints>>();
-    if (known) discoveries.set(known.issuer, Promise.resolve(known.endpoints));
-    function endpointsFor(issuer: string) {
-      const existing = discoveries.get(issuer);
-      if (existing) return existing;
-      const endpoints = discover(fetcher, issuer);
-      discoveries.set(issuer, endpoints);
-      return endpoints;
-    }
-
+    const endpointsFor = revocationEndpoints(known);
     let warning: RevocationWarning | undefined;
     let journalWriteFailed = false;
     async function revoke(id: string, grant: CleanupGrant | undefined) {
@@ -367,7 +370,17 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           protectionUnreadable = protectionUnreadable && previous?.keychainUnreadable;
           checkCancellation(signal);
           if (error || !session || !staged) throw error;
-          const previousCredentials = previousSession ? [previousSession, ...(previousSession.cleanupBearers ?? [])] : [];
+          const priorGrants: CleanupGrant[] = previousSession ? [previousSession] : [];
+          for (const id of store.pendingIds()) {
+            if (id === staged.id) continue;
+            try {
+              const grant = await store.readStaged(id);
+              if (grant) priorGrants.push(grant);
+            } catch {
+              // Unreadable credentials stay in the journal for the cleanup sweep.
+            }
+          }
+          const previousCredentials = priorGrants.flatMap((grant) => [grant, ...(grant.cleanupBearers ?? [])]);
           const scopeText = session.scopes.join(" ");
           if (previousCredentials.some((credentials) => includesCredential(scopeText, credentials))) {
             throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
@@ -451,19 +464,25 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           throw new CliAuthError("session_changed", "The rejected token no longer matches the saved OAuth session.");
         }
         if (Date.now() < session.refreshAfter && session.accessToken !== rejectedToken) return session.accessToken;
-        async function clearUnrenewableSession(currentProfile: CredentialProfile, endpoints?: OAuthEndpoints): Promise<never> {
-          const pending: Session = { ...session, refreshToken: undefined, refreshPending: true };
-          await store.update(currentProfile, pending);
-          const id = await store.stageActive();
-          if (id) {
-            await revokeStagedGrants({
-              known: endpoints ? { issuer: session.issuer, endpoints } : undefined,
-              cachedGrant: { id, grant: pending },
-            });
+        async function clearUnrenewableSession(endpoints?: OAuthEndpoints): Promise<never> {
+          const known = endpoints && { issuer: session.issuer, endpoints };
+          const { warning, remaining } = await revokeGrant(fetcher, session, revocationEndpoints(known));
+          const cleanup = revocationError(warning);
+          if (cleanup) reportCleanup(cleanup);
+          try {
+            if (remaining) {
+              const id = await store.stageActive();
+              if (id) await store.saveStaged(id, remaining);
+            } else await store.clear();
+          } catch {
+            reportCleanup(storeError());
           }
           throw loginRequired();
         }
-        if (!session.refreshToken) return clearUnrenewableSession(profile);
+        if (!session.refreshToken) {
+          await store.update(profile, { ...session, refreshPending: true });
+          return clearUnrenewableSession();
+        }
         const endpoints = await discover(fetcher, session.issuer);
         // Losing a rotation response is ambiguous. Record that fact before
         // sending the request so a later process cannot replay the old token.
@@ -477,7 +496,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }));
         } catch (error) {
           if (error instanceof OAuthRequestError && error.status !== undefined) {
-            if (error.code === "invalid_grant" && error.status === 400) return clearUnrenewableSession(pendingProfile, endpoints);
+            if (error.code === "invalid_grant" && error.status === 400) return clearUnrenewableSession(endpoints);
             if (error.code === "temporarily_unavailable" ||
                 (error.status >= 400 && error.status < 500 && error.code !== "http_error" && error.code !== "invalid_grant")) {
               await store.update(pendingProfile, session);

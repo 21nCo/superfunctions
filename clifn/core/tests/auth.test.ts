@@ -1136,7 +1136,7 @@ describe("CLI OAuth authentication", () => {
     expect(await provider.tokenStatus(initialAccessToken)).toBe(failure === "expired" ? 204 : 401);
     await expectRenewalClearsSession(auth);
     await expectRefreshRequiresLogin();
-    expect(provider.state.revocations).toEqual([initialAccessToken]);
+    expect(provider.state.revocations).toEqual([initialRefreshToken, initialAccessToken]);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
   });
 
@@ -1162,6 +1162,7 @@ describe("CLI OAuth authentication", () => {
   });
 
   it.each(["invalid_grant", "access-only"] as const)("keeps the bearer for cleanup when %s cannot be renewed or revoked", async (reason) => {
+    provider.state.independentRevocation = true;
     provider.state.accessOnly = reason === "access-only";
     const auth = await loggedInAuth();
     if (reason === "invalid_grant") provider.state.refreshError = "expired";
@@ -1172,29 +1173,60 @@ describe("CLI OAuth authentication", () => {
     await expectLoginRequiredWithLiveBearer(reader);
     provider.state.accessRevocationError = undefined;
     await expectLoggedOutAndRevoked(reader, initialAccessToken);
-    expect(provider.state.revocations).toEqual([initialAccessToken]);
+    const revoked = reason === "invalid_grant" ? [initialRefreshToken, initialAccessToken] : [initialAccessToken];
+    expect(provider.state.revocations).toEqual(revoked);
   });
 
-  it.each([false, true])("revokes retained bearers when refresh becomes invalid (retry: %s)", async (retry) => {
+  it.each(["revoked", "retry", "unsupported", "journal failure"] as const)("cleans an invalid refresh grant with %s", async (result) => {
     provider.state.independentRevocation = true;
-    const auth = await loggedInAuth();
-    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    const onRevocationWarning = vi.fn();
+    const reader = await loggedInAuth();
+    const current = await reader.getAccessToken({ rejectedToken: initialAccessToken });
+    const auth = result === "journal failure"
+      ? failProfileWrite("setProfile", [2, 3, 4], { onRevocationWarning })
+      : createCliAuth({ ...options, onRevocationWarning });
+    const retry = result === "retry" || result === "journal failure";
     provider.state.refreshError = "expired";
     if (retry) provider.state.failRevocation = initialAccessToken;
+    if (result === "unsupported") provider.state.unsupportedRevocationToken = initialAccessToken;
 
     await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
-    const reader = createCliAuth(options);
     await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
     expect(provider.state.refreshRequests).toBe(2);
     expect(await provider.tokenStatus(current)).toBe(401);
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(retry ? 204 : 401);
-    expect(provider.state.revocationAttempts).toEqual([current, initialAccessToken]);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(result === "revoked" ? 401 : 204);
+    expect(provider.hasActiveRefreshToken(rotatedRefreshToken)).toBe(false);
+    const attempts = [rotatedRefreshToken, current, initialAccessToken];
+    expect(provider.state.revocationAttempts).toEqual(attempts);
     expect(credentials().listProfiles()).toEqual(retry ? ["clifn-oauth"] : []);
 
+    if (result === "revoked") expect(onRevocationWarning).not.toHaveBeenCalled();
+    else if (result === "unsupported") expectRevocationWarning(onRevocationWarning, "revocation_unsupported");
+    else if (result === "retry") expectRevocationWarning(onRevocationWarning);
+    else expect(onRevocationWarning.mock.calls.map(([warning]) => warning.code))
+      .toEqual(["revocation_unavailable", "credential_store_error"]);
+
     provider.state.failRevocation = false;
-    await expectLoggedOutAndRevoked(reader, initialAccessToken, current);
-    expect(provider.state.revocations).toEqual([current, initialAccessToken]);
+    if (retry) await expectLoggedOutAndRevoked(reader, initialAccessToken, current);
+    if (result === "retry") expect(provider.state.revocationAttempts).toEqual([...attempts, initialAccessToken]);
     expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it.each(["account", "scope"] as const)("rejects a login %s containing a bearer pending cleanup after invalid refresh", async (output) => {
+    provider.state.independentRevocation = true;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    provider.state.failRevocation = current;
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+
+    const replacement = createCliAuth({ ...options, resolveAccount: async () => output === "account" ? current : null });
+    if (output === "scope") provider.state.responseScope = current;
+    await expect(replacement.login(login)).rejects.toMatchObject({ code: output === "account" ? "account_lookup_failed" : "invalid_response" });
+    expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
+    expect(await provider.tokenStatus(current)).toBe(204);
+    provider.state.failRevocation = false;
+    await expectLoggedOutAndRevoked(auth, current);
   });
 
   it.each([
@@ -1307,11 +1339,14 @@ describe("CLI OAuth authentication", () => {
   it("prunes expired predecessors while retaining every live bearer for logout", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const tick = process.hrtime.bigint();
+    const monotonicClock = vi.spyOn(process.hrtime, "bigint").mockReturnValue(tick);
     provider.state.independentRevocation = true;
     const auth = await loggedInAuth();
     const bearers = [initialAccessToken];
     for (let refresh = 1; refresh <= 5; refresh++) {
       clock.mockReturnValue(now + refresh * 25_000);
+      monotonicClock.mockReturnValue(tick + BigInt(refresh) * 25_000_000_000n);
       bearers.push(await createCliAuth(options).getAccessToken({ rejectedToken: bearers.at(-1)! }));
     }
 
@@ -1322,6 +1357,17 @@ describe("CLI OAuth authentication", () => {
     for (const token of live) expect(await provider.tokenStatus(token)).toBe(204);
     expect(readFileSession().cleanupBearers.map((entry: { accessToken: string }) => entry.accessToken)).toEqual(live.slice(0, -1));
     await expectLoggedOutAndRevoked(auth, ...bearers);
+  });
+
+  it("retains the issuer's still-live predecessor after a client clock jump", async () => {
+    const now = Date.now();
+    provider.state.now = () => now;
+    provider.state.independentRevocation = true;
+    const auth = await loggedInAuth();
+    vi.spyOn(Date, "now").mockReturnValue(now + 3600_000);
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, current);
   });
 
   it.each(["replacement", "invalid refresh", "malformed login", "native candidate"] as const)(
