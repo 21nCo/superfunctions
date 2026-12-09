@@ -31,19 +31,22 @@ export function verifySvgAssets(directory, icons) {
   }
 }
 
-export function verifyExamples(project, invoke, icons) {
+export function verifyExamples(project, invokeFrom, icons) {
   const examples = join(project, "examples");
   cpSync(fileURLToPath(new URL("../examples", import.meta.url)), examples, { recursive: true });
   for (const framework of ["react", "svelte", "svg", "sprite"]) {
-    const config = join(examples, framework, "iconfn.config.json");
-    invoke("generate", "--config", config);
-    invoke("generate", "--check", "--config", config);
+    const directory = join(examples, framework);
+    invokeFrom(directory, "generate");
+    invokeFrom(directory, "generate", "--check");
   }
 
   for (const name of ["react", "@types/react", "svelte"]) {
     const link = join(examples, "node_modules", name);
     mkdirSync(dirname(link), { recursive: true });
     symlinkSync(dirname(require.resolve(`${name}/package.json`)), link, "junction");
+  }
+  for (const framework of ["react", "svelte"]) {
+    invokeFrom(join(examples, framework), "check", "--unused-fail");
   }
   const tsconfig = join(examples, "tsconfig.json");
   writeFileSync(tsconfig, JSON.stringify({
