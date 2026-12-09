@@ -1,0 +1,25 @@
+packages/db/src/adapters/drizzle/index.ts
+  s_354d4ae49c3c2d::t_d7627a9c0e0ab1 205-207,214
+packages/db/src/adapters/kysely/index.ts
+  s_354d4ae49c3c2d::t_3d1a3f5dcb89cd 34,162-167
+packages/db/src/adapters/sqlite-metadata.ts
+  s_354d4ae49c3c2d::t_7fc60cea38124d 305
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_354d4ae49c3c2d::t_cdfecda0dc2a26 4,189-205,319-332
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "168dc80f9e7313693b830ab6d888181eb068edc6",
+  "prompts": {},
+  "sessions": {
+    "s_354d4ae49c3c2d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bb9-e214-7c21-8663-19bda788124a",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
