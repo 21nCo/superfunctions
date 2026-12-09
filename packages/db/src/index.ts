@@ -86,6 +86,10 @@ export type {
   InternalColumnDef,
   RawSqlExecutor,
   RawSqlValue,
+  InspectSqliteModelParams,
+  SqliteModelInspection,
+  SqliteForeignKey,
+  SqliteForeignKeyAction,
 } from './adapter/types.js';
 
 // Capabilities
