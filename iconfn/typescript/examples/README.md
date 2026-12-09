@@ -15,8 +15,9 @@ example directory after generation. The config matches the import in the example
 and includes its source file.
 
 ```sh
-cd ./examples/react
-npx @iconfn/cli check --unused-fail
+(cd ./examples/react && npx @iconfn/cli check --unused-fail)
+npx @iconfn/cli generate --config ./examples/svelte/iconfn.config.json
+(cd ./examples/svelte && npx @iconfn/cli check --unused-fail)
 ```
 
 | Example | How to use it |
