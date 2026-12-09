@@ -29,6 +29,9 @@ iconfn/typescript/test/body.test.ts
   s_9083e7dd5824c3::t_f81fd8656aa638 156-160
   s_9083e7dd5824c3::t_fbf4ae4b019aec 165
   s_9083e7dd5824c3::t_f128de08bf92eb 116,137,146
+iconfn/typescript/test/revealed-stroke.test.ts
+  s_74f7f885fe33e2::t_1f4aa61e908a5c 1-39,41-95
+  s_74f7f885fe33e2::t_5334ce2e3b79df 40
 ---
 {
   "schema_version": "authorship/3.0.0",
