@@ -116,7 +116,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const resolved = await this.host.runProcess("git", ["rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`], root, 10_000, 64_000, signal);
       if (interruption(resolved, signal)) requireSetup(resolved, "Unable to verify the reviewed commit.", signal);
       if (resolved.exitCode !== 0 || resolved.stdout !== `${commit.toLowerCase()}\n`) throw new InvalidCommit("Execution requires the reviewed commit object ID.");
-      const inventory = await this.host.runProcess("git", ["ls-tree", "-r", "-l", commit], root, 30_000, 5_000_000, signal);
+      const inventory = await this.host.runProcess("git", ["-c", "core.quotePath=true", "ls-tree", "-r", "-l", commit], root, 30_000, 5_000_000, signal);
       requireSetup(inventory, "Unable to inventory reviewed commit within the archive budget.", signal);
       const totalSize = inventory.stdout.split("\n").reduce((sum, line) => sum + Number(line.match(/^\d+ blob [a-f0-9]+\s+(\d+)\t/)?.[1] ?? 0), 0);
       if (totalSize > MAX_ARCHIVE_BYTES) throw new Error("Repository archive exceeds the 256 MiB input budget.");

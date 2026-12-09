@@ -27,10 +27,11 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     chmod: async (...args) => { fileWrites.push(args); },
     rm: async location => { cleaned.push(location); },
     runProcess: async (tool, args, cwd, timeout, budget, signal) => {
-      calls.push({ tool, args, cwd, timeout, budget, signal });
+      const step = tool === "git" && args[0] === "-c" ? args[2] : args[0];
+      calls.push({ tool, args, step, cwd, timeout, budget, signal });
       let result = { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false, outputLimited: false, runtimeMs: 1 };
       if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;
-      if (tool === "git" && args[0] === "ls-tree") result.stdout = `100644 blob ${reviewedBlob} 8\tREADME.md\n`;
+      if (tool === "git" && step === "ls-tree") result.stdout = `100644 blob ${reviewedBlob} 8\tREADME.md\n`;
       if (tool === "docker" && args[0] === "image") result.stdout = `${image}\n`;
       if (tool === "docker" && args[0] === "create") result.stderr = createWarning;
       if (args[0] === "start") {
@@ -45,7 +46,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
         result.stdout = execution?.stdout ?? gateOutput.stdout;
         result.stderr = execution?.stderr ?? launch + gateOutput.stderr;
       }
-      const override = setup?.[args[0]];
+      const override = setup?.[step];
       if (override instanceof Error) throw override;
       result = { ...result, ...(typeof override === "function" ? override(args) : override) };
       const stdoutBytes = result.stdoutBytes ?? Buffer.byteLength(result.stdout);

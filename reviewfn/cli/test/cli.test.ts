@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -40,6 +40,28 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   const bytes = (await store.get(receipt.stdout.id))!;
   expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
   expect(sha256(bytes)).toBe(receipt.stdout.digest);
+});
+it("archives non-UTF-8 paths when the repository disables Git path quoting", async () => {
+  const { root, head, store } = await fixture();
+  const git = { cwd: root, timeout: 5_000 };
+  const blob = (await exec("git", ["rev-parse", `${head}:README.md`], git)).stdout.trim();
+  const makeTree = exec("git", ["mktree", "-z"], git);
+  makeTree.child.stdin!.end(Buffer.concat([Buffer.from(`100644 blob ${blob}\tfile-`), Buffer.from([0xff, 0])]));
+  const tree = (await makeTree).stdout.trim();
+  const commit = (await exec("git", ["-c", "user.name=ReviewFn", "-c", "user.email=reviewfn@example.invalid", "commit-tree", tree, "-p", head, "-m", "fixture path"], git)).stdout.trim();
+  await exec("git", ["config", "--local", "core.quotePath", "false"], git);
+
+  const { request, host } = isolatedFixture();
+  const adapter = new LocalIsolatedExecutionAdapter(store, {
+    mkdtemp, mkdir, writeFile, stat, chmod, rm,
+    runProcess: (tool, args, cwd, timeout, budget, signal) => tool === "git"
+      ? runProcess(tool, args, cwd, timeout, budget, signal)
+      : host.runProcess(tool, args, cwd, timeout, budget, signal),
+  });
+  const receipt = await adapter.runGate({ ...request, root, commit });
+  expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
+  const [legacy] = await adapter.run(root, commit, [["true"]], request.policy);
+  expect(legacy).toMatchObject({ commit, exitCode: 0 });
 });
 describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => {
   const started = "reviewfn:exec:1\n";

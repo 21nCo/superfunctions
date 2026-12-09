@@ -15,10 +15,10 @@ test("binds the committed archive and literal argv despite Docker creation warni
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
   assert.deepEqual([await store.get(receipt.stdout.id), await store.get(receipt.stderr.id)], [Buffer.from(gateOutput.stdout), Buffer.from(gateOutput.stderr)]);
-  assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "rev-parse"], ["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
+  assert.deepEqual(calls.map(({ tool, step }) => [tool, step]), [["git", "rev-parse"], ["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
   const [verify, inventory, , archiveCall, inspectImage, create, attach, inspect, logs, remove] = calls;
   assert.deepEqual(verify.args, ["rev-parse", "--verify", "--end-of-options", `${request.commit}^{commit}`]);
-  assert.deepEqual(inventory.args, ["ls-tree", "-r", "-l", request.commit]);
+  assert.deepEqual(inventory.args, ["-c", "core.quotePath=true", "ls-tree", "-r", "-l", request.commit]);
   assert.deepEqual(archiveCall.args, ["--git-dir", path.join(owned, "archive.git"), "archive", "--format=tar", `--output=${archive}`, request.commit]);
   assert.deepEqual(inspectImage.args, ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"]);
   assert.deepEqual(fileWrites, [[path.join(owned, "archive.git", "info", "attributes"), "* -export-ignore -export-subst\n"], [archive, 0o444]]);
@@ -101,7 +101,7 @@ async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm") 
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
   assert.equal("stdout" in receipt || "stderr" in receipt, false);
   assert.deepEqual(cleaned, [owned]);
-  assert.equal(calls.at(-1).args[0], lastStep);
+  assert.equal(calls.at(-1).step, lastStep);
   if (lastStep === "rm") assert.equal(calls.at(-1).args[1], "--force");
 }
 
