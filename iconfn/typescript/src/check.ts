@@ -31,10 +31,7 @@ function configuredImports({ icons, targets }: IconFnConfig): Map<string, Target
     const exports = imports.get(importPath) ?? { components: false, support: new Set<string>() };
     exports.components ||= framework !== "sprite";
     for (const name of targetSupportExports[framework]) exports.support.add(name);
-    if (framework === "sprite" && hasFamilies) {
-      exports.support.add("IconVariant");
-      exports.support.add("resolveSymbol");
-    }
+    if (framework === "sprite" && hasFamilies) exports.support.add("resolveSymbol");
     imports.set(importPath, exports);
   }
   return imports;
@@ -93,17 +90,19 @@ function lineNumbers(source: string): Uint32Array {
 
 export function checkIcons(configPath: string): CheckResult {
   const { config, configDir } = loadConfig(configPath);
-  const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
-  const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
-  const refs = new Set(components.values());
-  const defaultsByRef = new Map<string, Set<string>>();
+  const components = new Map<string, string>();
+  const iconsByRef = new Map<string, Set<string>>();
   for (const icon of config.icons) {
+    const name = componentName(icon);
+    const usage = isIconStyleFamily(icon) ? name : iconReference(icon);
+    components.set(name, usage);
     for (const ref of iconReferences(icon)) {
-      const defaults = defaultsByRef.get(ref) ?? new Set<string>();
-      defaults.add(iconReference(icon));
-      defaultsByRef.set(ref, defaults);
+      const candidates = iconsByRef.get(ref) ?? new Set<string>();
+      candidates.add(usage);
+      iconsByRef.set(ref, candidates);
     }
   }
+  const symbols = new Map([...components].map(([name, usage]) => [symbolName(name), usage]));
   const imports = configuredImports(config);
   const sprites = spriteImports(configDir, configPath, config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
@@ -151,7 +150,7 @@ export function checkIcons(configPath: string): CheckResult {
         }
         const exports = module === undefined ? undefined : imports.get(module);
         const refs = kind === "import" ? (exports?.components ? components.get(name) : undefined)
-          : kind === "sprite" ? symbols.get(name) : defaultsByRef.get(name);
+          : kind === "sprite" ? symbols.get(name) : iconsByRef.get(name);
         if (typeof refs === "string") used.add(refs);
         else if (refs) for (const ref of refs) used.add(ref);
         else if (!exports?.support.has(name)) result.missing.push({ ...location, name });
@@ -160,6 +159,6 @@ export function checkIcons(configPath: string): CheckResult {
   }
   // A dynamic name might reference any configured icon, so avoid reporting
   // an unused icon when a supported usage could not be resolved statically.
-  if (!result.unknown.length) result.unused = [...refs].filter((ref) => !used.has(ref)).sort();
+  if (!result.unknown.length) result.unused = [...new Set(components.values())].filter((icon) => !used.has(icon)).sort();
   return result;
 }

@@ -179,7 +179,8 @@ be unknown when another tag using the same component binding in the same file
 explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
-default and also fail with `--unused-fail`. When a name cannot be resolved
+reference, or by family name for a style family. Unused icons also fail with
+`--unused-fail`. When a name cannot be resolved
 statically, the check reports an unknown usage and avoids claiming icons are
 unused. Pass `--config path` to select a config. `--json` returns `missing`,
 `unused` and `unknown` using the published CLI schema. Missing and unknown

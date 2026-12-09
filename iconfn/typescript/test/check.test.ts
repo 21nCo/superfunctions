@@ -60,6 +60,21 @@ describe("iconfn check", () => {
     }
   });
 
+  it("checks family usage by logical name even when defaults are shared", async () => {
+    const path = "src/app.js";
+    configure({ icons: ["Bookmark", "Heart"].map((name) => ({
+      name, default: "outline", variants: { outline: "test:shared", solid: `test:${name.toLowerCase()}` },
+    })) });
+    file(path, "import { Bookmark } from '$lib/icons';\nimport { IconVariant } from '$lib/sprite';");
+    expect(await run("--json", "--unused-fail")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 2, kind: "import", name: "IconVariant" }],
+      unused: ["Heart"],
+      unknown: [],
+    });
+    expect(new Ajv().validate(cliSchema, output())).toBe(true);
+  });
+
   it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {
     const path = `src/app.${extension}`;
     const imports = [
