@@ -1,0 +1,23 @@
+docsfn/docs/content/docs/api/core/markdown.md
+  s_37fe05d949cb1e::t_232886ee1fa737 24
+docsfn/react/src/theme.css
+  s_37fe05d949cb1e::t_232886ee1fa737 60-64
+docsfn/svelte/src/theme.css
+  s_37fe05d949cb1e::t_232886ee1fa737 45-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55bd3ec11a2bb397960edcefac8ba626a1926b1b",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
