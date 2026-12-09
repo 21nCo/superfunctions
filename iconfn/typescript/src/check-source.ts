@@ -107,7 +107,7 @@ function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (u
 }
 
 function scanRequire(
-  node: SyntaxNode, expression: SyntaxNode, parent: SyntaxNode | undefined, container: SyntaxNode | undefined,
+  node: SyntaxNode, expression: SyntaxNode, parent: SyntaxNode | undefined, discardedParent: boolean | undefined,
   source: string, emit: (use: SourceUse) => void,
 ): void {
   const use = (part: SyntaxNode, name?: string) => emit({ kind: "import", offset: offset(part), name, module: source });
@@ -125,9 +125,7 @@ function scanRequire(
       const name = property.computed ? staticSpecifier(property.key) : identifier(property.key) ?? stringLiteral(property.key);
       use(property, name);
     }
-    const discarded = container?.type === "ExpressionStatement" ||
-      (container?.type === "UnaryExpression" && container.operator === "void");
-    if (parent?.type === "AssignmentExpression" && !discarded) use(node);
+    if (parent?.type === "AssignmentExpression" && !discardedParent) use(node);
     return;
   }
   use(node);
@@ -429,9 +427,9 @@ export function scanIconSource(
   // comment contents cannot be mistaken for source syntax.
   const root: SourceScope = { names: new Set() };
   const instance: SourceScope = { names: new Set(), parent: root, functionScope: true };
-  type Context = { parent?: SyntaxNode; container?: SyntaxNode };
+  type Context = { parent?: SyntaxNode; discardedParent?: boolean };
   type Position = Context & { expression: SyntaxNode };
-  const pending: Array<Context & { value: unknown; scope: SourceScope; ambient?: boolean; wrapper?: Position }> = [
+  const pending: Array<Context & { value: unknown; scope: SourceScope; ambient?: boolean; wrapper?: Position; discarded?: boolean }> = [
     { value: tree, scope: root, ambient: settings.declarationFile },
   ];
   const requires: Array<Position & { node: SyntaxNode; scope: SourceScope; source: string }> = [];
@@ -454,7 +452,7 @@ export function scanIconSource(
       const args = items(node.arguments);
       const source = args.length === 1 ? staticSpecifier(args[0]) : undefined;
       if (source !== undefined && settings.imports.has(source)) {
-        const position = state.wrapper ?? { expression: node, parent: state.parent, container: state.container };
+        const position = state.wrapper ?? { expression: node, parent: state.parent, discardedParent: state.discardedParent };
         requires.push({ ...position, node, scope, source });
       }
     }
@@ -473,18 +471,24 @@ export function scanIconSource(
       const nested = node === tree && node.type === "Root" && (key === "fragment" || key === "instance")
         ? instance : childScope(node, key, scope, state.parent);
       if (Array.isArray(value)) {
-        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node, container: state.parent, ambient });
+        for (let entry = value.length - 1; entry >= 0; entry--) {
+          const discarded = node.type === "SequenceExpression" && key === "expressions" &&
+            (entry < value.length - 1 || state.discarded);
+          pending.push({ value: value[entry], scope: nested, parent: node, discardedParent: state.discarded, ambient, discarded });
+        }
       } else {
         const wrapper = key === "expression" && transparentExpressions.has(node.type)
-          ? state.wrapper ?? { expression: node, parent: state.parent, container: state.container } : undefined;
-        pending.push({ value, scope: nested, parent: node, container: state.wrapper?.parent ?? state.parent, ambient, wrapper });
+          ? state.wrapper ?? { expression: node, parent: state.parent, discardedParent: state.discardedParent } : undefined;
+        const discarded = (key === "expression" && (node.type === "ExpressionStatement" || (wrapper && state.discarded))) ||
+          (key === "argument" && node.type === "UnaryExpression" && node.operator === "void");
+        pending.push({ value, scope: nested, parent: node, discardedParent: state.discarded, ambient, wrapper, discarded });
       }
     }
   }
-  for (const { node, expression, scope, source, parent, container } of requires) {
+  for (const { node, expression, scope, source, parent, discardedParent } of requires) {
     if (bindingScope(scope, "require", false)) continue;
     const possible = bindingScope(scope, "require") !== undefined;
-    scanRequire(node, expression, parent, container, source, (use) => emit({ ...use, possible }));
+    scanRequire(node, expression, parent, discardedParent, source, (use) => emit({ ...use, possible }));
   }
   // Learn explicit configured props from the same component binding in this
   // file. A spread on an unobserved component is unrelated to icon usage.

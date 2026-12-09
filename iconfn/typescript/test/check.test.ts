@@ -572,6 +572,8 @@ ${source}
 
   it.each([
     "let TestHouse; (({ TestHouse } = require('$lib/' + 'icons')) as unknown);",
+    "let TestHouse; void (0, ({ TestHouse } = require('$lib/' + 'icons')));",
+    "let TestHouse; const last = (({ TestHouse } = require('$lib/' + 'icons')), 0);",
     "let TestHouse; void ({ TestHouse } = require('$lib/' + 'icons'));",
     "function render({ TestHouse } = require('$lib/' + 'icons')) { return TestHouse; }",
   ])("keeps unused results for a named destructure in %s", async (source) => {
