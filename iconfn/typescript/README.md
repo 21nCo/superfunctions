@@ -274,6 +274,15 @@ as `bookmark--solid`, with the viewBox taken from that variant's artwork.
 The standalone SVG target exports the default artwork. Every variant is
 included in the pin and license manifests.
 
+## Duotone secondary color
+
+For supported Phosphor duotone and Solar bold/line duotone artwork, set
+`--iconfn-secondary-color` on an icon or an ancestor to change only its
+secondary layer. The fallback follows the icon's existing paint, and the artwork
+keeps its original opacity. This works on exact entries and style families, including
+same-origin external sprites. Artwork outside the supported set structures
+keeps its authored paint.
+
 ## SVG sprites
 
 Generate one SVG with a symbol for every configured icon and companions for

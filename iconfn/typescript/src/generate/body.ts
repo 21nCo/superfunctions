@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { duotoneLayers, duotoneRule } from "./duotone.js";
 import { hasCurrentColorStroke, tokenizedWidth, type StrokeElement } from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
@@ -73,7 +74,8 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
 
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
 export function prepareIconBody(
-  body: string, ref: string, component: string, { namespaceMissingReferences = false, strokeTokens = false } = {},
+  body: string, ref: string, component: string,
+  { namespaceMissingReferences = false, strokeTokens = false, secondaryColor = false } = {},
 ): {
   body: string;
   instanceParts: string[];
@@ -87,6 +89,8 @@ export function prepareIconBody(
   const elementsById = new Map<string, Start>();
   const roots: Start[] = [];
   const ancestors: Start[] = [];
+  const duotone = secondaryColor ? duotoneRule(ref) : undefined;
+  const trackLayers = strokeTokens || !!duotone;
   let depth = 0;
 
   parser.on("doctype", () => { throw new Error("document types are unsupported"); });
@@ -114,7 +118,7 @@ export function prepareIconBody(
     }
     const start: Start = { element: tag.local, attributes: checked, selfClosing: tag.isSelfClosing };
     chunks.push(start);
-    if (strokeTokens) {
+    if (trackLayers) {
       const parent = ancestors.at(-1);
       if (parent) (parent.children ??= []).push(start);
       else roots.push(start);
@@ -125,7 +129,7 @@ export function prepareIconBody(
   });
   parser.on("closetag", (tag) => {
     if (depth-- <= 1) return;
-    if (strokeTokens) ancestors.pop();
+    if (trackLayers) ancestors.pop();
     if (!tag.isSelfClosing) chunks.push(`</${tag.local}>`);
   });
   parser.on("text", (text) => chunks.push(textXml(text)));
@@ -138,6 +142,7 @@ export function prepareIconBody(
   }
 
   const tokenStroke = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
+  const secondary = duotone && duotoneLayers(roots, duotone);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const rewrite = (name: string, value: string) => {
     if (name === "id") return ids.get(value) ?? value;
@@ -163,7 +168,14 @@ export function prepareIconBody(
 
   const instanceParts = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
-    const attrs = chunk.attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
+    let attributes = chunk.attributes;
+    if (duotone && secondary?.has(chunk)) {
+      const paint = duotone.paint;
+      const authored = attributes.some(([name]) => name === paint);
+      const fallback = authored ? "currentColor" : "inherit";
+      attributes = [...attributes.filter(([name]) => name !== paint), [paint, `var(--iconfn-secondary-color, ${fallback})`]];
+    }
+    const attrs = attributes.map(([name, value]) => ` ${name}="${attributeXml(rewrite(name, value))}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
   return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke };
