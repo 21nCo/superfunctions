@@ -47,6 +47,16 @@ export async function seedLegacyGrant(
   );
 }
 
+export function rejectGrantProof(label: string) {
+  return proveGrantRecipient(() => { throw new Error(`${label} reached the verifier`); });
+}
+
+export async function moveGrantPartition(
+  db: Adapter, column: "__ns" | "tenant_key", id: string, partition: string | null,
+): Promise<void> {
+  await db.rawSql!.execute(`UPDATE ${GLOBAL_PERMISSIONS_TABLE} SET ${column} = ? WHERE id = ?`, [partition, id]);
+}
+
 /** The dialect fixture seeds grants a and b, then applies the additive ALTER. */
 export async function rehearseInterruptedGrantClassification({
   db, retryDb = db, editSecondGrant, editedFields, grantedAt, rowLevelNamespace, regionField,
@@ -57,7 +67,7 @@ export async function rehearseInterruptedGrantClassification({
   editedFields: GrantRow;
   grantedAt: number;
   rowLevelNamespace?: ClassifyLegacyGrantIdentitiesOptions["rowLevelNamespace"];
-  regionField?: ClassifyLegacyGrantIdentitiesOptions["regionField"];
+  regionField: ClassifyLegacyGrantIdentitiesOptions["regionField"];
 }): Promise<void> {
   const namespace = grantNamespace;
   const proof = proveGrantRecipient();

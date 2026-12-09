@@ -132,6 +132,8 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     { id: "fractional-timestamp", changes: { grantedAt: 1.5 }, verifyReadGuard: true },
     { id: "nonfinite-timestamp", changes: { grantedAt: Infinity }, verifyReadGuard: true },
     { id: "unsafe-timestamp", changes: { grantedAt: Number.MAX_SAFE_INTEGER + 1 } },
+    { id: "out-of-range-bigint-timestamp", changes: { grantedAt: 9007199254740993n }, verifyReadGuard: true },
+    { id: "out-of-range-decimal-timestamp", changes: { grantedAt: "-9007199254740993" }, verifyReadGuard: true },
     { id: "noninteger-timestamp-string", changes: { grantedAt: "1.5" } },
     { id: "malformed", changes: { resourceId: " " } },
     { id: "inherited", changes: { grantKind: "relation_inherited", sourceRef: "note-1" } },
@@ -146,6 +148,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     const classify = () => classifyLegacyGrantIdentities(harness.db, {
       namespace: NAMESPACE,
       rowLevelNamespace: false,
+      regionField: false,
       verifyRecipients: async () => (fixture.namespaces ?? ["org:east"])
         .map((namespace) => ({ namespace, principalId: fixture.principalId ?? row.principalId })),
     });
@@ -158,7 +161,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     const persisted = await harness.db.findOne(target);
     expect(persisted).toMatchObject(row);
     const read = (row: Record<string, unknown>) =>
-      readLegacyGrantClassification(row, NAMESPACE, { rowLevelNamespace: false });
+      readLegacyGrantClassification(row, NAMESPACE, { rowLevelNamespace: false, regionField: false });
     expect(read(persisted)).toMatchObject({ status });
     if (fixture.verifyReadGuard) {
       const [version, snapshot] = JSON.parse(persisted.grantIdentity);

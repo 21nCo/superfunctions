@@ -847,15 +847,16 @@ The default scans the `__ns` partition. Supply the adapter's discriminator field
 as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
 without row-level partitioning, which scans by `resourceNs` instead.
 With partitioning enabled, use the raw adapter to also quarantine active grants
-with a NULL discriminator in the requested resource namespace. The namespace
-wrapper cannot see those rows.
+with a NULL or malformed discriminator in the requested resource namespace.
+The namespace wrapper cannot see those rows. A grant in another valid partition
+is handled by that partition's sweep.
 
-Multi-region deployments must pass `regionField` as the stored adapter field
-(`"resourceRegion"` or `"resource_region"`) to both the classifier and the reader.
-Use a mapping that includes the field. A sweep reports `changed` without writing
-if the mapped row omits the declared field, and reads return `unclassified`.
-A stored NULL is valid and is compared as part of the snapshot. Omitting the
-option binds a visible region alias. A store without a region field can pass `false`.
+Both the classifier and the reader require `regionField`. For a multi-region
+deployment, name the stored adapter field (`"resourceRegion"` or
+`"resource_region"`) and use a mapping that includes it. Pass `false` for a
+store without a region field. A stored NULL is part of the guarded snapshot.
+If a row omits the declared field, the sweep reports `changed` without writing
+and the reader returns `unclassified`.
 
 The verifier supplies recipient identities
 from authoritative evidence about the exact historical grant passed to it.
@@ -864,7 +865,10 @@ insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
 a missing or mismatched partition when partitioning is enabled, wildcard or
 inherited scope, unsupported levels, and malformed timestamps are classified for
-quarantine.
+quarantine. Timestamp integers must be within the JavaScript safe integer range
+in every adapter representation. If a number mapping rounds a stored value
+outside that range and the guard cannot match it, the sweep reports `changed`.
+Use a lossless bigint or decimal-string mapping to persist the quarantine.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was

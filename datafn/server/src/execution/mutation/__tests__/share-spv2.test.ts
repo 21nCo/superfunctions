@@ -295,6 +295,7 @@ describe("share SPV2 mutation semantics", () => {
       });
       await classifyLegacyGrantIdentities(db, {
         namespace,
+        regionField: false,
         verifyRecipients: async () => [{ namespace: "org:recipient", principalId: "user:partner" }],
       });
     }
@@ -312,7 +313,7 @@ describe("share SPV2 mutation semantics", () => {
       id: "note:share-no-transaction",
       shareWith: { principalId: "user:partner", level: "editor" },
     });
-    if (priorShare) await classifyLegacyGrantIdentities(db, { namespace });
+    if (priorShare) await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
     const expectedFailedCanonical = (await listGlobalGrants())[0];
     (db.capabilities.transactions as { supported: boolean }).supported = false;
     const transactionSpy = vi.spyOn(db, "transaction");
@@ -331,13 +332,14 @@ describe("share SPV2 mutation semantics", () => {
     expect(transactionSpy).not.toHaveBeenCalled();
     const grants = await listGlobalGrants();
     if (priorShare) {
-      expect(readLegacyGrantClassification(snapshot.canonical!, namespace)).toMatchObject({ status: "qualified" });
-      expect(readLegacyGrantClassification(expectedFailedCanonical, namespace)).toEqual({ status: "quarantined" });
+      const read = (row: Record<string, unknown>) => readLegacyGrantClassification(row, namespace, { regionField: false });
+      expect(read(snapshot.canonical!)).toMatchObject({ status: "qualified" });
+      expect(read(expectedFailedCanonical)).toEqual({ status: "quarantined" });
       expect(grants).toEqual([expect.objectContaining({
         level: "viewer",
         grantIdentity: expectedFailedCanonical.grantIdentity,
       })]);
-      expect(readLegacyGrantClassification(grants[0], namespace)).toEqual({ status: "unclassified" });
+      expect(read(grants[0])).toEqual({ status: "unclassified" });
     } else {
       expect(grants).toEqual([]);
     }

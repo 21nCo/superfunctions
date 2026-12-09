@@ -17233,11 +17233,11 @@ All SPV2 permission grants are stored in a single global table: `__datafn_permis
 | `revokedAt` | `bigint` (nullable) | Epoch milliseconds when revoked, or `null` if active. |
 | `grantIdentity` | `text` (nullable) | Snapshot-bound classification for a legacy grant. Records a qualified recipient and record scope or a quarantine decision. |
 
-For a multi-region deployment, pass the stored adapter field (`"resourceRegion"`
-or `"resource_region"`) as `regionField` to both `classifyLegacyGrantIdentities`
-and `readLegacyGrantClassification`. The adapter mapping must include that field.
-If the declared field is missing from a row, the classifier leaves its marker
-untouched and the reader returns `unclassified`.
+Both `classifyLegacyGrantIdentities` and `readLegacyGrantClassification` require
+`regionField`. In a multi-region deployment, name the stored adapter field
+(`"resourceRegion"` or `"resource_region"`) and use a mapping that includes it.
+Pass `false` for a store without a region field. If a row omits the declared field,
+the classifier leaves its marker untouched and the reader returns `unclassified`.
 
 ### Indexes
 

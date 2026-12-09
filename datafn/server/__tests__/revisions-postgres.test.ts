@@ -105,6 +105,7 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
     editedFields: { level: "editor" },
     grantedAt,
     rowLevelNamespace: false,
+    regionField: false,
   });
 }, PG_TIMEOUT_MS);
 
