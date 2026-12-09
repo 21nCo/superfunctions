@@ -108,16 +108,15 @@ function sameBearer(a: CleanupBearer, b: CleanupBearer): boolean {
   return a.issuer === b.issuer && a.clientId === b.clientId && a.accessToken === b.accessToken;
 }
 
-function retainSupersededBearer(previous: Session, next: CleanupBearer, supersededByRefresh?: true) {
-  if (sameBearer(previous, next)) return previous.cleanupBearers;
-  // Keep re-login entries and at most one refresh predecessor for logout.
-  const retained = (previous.cleanupBearers ?? []).filter((bearer) =>
-    !sameBearer(bearer, next) && !(supersededByRefresh && bearer.supersededByRefresh));
-  if (!retained.some((bearer) => sameBearer(bearer, previous))) {
-    const { issuer, clientId, accessToken } = previous;
-    retained.push({ issuer, clientId, accessToken, supersededByRefresh });
+function retainSupersededBearer(previous: Session, next: CleanupBearer) {
+  const now = Date.now();
+  const isLive = ({ accessExpiresAt }: CleanupBearer) => accessExpiresAt === undefined || accessExpiresAt > now;
+  const retained = (previous.cleanupBearers ?? []).filter((bearer) => isLive(bearer) && !sameBearer(bearer, next));
+  if (isLive(previous) && !sameBearer(previous, next) && !retained.some((bearer) => sameBearer(bearer, previous))) {
+    const { issuer, clientId, accessToken, accessExpiresAt } = previous;
+    retained.push({ issuer, clientId, accessToken, accessExpiresAt });
   }
-  return retained;
+  return retained.length ? retained : undefined;
 }
 
 function revocationError(warning?: RevocationWarning): CliAuthError | undefined {
@@ -455,15 +454,12 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         async function clearUnrenewableSession(currentProfile: CredentialProfile, endpoints?: OAuthEndpoints): Promise<never> {
           const pending: Session = { ...session, refreshToken: undefined, refreshPending: true };
           await store.update(currentProfile, pending);
-          let outcome: Awaited<ReturnType<typeof revokeGrant>>;
-          try {
-            const resolved = endpoints ?? await discover(fetcher, session.issuer);
-            outcome = await revokeGrant(fetcher, { ...pending, cleanupBearers: undefined }, async () => resolved);
-          } catch {
-            throw loginRequired();
-          }
-          if (outcome.warning !== "revocation_unavailable" && !pending.cleanupBearers?.length) {
-            await store.clear();
+          const id = await store.stageActive();
+          if (id) {
+            await revokeStagedGrants({
+              known: endpoints ? { issuer: session.issuer, endpoints } : undefined,
+              cachedGrant: { id, grant: pending },
+            });
           }
           throw loginRequired();
         }
@@ -492,7 +488,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         const { staged, session: replacement, error, unstaged } = await stageExchange({ data, requestedAt }, session, session.scopes,
           (tokens) => ({
             ...session, ...tokens,
-            cleanupBearers: retainSupersededBearer(session, { ...session, accessToken: tokens.accessToken }, true),
+            cleanupBearers: retainSupersededBearer(session, { ...session, accessToken: tokens.accessToken }),
             previousAccessTokenHash: tokens.accessToken === session.accessToken
               ? session.previousAccessTokenHash : tokenHash(session.accessToken),
           }), session.refreshToken);

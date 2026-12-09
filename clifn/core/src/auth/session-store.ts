@@ -31,7 +31,7 @@ export interface CleanupBearer {
   issuer: string;
   clientId: string;
   accessToken: string;
-  supersededByRefresh?: true;
+  accessExpiresAt?: number;
 }
 
 export interface CleanupGrant extends Pick<OAuthClient, "issuer" | "clientId">, Partial<OAuthCredentials> {
@@ -90,7 +90,7 @@ function isCleanupBearers(value: unknown): value is CleanupBearer[] {
   return Array.isArray(value) && value.every((bearer) => {
     const entry = requireObject(bearer);
     return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken) &&
-      (entry.supersededByRefresh === undefined || entry.supersededByRefresh === true);
+      (entry.accessExpiresAt === undefined || Number.isSafeInteger(entry.accessExpiresAt));
   });
 }
 
@@ -123,13 +123,14 @@ function storedSession(value: string): Session {
   try {
     const data = requireObject(JSON.parse(value));
     const {
-      issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
+      issuer, clientId, resource, accessToken, refreshToken, refreshAfter, accessExpiresAt, scopes, account,
       previousAccessTokenHash, refreshPending, pendingAccessToken, cleanupBearers,
     } = data;
     if (typeof issuer === "string" && typeof clientId === "string" &&
         (resource === undefined || typeof resource === "string") && isBearer(accessToken) &&
         (refreshToken === undefined || isOpaqueCredential(refreshToken)) &&
         typeof refreshAfter === "number" && Number.isFinite(refreshAfter) &&
+        (accessExpiresAt === undefined || (typeof accessExpiresAt === "number" && Number.isSafeInteger(accessExpiresAt))) &&
         isScopes(scopes) && (account === null || typeof account === "string") &&
         (previousAccessTokenHash === undefined ||
           (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
@@ -140,7 +141,7 @@ function storedSession(value: string): Session {
         ? cleanupBearers
         : [...(cleanupBearers ?? []), { issuer, clientId, accessToken: pendingAccessToken }];
       return {
-        issuer, clientId, resource, accessToken, refreshToken, refreshAfter, scopes, account,
+        issuer, clientId, resource, accessToken, refreshToken, refreshAfter, accessExpiresAt, scopes, account,
         previousAccessTokenHash, refreshPending, cleanupBearers: retained,
       };
     }

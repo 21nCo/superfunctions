@@ -1175,6 +1175,28 @@ describe("CLI OAuth authentication", () => {
     expect(provider.state.revocations).toEqual([initialAccessToken]);
   });
 
+  it.each([false, true])("revokes retained bearers when refresh becomes invalid (retry: %s)", async (retry) => {
+    provider.state.independentRevocation = true;
+    const auth = await loggedInAuth();
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    if (retry) provider.state.failRevocation = initialAccessToken;
+
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    const reader = createCliAuth(options);
+    await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    expect(provider.state.refreshRequests).toBe(2);
+    expect(await provider.tokenStatus(current)).toBe(401);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(retry ? 204 : 401);
+    expect(provider.state.revocationAttempts).toEqual([current, initialAccessToken]);
+    expect(credentials().listProfiles()).toEqual(retry ? ["clifn-oauth"] : []);
+
+    provider.state.failRevocation = false;
+    await expectLoggedOutAndRevoked(reader, initialAccessToken, current);
+    expect(provider.state.revocations).toEqual([current, initialAccessToken]);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
   it.each([
     ["temporarily_unavailable", "temporarily_unavailable", true],
     ["unknown", "http_error", false],
@@ -1273,29 +1295,33 @@ describe("CLI OAuth authentication", () => {
     await replaceWithSharedRefreshToken(auth);
     provider.state.rotateRefreshToken = rotate;
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "session_changed" });
-    await expect(auth.getAccessToken({ rejectedToken: replacementAccessToken })).resolves.toBe(rotatedAccessToken);
+    const rotated = await auth.getAccessToken({ rejectedToken: replacementAccessToken });
+    const current = await auth.getAccessToken({ rejectedToken: rotated });
     expect(provider.state.revocationAttempts).toEqual([]);
-    await expectLoggedOutAndRevoked(createCliAuth(options), replacementAccessToken, rotatedAccessToken, initialAccessToken);
-    expect(provider.hasActiveRefreshToken(rotate ? "test-refresh-token-1" : initialRefreshToken)).toBe(false);
+    await expectLoggedOutAndRevoked(createCliAuth(options), replacementAccessToken, rotated, current, initialAccessToken);
+    expect(provider.hasActiveRefreshToken(rotate ? "test-refresh-token-2" : initialRefreshToken)).toBe(false);
     expect(credentials().listProfiles()).toEqual([]);
     expectNoStdout();
   });
 
-  it("retains only the latest refresh predecessor alongside the re-login bearer", async () => {
+  it("prunes expired predecessors while retaining every live bearer for logout", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    provider.state.independentRevocation = true;
     const auth = await loggedInAuth();
-    await replaceWithSharedRefreshToken(auth);
-
-    let bearer = replacementAccessToken;
-    let predecessor = bearer;
-    for (let refresh = 0; refresh < 5; refresh++) {
-      predecessor = bearer;
-      bearer = await createCliAuth(options).getAccessToken({ rejectedToken: bearer });
+    const bearers = [initialAccessToken];
+    for (let refresh = 1; refresh <= 5; refresh++) {
+      clock.mockReturnValue(now + refresh * 25_000);
+      bearers.push(await createCliAuth(options).getAccessToken({ rejectedToken: bearers.at(-1)! }));
     }
 
     expect(provider.state.revocationAttempts).toEqual([]);
-    expect(readFileSession().cleanupBearers.map((entry: { accessToken: string }) => entry.accessToken))
-      .toEqual([initialAccessToken, predecessor]);
-    await expectLoggedOutAndRevoked(auth, predecessor, bearer, initialAccessToken);
+    const expired = bearers.slice(0, 3);
+    const live = bearers.slice(3);
+    for (const token of expired) expect(await provider.tokenStatus(token)).toBe(401);
+    for (const token of live) expect(await provider.tokenStatus(token)).toBe(204);
+    expect(readFileSession().cleanupBearers.map((entry: { accessToken: string }) => entry.accessToken)).toEqual(live.slice(0, -1));
+    await expectLoggedOutAndRevoked(auth, ...bearers);
   });
 
   it.each(["replacement", "invalid refresh", "malformed login", "native candidate"] as const)(

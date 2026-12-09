@@ -166,6 +166,7 @@ export interface OAuthCredentials {
 
 export interface OAuthTokens extends OAuthCredentials {
   refreshAfter: number;
+  accessExpiresAt?: number;
   scopes: string[];
 }
 
@@ -227,6 +228,8 @@ export function tokenResponse(
   return {
     ...credentials,
     refreshAfter: requestedAt + lifetime - Math.min(30_000, lifetime / 10),
+    // Use response receipt as the upper bound for keeping a bearer for revocation.
+    accessExpiresAt: Math.min(Date.now() + lifetime, Number.MAX_SAFE_INTEGER),
     scopes: [...new Set(grantedScopes)],
   };
 }

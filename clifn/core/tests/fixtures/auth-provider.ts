@@ -41,7 +41,7 @@ export async function startAuthProvider() {
     revocations: [] as string[],
     codeExchanges: 0,
   };
-  const accessGrants = new Map<string, TestGrant>();
+  const accessGrants = new Map<string, { grant: TestGrant; expiresAt: number }>();
   const refreshGrants = new Map<string, TestGrant>();
   let logins = 0;
   let issuer = "";
@@ -56,7 +56,9 @@ export async function startAuthProvider() {
       json({ error, error_description: initialRefreshToken }, status);
     };
     const tokens = (accessToken: string, grant: TestGrant, includeRefreshToken = true, overrides = {}) => {
-      accessGrants.set(accessToken, grant);
+      const lifetime = "expires_in" in overrides ? overrides.expires_in : 60;
+      const expiresAt = typeof lifetime === "number" && lifetime > 0 ? Date.now() + lifetime * 1000 : Infinity;
+      accessGrants.set(accessToken, { grant, expiresAt });
       if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
         access_token: accessToken, refresh_token: includeRefreshToken ? grant.refreshToken : undefined,
@@ -84,8 +86,8 @@ export async function startAuthProvider() {
     if (url.pathname === "/tenant/api") {
       state.resourceRequests++;
       const token = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
-      const grant = accessGrants.get(token);
-      response.writeHead(grant && !grant.revoked ? 204 : 401).end();
+      const access = accessGrants.get(token);
+      response.writeHead(access && !access.grant.revoked && Date.now() < access.expiresAt ? 204 : 401).end();
       return;
     }
     if (url.pathname === "/tenant/authorize") {
@@ -206,9 +208,9 @@ export async function startAuthProvider() {
       return grant !== undefined && !grant.revoked && grant.refreshToken === refreshToken;
     },
     revokeGrant(accessToken: string) {
-      const grant = accessGrants.get(accessToken);
-      if (!grant) throw new Error("Fixture grant does not exist");
-      grant.revoked = true;
+      const access = accessGrants.get(accessToken);
+      if (!access) throw new Error("Fixture grant does not exist");
+      access.grant.revoked = true;
     },
     async tokenStatus(accessToken: string) {
       const response = await fetch(`${issuer}/api`, { headers: { Authorization: `Bearer ${accessToken}` } });
