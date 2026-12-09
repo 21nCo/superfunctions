@@ -8,7 +8,7 @@ import type { Emitter, PreparedIcon } from "./index.js";
 function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const details = (styles?.attribution ?? [attribution(license)]).join("\n").replace(/-(?=-)/g, "- ");
-  // Without a caller style, revealed artwork scopes the stroke token to its
+  // With a stroke token and no caller style, revealed artwork scopes it to its
   // eligible geometry. A caller style keeps the original artwork and cascade.
   const revealed = !styles && revealedParts;
   const hasIds = styles?.hasIds ?? instanceParts.length > 1;
@@ -37,7 +37,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  const iconSize = $derived(resolveSize(size));",
     "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(revealed ? [
-      "  const scoped = $derived(rest.style == null);",
+      "  const scoped = $derived(rest.style == null && strokeToken !== undefined);",
       "  const tokenWidth = $derived(scoped ? strokeToken : undefined);",
     ] : []),
     ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),

@@ -82,7 +82,7 @@ describe("revealed stroke tokens", () => {
     expectScoped(scoped);
     expectOriginal(styled);
     expect(svgStart(styled)).toContain('style="color:red"');
-    expect(plain).toContain(scopedPath);
+    expectOriginal(plain);
     expect(svgStart(plain)).not.toContain("style=");
   });
 
@@ -104,7 +104,7 @@ describe("revealed stroke tokens", () => {
     expectScoped(scoped);
     expectOriginal(styled);
     expect(svgStart(styled)).toContain('style="color: red"');
-    expect(plain).toContain(scopedPath);
+    expectOriginal(plain);
     expect(svgStart(plain)).not.toContain("style=");
   });
 });

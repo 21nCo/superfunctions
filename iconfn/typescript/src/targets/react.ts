@@ -21,7 +21,7 @@ const types = [
 
 function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
-  // Without a caller style, revealed artwork scopes the stroke token to its
+  // With a stroke token and no caller style, revealed artwork scopes it to its
   // eligible geometry. A caller style keeps the original artwork and cascade.
   const revealed = !styles && revealedParts;
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
@@ -51,7 +51,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  ref,",
     ") {",
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
-    ...(revealed ? ["  const scoped = props.style == null;"] : []),
+    ...(revealed ? ["  const scoped = props.style == null && resolveStroke(stroke) !== undefined;"] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       `  const body = ${styles ? "selected.parts" : parts("bodyParts")}.join("iconfn-${name}-" + instance + "-");`,
