@@ -1622,7 +1622,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
           if (setup.includes(original)) expect(await readVersion(original)(authNamespace)).toBe(3);
           await client.query('ROLLBACK TO test_guard');
         }
+        const writer = `test_tracker_writer_${process.pid}`;
+        await client.query(`CREATE ROLE ${writer} NOLOGIN; GRANT USAGE ON SCHEMA ${schema} TO ${writer};
+          GRANT SELECT (namespace, version), UPDATE (version, updated_at) ON ${tracker} TO ${writer}; SET LOCAL ROLE ${writer}`);
         await client.query(up);
+        await client.query('RESET ROLE');
         expect(await versions()).toEqual([4, 3]);
         await client.query(down);
         expect(await versions()).toEqual([3, 3]);
