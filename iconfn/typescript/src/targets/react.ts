@@ -24,13 +24,12 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? tokenStroke;
   const tokenWidth = styles ? "tokenWidth" : "strokeToken";
-  const style = styles ? "componentStyle" : "props.style";
   return [
     header,
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
     'import * as React from "react";',
     'import type { IconProps } from "./types.js";',
-    ...(styles ? ['import { layoutStyle, renderInlineStates } from "./iconfn-interaction.js";'] : []),
+    ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
     styles?.declaration ?? (withIds
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
@@ -53,8 +52,6 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "  const strokeToken = resolveStroke(stroke);",
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
-      "  const layout = layoutStyle(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize);",
-      "  const componentStyle = layout ? { ...layout, ...props.style } : props.style;",
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
     ] : []),
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
@@ -67,6 +64,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     `      viewBox={${styles ? "interaction ? undefined : props.viewBox ?? selected.viewBox" : `props.viewBox ?? "0 0 ${icon.width} ${icon.height}"`}}`,
     ...(styles ? [
       "      data-iconfn-interaction={interaction?.flags}",
+      "      data-iconfn-ratio={interaction?.aspectRatio}",
+      "      data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}",
       "      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}",
     ] : []),
     "      width={width === undefined ? iconSize : width}",
@@ -74,8 +73,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       `      strokeWidth={${styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth} ?? props.strokeWidth}`,
-      `      style={${tokenWidth} ? { ...${style}, "${strokeProperty}": ${tokenWidth} } as React.CSSProperties : ${style}}`,
-    ] : styles ? ["      style={componentStyle}"] : []),
+      `      style={${tokenWidth} ? { ...props.style, "${strokeProperty}": ${tokenWidth} } as React.CSSProperties : props.style}`,
+    ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',
     '      focusable={title ? props.focusable : "false"}',
@@ -93,7 +92,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
 export const emitReact: Emitter = (icons) => {
   return [
     ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon) })),
-    ...(icons.some(({ family }) => family) ? interactionFiles : []),
+    ...(icons.some(({ family }) => family) ? interactionFiles(icons) : []),
     { path: "types.ts", contents: types },
     {
       path: "index.ts",

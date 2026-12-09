@@ -5,7 +5,7 @@ export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generated
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { findSymbol, type IconVariant } from "./variants.js";\n  import { layoutStyleText, spriteStates } from "./iconfn-interaction.js";' : ""}
+  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { findSymbol, type IconVariant } from "./variants.js";\n  import { layoutFlags, spriteStates } from "./iconfn-interaction.js";' : ""}
 
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {${hasFamilies ? "" : "\n    name: IconName;"}
     size?: string | number;
@@ -21,19 +21,19 @@ ${hasFamilies ? "  const symbol = $derived(findSymbol(name, variant) ?? name);\n
   const viewBox = $derived(icon && "0 0 " + icon.width + " " + icon.height);
   const iconSize = $derived(resolveSize(size));
   const strokeToken = $derived(resolveStroke(stroke));
-${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), rest.viewBox));\n  const componentStyle = $derived(layoutStyleText(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize, rest.style));\n" : ""}  const tokenWidth = $derived(${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined);
+${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), rest.viewBox));\n" : ""}  const tokenWidth = $derived(${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined);
 </script>
 
 <svg
   {...{ ...rest, tabindex: title ? tabindex : undefined }}
   xmlns="http://www.w3.org/2000/svg"
   class={classValue ?? className}
-  viewBox={${hasFamilies ? "interaction ? undefined : rest.viewBox ?? viewBox" : "rest.viewBox ?? viewBox"}}${hasFamilies ? "\n  data-iconfn-interaction={interaction?.flags}\n  preserveAspectRatio={interaction ? undefined : rest.preserveAspectRatio}" : ""}
+  viewBox={${hasFamilies ? "interaction ? undefined : rest.viewBox ?? viewBox" : "rest.viewBox ?? viewBox"}}${hasFamilies ? "\n  data-iconfn-interaction={interaction?.flags}\n  data-iconfn-ratio={interaction?.aspectRatio}\n  data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n  preserveAspectRatio={interaction ? undefined : rest.preserveAspectRatio}" : ""}
   width={width ?? iconSize}
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={${hasFamilies ? "(interaction ? undefined : tokenWidth)" : "tokenWidth"} ?? rest["stroke-width"]}
-  ${svelteStrokeStyle("tokenWidth", hasFamilies ? "componentStyle" : "rest.style")}
+  ${svelteStrokeStyle("tokenWidth")}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}

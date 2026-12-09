@@ -3,7 +3,7 @@ import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js
 
 export const reactSpriteComponent = (hasFamilies: boolean) => `// ${generatedBy}
 import * as React from "react";
-import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { findSymbol, type IconVariant } from "./variants.js";\nimport { layoutStyle, spriteStates } from "./iconfn-interaction.js";' : ""}
+import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { findSymbol, type IconVariant } from "./variants.js";\nimport { layoutFlags, spriteStates } from "./iconfn-interaction.js";' : ""}
 
 export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {${hasFamilies ? "" : "\n  name: IconName;"}
   size?: string | number;
@@ -23,18 +23,18 @@ ${hasFamilies ? "  const symbol = findSymbol(name, variant) ?? name;\n" : ""}  c
   const viewBox = icon && "0 0 " + icon.width + " " + icon.height;
   const iconSize = resolveSize(size);
   const strokeToken = resolveStroke(stroke);
-${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), props.viewBox);\n  const layout = layoutStyle(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize);\n  const componentStyle = layout ? { ...layout, ...props.style } : props.style;\n" : ""}  const tokenWidth = ${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined;
+${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), props.viewBox);\n" : ""}  const tokenWidth = ${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined;
   return (
     <svg
       {...props}
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
-      viewBox={${hasFamilies ? "interaction ? undefined : props.viewBox ?? viewBox" : "props.viewBox ?? viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}\n      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}" : ""}
+      viewBox={${hasFamilies ? "interaction ? undefined : props.viewBox ?? viewBox" : "props.viewBox ?? viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}\n      data-iconfn-ratio={interaction?.aspectRatio}\n      data-iconfn-auto={interaction && layoutFlags(width ?? iconSize, height ?? iconSize)}\n      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}" : ""}
       width={width === undefined ? iconSize : width}
       height={height === undefined ? iconSize : height}
       stroke={strokeToken ? undefined : stroke}
       strokeWidth={${hasFamilies ? "(interaction ? undefined : tokenWidth)" : "tokenWidth"} ?? props.strokeWidth}
-      style={tokenWidth ? { ...${hasFamilies ? "componentStyle" : "props.style"}, "${strokeProperty}": tokenWidth } as React.CSSProperties : ${hasFamilies ? "componentStyle" : "props.style"}}
+      style={tokenWidth ? { ...props.style, "${strokeProperty}": tokenWidth } as React.CSSProperties : props.style}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}

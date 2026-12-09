@@ -1,5 +1,6 @@
 import { strokeProperty } from "../component-tokens.js";
 import { generatedBy } from "../generate/headers.js";
+import type { PreparedIcon } from "./index.js";
 
 function stateRules(host: string, state: "hover" | "active") {
   const parent = host + ' > svg[data-iconfn-interaction~="' + state + '"] > ';
@@ -8,17 +9,30 @@ function stateRules(host: string, state: "hover" | "active") {
     + parent + layer + '{display:inline}';
 }
 
-const css = [
+const statesCss = [
   'svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}',
   stateRules("button:focus-visible", "hover"),
   "@media (hover:hover){" + stateRules("button:hover", "hover") + "}",
   stateRules('button:is(:active,[aria-pressed="true"])', "active"),
 ].join("\n");
 
-export const interactionFiles = [{
-  path: "iconfn-interaction.css",
-  contents: "/* " + generatedBy + " */\n" + css + "\n",
-}, {
+export function interactionFiles(icons: readonly PreparedIcon[]) {
+  const ratios = new Set(icons.flatMap(({ family }) => Object.values(family?.variants ?? {}).map(({ icon }) => icon.width / icon.height)));
+  const css = [
+    "/* " + generatedBy + " */",
+    statesCss,
+    ':where(svg[data-iconfn-auto~="width"]){width:auto}',
+    ':where(svg[data-iconfn-auto~="height"]){height:auto}',
+    ...[...ratios].filter(Number.isFinite).sort((a, b) => a - b).map((ratio) =>
+      ':where(svg[data-iconfn-ratio="' + ratio + '"]){aspect-ratio:' + ratio + '}'),
+    "@supports (aspect-ratio:attr(data-iconfn-ratio type(<number>))){"
+      + ":where(svg[data-iconfn-ratio]){aspect-ratio:attr(data-iconfn-ratio type(<number>))}}",
+    "",
+  ].join("\n");
+  return [{ path: "iconfn-interaction.css", contents: css }, interactionModule];
+}
+
+const interactionModule = {
   path: "iconfn-interaction.ts",
   contents: `// ${generatedBy}
 type State = "base" | "hover" | "active";
@@ -37,29 +51,18 @@ function iconStates<T>(selected: T, hover?: T, active?: T) {
   return { flags: layers.slice(1).map(({ state }) => state).join(" "), layers };
 }
 
-function aspectRatio(viewBox: string): string | undefined {
+function aspectRatio(viewBox: string): number | undefined {
   const parts = viewBox.trim().split(/[\\s,]+/).map(Number);
   if (parts.length !== 4) return;
   const [, , width = 0, height = 0] = parts;
-  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) return width + " / " + height;
+  const ratio = width / height;
+  if (width > 0 && height > 0 && Number.isFinite(ratio)) return ratio;
 }
 
 type Size = string | number | null | undefined;
 
-export function layoutStyle(ratio: string | undefined, width: Size, height: Size) {
-  if (!ratio) return;
-  return {
-    aspectRatio: ratio,
-    ...(width === "auto" ? { width: "auto" } : {}),
-    ...(height === "auto" ? { height: "auto" } : {}),
-  };
-}
-
-export function layoutStyleText(ratio: string | undefined, width: Size, height: Size, style: string | null | undefined) {
-  const layout = layoutStyle(ratio, width, height);
-  if (!layout) return style;
-  return "aspect-ratio: " + layout.aspectRatio + "; "
-    + (layout.width ? "width: auto; " : "") + (layout.height ? "height: auto; " : "") + (style ?? "");
+export function layoutFlags(width: Size, height: Size): string | undefined {
+  return [width === "auto" ? "width" : "", height === "auto" ? "height" : ""].filter(Boolean).join(" ") || undefined;
 }
 
 export function findVariant<T>(variants: Readonly<Record<string, T>>, name?: string): T | undefined {
@@ -101,4 +104,4 @@ export function spriteStates(sizes: Readonly<Record<string, Dimensions | undefin
   };
 }
 `,
-}];
+};

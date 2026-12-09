@@ -38,7 +38,7 @@ it("generates ordered native button states while keeping the single-symbol path"
       renderInlineStates: (variants: Record<string, { viewBox: string; parts: string[] }>,
         selected: { viewBox: string; parts: string[] }, hover: string, active: string,
         namespace: string, viewBox?: string, preserveAspectRatio?: string) =>
-        { markup: string; aspectRatio: string | undefined } | undefined;
+        { markup: string; aspectRatio: number | undefined } | undefined;
     };
     const sizes = { bookmark: base, "bookmark--fill": base, "bookmark--bold": { width: 24, height: 24 } };
     expect(spriteStates(sizes, "bookmark")).toBeUndefined();
@@ -54,7 +54,7 @@ it("generates ordered native button states while keeping the single-symbol path"
     ]);
     const part = { viewBox: "0 0 16 16", parts: ['<path id="', 'a"/>'] };
     const { markup, aspectRatio } = renderInlineStates({ fill: part, bold: part }, part, "fill", "bold", "test-", "10 10 25 50", "none")!;
-    expect(aspectRatio).toBe("25 / 50");
+    expect(aspectRatio).toBe(0.5);
     expect(markup.match(/overflow="visible"/g)).toHaveLength(3);
     expect([...markup.matchAll(/viewBox="([^"]+)" preserveAspectRatio="none"/g)].map(([, viewBox]) => viewBox))
       .toEqual(Array(3).fill("10 10 25 50"));

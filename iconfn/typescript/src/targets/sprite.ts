@@ -68,7 +68,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     { path: "sprite.svg", contents: svg },
     { path: "index.ts", contents: index },
     ...variants,
-    ...(hasFamilies ? interactionFiles : []),
+    ...(hasFamilies ? interactionFiles(icons) : []),
     { path: "Icon.tsx", contents: reactSpriteComponent(hasFamilies) },
     { path: "Icon.svelte", contents: svelteSpriteComponent(hasFamilies) },
   ];
