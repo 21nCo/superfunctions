@@ -1,0 +1,19 @@
+billfn/docs/content/docs/server/setup.mdx
+  s_e7b1b95c50c162::t_a4353673511b90 433
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5f729139425ac206ff9ac151f2f80fa29f7864dd",
+  "prompts": {},
+  "sessions": {
+    "s_e7b1b95c50c162": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25620-c066-7ea1-97e1-f2732ca1ab45",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
