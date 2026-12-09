@@ -60,7 +60,8 @@ export async function startAuthProvider() {
       const lifetime = "expires_in" in overrides ? overrides.expires_in : 60;
       const expiresAt = typeof lifetime === "number" && lifetime > 0 ? state.now() + lifetime * 1000 : Infinity;
       // A reissued bearer gets the new lifetime.
-      accessGrants.set(typeof overrides.access_token === "string" ? overrides.access_token : accessToken, { grant, expiresAt });
+      const reissued = typeof overrides.access_token === "string" && accessGrants.has(overrides.access_token);
+      accessGrants.set(reissued ? overrides.access_token as string : accessToken, { grant, expiresAt });
       if (grant.refreshToken) refreshGrants.set(grant.refreshToken, grant);
       json({
         access_token: accessToken, refresh_token: includeRefreshToken ? grant.refreshToken : undefined,
