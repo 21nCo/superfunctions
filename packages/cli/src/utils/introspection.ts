@@ -318,6 +318,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     if (!required) return undefined;
     throw new Error(unresolved);
   }
+  const ownBatchPrefix = schema ? postgresBatchComment({ schema, table }) : null;
   const { rows: [resolved] } = await postgresQuery(db, `
     SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
@@ -345,9 +346,11 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
           AND pg_catalog.starts_with(record.description, $6)
           AND (($1::pg_catalog.text IS NULL AND batch.relname = $4 AND batch.relnamespace IS DISTINCT FROM c.relnamespace)
             OR ($1 IS NOT NULL AND batch.relname = $4 AND batch.relnamespace IS DISTINCT FROM c.relnamespace
-              AND NOT EXISTS (SELECT FROM pg_catalog.pg_class original WHERE original.relnamespace = batch.relnamespace
-                AND original.relname = $2 AND original.oid::pg_catalog.text = pg_catalog.substring(record.description, ':([0-9]+)$'))
-              AND NOT EXISTS (SELECT FROM pg_catalog.pg_class own_batch WHERE own_batch.relnamespace = c.relnamespace AND own_batch.relname = $4))
+              AND NOT pg_catalog.starts_with(record.description, $8)
+              AND NOT EXISTS (SELECT FROM pg_catalog.pg_class own_batch
+                WHERE own_batch.relnamespace = c.relnamespace AND own_batch.relname = $4
+                  AND pg_catalog.substring(pg_catalog.obj_description(own_batch.oid, 'pg_class'), ':([0-9]+):[0-9]+$')
+                    <> pg_catalog.substring(record.description, ':([0-9]+):[0-9]+$')))
             OR (batch.relname <> $4 AND record.description LIKE '%:' || c.oid::pg_catalog.text))
         ORDER BY batch.relnamespace
       ) AS displaced_batches
@@ -355,7 +358,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END) AS oid) visible
     LEFT JOIN pg_catalog.pg_class c ON c.oid = visible.oid
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  `, [schema ?? null, table, required, postgresBatchTable({ table }), version, postgresBatchCommentPrefix, namespace]);
+  `, [schema ?? null, table, required, postgresBatchTable({ table }), version, postgresBatchCommentPrefix, namespace, ownBatchPrefix]);
   if (resolved?.other_schemas?.length) {
     const visible = resolved.schema ? `${resolved.kind} ${resolved.schema}.${table}` : 'no visible relation';
     const other = resolved.other_schemas.map((name: string) => `${name}.${table}`).join(', ');
@@ -380,8 +383,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
   }
   if (!resolved?.schema || !resolved.persistent_tracker || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
     if (!required) {
-      const prefix = schema && postgresBatchComment({ schema, table });
-      if (!schema || !(await readPostgresReservedRelation(db, schema, postgresBatchTable({ table }), false, prefix))?.batch_comment?.startsWith(prefix)) return undefined;
+      if (!schema || !ownBatchPrefix || !(await readPostgresReservedRelation(db, schema, postgresBatchTable({ table }), false, ownBatchPrefix))?.batch_comment?.startsWith(ownBatchPrefix)) return undefined;
     }
     throw new Error(unresolved);
   }
@@ -652,6 +654,9 @@ async function assertPostgresModelTarget(
     }
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
     mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
+    if (mapping && !mapping.schema && token?.missing === false && !token.visibleSchema) {
+      throw new Error(`Cannot verify PostgreSQL AuthFn token table ${schema}.${name}: the table is not visible on search_path for the unqualified Drizzle mapping. Qualify the mapping or restore table visibility before retrying.`);
+    }
     if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
   }
   if (candidates && !mapping?.schema) {
@@ -685,7 +690,8 @@ export async function introspectPostgresMarker(
   const { oid, attnum, encoding, identifier_limit } = relation;
   if (options) {
     await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
-      schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema }, options.candidates);
+      schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema,
+        missing: options.recordedSchema ? !oid : undefined }, options.candidates);
   }
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);

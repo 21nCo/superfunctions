@@ -670,9 +670,12 @@ export async function generateMigrations(
       plan.postgresTracker = tracker;
       if (postgresSchema) {
         const planClaims = postgresPlanClaims(lib, tableDiffs);
-        if (tracker && currentVersion === 0 && needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion) && !planClaims.length) {
-          assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
-          await readPostgresTrackedVersion(db, tracker, lib.namespace, true); // NOSONAR S9382: Verify a version-only upgrade before planning the next library.
+        if (tracker && needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion) && !planClaims.length) {
+          plan.postgresRequireTrackerRow = true;
+          if (currentVersion === 0) {
+            assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
+            await readPostgresTrackedVersion(db, tracker, lib.namespace, true); // NOSONAR S9382: Verify a version-only upgrade before planning the next library.
+          }
         }
         claims.push(...planClaims);
       }

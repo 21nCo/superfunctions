@@ -1456,12 +1456,22 @@ describe('generate-migration AuthFn v4 preflight', () => {
           });
           await client.query('ROLLBACK TO test_tracker');
           const originalAdapter = postgresAdapter!;
+          drizzle.schema = { oauth_provider_tokens: pgTable(tokenTable, {}) };
+          await client.query('SET LOCAL search_path TO public, pg_catalog');
+          await expectPostgresRefusal(/AuthFn token table.*AuthFn Fixture.*not visible on search_path/, {
+            dryRun: true, versions: { read: versions, expected: [4, 1] },
+          });
+          drizzle.schema = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
+          expect((await runCli({ mixed: true, args: ['--dry-run'] })).stderr).toBe('');
+          await client.query('ROLLBACK TO test_tracker');
           const rename = `ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`;
+          const copy = `UPDATE ${sibling}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}'`;
           for (const [ddl, configured] of [
             [rename, trackerName],
             [rename, `${schemaName}.test_displaced_tracker`],
             [`SET LOCAL search_path TO ${sibling}, pg_catalog; DROP TABLE ${tracker}`, trackerName],
-            [`DROP TABLE ${tracker}; UPDATE ${sibling}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}'`, `${sibling.slice(1, -1)}.${trackerName}`],
+            [copy, `${sibling.slice(1, -1)}.${trackerName}`],
+            [`DROP TABLE ${tracker}; ${copy}`, `${sibling.slice(1, -1)}.${trackerName}`],
           ]) {
             useAdapter('kysely', configured);
             await client.query(ddl);
@@ -1474,6 +1484,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
             await expectPostgresRefusal(diagnostic, {
               args: ['plugfn'], versions: { read: versions, expected: renamed || replacement ? [4, 1] : [3, 1] },
             });
+            if (ddl === copy) expect(await Promise.all([authNamespace, 'plugfn'].map(readVersion(tracker)))).toEqual([4, 1]);
             if (replacement) {
               const independent = await runCli({ mixed: true, plugNamespace: 'tenant', args: ['plugfn', '--dry-run'] });
               expect(independent.stderr).toBe('');
@@ -1497,6 +1508,27 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(await versions()).toEqual([4, 2]);
         const shadow = await client.query(`SELECT version FROM ${sibling}.${trackerName} WHERE namespace = 'plugfn'`);
         expect(shadow.rows).toEqual([{ version: 1 }]);
+      }), 60_000);
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([false, true])('refuses a deleted version-only AuthFn row (mixed = %s)', (mixed) =>
+      withPostgresFixture(async ({ client, schema, version }) => {
+        authFnCliTables = [];
+        plugFnCliTables = [{ ...siblingSchema, fields: { ...siblingSchema.fields, note: { type: 'string' } } }];
+        const tracker = `${schema}.${trackerName}`;
+        await client.query(`SET LOCAL search_path TO ${schema}; CREATE TABLE ${plugTable} (id text PRIMARY KEY);
+          UPDATE ${tracker} SET version = 0 WHERE namespace = '${authNamespace}'`);
+        expect((await runCli({ mixed })).stderr).toBe('');
+        const file = fs.readdirSync(migrationsDir).find((name) => name.endsWith(`_${authNamespace}_v4.sql`))!;
+        const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+        await client.query(`SAVEPOINT before_delete; DELETE FROM ${tracker} WHERE namespace = '${authNamespace}'; SAVEPOINT before_apply`);
+        await expect(client.query(sql)).rejects.toThrow(/tracker "AuthFn Fixture.*_superfunctions_schema_versions.*tenant_auth/);
+        await client.query('ROLLBACK TO before_apply');
+        expect((await client.query(`SELECT version FROM ${tracker} WHERE namespace = '${authNamespace}'`)).rows).toEqual([]);
+        expect(await version('plugfn')).toBe(1);
+        await client.query('ROLLBACK TO before_delete');
+        await client.query(sql);
+        expect(await version(authNamespace)).toBe(4);
+        expect(await version('plugfn')).toBe(1);
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('installs AuthFn with physical DDL and no tracker row', () =>

@@ -763,6 +763,12 @@ function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[]
   return statements;
 }
 
+function postgresDo(body: string): string {
+  let delimiter = '$migration$';
+  while (body.includes(delimiter)) delimiter = delimiter.replace(/\$$/, '_$');
+  return `DO ${delimiter}\n${body}\n${delimiter};`;
+}
+
 function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const tracker = plan.postgresTracker;
   const table = tracker
@@ -776,6 +782,19 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
   const timestampColumn = timestamp ? `, ${timestamp}` : '';
   const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
+  if (plan.postgresRequireTrackerRow) {
+    const error = postgresString(`Cannot update PostgreSQL tracker ${table}: expected one row for namespace ${plan.namespace}. Restore the tracker row before retrying.`);
+    const requireUpdate = (value: number) => postgresDo(`DECLARE
+  affected pg_catalog.int8;
+BEGIN
+  ${update(value)}
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  IF affected <> 1 THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+END;`);
+    return { up: [requireUpdate(plan.toVersion)], down: requireUpdate(plan.fromVersion) };
+  }
   return {
     up: [update(plan.toVersion),
       `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
@@ -887,9 +906,7 @@ ${statements.join('\n')}
     DROP TABLE ${record};
   END IF;${receipt?.write ?? ''}
 END;`;
-  let delimiter = '$migration$';
-  while (body.includes(delimiter)) delimiter = delimiter.replace(/\$$/, '_$');
-  return [`DO ${delimiter}\n${body}\n${delimiter};`];
+  return [postgresDo(body)];
 }
 
 // ============================================================================
