@@ -266,6 +266,10 @@ describe("CLI OAuth authentication", () => {
     }));
   }
 
+  function expectRevocationWarning(onRevocationWarning: ReturnType<typeof vi.fn>, code = "revocation_unavailable") {
+    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code }));
+  }
+
   function holdRefreshResponse() {
     let acknowledge!: () => void;
     let release!: () => void;
@@ -805,7 +809,7 @@ describe("CLI OAuth authentication", () => {
     await expectPriorSessionKept(reader, renewing);
 
     if (variant === "retry") {
-      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expectRevocationWarning(onRevocationWarning);
       expect(entries.size).toBe(2);
       provider.state.failRevocation = false;
     } else {
@@ -914,7 +918,7 @@ describe("CLI OAuth authentication", () => {
     }
 
     if (lockedBeforeExchange || retryRevocation) {
-      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expectRevocationWarning(onRevocationWarning);
       expect(native?.entries.size).toBe(2);
       expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-cleanup-v1");
     } else {
@@ -947,7 +951,7 @@ describe("CLI OAuth authentication", () => {
     if (operation === "logout") await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
     else {
       await auth.login(login);
-      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expectRevocationWarning(onRevocationWarning);
     }
     expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(false);
     expect(provider.hasActiveRefreshToken(replacementRefreshToken)).toBe(true);
@@ -1114,7 +1118,7 @@ describe("CLI OAuth authentication", () => {
     await expectPriorSessionKept(reader, renewing, !renewing || shared);
     if (!renewing) await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
     if (retry) {
-      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      expectRevocationWarning(onRevocationWarning);
       provider.state.failRevocation = false;
     } else expect(onRevocationWarning).not.toHaveBeenCalled();
     await reader.logout();
@@ -1337,7 +1341,7 @@ describe("CLI OAuth authentication", () => {
     const auth = await loggedInAuth({ onRevocationWarning });
     provider.state.failRevocation = initialRefreshToken;
     await expectReplacementLogin(auth);
-    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+    expectRevocationWarning(onRevocationWarning);
     expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
     provider.state.failRevocation = false;
     await expectLoggedOutAndRevoked(auth, initialAccessToken, replacementAccessToken);
@@ -1492,7 +1496,7 @@ describe("CLI OAuth authentication", () => {
     provider.state.accessRevocationError = "unsupported_token_type";
 
     await expectReplacementLogin(auth);
-    expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unsupported" }));
+    expectRevocationWarning(onRevocationWarning, "revocation_unsupported");
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
   });
 
