@@ -1341,6 +1341,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     captureSelector,
     // Text behind a modal scrim intentionally shares screen coordinates with the modal.
     foregroundSelector,
+    allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,
     requireBaseline: true,
   });
   return { geometry, a11y, surfaceA11y, visual };

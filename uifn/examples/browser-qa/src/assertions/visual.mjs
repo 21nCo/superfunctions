@@ -186,7 +186,7 @@ function recordBaseline(key, baselineKey, hash, robustHashes, buffer) {
 
 function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
   const baselineKey = visualBaselineKey(key);
-  const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const updateAllowed = key.allowBaselineUpdate !== false && process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
   const manifest = updateAllowed
     ? recordBaseline(key, baselineKey, hash, robustHashes, buffer)
     : (baselineManifest ??= readBaselineManifest());
@@ -403,9 +403,12 @@ export async function assertVisual(page, key = {}) {
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);
-  const baseline = resolveBaseline(key, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
+  const nonblank = buffer.length > 1200;
+  const allowBaselineUpdate = key.allowBaselineUpdate === undefined ||
+    (key.allowBaselineUpdate && nonblank && dom.clipping.ok && dom.textOverlap.ok && dom.themeTokens.ok);
+  const baseline = resolveBaseline({ ...key, allowBaselineUpdate }, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
   const referencePath = key.shape && shapeReferencePath(key);
-  if (referencePath && !baseline.ok && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
+  if (referencePath && (!baseline.ok || !allowBaselineUpdate) && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
     const directory = path.resolve("uifn/.conduct/evidence/browser-qa/svelte-shape-failures");
     mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(directory, path.basename(referencePath)), buffer);
@@ -424,7 +427,7 @@ export async function assertVisual(page, key = {}) {
     screenshotBytes: buffer.length,
     screenshotHash: hash,
     dimensions: { width: screenshot.width, height: screenshot.height },
-    nonblank: buffer.length > 1200,
+    nonblank,
     clipping: dom.clipping,
     textOverlap: dom.textOverlap,
     themeTokens: dom.themeTokens,
