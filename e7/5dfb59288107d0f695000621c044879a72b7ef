@@ -1,0 +1,49 @@
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_b86144c2f225a2::t_580c7a823b40cf 23,71
+uifn/components/src/generated/catalog.ts
+  s_b86144c2f225a2::t_20507f9620fd8d 369-372,4249-4252,4579-4582
+uifn/components/src/styles.css
+  s_b86144c2f225a2::t_abf903d89f145c 253-256,997,1026-1029
+uifn/components/styles.css
+  s_b86144c2f225a2::t_c97572dd007d63 253-256,997,1026-1029
+uifn/docs/generated/docs-coverage.json
+  s_b86144c2f225a2::t_b4874633d25417 1494-1495,13338-13339,14162-14163
+uifn/docs/generated/primitives/alert-dialog.md
+  s_b86144c2f225a2::t_a917cd149055a6 140
+uifn/docs/generated/primitives/dialog.md
+  s_b86144c2f225a2::t_97a47b1955cc6d 137
+uifn/docs/generated/primitives/drawer.md
+  s_b86144c2f225a2::t_d80dc5f1cd3a7b 142
+uifn/docs/generated/site/primitives/alert-dialog.html
+  s_b86144c2f225a2::t_546efdb90e5dee 78
+uifn/docs/generated/site/primitives/dialog.html
+  s_b86144c2f225a2::t_a445949cc38207 75
+uifn/docs/generated/site/primitives/drawer.html
+  s_b86144c2f225a2::t_7ffc4d7bd380e7 80
+uifn/examples/browser-qa/src/assertions/geometry.mjs
+  s_b86144c2f225a2::t_1009ae3b895d50 30-38
+uifn/examples/browser-qa/src/runner.mjs
+  s_b86144c2f225a2::t_7e5837c111fdd4 655,659,667-668,1322
+uifn/examples/shared/src/browser-fixtures.ts
+  s_b86144c2f225a2::t_6df57b818ed7e0 482-484
+uifn/examples/svelte-workbench/src/CatalogComponentFixture.svelte
+  s_b86144c2f225a2::t_7274a9ca024783 549
+uifn/registry/generated/delivery-manifest.json
+  s_b86144c2f225a2::t_830a5739837f49 3393-3394,3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e75dfb59288107d0f695000621c044879a72b7ef",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
