@@ -274,7 +274,7 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
     const x = (row.left + row.right) / 2;
     const y = (row.top + row.bottom) / 2;
     const rootEdge = content.getBoundingClientRect().right;
-    invariant(x > rootEdge, `ContextMenu fallback submenu did not open beside the root (child x=${x}, root edge=${rootEdge})`);
+    invariant(x > rootEdge, `ContextMenu fallback submenu did not open beside the root (child x=${x}, root edge=${rootEdge}, submenu x=${submenu.getBoundingClientRect().left}, strategy=${submenu.style.position}, side=${submenu.dataset.side})`);
     invariant(child.contains(document.elementFromPoint(x, y)), 'ContextMenu fallback submenu was clipped by the root');
   } finally {
     binding.destroy();

@@ -206,12 +206,15 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const reference = resolve(submenu.trigger);
     const floating = resolve(submenu.positioner) ?? resolve(submenu.content);
     if (!reference || !floating) continue;
+    const viewportFlyout = contextMenu && positioner() === rootContent;
     submenuPositioners.set(submenu.id, createUIFnPositioner(scope, {
       reference,
       floating,
       placement: controller.getState().dir === 'rtl' ? 'left-start' : 'right-start',
-      // When the content doubles as the positioner, a fixed flyout escapes its scrollport.
-      strategy: contextMenu && positioner() === rootContent ? 'fixed' : undefined,
+      // When content doubles as the positioner, put the flyout and its
+      // collision boundary in viewport coordinates, outside the root scrollport.
+      strategy: viewportFlyout ? 'fixed' : undefined,
+      boundary: viewportFlyout ? [] : undefined,
       autoUpdate: true,
       collisionPadding: 8,
     }));
