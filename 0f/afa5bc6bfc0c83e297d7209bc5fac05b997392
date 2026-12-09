@@ -1,0 +1,29 @@
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_baff4645bebecd::t_be6a87d0a3f5e1 28,136
+authfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_5b83d3814c5f90 9602-9607,9655-9656,9684-9714
+filefn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_654270aca64d8f 7017-7022,7048-7049,7068-7070
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_baff4645bebecd::t_8a689c5afb79b0 10,44-48,52
+scripts/docs-site/rails/tab-keys.ts
+  s_baff4645bebecd::t_23a1198be1ab28 26-50
+scripts/docs-site/tab-keys.test.ts
+  s_baff4645bebecd::t_54ffb25f816e09 50-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0fafa5bc6bfc0c83e297d7209bc5fac05b997392",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

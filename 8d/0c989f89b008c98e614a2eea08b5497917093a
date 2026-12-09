@@ -1,0 +1,35 @@
+packages/cli/src/commands/generate.ts
+  s_65c0d9f39070f3::t_ddd1e090c39e87 545,578-579,623,672-677
+packages/cli/src/utils/introspection.ts
+  s_65c0d9f39070f3::t_9cbdeee2771fe9 153-155,157,312-314,347-350,365-366,368-374,376,379
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_37536ae0bb11a1::t_815a5c32d50b4c 215-216
+authfn/docs/static/llms-full.txt
+  s_37536ae0bb11a1::t_0bed3666535a5a 343-344
+packages/cli/src/__tests__/generate-command.test.ts
+  s_37536ae0bb11a1::t_f73ca65a8d3376 1272,1276,1464,1468-1470,1472-1473,1475,1477-1481,1502-1512,1642-1648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8d0c989f89b008c98e614a2eea08b5497917093a",
+  "prompts": {},
+  "sessions": {
+    "s_37536ae0bb11a1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25948-1b8c-7430-933b-ce4b20612d99",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_65c0d9f39070f3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae358521-a100-4fd2-a052-88a082bbc38b",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
