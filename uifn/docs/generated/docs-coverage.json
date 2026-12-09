@@ -10703,8 +10703,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "43cba5e1d9a73f124a642029c009f0f495c9e2b1426225e1a36091f1ed9b6eb4",
-      "htmlSha256": "94139971d19af2cb26eeee2a79ab0f05276a31794fbff7c3dffed1295714ebf6"
+      "markdownSha256": "798cee92916fdc4c288d1dd6c0f876fc695ac0288db723813ef0f5ad9a8c2fb2",
+      "htmlSha256": "9aa396d750b5860c55c526ee292b978b915f77f797edfb39258a9783d132284e"
     },
     {
       "primitive": "date-input",

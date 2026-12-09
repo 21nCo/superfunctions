@@ -141,6 +141,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   let cancelGrace: () => void = () => undefined;
   let grace: { id: string; triangle: Triangle } | null = null;
   let touchOrigin: Point | null = null;
+  let contextMenuKeyDown: Event | null = null;
   const submenuFocus = new Map<string, UIFnFocusScopeHandle>();
   const submenuPositioners = new Map<string, UIFnPositioner>();
 
@@ -254,14 +255,20 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     rootPresence?.update({ present: state.open });
     if (state.open && !open) openRootResources(); else if (!state.open && open) closeRootResources();
     open = state.open;
+    if (!open) contextMenuKeyDown = null;
     submenus.forEach((submenu) => syncSubmenu(submenu, state.open && state.submenuPath.includes(submenu.id)));
-    if (state.open && state.activeItem) {
+    const activeItem = state.activeItem;
+    if (state.open && activeItem) {
+      const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
       scope.requestAnimationFrame(() => {
-        const target = itemElement(state.activeItem as string);
+        const current = controller.getState();
+        if (destroyed || !current.open || current.activeItem !== activeItem) return;
+        const target = itemElement(activeItem);
         if (!target || scope.getActiveElement() === target) return;
         target.focus({ preventScroll: true });
 
-        const menu = state.primitive === 'ContextMenu' ? content() : null;
+        if (!keyDown || keyDown !== contextMenuKeyDown) return;
+        const menu = content();
         if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
@@ -274,6 +281,12 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     }
   };
 
+  const releaseKeyDown = controller.getState().primitive === 'ContextMenu'
+    ? scope.on('keydown', (event) => {
+        // Capture the dispatch before the content handler changes the active item.
+        if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
+      }, { capture: true })
+    : () => undefined;
   const releasePointerOut = scope.on('pointerout', (raw) => {
     const event = raw as PointerEvent;
     const submenu = submenus.find((entry) => resolve(entry.trigger) === event.target || resolve(entry.trigger)?.contains(event.target as Node));
@@ -286,6 +299,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   });
   const releasePointerMove = scope.on('pointermove', (raw) => {
     const event = raw as PointerEvent;
+    if (contextMenuKeyDown && content()?.contains(event.target as Node)) contextMenuKeyDown = null;
     if (event.pointerType === 'touch' && touchOrigin && Math.hypot(event.clientX - touchOrigin.x, event.clientY - touchOrigin.y) > 10) {
       cancelLongPress(); touchOrigin = null;
     }
@@ -323,7 +337,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     destroy() {
       if (destroyed) return; destroyed = true;
       cancelLongPress(); cancelGrace(); unsubscribe();
-      releasePointerOut(); releasePointerMove(); releasePointerDown(); releasePointerUp(); releasePointerCancel();
+      contextMenuKeyDown = null;
+      releaseKeyDown(); releasePointerOut(); releasePointerMove(); releasePointerDown(); releasePointerUp(); releasePointerCancel();
       closeRootResources(); rootPositioner?.destroy(); rootPresence?.destroy(); portal?.destroy();
       submenuPositioners.forEach((value) => value.destroy()); submenuPositioners.clear();
       submenuLayers.forEach((value) => value.destroy()); submenuLayers.clear();

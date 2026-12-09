@@ -166,6 +166,24 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
   }
   content.dispatchEvent(keyboard('Home'));
   invariant(await waitUntil(() => document.activeElement === actions[0] && content.scrollTop === 0), 'ContextMenu Home did not reveal the first action');
+  if (styled) {
+    const viewportBottom = content.getBoundingClientRect().top + content.clientTop + content.clientHeight;
+    const clipped = actions.find((action) => {
+      const { top, bottom } = action.getBoundingClientRect();
+      return top < viewportBottom - 2 && bottom > viewportBottom;
+    });
+    invariant(clipped, 'ContextMenu fixture did not have a partly visible action');
+    const { left, right } = clipped.getBoundingClientRect();
+    const x = (left + right) / 2;
+    const y = viewportBottom - 2;
+    clipped.dispatchEvent(pointer('pointermove', { clientX: x, clientY: y }));
+    invariant(await waitUntil(() => document.activeElement === clipped), 'ContextMenu hover did not focus the partly visible action');
+    invariant(content.scrollTop === 0, 'ContextMenu scrolled under a stationary pointer');
+    const hit = document.elementFromPoint(x, y);
+    invariant(hit instanceof HTMLElement && clipped.contains(hit), 'ContextMenu hover moved the action away from the pointer');
+    hit.click();
+    invariant(controller.state.selectedItem === clipped.dataset.value, 'ContextMenu click did not select the hovered action');
+  }
   controller.actions.close();
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
