@@ -120,7 +120,15 @@ async function exerciseMenu(
 async function exerciseContextMenu(touch: string[], resources: number[], styled = false): Promise<void> {
   const root = fixture('ContextMenu'); const platform = createUIFnDomPlatform({ root: document });
   const items = Array.from({ length: 8 }, (_, index) => ({ id: `action-${index + 1}`, textValue: `Action ${index + 1}` }));
-  const controller = createContextMenuController({ items });
+  const controller: ReturnType<typeof createContextMenuController> = createContextMenuController({
+    items,
+    ...(styled && {
+      open: false,
+      onOpenChange(open: boolean) {
+        platform.scope.setTimeout(() => controller.actions.syncOpen(open), 0);
+      },
+    }),
+  });
   const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div');
   const actions = items.map(({ textValue }) => {
     const action = button(textValue);
@@ -183,6 +191,7 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
     invariant(hit instanceof HTMLElement && clipped.contains(hit), 'ContextMenu hover moved the action away from the pointer');
     hit.click();
     invariant(controller.state.selectedItem === clipped.dataset.value, 'ContextMenu click did not select the hovered action');
+    invariant(await waitUntil(() => !controller.state.open), 'ContextMenu did not close after selection');
 
     controller.actions.setItems(items.map((item) => ({ ...item, disabled: item.id !== lastAction.dataset.value })));
     trigger.focus();

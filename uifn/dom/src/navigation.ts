@@ -251,9 +251,10 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const sync = () => {
     if (destroyed) return;
     const state = controller.getState();
+    const opening = state.open && !open;
     layer.update({ enabled: state.open });
     rootPresence?.update({ present: state.open });
-    if (state.open && !open) openRootResources();
+    if (opening) openRootResources();
     else if (!state.open && open) {
       contextMenuKeyDown = null;
       closeRootResources();
@@ -263,6 +264,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const activeItem = state.activeItem;
     if (state.open && activeItem) {
       const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
+      const revealOnOpen = opening && state.primitive === 'ContextMenu';
       scope.requestAnimationFrame(() => {
         const current = controller.getState();
         if (destroyed || !current.open || current.activeItem !== activeItem) return;
@@ -270,7 +272,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (!target) return;
         if (scope.getActiveElement() !== target) target.focus({ preventScroll: true });
 
-        if (!keyDown || keyDown !== contextMenuKeyDown) return;
+        if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const menu = content();
         if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
         // Reveal the active row without moving the page behind the menu.
@@ -286,9 +288,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
   const releaseKeyDown = controller.getState().primitive === 'ContextMenu'
     ? scope.on('keydown', (event) => {
-        // Capture the dispatch before the trigger or content handler changes the active item.
-        const target = event.target as Node;
-        if (content()?.contains(target) || trigger()?.contains(target)) contextMenuKeyDown = event;
+        // Capture the dispatch before the content handler changes the active item.
+        if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
       }, { capture: true })
     : () => undefined;
   const releasePointerOut = scope.on('pointerout', (raw) => {
