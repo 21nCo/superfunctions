@@ -1,0 +1,29 @@
+hostfn/cli/package.json
+  s_0890321016fd24::t_8b86b2d9f9dbf3 27
+hostfn/cloudflare/test/routes.test.ts
+  s_0890321016fd24::t_0b48691a658029 85-98,141,145-147,154
+  s_0890321016fd24::t_22011e25470d38 108-120
+hostfn/cloudflare/src/index.ts
+  s_0890321016fd24::t_22011e25470d38 111-113
+  s_0890321016fd24::t_0b48691a658029 132-137,158-160,165-166,176-184
+hostfn/cli/scripts/prepack.mjs
+  s_0890321016fd24::t_8b86b2d9f9dbf3 1-25
+hostfn/cloudflare/README.md
+  s_0890321016fd24::t_0b48691a658029 23-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "075237201d801d9f092116cc6e1187328233c365",
+  "prompts": {},
+  "sessions": {
+    "s_0890321016fd24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bcb-f851-7170-ac88-e8f62ffca755",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
