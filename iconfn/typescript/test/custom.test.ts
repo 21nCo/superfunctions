@@ -255,7 +255,7 @@ describe("local SVG sets", () => {
       '<path id="last" class="a" d="M1 25h9v6z"/>',
       '<circle fill="pink" cx="12" cy="12" r="2"/>',
       '<ellipse class="-special" cx="6" cy="6" rx="2" ry="1"/>',
-      '<circle class="a" style="fill:hsl(120 50 50);opacity:/* dim */ .5" cx="7" cy="7" r="1"/>',
+      '<circle class="a" style="fill:hsl(120 50 50);opacity:/* dim */ .5; /* end */" cx="7" cy="7" r="1"/>',
       '<defs><linearGradient id="paint"><stop stop-color="black"/></linearGradient></defs>',
       '<circle class="a" style="fill:url(#paint)red" cx="8" cy="8" r="1"/>',
     ].join(""));

@@ -156,8 +156,9 @@ export function inlineSourceStyles(
       const inline = readInlineStyle(authored, tag.local);
       for (const { property, original } of inline) {
         if (!winners.has(property)) continue;
-        if (original.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
-        const rawPaint = original.slice(original.indexOf(":") + 1).replace(cssTrim, "").replace(/;$/, "").replace(cssTrim, "");
+        const declaration = original.split(";", 1)[0];
+        if (declaration.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
+        const rawPaint = declaration.slice(declaration.indexOf(":") + 1).replace(cssTrim, "");
         if (!supportedInlinePaint(rawPaint)) unsupported("overlapping inline paint uses an unsupported value");
       }
       for (const { property } of inline) winners.delete(property);

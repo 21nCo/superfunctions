@@ -309,6 +309,7 @@ specificity and source order. Inline declarations take precedence. Use
 named colors, hex colors, `currentColor`, `inherit`, or `none`. Inline any
 stylesheet using combinators, attribute selectors, selector lists, at-rules,
 or other unsupported CSS before importing.
+Comments inside an overlapping inline paint declaration are unsupported.
 IconFn accepts declarations that the importer can preserve
 as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
