@@ -30,11 +30,37 @@ const rootAttributes = new Set([
 ]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
-const pathNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
-const pathPair = `${pathNumber}(?:[\\s,]+|(?=[+-]))${pathNumber}`;
-const straightPath = new RegExp(
-  `^\\s*[Mm]\\s*${pathPair}\\s*(?:[Ll]\\s*${pathPair}|[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
-);
+const pathNumber = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/iy;
+
+function singleStraightSegment(path: string): boolean {
+  let offset = 0;
+  const skipWhitespace = () => {
+    while (/[ \t\r\n]/.test(path[offset] ?? "")) offset++;
+  };
+  const number = (commaAllowed: boolean) => {
+    skipWhitespace();
+    if (commaAllowed && path[offset] === ",") {
+      offset++;
+      skipWhitespace();
+    }
+    // The longest SVG number ends before the next sign or decimal point.
+    pathNumber.lastIndex = offset;
+    if (!pathNumber.exec(path)) return false;
+    offset = pathNumber.lastIndex;
+    return true;
+  };
+  skipWhitespace();
+  if (!/[Mm]/.test(path[offset++] ?? "") || !number(false) || !number(true)) return false;
+  skipWhitespace();
+  const command = path[offset] ?? "";
+  const explicit = /[LlHhVv]/.test(command);
+  if (explicit) offset++;
+  if (!number(!explicit) || (!/[HhVv]/.test(command) && !number(true))) return false;
+  skipWhitespace();
+  if (/[Zz]/.test(path[offset] ?? "")) offset++;
+  skipWhitespace();
+  return offset === path.length;
+}
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -203,7 +229,7 @@ function fillCoverage(root: SvgElement) {
     } else if (fillable.has(element.tag)) {
       // A single straight segment has no area, even with implicit closure.
       result = !(element.tag === "path" && element.children.length === 0 &&
-        !animatedPaths.has(String(element.attribs.id ?? "")) && straightPath.test(String(element.attribs.d ?? "")));
+        !animatedPaths.has(String(element.attribs.id ?? "")) && singleStraightSegment(String(element.attribs.d ?? "")));
     } else {
       result = element.children.some((child) => child.type === "tag" &&
         inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));

@@ -89,6 +89,21 @@ describe("prepareIconBody", () => {
     expect(prepared.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"');
   });
 
+  it.each([
+    ['display="none" style="display:bogus"', false],
+    ['style="display:none;display:bogus"', false],
+    ['display="none" style="display:inline"', true],
+    ['display="none" style="display:-webkit-flex"', true],
+    ["display=\"none\" style=\"display:grid-lanes\"", true],
+    ['style="display:none !important;display:inline"', false],
+    ['style="display:none;display:inline !important"', true],
+    ['display="none" style="display:bogus !important;display:inline"', true],
+  ])("checks valid values before applying the display cascade: %s", (display, tokenStroke) => {
+    const body = '<path ' + display + ' stroke="currentColor"/><path stroke="red" stroke-width="6"/>';
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true }).tokenStroke).toBe(tokenStroke);
+    expect(prepareIconBody(body, "fixture:icon", "FixtureIcon").body).toBe(body);
+  });
+
   it("detects an inherited currentColor stroke in a referenced symbol", () => {
     const body = '<defs><symbol id="shape"><path stroke-width="2"/></symbol></defs><use href="#shape" stroke="currentColor"/>';
     const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true });
