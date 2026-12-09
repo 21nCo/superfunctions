@@ -12,9 +12,9 @@ function stateRules(host: string, state: "hover" | "active") {
 const statesCss = [
   'svg[data-iconfn-interaction] > svg[data-iconfn-state]{width:100%;height:100%}',
   'svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}',
-  stateRules("button:focus-visible", "hover"),
+  stateRules("button:focus-visible:where(:enabled)", "hover"),
   "@media (hover:hover){" + stateRules("button:hover:where(:enabled)", "hover") + "}",
-  stateRules('button:is(:active,[aria-pressed="true"])', "active"),
+  stateRules('button:is(:active:where(:enabled),[aria-pressed="true"])', "active"),
 ].join("\n");
 
 export function interactionFiles(icons: readonly PreparedIcon[]) {
