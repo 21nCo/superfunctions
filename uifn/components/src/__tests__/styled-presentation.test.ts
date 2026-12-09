@@ -52,7 +52,7 @@ describe('styled presentation contract', () => {
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
     expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
-    expect(sourceStyles).toContain('outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
+    expect(sourceStyles).toContain('outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
   });
 
   it('sizes avatars through public UIFn size tokens', () => {

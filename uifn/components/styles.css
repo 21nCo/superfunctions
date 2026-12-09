@@ -967,7 +967,7 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:focus-visible) {
-    outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, var(--uifn-component-accent)));
+    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, var(--uifn-component-accent)));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2213,7 +2213,7 @@
     inline-size: 100%;
   }
 
-  :where([data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea, select)) {
+  :where([data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea, select)) {
     inline-size: 100%;
     min-block-size: var(--uifn-control-block-size);
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
@@ -2224,8 +2224,8 @@
     padding: var(--uifn-control-padding-block) var(--uifn-control-padding-inline);
   }
 
-  :where([data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea, select):focus-visible) {
-    outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
+  :where([data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea, select):focus-visible) {
+    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2563,8 +2563,8 @@
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="success"], [data-uifn-variant="success"])) {
-    --uifn-badge-bg: var(--uifn-color-success-solid, var(--uifn-component-accent));
-    --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-accent-contrast));
+    --uifn-badge-bg: var(--uifn-color-success-solid, var(--uifn-component-bg-muted));
+    --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-fg));
   }
 
   :where([data-uifn-component="breadcrumb"][data-uifn-part="root"]) {
@@ -2842,7 +2842,7 @@
       [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):focus-visible:not([data-uifn-unstyled="true"])
     )
   ) {
-    outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
+    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2985,7 +2985,7 @@
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
-    [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ) {
     border-width: var(--uifn-component-border-width);
     background: var(--uifn-component-bg);
@@ -3010,7 +3010,7 @@
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"][data-uifn-part="root"],
-    [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:hover:not(:disabled, [aria-disabled="true"]), :focus-visible) {
     border-color: var(--uifn-component-border-strong);
   }
@@ -3019,12 +3019,17 @@
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
-    [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where([aria-invalid="true"], [data-invalid="true"]),
   :where(
-    [data-uifn-component="field"][data-uifn-part="control"]:is([aria-invalid="true"], [data-invalid="true"]) > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:is([aria-invalid="true"], [data-invalid="true"]):not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ),
-  :where([data-uifn-component="input-group"][data-uifn-part="root"]:has(:is(input, textarea)[aria-invalid="true"])) {
+  :where([data-uifn-component="input-group"][data-uifn-part="root"]:is([aria-invalid="true"], [data-invalid="true"])),
+  :where(
+    [data-uifn-component="input-group"][data-uifn-part="root"]:has(
+      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"])
+    )
+  ) {
     border-color: var(--uifn-component-danger);
   }
 
@@ -3034,7 +3039,7 @@
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"], [data-uifn-part="button"]),
     [data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"],
-    [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) {
     background: var(--uifn-disabled-control-bg, var(--uifn-component-bg-muted));
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
