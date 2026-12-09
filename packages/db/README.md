@@ -246,7 +246,7 @@ const adapter = kyselyAdapter({
 
 ### Raw SQL
 
-`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres); the text must contain no other `?`. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
 
 ```typescript
 const rows = await adapter.rawSql!.query(
@@ -258,6 +258,56 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 
 `@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
 
+
+### SQLite model inspection
+
+`inspectSqliteModel` is optional on `Adapter`. Drizzle exposes it for SQLite
+and D1, and Kysely exposes it for SQLite. Inspection is unavailable on Drizzle
+`withReplicas` instances, where reads and writes use different connections.
+Local SQLite needs version 3.37 or later with JSON functions enabled.
+
+```typescript
+import type { Adapter, SqliteModelInspection } from '@superfunctions/db';
+
+async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> {
+  if (!adapter.inspectSqliteModel) {
+    throw new Error('SQLite model inspection is unavailable');
+  }
+  return adapter.inspectSqliteModel({ model: 'entry', fields: ['id', 'parentId'] });
+}
+```
+
+Pass the model and column property names used by CRUD. Drizzle resolves the
+model from its registered schema, including any configured namespace and column
+casing. Kysely uses its model mapping and identifier plugins for unqualified
+field names. Kysely inspection supports a single table and simple column
+projections. Plugins must rewrite identifiers independently of other query
+clauses, as `CamelCasePlugin` and `WithSchemaPlugin` do. Clause-dependent
+rewrites fall outside the inspection guarantee. Pass an empty field list to
+inspect the table and its foreign keys without requesting column mappings.
+Row-level namespace wrappers preserve the method when the underlying adapter
+supports it. Inspection reads schema metadata shared by all rows in the table.
+
+The result includes the SQLite schema and table name, a `columns` map, and the
+outgoing `foreignKeys`. Each key includes its physical source and target
+tables, source and target column arrays in constraint order, and the declared
+`onDelete` and `onUpdate` actions. A `null` target column represents an implicit
+primary-key reference whose physical target column was left unresolved.
+Targets outside the inspected table use the names from the declaration.
+The method reports the declared actions without checking whether enforcement
+is enabled.
+
+An empty `foreignKeys` array confirms that the table has no outgoing keys.
+For ordinary and shadow tables, inspection checks the table definition to
+detect missing constraints, truncated keys and withheld target column names.
+SQLite virtual tables cannot declare foreign keys.
+It verifies a missing table against the relevant SQLite catalogs before
+reporting `NOT_FOUND`.
+Check for the method before calling it. An invalid request, unresolved mapping,
+missing table, or unavailable metadata rejects with an `AdapterError` code
+(`INVALID_QUERY`, `SCHEMA_INVALID`, `NOT_FOUND`, or `QUERY_FAILED`,
+respectively). Treat each failure as unverified metadata. Inspection does not
+write rows or acquire a lock that protects against later schema changes.
 
 ### Atomic SQL key-value store
 
