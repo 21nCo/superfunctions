@@ -21,12 +21,14 @@ export function interactionFiles(icons: readonly PreparedIcon[]) {
   const css = [
     "/* " + generatedBy + " */",
     statesCss,
+    "@layer iconfn-layout {",
     ':where(svg[data-iconfn-auto~="width"]){width:auto}',
     ':where(svg[data-iconfn-auto~="height"]){height:auto}',
     ...[...ratios].filter(Number.isFinite).sort((a, b) => a - b).map((ratio) =>
       ':where(svg[data-iconfn-ratio="' + ratio + '"]){aspect-ratio:' + ratio + '}'),
     "@supports (aspect-ratio:attr(data-iconfn-ratio type(<number>))){"
       + ":where(svg[data-iconfn-ratio]){aspect-ratio:attr(data-iconfn-ratio type(<number>))}}",
+    "}",
     "",
   ].join("\n");
   return [{ path: "iconfn-interaction.css", contents: css }, interactionModule];

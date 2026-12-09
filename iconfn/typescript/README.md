@@ -245,6 +245,8 @@ the same props. Load the generated `iconfn-interaction.css` once from any of
 these targets, for example by importing it in the app entry point. The CSS
 swaps states immediately, keeps the button's existing accessible name, and
 shares the same generated sprite.
+If the app defines a CSS layer order, list `iconfn-layout` before any layers
+that set icon widths, heights, or aspect ratios.
 The default symbol keeps the plain ID `bookmark`. Other symbols use IDs such
 as `bookmark--solid`, with the viewBox taken from that variant's artwork.
 The standalone SVG target exports the default artwork. Every variant is
