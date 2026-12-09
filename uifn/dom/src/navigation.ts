@@ -265,8 +265,10 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
-        const top = menu.getBoundingClientRect().top + menu.clientTop;
-        const bottom = top + menu.clientHeight;
+        const padding = scope.window.getComputedStyle(menu);
+        const innerTop = menu.getBoundingClientRect().top + menu.clientTop;
+        const top = innerTop + Number.parseFloat(padding.paddingTop);
+        const bottom = innerTop + menu.clientHeight - Number.parseFloat(padding.paddingBottom);
         menu.scrollTop += item.top < top ? item.top - top : Math.max(0, item.bottom - bottom);
       });
     }
