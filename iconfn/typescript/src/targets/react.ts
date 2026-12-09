@@ -27,7 +27,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
   const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
-  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : revealed ? "(scoped ? undefined : tokenWidth)" : tokenWidth;
+  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
   const scopedWidth = revealed ? `, ...(scoped ? { "${inheritedStrokeProperty}": tokenWidth } : {})` : "";
   const parts = (selected: string) => revealed ? `(scoped ? revealedParts : ${selected})` : selected;
   return [
@@ -58,7 +58,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     ] : styles ? ["  const body = selected.parts[0];"] : revealed ? [`  const body = ${parts("bodyParts")}[0];`] : []),
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
-    ...(revealed ? [`  const tokenWidth = ${tokenStroke ? "strokeToken" : "scoped ? strokeToken : undefined"};`] : []),
+    ...(revealed ? ["  const tokenWidth = scoped ? strokeToken : undefined;"] : []),
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
@@ -81,7 +81,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "      height={height === undefined ? iconSize : height}",
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
-      `      strokeWidth={${rootWidth} ?? props.strokeWidth}`,
+      // Revealed artwork scopes the token, so the root keeps the caller width.
+      ...(revealed ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
       `      style={${tokenWidth} ? { ...props.style, "${strokeProperty}": ${tokenWidth}${scopedWidth} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',

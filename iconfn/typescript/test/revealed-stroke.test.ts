@@ -16,11 +16,14 @@ let project: string;
 beforeEach(async () => {
   project = mkdtempSync(join(tmpdir(), "iconfn-revealed-stroke-"));
   fixtureSet(project, "plain", "MIT", {
-    icons: { mark: { body: originalPath + '<path stroke="red" stroke-width="6"/>' } },
+    icons: {
+      mark: { body: originalPath + '<path stroke="red" stroke-width="6"/>' },
+      both: { body: '<path stroke="currentColor"/><path stroke="red" stroke-width="6"/>' + originalPath },
+    },
   });
   const config = join(project, "iconfn.config.json");
   writeFileSync(config, JSON.stringify({
-    icons: ["plain:mark"],
+    icons: ["plain:mark", "plain:both"],
     targets: [{ framework: "react", outDir: "react" }, { framework: "svelte", outDir: "svelte" }],
   }));
   expect(await runCli(["generate", "--config", config], io)).toBe(0);
@@ -49,6 +52,18 @@ function expectOriginal(markup: string) {
 }
 
 describe("revealed stroke tokens", () => {
+  it("keep the original artwork when visible geometry already uses the token", () => {
+    for (const [file, root] of [
+      ["react/PlainBoth.tsx", "strokeWidth={strokeToken ?? props.strokeWidth}"],
+      ["svelte/PlainBoth.svelte", 'stroke-width={strokeToken ?? rest["stroke-width"]}'],
+    ]) {
+      const source = readFileSync(join(project, file), "utf8");
+      expect(source).toContain(root);
+      expect(source).toContain("var(--iconfn-stroke-width, 6)");
+      expect(source).not.toContain("--iconfn-inherited-stroke-width");
+    }
+  });
+
   it("scope React tokens without a caller style and keep the original artwork with one", () => {
     for (const name of ["react", "react-dom"]) linkFixturePackage(project, name);
     const source = readFileSync(join(project, "react", "PlainMark.tsx"), "utf8");

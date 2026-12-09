@@ -14,7 +14,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
   const hasIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
   const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
-  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : revealed ? "(scoped ? undefined : tokenWidth)" : tokenWidth;
+  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
   const parts = revealed ? `(scoped ? ${JSON.stringify(revealed)} : ${JSON.stringify(instanceParts)})` : JSON.stringify(instanceParts);
   return [
     `<!-- ${generatedBy}\n${details}\n-->`,
@@ -38,7 +38,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(revealed ? [
       "  const scoped = $derived(rest.style == null);",
-      `  const tokenWidth = $derived(${tokenStroke ? "strokeToken" : "scoped ? strokeToken : undefined"});`,
+      "  const tokenWidth = $derived(scoped ? strokeToken : undefined);",
     ] : []),
     ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),
     ...(hasIds ? [
@@ -70,7 +70,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  height={height ?? iconSize}",
     "  stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
-      `  stroke-width={${rootWidth} ?? rest["stroke-width"]}`,
+      // Revealed artwork scopes the token, so the root keeps the caller width.
+      ...(revealed ? [] : [`  stroke-width={${rootWidth} ?? rest["stroke-width"]}`]),
       `  ${svelteStrokeStyle(tokenWidth, revealed ? "scoped" : undefined)}`,
     ] : []),
     '  role={title ? "img" : rest.role}',

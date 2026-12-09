@@ -73,9 +73,11 @@ export async function generate(
         const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
           ...options, scopeRevealedStrokes: false,
         });
-        // Single-artwork components can also scope stroke tokens to geometry
-        // that host styles reveal. They keep this artwork for inline styles.
-        const revealed = standalone && mode === "component" ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
+        // Single-artwork components whose visible geometry has no token can
+        // scope it to geometry that host styles reveal. They keep this
+        // artwork for inline styles.
+        const revealed = standalone && mode === "component" && !tokenStroke
+          ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
         return {
           icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
           ...(revealed?.scopedStroke ? { revealedParts: revealed.instanceParts } : {}),
