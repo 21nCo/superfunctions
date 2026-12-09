@@ -81,7 +81,9 @@ function assertScope(expected: LogFnAdminScope, actual: AdminOperationContext["s
     throw new AdminError("forbidden", "LogFn is not bound to the active installationId.");
   }
   for (const key of ["workspaceId", "projectId", "environmentId", "namespace", "region"] as const) {
-    if (expected[key] !== undefined && actual[key] !== expected[key]) throw new AdminError("forbidden", `LogFn is not bound to the active ${key}.`);
+    if (actual[key] !== expected[key]) {
+      throw new AdminError("forbidden", `LogFn is not bound to the active ${key}.`);
+    }
   }
 }
 
