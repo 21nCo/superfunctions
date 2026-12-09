@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createCredentialStore, MissingProfileError, type CredentialProfile } from "../credentials.js";
 import type { StoreAppPathsOptions } from "../store-options.js";
-import { CliAuthError, isBearer, isOpaqueCredential, isScopes, requireObject, type OAuthClient, type OAuthTokens } from "./oauth.js";
+import { CliAuthError, isBearer, isOpaqueCredential, isScopes, requireObject, type OAuthClient, type OAuthCredentials, type OAuthTokens } from "./oauth.js";
 import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
@@ -12,6 +12,12 @@ const cleanupBackend = "clifn-oauth-keychain-cleanup-v1";
 interface StoredProfile {
   active?: CredentialProfile;
   retiredKeys: string[];
+  pending: StagedGrant[];
+}
+
+interface StagedGrant {
+  id: string;
+  profile: CredentialProfile;
 }
 
 export interface CliAuthKeychain {
@@ -24,6 +30,10 @@ export interface CleanupBearer {
   issuer: string;
   clientId: string;
   accessToken: string;
+}
+
+export interface CleanupGrant extends Pick<OAuthClient, "issuer" | "clientId">, Partial<OAuthCredentials> {
+  cleanupBearers?: CleanupBearer[];
 }
 
 export interface Session extends OAuthClient, OAuthTokens {
@@ -48,12 +58,18 @@ function isActiveProfile(value: unknown): value is CredentialProfile & {
 
 function readCleanupProfile(key: string): StoredProfile {
   try {
-    const { active, retiredKeys } = requireObject(JSON.parse(Buffer.from(key, "base64url").toString("utf8")));
+    const { active, retiredKeys, pending = [] } = requireObject(JSON.parse(Buffer.from(key, "base64url").toString("utf8")));
     if (active !== undefined && !isActiveProfile(active)) throw storeError();
-    if (Array.isArray(retiredKeys) && retiredKeys.every((entry): entry is string =>
+    if (!Array.isArray(pending) || !pending.every((value): value is StagedGrant => {
+      const entry = requireObject(value);
+      return typeof entry.id === "string" && isActiveProfile(entry.profile);
+    }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
+    const liveKeys = [active, ...pending.map(({ profile }) => profile)]
+      .filter((profile) => profile?.backend === keychainBackend).map((profile) => profile?.key);
+    if (new Set(liveKeys).size === liveKeys.length && Array.isArray(retiredKeys) && retiredKeys.every((entry): entry is string =>
       typeof entry === "string" && entry.length > 0 &&
-      (active?.backend !== keychainBackend || active.key !== entry))) {
-      return { active, retiredKeys: [...new Set(retiredKeys)] };
+      !liveKeys.includes(entry))) {
+      return { active, retiredKeys: [...new Set(retiredKeys)], pending };
     }
   } catch {
     // Do not expose corrupt profile data in parse errors.
@@ -65,6 +81,28 @@ export class KeychainAccessError extends CliAuthError {
   constructor(readonly entryMissing = false) {
     super("keychain_error", "Could not access the CLI OAuth credential in the system keychain.");
   }
+}
+
+function isCleanupBearers(value: unknown): value is CleanupBearer[] {
+  return Array.isArray(value) && value.every((bearer) => {
+    const entry = requireObject(bearer);
+    return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken);
+  });
+}
+
+function storedGrant(value: string): CleanupGrant {
+  try {
+    const { issuer, clientId, accessToken, refreshToken, cleanupBearers, cleanupOnly } = requireObject(JSON.parse(value));
+    if (typeof issuer === "string" && typeof clientId === "string" &&
+        (accessToken === undefined || isBearer(accessToken)) &&
+        (refreshToken === undefined || isOpaqueCredential(refreshToken)) &&
+        (cleanupBearers === undefined || isCleanupBearers(cleanupBearers))) {
+      return { issuer, clientId, accessToken, refreshToken, cleanupBearers: cleanupOnly === true ? cleanupBearers : undefined };
+    }
+  } catch {
+    throw storeError();
+  }
+  throw storeError();
 }
 
 function storedSession(value: string): Session {
@@ -83,10 +121,7 @@ function storedSession(value: string): Session {
           (typeof previousAccessTokenHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(previousAccessTokenHash))) &&
         (refreshPending === undefined || refreshPending === true) &&
         (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken))) &&
-        (cleanupBearers === undefined || (Array.isArray(cleanupBearers) && cleanupBearers.every((bearer) => {
-          const entry = requireObject(bearer);
-          return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken);
-        })))) {
+        (cleanupBearers === undefined || isCleanupBearers(cleanupBearers))) {
       const retained = pendingAccessToken === undefined
         ? cleanupBearers
         : [...(cleanupBearers ?? []), { issuer, clientId, accessToken: pendingAccessToken }];
@@ -131,13 +166,14 @@ export function createSessionStore(
     "keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`,
   );
 
-  async function writeState({ active, retiredKeys }: StoredProfile): Promise<void> {
-    const profile = retiredKeys.length ? {
+  async function writeState({ active, retiredKeys, pending }: StoredProfile, signal?: AbortSignal): Promise<void> {
+    const profile = retiredKeys.length || pending.length ? {
       backend: cleanupBackend,
-      key: Buffer.from(JSON.stringify({ active, retiredKeys }), "utf8").toString("base64url"),
+      key: Buffer.from(JSON.stringify({ active, retiredKeys, pending }), "utf8").toString("base64url"),
     } : active;
     try {
-      await retryWhileLocked(`${credentials.path}.lock`, () => {
+      const written = await retryWhileLocked(`${credentials.path}.lock`, () => {
+        if (signal?.aborted) return false;
         try {
           if (profile) credentials.setProfile(profileName, profile);
           else credentials.removeProfile(profileName);
@@ -147,6 +183,7 @@ export function createSessionStore(
             hasCode(error.cause, "EEXIST"))) throw error;
         }
       });
+      if (!written) throw new CliAuthError("cancelled", "OAuth login cancelled.");
     } catch (error) {
       // File-lock release can fail after an atomic write has committed.
       if (!isCurrentProfile(profile)) throw error;
@@ -164,7 +201,7 @@ export function createSessionStore(
 
   function readState(): StoredProfile {
     const profile = readProfile();
-    if (!profile || isActiveProfile(profile)) return { active: profile, retiredKeys: [] };
+    if (!profile || isActiveProfile(profile)) return { active: profile, retiredKeys: [], pending: [] };
     if (profile.backend === cleanupBackend) return readCleanupProfile(profile.key);
     throw new CliAuthError("credential_profile_conflict", 'The "clifn-oauth" profile is reserved for CLI OAuth.');
   }
@@ -178,11 +215,8 @@ export function createSessionStore(
     }
   }
 
-  async function switchActive(previous: StoredProfile, active?: CredentialProfile): Promise<void> {
-    const retiredKeys = new Set(previous.retiredKeys);
-    if (previous.active?.backend === keychainBackend) retiredKeys.add(previous.active.key);
-    if (active?.backend === keychainBackend) retiredKeys.delete(active.key);
-    await writeState({ active, retiredKeys: [...retiredKeys] });
+  function retire(state: StoredProfile, profile?: CredentialProfile): void {
+    if (profile?.backend === keychainBackend) state.retiredKeys.push(profile.key);
   }
 
   async function useKeychain<T>(operation: (backend: CliAuthKeychain) => Promise<T>): Promise<T> {
@@ -222,7 +256,7 @@ export function createSessionStore(
     }
     if (retiredKeys.length < state.retiredKeys.length) {
       try {
-        await writeState({ active: state.active, retiredKeys });
+        await writeState({ ...state, retiredKeys });
       } catch {
         // If recording progress fails, the old list is safe to retry.
         reportCleanup(cleanupWarning());
@@ -230,6 +264,42 @@ export function createSessionStore(
       }
     }
     if (retiredKeys.length) reportCleanup(cleanupWarning());
+  }
+
+  async function readValue<T>(profile: CredentialProfile, parse: (value: string) => T): Promise<T | undefined> {
+    if (profile.backend === fileBackend) return parse(Buffer.from(profile.key, "base64url").toString("utf8"));
+    return useKeychain(async (backend) => {
+      const value = await backend.get(service, profile.key);
+      return value === null ? undefined : parse(value);
+    });
+  }
+
+  function stagedGrant(state: StoredProfile, id: string): StagedGrant {
+    const entry = state.pending.find((candidate) => candidate.id === id);
+    if (!entry) throw storeError();
+    return entry;
+  }
+
+  async function saveStaged(id: string, value?: CleanupGrant, cleanupOnly?: true): Promise<void> {
+    const state = readState();
+    const entry = stagedGrant(state, id);
+    if (value) {
+      const encoded = JSON.stringify({ ...value, cleanupOnly });
+      if (entry.profile.backend === keychainBackend) {
+        try {
+          await useKeychain((backend) => backend.set(service, entry.profile.key, encoded));
+          return;
+        } catch {
+          // A private file copy supersedes the native entry only after it commits.
+        }
+      }
+      retire(state, entry.profile);
+      entry.profile = fileProfile(encoded);
+    } else {
+      retire(state, entry.profile);
+      state.pending = state.pending.filter((candidate) => candidate !== entry);
+    }
+    await writeState(state);
   }
 
   return {
@@ -247,38 +317,49 @@ export function createSessionStore(
     async load() {
       const { active: profile } = readState();
       if (!profile) return;
-      if (profile.backend === fileBackend) {
-        return { profile, session: storedSession(Buffer.from(profile.key, "base64url").toString("utf8")) };
-      }
-      const session = await useKeychain(async (backend) => {
-        const value = await backend.get(service, profile.key);
-        return value === null ? undefined : storedSession(value);
-      });
+      const session = await readValue(profile, storedSession);
       // Keep the pointer until login or logout can report incomplete revocation.
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async replace(session: Session, { forceFile = false, preserveBackend = false } = {}) {
-      const previous = readState();
-      const value = JSON.stringify(session);
-      const useFile = forceFile || (preserveBackend && previous.active?.backend === fileBackend);
+    async stage(grant: CleanupGrant, { preserveBackend = false } = {}) {
+      const state = readState();
+      const value = JSON.stringify(grant);
+      const useFile = preserveBackend && state.active?.backend === fileBackend;
       const backend = useFile ? undefined : await resolveKeychain();
-      let profile = fileProfile(value);
-      const key = randomUUID();
-      if (backend && await keychainEntryMissing(key)) {
-        // Journal the candidate before calling the keychain. A failed set or
-        // an interrupted pointer switch can leave the candidate in the keychain.
-        previous.retiredKeys.push(key);
-        await writeState(previous);
+      const id = randomUUID();
+      if (backend && await keychainEntryMissing(id)) {
+        const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id } };
+        state.pending.push(entry);
+        await writeState(state);
         try {
-          await backend.set(service, key, value);
-          profile = { backend: keychainBackend, key };
+          await backend.set(service, id, value);
+          return id;
         } catch {
-          // Keep the candidate in the retirement list and install the file session.
+          retire(state, entry.profile);
+          entry.profile = fileProfile(value);
         }
+      } else {
+        state.pending.push({ id, profile: fileProfile(value) });
       }
-      await switchActive(previous, profile);
+      await writeState(state);
+      return id;
     },
+    async install(id: string, { retainPrevious = false, signal }: { retainPrevious?: boolean; signal?: AbortSignal } = {}) {
+      const state = readState();
+      const entry = stagedGrant(state, id);
+      state.pending = state.pending.filter((candidate) => candidate !== entry);
+      if (retainPrevious && state.active) state.pending.push({ id: randomUUID(), profile: state.active });
+      else retire(state, state.active);
+      state.active = entry.profile;
+      await writeState(state, signal);
+    },
+    pendingIds() { return readState().pending.map(({ id }) => id); },
+    async readStaged(id: string) {
+      const entry = stagedGrant(readState(), id);
+      return readValue(entry.profile, storedGrant);
+    },
+    saveStaged,
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       if (profile.backend === keychainBackend) {
@@ -291,12 +372,17 @@ export function createSessionStore(
         }
       }
       const fallback = fileProfile(value);
-      await switchActive(readState(), fallback);
+      const state = readState();
+      retire(state, state.active);
+      await writeState({ ...state, active: fallback });
       return fallback;
     },
-    async clear() {
+    async clear({ pending = false } = {}) {
       const state = readState();
-      if (state.active) await switchActive(state);
+      if (!state.active && (!pending || !state.pending.length)) return;
+      retire(state, state.active);
+      if (pending) for (const { profile } of state.pending) retire(state, profile);
+      await writeState({ ...state, active: undefined, pending: pending ? [] : state.pending });
     },
   };
 }

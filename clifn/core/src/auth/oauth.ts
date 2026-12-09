@@ -108,6 +108,7 @@ async function request<T>(
   read: (response: Response) => Promise<T>,
   body?: URLSearchParams,
   signal?: AbortSignal,
+  keepResponseOnAbort = false,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(requestTimeoutMs);
   const pending = composeAbortSignal(signal, timeout);
@@ -122,7 +123,7 @@ async function request<T>(
       throw new OAuthRequestError("network_error");
     }
     const result = await read(response);
-    pending.signal.throwIfAborted();
+    if (!keepResponseOnAbort) pending.signal.throwIfAborted();
     return result;
   } catch (error) {
     if (signal?.aborted) throw new CliAuthError("cancelled", "OAuth request cancelled.");
@@ -152,6 +153,12 @@ export function postForm(
   return request(fetcher, url, readJson, body, signal);
 }
 
+export function postTokenForm(
+  fetcher: typeof fetch, url: URL, body: URLSearchParams, signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  return request(fetcher, url, readJson, body, signal, true);
+}
+
 export interface OAuthCredentials {
   accessToken: string;
   refreshToken?: string;
@@ -166,6 +173,8 @@ export interface OAuthTokenExchange {
   data: Record<string, unknown>;
   requestedAt: number;
 }
+
+export type HandleTokenExchange<Result> = (send: () => Promise<OAuthTokenExchange>) => Promise<Result>;
 
 const bearerPattern = /^[A-Za-z0-9._~+/\-]+=*$/u;
 const scopePattern = /^[\x21\x23-\x5b\x5d-\x7e]+$/u;
@@ -186,14 +195,20 @@ export function includesCredential(value: string, { accessToken, refreshToken }:
   return value.includes(accessToken) || (refreshToken !== undefined && value.includes(refreshToken));
 }
 
-export async function tokenResponse(
+export function recognizableCredentials({ access_token, refresh_token }: Record<string, unknown>, previousRefreshToken?: string): Partial<OAuthCredentials> {
+  return {
+    accessToken: isBearer(access_token) ? access_token : undefined,
+    refreshToken: refresh_token === undefined ? previousRefreshToken : isOpaqueCredential(refresh_token) ? refresh_token : undefined,
+  };
+}
+
+export function tokenResponse(
   { data, requestedAt }: OAuthTokenExchange,
   scopes: string[],
-  { previousRefreshToken, revokeInvalidGrant }: {
+  { previousRefreshToken }: {
     previousRefreshToken?: string;
-    revokeInvalidGrant?: (credentials: Partial<OAuthCredentials>) => Promise<unknown>;
   } = {},
-): Promise<OAuthTokens> {
+): OAuthTokens {
   const { access_token, refresh_token, token_type, expires_in, scope } = data;
   const grantedScopes = typeof scope === "string" ? scope.split(" ") : scopes;
   if (!isBearer(access_token) || (refresh_token !== undefined && !isOpaqueCredential(refresh_token)) ||
@@ -201,16 +216,11 @@ export async function tokenResponse(
       typeof expires_in !== "number" || !Number.isSafeInteger(expires_in) || expires_in <= 0 ||
       expires_in > (Number.MAX_SAFE_INTEGER - requestedAt) / 1000 ||
       (scope !== undefined && typeof scope !== "string") || !isScopes(grantedScopes)) {
-    await revokeInvalidGrant?.({
-      accessToken: isBearer(access_token) ? access_token : undefined,
-      refreshToken: isOpaqueCredential(refresh_token) ? refresh_token : undefined,
-    });
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }
   const credentials = { accessToken: access_token, refreshToken: refresh_token ?? previousRefreshToken };
   if ((typeof scope === "string" && includesCredential(scope, credentials)) ||
       grantedScopes.some((granted) => includesCredential(granted, credentials))) {
-    await revokeInvalidGrant?.(credentials);
     throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
   }
   const lifetime = expires_in * 1000;

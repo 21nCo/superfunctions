@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  CliAuthError, OAuthRequestError, clientForm, composeAbortSignal, isOpaqueCredential, oauthUrl, postForm,
-  type OAuthClient, type OAuthEndpoints, type OAuthTokenExchange,
+  CliAuthError, OAuthRequestError, clientForm, composeAbortSignal, isOpaqueCredential, oauthUrl, postForm, postTokenForm,
+  type HandleTokenExchange, type OAuthClient, type OAuthEndpoints,
 } from "./oauth.js";
 
 export interface DevicePrompt {
@@ -17,7 +17,9 @@ export interface GrantOptions {
   signal?: AbortSignal;
 }
 
-export async function deviceGrant(options: GrantOptions, prompt: (details: DevicePrompt) => void): Promise<OAuthTokenExchange> {
+export async function deviceGrant<Result>(
+  options: GrantOptions, prompt: (details: DevicePrompt) => void, handleExchange: HandleTokenExchange<Result>,
+): Promise<Result> {
   const { fetcher, client, endpoints, scopes, signal } = options;
   if (!endpoints.device) {
     throw new CliAuthError("unsupported_flow", "The OAuth issuer does not support device login.");
@@ -56,11 +58,16 @@ export async function deviceGrant(options: GrantOptions, prompt: (details: Devic
     }
     const expires = AbortSignal.timeout(Math.min(Math.max(0, Math.ceil(deadline - performance.now())), 2_147_483_647));
     const poll = composeAbortSignal(signal, expires);
+    let exchanged = false;
     try {
-      const requestedAt = Date.now();
-      const data = await postForm(fetcher, endpoints.token, form, poll.signal);
-      return { data, requestedAt };
+      return await handleExchange(async () => {
+        const requestedAt = Date.now();
+        const data = await postTokenForm(fetcher, endpoints.token, form, poll.signal);
+        exchanged = true;
+        return { data, requestedAt };
+      });
     } catch (error) {
+      if (exchanged) throw error;
       if (performance.now() >= deadline) throw new CliAuthError("expired_token", "The OAuth device code expired.");
       if (!(error instanceof OAuthRequestError)) throw error;
       if (error.code === "slow_down" || error.status === 429) pollInterval += 5000;

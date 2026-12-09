@@ -30,6 +30,7 @@ export async function startAuthProvider() {
     accessOnly: false,
     firstAccessToken: initialAccessToken,
     firstRefreshToken: initialRefreshToken,
+    reuseLoginRefreshToken: false,
     responseScope: "memotron:read",
     loginResponseOverrides: {} as Record<string, unknown>,
     refreshResponseOverrides: {} as Record<string, unknown>,
@@ -65,7 +66,8 @@ export async function startAuthProvider() {
       const number = logins++;
       const accessToken = number === 0 ? state.firstAccessToken : `test-login-access-token-${number}`;
       const refreshToken = number === 0 ? state.firstRefreshToken : `test-login-refresh-token-${number}`;
-      tokens(accessToken, { refreshToken: state.accessOnly ? undefined : refreshToken, revoked: false }, true, state.loginResponseOverrides);
+      const reused = state.reuseLoginRefreshToken ? refreshGrants.get(state.firstRefreshToken) : undefined;
+      tokens(accessToken, reused ?? { refreshToken: state.accessOnly ? undefined : refreshToken, revoked: false }, true, state.loginResponseOverrides);
     };
     if (url.pathname === "/.well-known/oauth-authorization-server/tenant") {
       json({
