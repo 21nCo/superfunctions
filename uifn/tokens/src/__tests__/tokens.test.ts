@@ -128,6 +128,52 @@ describe('semantic token validation', () => {
     },
   );
 
+  it.each(['emphasis', 'border'] as const)('checks text contrast against a non-decorative %s step', step => {
+    const theme = completeTheme();
+    const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+    const backgroundPath = `color.danger.${step}`;
+    const metadata = { decorativeOnly: false };
+    const background: DesignToken = { $type: 'color', $value: '#000', $extensions: { uifn: metadata } };
+    colors.danger[step] = background;
+    colors.text.primary = {
+      $type: 'color',
+      $value: '#000',
+      $extensions: { uifn: { additionalContrastAgainst: [backgroundPath] } },
+    };
+
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: expect.objectContaining({ foreground: 'color.text.primary', background: backgroundPath, minimum: 4.5 }),
+    }));
+
+    metadata.decorativeOnly = true;
+    expect(validateTokenTheme(theme).ok).toBe(true);
+
+    metadata.decorativeOnly = false;
+    background.$value = '#fff';
+    expect(validateTokenTheme(theme).ok).toBe(true);
+  });
+
+  it('checks display contrast when a tone step is the primary contrast target', () => {
+    const theme = completeTheme();
+    const colors = theme.tokens.color as Record<string, Record<string, unknown>>;
+    const emphasis = 'oklch(73% 0.4 275)';
+    colors.surface.canvas = { $type: 'color', $value: '#000' };
+    colors.text.secondary = { $type: 'color', $value: '#fff' };
+    colors.text.primary = {
+      $type: 'color', $value: '#fff', $extensions: { uifn: { contrastAgainst: 'color.danger.emphasis' } },
+    };
+    colors.danger.emphasis = {
+      $type: 'color', $value: emphasis, $extensions: { uifn: { decorativeOnly: false } },
+    };
+
+    expect(contrastRatio('#fff', emphasis)).toBeGreaterThanOrEqual(4.5);
+    expect(() => validateTokenTheme(theme)).toThrowError(expect.objectContaining({
+      code: 'UIFN_CONTRAST_BUDGET',
+      details: expect.objectContaining({ foreground: 'color.text.primary', background: 'color.danger.emphasis', minimum: 4.5 }),
+    }));
+  });
+
   it('checks a declared tone control border against the raised surface at 3:1', () => {
     const theme = completeTheme();
     const colors = theme.tokens.color as Record<string, Record<string, unknown>>;

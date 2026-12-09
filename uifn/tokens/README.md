@@ -10,6 +10,8 @@ Public tokens are semantic W3C Design Tokens-style entries such as `color.surfac
 
 Accent, danger, warning, success, info, and custom tones can supply optional `emphasis` and `border` colors for decorative fills and tinted borders. To declare a tone border as a control edge, set its `$extensions.uifn.contrastAgainst` to `color.surface.raised`. That pairing must reach 3:1, including when a theme retains the default `decorativeOnly` metadata.
 
+Set `$extensions.uifn.decorativeOnly` to `false` on a tone step to include it in declared text contrast pairings. Those pairings must reach 4.5:1.
+
 Status: `ga-candidate`.
 
 ## Import design tokens

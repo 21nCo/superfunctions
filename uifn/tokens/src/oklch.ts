@@ -246,6 +246,10 @@ function isControlBorderPair(path: string, background: string, token: DesignToke
     token.$extensions?.uifn?.contrastAgainst === background && toneStep(path) === 'border';
 }
 
+function isDecorativeContrastToken(path: string, token: DesignToken): boolean {
+  return token.$extensions?.uifn?.decorativeOnly ?? (toneStep(path) !== undefined);
+}
+
 export function validateContrastPair(
   foreground: string,
   background: string,
@@ -335,8 +339,8 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
     return foreground && background && (
       isOptionalTextContrastPair(foregroundPath, backgroundPath) ||
       isControlBorderPair(foregroundPath, backgroundPath, foreground) ||
-      (!toneStep(foregroundPath) && !toneStep(backgroundPath) &&
-        !foreground.$extensions?.uifn?.decorativeOnly && !background.$extensions?.uifn?.decorativeOnly)
+      (!isDecorativeContrastToken(foregroundPath, foreground) &&
+        !isDecorativeContrastToken(backgroundPath, background))
     );
   });
 }
@@ -359,7 +363,8 @@ export function validateThemeContrast(
     const background = String(byPath.get(backgroundPath)!.$value);
     const additionalTarget = foregroundToken.$extensions?.uifn?.additionalContrastAgainst?.includes(backgroundPath);
     const controlBorder = isControlBorderPair(foregroundPath, backgroundPath, foregroundToken);
-    if (!exactContrast && !additionalTarget && !controlBorder && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
+    const hasToneStep = toneStep(foregroundPath) !== undefined || toneStep(backgroundPath) !== undefined;
+    if (!exactContrast && !additionalTarget && !hasToneStep && !isOptionalTextContrastPair(foregroundPath, backgroundPath)) {
       validateContrastPair(foreground, background);
       return;
     }
