@@ -1,0 +1,42 @@
+docsfn/svelte/src/DocsContent.svelte
+  s_37fe05d949cb1e::t_5e8840851b2c3e 14,173-185
+docsfn/core/src/browser.ts
+  s_37fe05d949cb1e::t_16f1c1d954dea4 114
+  s_37fe05d949cb1e::t_927922be8f6a8f 113
+docsfn/svelte/src/ContentTabs.svelte
+  s_37fe05d949cb1e::t_16f1c1d954dea4 1-2,4-18,26-29,31-58
+  s_37fe05d949cb1e::t_927922be8f6a8f 3,19-25
+  s_37fe05d949cb1e::t_d1e6a1d128d636 30
+docsfn/react/src/content-tabs.test.tsx
+  s_37fe05d949cb1e::t_5382923b822cc4 1,4-8,10-40
+  s_37fe05d949cb1e::t_d1e6a1d128d636 2-3,9
+docsfn/test-fixtures/content-tabs.mdx
+  s_37fe05d949cb1e::t_5382923b822cc4 1-23
+docsfn/react/src/DocsContent.tsx
+  s_37fe05d949cb1e::t_d1e6a1d128d636 145
+  s_37fe05d949cb1e::t_927922be8f6a8f 19,135-140
+  s_37fe05d949cb1e::t_5e8840851b2c3e 23-24,123-134,141-144,146-176,244-257
+docsfn/core/src/tab-navigation.ts
+  s_37fe05d949cb1e::t_927922be8f6a8f 1-8,10-14,20,22,24,26
+  s_37fe05d949cb1e::t_16f1c1d954dea4 9,17-19,21,23,25,27-28
+  s_37fe05d949cb1e::t_c630c0b79efab9 15-16
+docsfn/svelte/src/content-tabs.test.ts
+  s_37fe05d949cb1e::t_5382923b822cc4 1,4-7,9-64
+  s_37fe05d949cb1e::t_d1e6a1d128d636 2-3,8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e307e884ed9761570ebb8385f3e2a78aa69c53f5",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
