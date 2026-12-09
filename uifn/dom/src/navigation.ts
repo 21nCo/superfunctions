@@ -253,9 +253,12 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const state = controller.getState();
     layer.update({ enabled: state.open });
     rootPresence?.update({ present: state.open });
-    if (state.open && !open) openRootResources(); else if (!state.open && open) closeRootResources();
+    if (state.open && !open) openRootResources();
+    else if (!state.open && open) {
+      contextMenuKeyDown = null;
+      closeRootResources();
+    }
     open = state.open;
-    if (!open) contextMenuKeyDown = null;
     submenus.forEach((submenu) => syncSubmenu(submenu, state.open && state.submenuPath.includes(submenu.id)));
     const activeItem = state.activeItem;
     if (state.open && activeItem) {
