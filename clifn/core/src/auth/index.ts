@@ -264,11 +264,16 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     const isLive = ({ accessExpiryTick }: CleanupBearer) => accessExpiryTick === undefined || accessExpiryTick > now;
     const { issuer, clientId, accessToken, accessExpiryTick } = previous;
     const bearer = { issuer, clientId, accessToken, accessExpiryTick };
+    const next = { issuer, clientId, accessToken: nextAccessToken };
     let held = !isLive(bearer) || accessToken === nextAccessToken;
     for (const id of store.pendingIds("retained")) {
       // An unreadable entry stays for logout, which reports what it cannot revoke.
       const saved = (await store.readStaged(id).catch(() => undefined))?.cleanupBearers;
-      if (saved && !saved.some(isLive)) await store.saveStaged(id, undefined).catch(() => undefined);
+      // A bearer that becomes current again is retained with its new deadline once superseded.
+      if (saved && !saved.some((entry) => isLive(entry) && !sameBearer(entry, next))) {
+        await store.saveStaged(id, undefined).catch(() => undefined);
+        continue;
+      }
       held ||= saved?.some((entry) => isLive(entry) && sameBearer(entry, bearer)) ?? false;
     }
     if (!held) return store.stage({ issuer, clientId, cleanupBearers: [bearer] }, { preserveBackend, retained: true });
@@ -277,10 +282,12 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
   /** Extend the installed grant's protection to its journaled logout-only bearers. */
   async function withRetainedBearers(grant: CleanupGrant | undefined, scanned?: ReadonlyMap<string, CleanupGrant>) {
     if (!grant) return grant;
-    const cleanupBearers = [...(grant.cleanupBearers ?? [])];
+    const copies = [...(scanned?.values() ?? [])];
+    const cleanupBearers = [grant, ...copies].flatMap((saved) => saved.cleanupBearers ?? []);
     try {
       for (const id of store.pendingIds("retained")) {
-        const saved = scanned?.get(id) ?? await store.readStaged(id).catch(() => undefined);
+        if (scanned?.has(id)) continue;
+        const saved = await store.readStaged(id).catch(() => undefined);
         cleanupBearers.push(...(saved?.cleanupBearers ?? []));
       }
     } catch {

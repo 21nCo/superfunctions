@@ -1257,15 +1257,21 @@ describe("CLI OAuth authentication", () => {
     expect(credentials().listProfiles()).toEqual([]);
   });
 
-  it("keeps a retained bearer of the installed grant when a failed same-grant login returns it", async () => {
+  it.each(["readable", "unreadable"] as const)("keeps a retained bearer of the installed grant when a failed same-grant login returns it (%s journal)", async (journal) => {
     provider.state.independentRevocation = true;
     provider.state.rotateRefreshToken = false;
     const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
     const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
     provider.state.reuseLoginRefreshToken = true;
     provider.state.loginResponseOverrides = { access_token: initialAccessToken };
-    const resolveAccount = async () => { throw new Error("test-account-lookup-failure"); };
-    await expect(createCliAuth({ ...options, resolveAccount }).login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
+    const file = credentials();
+    const resolveAccount = async () => {
+      if (journal === "unreadable") vi.spyOn(file, "getProfile").mockImplementation(() => { throw new Error("test-credential-read-failure"); });
+      throw new Error("test-account-lookup-failure");
+    };
+    const replacement = createAuthWithStore(file, { resolveAccount, onRevocationWarning: vi.fn() });
+    await expect(replacement.login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
+    if (journal === "unreadable") vi.mocked(file.getProfile).mockRestore();
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
     expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
     await expect(auth.getAccessToken()).resolves.toBe(current);
