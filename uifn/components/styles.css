@@ -3246,15 +3246,23 @@
 
     @starting-style { opacity: 0; }
 
-    /* Delay hiding only when a closing surface can stop receiving pointer and keyboard input. */
     @supports (interactivity: inert) {
       transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard),
         display var(--uifn-motion-duration-fast) allow-discrete;
+    }
 
-      &:where([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"]) {
+    &:where([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"]) {
+      pointer-events: none;
+
+      @supports (interactivity: inert) {
         interactivity: inert;
-        pointer-events: none;
         opacity: 0;
+      }
+
+      /* The positioner can stay mounted while presence completes the close. */
+      @supports not (interactivity: inert) {
+        display: none !important;
+        transition: none;
       }
     }
   }
