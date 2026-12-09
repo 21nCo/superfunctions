@@ -25,7 +25,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-The TypeScript and Python issuers produce the same context, except for API-key `scopes` (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
+The TypeScript and Python issuers produce the same context, with two differences. API-key `scopes` differ (see the Python tab and the claims table). And the Python issuer does not yet refuse a bearer session whose user is disabled: the TypeScript issuer rejects it, but the Python one issues a context until the session expires or is revoked. With the Python issuer, check the user's disabled status yourself before issuing, or revoke a user's sessions when you disable them. The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
