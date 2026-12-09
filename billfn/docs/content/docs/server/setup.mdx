@@ -404,9 +404,8 @@ so every notification history backfill first runs the marked jobs still
 waiting (least recently tried first, 20 at a time, including one whose runner
 was interrupted or whose receipt another runner held) and its cursor moves on
 as usual. Once a queue is configured, a backfill puts the jobs recorded
-without one on the queue. A job whose receipt another runner holds fails and
-runs again (with a queue, once that claim may have expired) rather than
-completing with its event unprocessed. A webhook event or replay job's retries
+without one on the queue. A history retry whose receipt another runner holds
+fails and runs again. A webhook event or replay job's settlement retries
 are bounded by its event, the same with or without a queue and across the
 move onto one, never by how often it ran: its settlement is retried until 3
 minutes 15 seconds after the earlier of the time the provider dated the event
@@ -425,6 +424,14 @@ again: that write and the claim of a run are fenced on the same job record, so a
 job is either run again or marked spent, never both; a new replay is its own job
 and runs) and records it as
 `refund.settlement.unmatched`, leaving its event unprocessed for an operator.
+
+When another runner holds a live receipt claim, a queued `webhook-event` or
+`webhook-replay` job records a `BILLFN_CONFLICT` and retries after the lease may have
+expired. A later delivery can take over the expired claim and finish the event.
+If the receipt is already finalized, `webhook-event` acknowledges the delivery
+without applying the event again. `webhook-replay` still needs its own claim
+and uses the queue's 40-delivery cap for held receipts.
+
 Without a queue, a run that records a missing receipt or missing provider event
 identity attempts to mark its deferred history retry `exhausted`. A successful
 fenced write emits the same metric. If the write fails, the retry stays eligible
