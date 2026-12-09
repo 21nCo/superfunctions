@@ -226,6 +226,8 @@ describe("local SVG sets", () => {
     ["nested rules", '<style>g { .mark { stroke: blue } }</style><g><path class="mark" d="M1 1L10 1L10 10z"/></g>', ""],
     ["an at-rule", '<style>@media (prefers-color-scheme: dark) { .mark { fill: white } }</style><circle class="mark"/>', ""],
     ["an invalid inline paint value", '<style>.mark { fill: red }</style><path class="mark" style="fill:rgb(0px,0,255)"/>', ""],
+    ["an inline comment splitting a paint token", '<style>.mark { fill: red }</style><path class="mark" style="fill:r/**/ed"/>', ""],
+    ["a CSS-wide keyword used as a paint fallback", '<style>.mark { fill: red }</style><path class="mark" style="fill:url(#paint) inherit"/>', ""],
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
@@ -252,6 +254,9 @@ describe("local SVG sets", () => {
       '<path id="last" class="a" d="M1 25h9v6z"/>',
       '<circle fill="pink" cx="12" cy="12" r="2"/>',
       '<ellipse class="-special" cx="6" cy="6" rx="2" ry="1"/>',
+      '<circle class="a" style="fill:hsl(120 50 50)" cx="7" cy="7" r="1"/>',
+      '<defs><linearGradient id="paint"><stop stop-color="black"/></linearGradient></defs>',
+      '<circle class="a" style="fill:url(#paint)red" cx="8" cy="8" r="1"/>',
     ].join(""));
     config({ targets: [
       { framework: "svg", outDir: "svg" },
@@ -274,6 +279,8 @@ describe("local SVG sets", () => {
       ]);
       expect(output).toContain('fill="pink"');
       expect(output).toContain('fill="navy"');
+      expect(output).toContain('fill="hsl(120 50 50)"');
+      expect(output).toMatch(/fill="url\(#[^)]*\)red"/);
       expect(output).not.toContain('<style');
     }
   });

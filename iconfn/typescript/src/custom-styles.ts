@@ -37,7 +37,7 @@ const legacy = (first: string, other: string) =>
   first + comma + other + comma + other + "(?:" + comma + alpha + ")?";
 const rgb = new RegExp("^rgba?\\(" + cssSpace + "*(?:" + modern(alpha, alpha) + "|" + legacy(number, number) +
   "|" + legacy(percentage, percentage) + ")" + cssSpace + "*\\)$", "i");
-const hsl = new RegExp("^hsla?\\(" + cssSpace + "*(?:" + modern(angle, percentage) +
+const hsl = new RegExp("^hsla?\\(" + cssSpace + "*(?:" + modern(angle, alpha) +
   "|" + legacy(angle, percentage) + ")" + cssSpace + "*\\)$", "i");
 
 function supportedInlineColor(value: string): boolean {
@@ -45,8 +45,11 @@ function supportedInlineColor(value: string): boolean {
 }
 
 function supportedInlinePaint(value: string): boolean {
-  const localPaint = /^url\([ \t\r\n]*("|')?#[A-Za-z_][A-Za-z0-9_.:-]*\1[ \t\r\n]*\)(?:\s+(.+))?$/i.exec(value);
-  if (localPaint) return !localPaint[2] || supportedInlineColor(localPaint[2]);
+  const localPaint = /^url\([ \t\r\n]*("|')?#[A-Za-z_][A-Za-z0-9_.:-]*\1[ \t\r\n]*\)(?:[ \t\r\n]*(.+))?$/i.exec(value);
+  if (localPaint) {
+    const fallback = localPaint[2]?.trim();
+    return !fallback || (fallback.toLowerCase() !== "inherit" && supportedInlineColor(fallback));
+  }
   return supportedInlineColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
 }
 
@@ -151,6 +154,9 @@ export function inlineSourceStyles(
     const authored = attributes.get("style");
     if (authored !== undefined) {
       const inline = readInlineStyle(authored, tag.local);
+      if (authored.includes("/*") && inline.some(({ property }) => winners.has(property))) {
+        unsupported("a comment overlaps stylesheet paint in an inline declaration");
+      }
       if (inline.some(({ property, value }) => winners.has(property) && !supportedInlinePaint(value))) {
         unsupported("overlapping inline paint uses an unsupported value");
       }
