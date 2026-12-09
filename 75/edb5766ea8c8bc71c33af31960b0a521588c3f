@@ -1,0 +1,19 @@
+uifn/shell/src/commands.ts
+  s_b86144c2f225a2::t_6666226c341867 235,239,241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75edb5766ea8c8bc71c33af31960b0a521588c3f",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
