@@ -302,7 +302,7 @@ function verifyForeignKeys(ddl: unknown, type: string, keys: SqliteForeignKey[])
   if (declared.some((shape, index) => shape !== reported[index])) throw new Error(message);
 }
 
-function foldIdentifier(name: string): string {
+export function foldIdentifier(name: string): string {
   return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 

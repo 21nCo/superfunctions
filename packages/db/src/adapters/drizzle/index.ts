@@ -202,14 +202,16 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const columnNames = Object.fromEntries(Object.entries(drizzleOps.getTableColumns(table)).map(([field, column]) =>
           [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name]));
         const tableName = drizzleOps.getTableName(table);
-        if (!isRenderableSqliteIdentifier(tableName) || !Object.values(columnNames).every(isRenderableSqliteIdentifier)) {
+        const schema = Reflect.get(table, Symbol.for('drizzle:Schema'));
+        if (!isRenderableSqliteIdentifier(tableName) || (schema !== undefined && !isRenderableSqliteIdentifier(schema)) ||
+          !Object.values(columnNames).every(isRenderableSqliteIdentifier)) {
           throw new Error('Drizzle SQLite cannot render an empty identifier or one containing a NUL or double quote');
         }
         const columns = Object.fromEntries(fields.map((field) => {
           if (!Object.hasOwn(columnNames, field)) throw new Error(`No Drizzle column for field "${field}"`);
           return [field, columnNames[field]];
         }));
-        return { table: tableName, columns };
+        return { table: tableName, schema, columns };
       }, sqlitePlatform) : undefined,
 
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {

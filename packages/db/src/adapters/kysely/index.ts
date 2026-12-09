@@ -31,6 +31,7 @@ import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 import { createSqliteModelInspector } from '../sqlite-inspection.js';
+import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -158,7 +159,12 @@ function validateSqliteMutationTargets(
   const remove: DeleteQueryNode = db.deleteFrom(modelTable).toOperationNode();
   const matches = (node: OperationNode | undefined) => {
     const target = node as TableNode | undefined;
-    return target?.kind === 'TableNode' && target.table.identifier.name === table && target.table.schema?.name === schema;
+    if (target?.kind !== 'TableNode' || foldSqliteIdentifier(target.table.identifier.name) !== foldSqliteIdentifier(table)) {
+      return false;
+    }
+    const targetSchema = target.table.schema?.name;
+    return schema === undefined ? targetSchema === undefined :
+      targetSchema !== undefined && foldSqliteIdentifier(targetSchema) === foldSqliteIdentifier(schema);
   };
   if (insert.with || update.with || remove.with || remove.from.froms.length !== 1 ||
     ![insert.into, update.table, remove.from.froms[0]].every(matches)) {

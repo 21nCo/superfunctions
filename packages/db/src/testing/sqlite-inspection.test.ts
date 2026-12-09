@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle as drizzleLocal } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
-import { integer, sqliteTable, withReplicas } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, SQLiteTable, withReplicas } from 'drizzle-orm/sqlite-core';
 import {
   CamelCasePlugin, ColumnNode, CommonTableExpressionNameNode, CommonTableExpressionNode, Kysely,
   ParseJSONResultsPlugin, ReferenceNode, SelectModifierNode, SetOperationNode, SqliteDialect, TableNode, WithNode, sql,
@@ -186,6 +186,23 @@ it.each(drivers)('inspects the CRUD mapping on %s', async (_name, open) => {
   await expectInspectionRejects(adapter, { model: 'missing', fields: [] }, AdapterErrorCode.NOT_FOUND);
 }, 30_000);
 
+it('uses the registered Drizzle schema for a qualified SQLite table', async () => {
+  const { database } = openLocalSqlite([...seedStatements, `
+    ATTACH ':memory:' AS aux;
+    CREATE TABLE aux.${table} (entry_id INTEGER PRIMARY KEY, parent INTEGER REFERENCES ${table}(entry_id) ON DELETE CASCADE);
+    INSERT INTO aux.${table}(entry_id) VALUES (7);
+  `]);
+  const qualified = new SQLiteTable(table, 'aux', table);
+  const id = integer('entry_id').build(qualified);
+  Reflect.set(qualified, Symbol.for('drizzle:Columns'), { id });
+  const db = drizzleLocal(database, { schema: { default_entry: Object.assign(qualified, { id }) } });
+  const adapter = drizzleAdapter({ db, ...namespacedSqlite });
+  expect(await adapter.findMany({ model, select: ['id'] })).toEqual([{ id: 7 }]);
+  await expect(adapter.inspectSqliteModel!({ model, fields: ['id'] })).resolves.toMatchObject({
+    schema: 'aux', columns: { id: 'entry_id' }, foreignKeys: [expect.objectContaining({ onDelete: 'CASCADE' })],
+  });
+});
+
 it('leaves inspection unavailable on Drizzle read replicas with a different FK action', async () => {
   const { db: primary } = await openDrizzleLocal();
   const { database, query } = openLocalSqlite(driverSeedStatements.map((statement) =>
@@ -298,6 +315,20 @@ it.each(['InsertQueryNode', 'UpdateQueryNode', 'DeleteQueryNode'] as const)(
     expect(statements).toHaveLength(statementCount);
   },
 );
+
+it('accepts Kysely mutation targets with equivalent SQLite identifier casing', async () => {
+  const { adapter } = await openKysely([{
+    transformQuery({ node }) {
+      if (node.kind !== 'DeleteQueryNode') return node;
+      return { ...node, from: { ...node.from, froms: [TableNode.createWithSchema('MAIN', 'NO_REFERENCES')] } };
+    },
+    async transformResult({ result }) { return result; },
+  }]);
+  expect(await adapter.deleteMany({ model: 'empty' })).toBe(1);
+  await expect(adapter.inspectSqliteModel!({ model: 'empty', fields: ['entryId'] })).resolves.toMatchObject({
+    schema: 'main', table: 'no_references', columns: { entryId: 'entry_id' },
+  });
+});
 
 it('keeps wrapped Kysely inspection on the transaction connection and scopes CRUD', async () => {
   const { adapter } = await openKysely();
