@@ -137,10 +137,13 @@ jobs:
           node scripts/ci-install-rollup-native.mjs
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
-      - name: Verify the six shape baselines
+      - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only
 
-      - name: Upload mismatched shape snapshots
+      - name: Verify styled controls on desktop and mobile
+        run: npm run verify:uifn-browser -- --controls-only
+
+      - name: Upload mismatched snapshots
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

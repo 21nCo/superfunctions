@@ -52,17 +52,34 @@ describe('styled presentation contract', () => {
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
     expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
-    expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 28%, transparent))');
-    expect(sourceStyles).toContain('box-shadow: 0 0 0 .1875rem var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 18%, transparent))');
+    expect(sourceStyles).toContain('outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
   });
 
   it('sizes avatars through public UIFn size tokens', () => {
-    expect(sourceStyles).toContain('--uifn-avatar-size: 4rem');
+    expect(sourceStyles).toContain('--uifn-avatar-size: calc(var(--uifn-styled-controls-size, var(--uifn-control-size-md, 2.5rem)) + var(--uifn-space-6, 1.5rem))');
     expect(sourceStyles).toContain('inline-size: var(--uifn-avatar-size)');
     expect(sourceStyles).toContain('[data-uifn-size="sm"], [data-uifn-size="icon-sm"]');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-sm, 2rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-md, 2.5rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-lg, 3rem)');
+  });
+
+  it.each([
+    ['button', 'root', '--uifn-action-hover-bg'],
+    ['toggle', 'root', '--uifn-action-border'],
+    ['input', 'root', '--uifn-component-bg'],
+    ['input-group', 'root', '--uifn-color-focus-ring'],
+    ['password-input', 'input', '--uifn-component-border'],
+    ['textarea', 'root', '--uifn-control-block-size'],
+    ['field', 'label', '--uifn-typography-weight-semibold'],
+    ['badge', 'root', '--uifn-badge-bg'],
+    ['skeleton', 'root', '--uifn-motion-duration-slow'],
+    ['avatar', 'root', '--uifn-avatar-size'],
+  ])('styles %s using public tokens', (component, part, token) => {
+    const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
+    const declarations = declarationsFor(selector);
+    expect(declarations).toContain(`var(${token}`);
+    expect(declarations).not.toMatch(/#[\da-f]{3,8}\b|\brgba?\(|(?<![\w-])(?:Canvas|CanvasText|LinkText|white|black)(?![\w-])/i);
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {

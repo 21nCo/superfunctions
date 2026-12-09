@@ -74,6 +74,13 @@ function createRobustHashes(image) {
 
 function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
+  if (key.framework !== "svelte" || key.family !== "component" || key.state !== "themes") return;
+  if (key.slug !== "tabs") {
+    if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;
+    const size = `${key.viewport?.width}x${key.viewport?.height}`;
+    if (size !== "1280x900" && size !== "390x844") return;
+    return path.join(shapeReferenceDirectory, `${key.slug}-${key.theme}-${size}-soft.png`);
+  }
   return path.join(shapeReferenceDirectory, `${key.theme}-${key.shape}.png`);
 }
 

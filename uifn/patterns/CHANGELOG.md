@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.14
+
+- Update exact UIfn package versions for the styled controls.
+
 ## 0.2.0-experimental.13
 
 - Update exact UIfn package versions for the new theme color roles.

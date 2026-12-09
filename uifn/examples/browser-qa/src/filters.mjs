@@ -14,6 +14,7 @@ export function parseFilters(argv) {
     routeTimeoutMs: undefined,
     listShards: false,
     shapeOnly: false,
+    controlsOnly: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -26,14 +27,16 @@ export function parseFilters(argv) {
       else if (inlineKey === "route-timeout-ms") filters.routeTimeoutMs = Number(inlineValue);
       else if (inlineKey === "list-shards") filters.listShards = true;
       else if (inlineKey === "shape-only") filters.shapeOnly = true;
+      else if (inlineKey === "controls-only") filters.controlsOnly = true;
       else filters[inlineKey] = inlineValue;
       continue;
     }
     if (!arg.startsWith("--")) continue;
     const key = arg.slice(2);
-    if (key === "list-shards" || key === "shape-only") {
+    if (key === "list-shards" || key === "shape-only" || key === "controls-only") {
       if (key === "list-shards") filters.listShards = true;
-      else filters.shapeOnly = true;
+      else if (key === "shape-only") filters.shapeOnly = true;
+      else filters.controlsOnly = true;
       continue;
     }
     const value = argv[index + 1];

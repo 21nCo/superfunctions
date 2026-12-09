@@ -17,6 +17,18 @@ const viewports = {
 const shapeBaselineRoute = "/components/tabs/qa/themes";
 const shapePresets = ["square", "soft", "round"];
 const shapeThemes = ["light", "dark"];
+const styledControls = new Set([
+  "avatar", "badge", "button", "field", "input", "input-group", "password-input", "skeleton", "textarea", "toggle",
+]);
+
+function visualMatrixOptions(shared, filters) {
+  const themes = filters.shapeOnly || filters.controlsOnly ? shapeThemes : shared.workbenchThemes;
+  return {
+    themes: filters.theme ? [filters.theme] : themes,
+    viewportIds: filters.viewport ? [filters.viewport] : filters.controlsOnly ? ["desktop", "mobile"] : Object.keys(viewports),
+    shapes: filters.controlsOnly ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+  };
+}
 
 function buildShared() {
   const result = spawnSync("npm", ["--workspace", "@uifn/examples-shared", "run", "build"], {
@@ -244,10 +256,9 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
-  const themes = filters.theme ? [filters.theme] :
-    filters.shapeOnly ? shapeThemes : filters.scope === "visual" ? shared.workbenchThemes : ["light"];
-  const viewportIds = filters.viewport ? [filters.viewport] :
-    filters.scope === "visual" ? Object.keys(viewports) : ["desktop"];
+  const { themes, viewportIds, shapes } = filters.scope === "visual"
+    ? visualMatrixOptions(shared, filters)
+    : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -270,7 +281,7 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       locale: "en-US",
       timezone: "UTC",
       executedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
-        (filters.shapeOnly ? shapePresets.length : 1),
+        shapes.length,
     },
     shard,
   };
@@ -1298,13 +1309,12 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, themes, viewportIds, shapeOnly) {
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes }) {
   const entries = [];
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
-      const shapes = shapeOnly ? shapePresets : [undefined];
       for (const shape of shapes) {
         const evidence = await withRouteTimeout(
           assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape),
@@ -1352,6 +1362,15 @@ async function newFrameworkBrowserPage(options) {
 
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
+  if (filters.shapeOnly && filters.controlsOnly) throw new Error("Choose one of --shape-only and --controls-only");
+  if (filters.controlsOnly) {
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--controls-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--controls-only requires a light or dark theme");
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--controls-only requires a desktop or mobile viewport");
+  }
   if (filters.shapeOnly) {
     const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
     for (const [name, value] of Object.entries(required)) {
@@ -1364,8 +1383,10 @@ export async function runBrowserQa({ command, argv }) {
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
-  let routes = shared.workbenchRoutes.filter((route) => routeMatches(route, filters));
-  if (!routes.length && filters.route && !filters.shapeOnly) {
+  let routes = shared.workbenchRoutes.filter((route) =>
+    routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
+  );
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;
@@ -1466,9 +1487,7 @@ export async function runBrowserQa({ command, argv }) {
                     server.baseUrl,
                     framework,
                     route,
-                    filters.theme ? [filters.theme] : filters.shapeOnly ? shapeThemes : shared.workbenchThemes,
-                    filters.viewport ? [filters.viewport] : Object.keys(viewports),
-                    filters.shapeOnly
+                    visualMatrixOptions(shared, filters)
                   ),
                 }
               : await withRouteTimeout(
