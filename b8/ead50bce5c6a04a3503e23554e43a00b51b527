@@ -1,0 +1,39 @@
+catchfn/typescript/README.md
+  s_a7f7fddf766e75::t_407bcf99c30f37 86-101
+catchfn/typescript/front-door.template.md
+  s_a7f7fddf766e75::t_896b0a861e8ef4 84-99
+catchfn/typescript/src/collectors/breadcrumbs.ts
+  s_a7f7fddf766e75::t_f585def189ed58 15,35,99-102
+catchfn/typescript/src/collectors/console.ts
+  s_a7f7fddf766e75::t_9fe08bc1e5821d 3,76,117-120
+catchfn/typescript/src/collectors/errors.ts
+  s_a7f7fddf766e75::t_fd21c81c85cbb3 4,268,312-315
+catchfn/typescript/src/collectors/network.ts
+  s_a7f7fddf766e75::t_40feb275e5f22d 3,618,659-662
+catchfn/typescript/src/collectors/websocket.ts
+  s_a7f7fddf766e75::t_915aecbb074035 4,501,540-543
+catchfn/typescript/src/index.ts
+  s_a7f7fddf766e75::t_1e78f01be40de2 37
+catchfn/typescript/src/utils/ring-buffer.ts
+  s_a7f7fddf766e75::t_eeca43cdffe533 14-25,36-101,104-105,109,112,123,126-128,145-155,165
+catchfn/typescript/test/eviction-evidence.contract.mjs
+  s_a7f7fddf766e75::t_899338a0d4d7ca 1-30
+catchfn/typescript/test/eviction-evidence.test.ts
+  s_a7f7fddf766e75::t_556f75cdcfebbd 1-198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8ead50bce5c6a04a3503e23554e43a00b51b527",
+  "prompts": {},
+  "sessions": {
+    "s_a7f7fddf766e75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b0f-d416-7ab1-b5f3-f88e1d983b34",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
