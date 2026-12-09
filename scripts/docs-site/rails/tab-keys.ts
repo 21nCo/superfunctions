@@ -25,26 +25,28 @@ export function tabKeydown(event: KeyboardEvent): void {
 }
 
 // Content tabs replaced some sections that used to be headings (for example "## Python"), so
-// saved links such as #python no longer match an element. When the URL fragment names no element
-// but matches a tab's label slug, select that tab and (unless scroll is false) scroll its tab
-// group into view.
+// saved links such as #python point at a tab label. tab-anchors.ts renders an anchor with that id
+// before the tab group, so the browser and SvelteKit do the scrolling (and keep a restored
+// position on Back and Forward); this only selects the tab the fragment names. A fragment that
+// names a real element other than a tab anchor (a heading) is left alone.
 export function tabSlug(label: string): string {
   return label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export function selectTabFromHash(hash: string, root: Document = document, scroll = true): boolean {
+export function selectTabFromHash(hash: string, root: Document = document): boolean {
   let fragment: string;
   try {
     fragment = decodeURIComponent(hash.replace(/^#/, ""));
   } catch {
     return false;
   }
-  if (!fragment || root.getElementById(fragment)) return false;
+  if (!fragment) return false;
+  const target = root.getElementById(fragment);
+  if (target && !target.hasAttribute("data-rails-tab-anchor")) return false;
   const wanted = tabSlug(fragment);
   for (const tab of root.querySelectorAll<HTMLElement>('[data-docsfn-tabs] [role="tablist"] [role="tab"]')) {
     if (tabSlug(tab.textContent ?? "") !== wanted) continue;
     if (tab.getAttribute("aria-selected") !== "true") tab.click();
-    if (scroll) tab.closest("[data-docsfn-tabs]")?.scrollIntoView?.();
     return true;
   }
   return false;

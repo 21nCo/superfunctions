@@ -71,16 +71,39 @@ describe("content tab selection from the URL fragment", () => {
     expect(clicked).toEqual([]);
   });
 
-  it("can select without scrolling", async () => {
+  it("selects the tab for a rendered tab anchor", async () => {
     const { selectTabFromHash } = await import("./rails/tab-keys");
     const { clicked } = mountTabs(["TypeScript", "Python"]);
-    let scrolled = 0;
-    const group = document.querySelector<HTMLElement>("[data-docsfn-tabs]")!;
-    group.scrollIntoView = () => { scrolled += 1; };
-    expect(selectTabFromHash("#python", document, false)).toBe(true);
-    expect(clicked).toEqual(["Python"]);
-    expect(scrolled).toBe(0);
+    document.body.insertAdjacentHTML("afterbegin", '<span id="python" data-rails-tab-anchor></span>');
     expect(selectTabFromHash("#python")).toBe(true);
-    expect(scrolled).toBe(1);
+    expect(clicked).toEqual(["Python"]);
+  });
+});
+
+describe("content tab anchors", () => {
+  it("adds an anchor per tab label before its group, skipping heading slugs", async () => {
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const tabs = {
+      type: "tabs",
+      items: ["TypeScript", "iOS native"],
+      tabs: [
+        { value: "TypeScript", label: "TypeScript", nodes: [{ type: "paragraph" }] },
+        { value: "iOS native", label: "iOS native", nodes: [] },
+      ],
+    };
+    const compiled = { blocks: [{ type: "heading", slug: "typescript" }, tabs] };
+    const result = addTabAnchors(compiled);
+    expect(result.blocks).toEqual([
+      { type: "heading", slug: "typescript" },
+      { type: "list", html: '<span id="ios-native" class="rails-tab-anchor" data-rails-tab-anchor></span>' },
+      tabs,
+    ]);
+    expect(compiled.blocks).toHaveLength(2);
+  });
+
+  it("leaves pages without tabs untouched", async () => {
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const compiled = { blocks: [{ type: "paragraph" }] };
+    expect(addTabAnchors(compiled)).toBe(compiled);
   });
 });

@@ -623,3 +623,10 @@ pre.rails-code.shiki span {
 .docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre):first-child {
   margin-top: 1rem;
 }
+
+/* Anchor targets for content tab labels (tab-anchors.ts): no box, same offset as headings. */
+.rails-tab-anchor {
+  display: block;
+  height: 0;
+  scroll-margin-top: 1rem;
+}
