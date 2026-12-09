@@ -1,0 +1,21 @@
+uifn/dom/src/navigation.ts
+  s_b86144c2f225a2::t_e6720a6e8fcf78 189,213-214,270,280-287,299
+uifn/dom/browser/navigation-harness.ts
+  s_b86144c2f225a2::t_21ef0a13b4319d 233-237,245-286,400-403
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf0535ffd8af6e64ae449abb0ca613e6d5b35bb3",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
