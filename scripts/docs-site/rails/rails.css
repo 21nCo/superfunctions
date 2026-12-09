@@ -572,3 +572,61 @@ body {
 .rails-footer a:hover {
   color: var(--strong);
 }
+
+/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
+   browser's canvas past it; html and body already paint the theme background. */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+/* Syntax colours (stand-in until @docsfn/svelte highlights code itself). highlight.ts
+   renders each token with --shiki-light and --shiki-dark; pick the one for the theme. */
+pre.rails-code.shiki,
+pre.rails-code.shiki span {
+  color: var(--shiki-light, var(--text));
+}
+:root[data-theme="dark"] pre.rails-code.shiki,
+:root[data-theme="dark"] pre.rails-code.shiki span {
+  color: var(--shiki-dark, var(--text));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) pre.rails-code.shiki,
+  :root:not([data-theme="light"]) pre.rails-code.shiki span {
+    color: var(--shiki-dark, var(--text));
+  }
+}
+:is(.docsfn-main, .rails-home-body) pre.rails-code {
+  background: var(--code-bg);
+  font-family: var(--rails-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* Footer pager: Next sits on the right and mirrors Previous (stand-in until
+   @docsfn/svelte aligns it itself). */
+.docsfn-pagination-next {
+  justify-content: flex-end;
+  text-align: right;
+}
+/* On the first page there is no Previous card, so keep Next in the right-hand column. */
+@media (min-width: 641px) {
+  .docsfn-pagination-next {
+    grid-column: 2;
+  }
+}
+
+/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab). */
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre) {
+  margin-inline: 1rem;
+}
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre):first-child {
+  margin-top: 1rem;
+}
+
+/* Anchor targets for content tab labels (tab-anchors.ts): no box, same offset as headings. */
+.rails-tab-anchor {
+  display: block;
+  height: 0;
+  scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
+}
