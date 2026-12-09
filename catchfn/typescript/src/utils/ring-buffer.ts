@@ -149,10 +149,22 @@ export class RingBuffer<T extends { timestamp: number }> {
       this.evictionTimestampRead = "interrupted";
       return undefined;
     }
-    this.evictionTimestampRead = "reading";
     try {
-      const timestamp = this.slots[this.start]?.timestamp;
-      return this.evictionTimestampRead === "reading" && typeof timestamp === "number" ? timestamp : undefined;
+      // A getter can replace the oldest entry. Retry once if there is still an
+      // eviction to record, then leave a lower bound if that read is interrupted too.
+      for (let attempt = 0; attempt < 2 && this.count === this.capacity; attempt += 1) {
+        this.evictionTimestampRead = "reading";
+        let timestamp: unknown;
+        try {
+          timestamp = this.slots[this.start]?.timestamp;
+        } catch {
+          // The getter may have changed the buffer before it threw.
+        }
+        if (this.evictionTimestampRead === "reading") {
+          return typeof timestamp === "number" ? timestamp : undefined;
+        }
+      }
+      return undefined;
     } finally {
       this.evictionTimestampRead = undefined;
     }

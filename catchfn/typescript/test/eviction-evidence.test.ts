@@ -145,14 +145,32 @@ it("keeps capture and known counts when a malformed timestamp reaches an overwri
   for (const [window, expected] of windows) expectStats(collector, window, expected);
 });
 
-it.each(["read", "push", "clear", "throw"] as const)("keeps the FIFO consistent when an evicted timestamp getter can %s", (operation) => {
+it.each([
+  ["read", 1, 0, true],
+  ["push", 1, 1, false],
+  ["clear", 0, 0, true],
+  ["clear and push", 1, 1, true],
+  ["throw", 0, 0, false],
+  ["interrupt the retry", 0, 0, false],
+] as const)("keeps the FIFO consistent when an evicted timestamp getter can %s", (operation, total, countAt200, exact) => {
   const buffer = new RingBuffer(1, { trackEvictions: true });
   let observed: CollectResult<{ timestamp: number }> | undefined;
+  let retryReads = 0;
   const original = {
     get timestamp(): number {
       observed = buffer.queryWithStats();
-      if (operation === "push") buffer.push({ timestamp: 200 });
-      if (operation === "clear") buffer.clear();
+      if (operation === "clear" || operation === "clear and push") buffer.clear();
+      if (operation === "push" || operation === "clear and push") buffer.push({ timestamp: 200 });
+      if (operation === "interrupt the retry") {
+        buffer.push({
+          get timestamp(): number {
+            retryReads += 1;
+            buffer.clear();
+            buffer.push({ timestamp: 200 });
+            return 150;
+          },
+        });
+      }
       if (operation === "throw") throw new Error("timestamp unavailable");
       return 100;
     },
@@ -163,13 +181,9 @@ it.each(["read", "push", "clear", "throw"] as const)("keeps the FIFO consistent 
 
   expect(observed?.events[0]).toBe(original);
   expect(observed?.evictions).toEqual(noEvictions);
-  const expected = {
-    read: { count: 1, exact: true },
-    push: { count: 0, exact: false },
-    clear: noEvictions,
-    throw: { count: 0, exact: false },
-  };
-  expect(buffer.queryWithStats()).toEqual({ events: [replacement], evictions: expected[operation] });
+  expect(retryReads).toBe(operation === "interrupt the retry" ? 1 : 0);
+  expect(buffer.queryWithStats()).toEqual({ events: [replacement], evictions: { count: total, exact } });
+  expectStats(buffer, { since: 200, until: 200 }, { count: countAt200, exact });
   buffer.clear();
   expectStats(buffer, {}, noEvictions);
 });
