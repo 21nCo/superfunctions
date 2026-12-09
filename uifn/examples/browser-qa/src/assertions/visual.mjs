@@ -96,21 +96,37 @@ function readShapeReference(key, actual, expectedHash) {
   return expected;
 }
 
+function maxChannelDelta(first, firstOffset, second, secondOffset) {
+  let delta = 0;
+  for (let channel = 0; channel < 4; channel += 1) {
+    delta = Math.max(delta, Math.abs(first[firstOffset + channel] - second[secondOffset + channel]));
+  }
+  return delta;
+}
+
+function hasReferenceEdge(image, offset) {
+  const stride = image.width * 4;
+  const column = offset % stride;
+  const adjacent = [
+    column > 0 ? offset - 4 : offset,
+    column < stride - 4 ? offset + 4 : offset,
+    offset >= stride ? offset - stride : offset,
+    offset + stride < image.data.length ? offset + stride : offset,
+  ];
+  return adjacent.some((neighbor) => maxChannelDelta(image.data, offset, image.data, neighbor) > 20);
+}
+
 function matchesShapePixels(actual, expected, isFixtureCapture) {
   // Repeat captures on the pinned renderer differed by up to 4 channel values
   // on 31 pixels. Keep the allowance small enough to catch changes in shape.
   let changedPixels = 0;
   let edgePixels = 0;
   for (let offset = 0; offset < expected.data.length; offset += 4) {
-    let maxDelta = 0;
-    for (let channel = 0; channel < 4; channel += 1) {
-      const index = offset + channel;
-      maxDelta = Math.max(maxDelta, Math.abs(actual.data[index] - expected.data[index]));
-    }
+    const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
     // Cropped fixtures can rasterize a handful of edge pixels differently.
     if (maxDelta > 4) {
       edgePixels += 1;
-      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5) return false;
+      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
     }
     if (maxDelta) changedPixels += 1;
     if (changedPixels > 64) return false;
