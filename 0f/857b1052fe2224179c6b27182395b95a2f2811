@@ -1,0 +1,101 @@
+clifn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+authfn/docs/src/routes/blog/+page.svelte
+  s_baff4645bebecd::t_042ba5f1a3b793 15,38
+plugfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+authfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+mailfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+secfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+memoryfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+scripts/docs-site/rails/RailsShell.svelte
+  s_baff4645bebecd::t_d10f4661eaa9f2 12-15,19-31,69-71,84-92
+clifn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+sendfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+langfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+mcpfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+memoryfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 87-96,107-108,122,131-140
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_7391e62979112d 42,93-98,110-116
+secfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_c87d3173ab2801 6
+scripts/docs-site/rails/rails.css
+  s_baff4645bebecd::t_9d22c9c5f41c47 549
+  s_baff4645bebecd::t_d10f4661eaa9f2 530-548,550
+plugfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+scripts/docs-site/vite.ts
+  s_baff4645bebecd::t_c87d3173ab2801 50
+filefn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+scripts/docs-site/check-built-site.test.mjs
+  s_baff4645bebecd::t_25c55fcd57346f 89-100
+authfn/docs/src/routes/blog/[slug]/+page.svelte
+  s_baff4645bebecd::t_042ba5f1a3b793 19-20,42
+filefn/docs/src/routes/blog/+page.svelte
+  s_baff4645bebecd::t_042ba5f1a3b793 15,38
+extfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+scripts/cloudflare-docs/deploy.mjs
+  s_baff4645bebecd::t_25c55fcd57346f 51-57,67
+devfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+scripts/docs-site/check-built-site.mjs
+  s_baff4645bebecd::t_25c55fcd57346f 23,30
+devfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+sendfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+extfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+.gitignore
+  s_baff4645bebecd::t_25c55fcd57346f 129
+  s_baff4645bebecd::t_c87d3173ab2801 130-132
+authfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+filefn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+langfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+mcpfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+scripts/docs-site/rails/site.ts
+  s_baff4645bebecd::t_9c7e121e3e9188 142,144,161-163,165-166
+mailfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+filefn/docs/src/routes/blog/[slug]/+page.svelte
+  s_baff4645bebecd::t_042ba5f1a3b793 19-20,42
+mdfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cb6623043b04d1 9
+secfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+mdfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_9d22c9c5f41c47 13-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f857b1052fe2224179c6b27182395b95a2f2811",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

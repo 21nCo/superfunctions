@@ -1,0 +1,30 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  h_2d4740d904158b 212-215,221-225
+authfn/docs/static/llms-full.txt
+  h_2d4740d904158b 340-343,349-353
+packages/cli/src/__tests__/generate-command.test.ts
+  h_2d4740d904158b 209-211,218-219,223-224,368-389,472-474,518-524,537,541,543,556-560,588-589,603-608,634-640,662
+packages/cli/src/commands/generate.ts
+  h_2d4740d904158b 169,582
+packages/cli/src/utils/authfn-marker-schema.ts
+  h_2d4740d904158b 20-21,34,49,63-66,71-72,77-78,82,87
+packages/cli/src/utils/generators.ts
+  h_2d4740d904158b 25,44,381,457
+packages/cli/src/utils/introspection.ts
+  h_2d4740d904158b 78-79,286,300-303,309-311,314,318-324
+packages/cli/src/utils/parse-library-init.ts
+  h_2d4740d904158b 67-71,80-81,122-130,195-196,205-206,233,245-251,269-271,276,282,284,286,291,297,304,307,310,337,361,367-368,375,377,398,401
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  h_2d4740d904158b 85-98,117-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f79ad4dbc613e31e57ce9a435b93d57f86cc3e93",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

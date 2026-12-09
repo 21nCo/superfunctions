@@ -1,0 +1,33 @@
+iconfn/typescript/src/catalog.ts
+  s_79ecff1a9a0c10::t_a30dba7564b146 72,79-80,82,94-96
+iconfn/typescript/src/generate/stroke.ts
+  s_79ecff1a9a0c10::t_a30dba7564b146 18-36,70,78,82-83
+iconfn/typescript/src/generate/output.ts
+  s_79ecff1a9a0c10::t_a30dba7564b146 2,116-130,135-137
+iconfn/typescript/src/custom.ts
+  s_79ecff1a9a0c10::t_a30dba7564b146 180,185-188,204-205
+iconfn/typescript/test/body.test.ts
+  s_79ecff1a9a0c10::t_871f67ee07c3c6 112-120
+iconfn/typescript/test/catalog.test.ts
+  s_79ecff1a9a0c10::t_1160d166ff9408 126-135
+iconfn/typescript/test/custom.test.ts
+  s_79ecff1a9a0c10::t_d4647974eb6368 95
+iconfn/typescript/test/generate.test.ts
+  s_79ecff1a9a0c10::t_bc4f7c015085fc 198-211
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b4a46fc026570f1a083449bbc3a00cd9a924c9e",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

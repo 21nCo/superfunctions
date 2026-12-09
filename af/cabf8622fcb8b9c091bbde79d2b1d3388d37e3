@@ -1,0 +1,27 @@
+catchfn/docs/README.md
+  s_baff4645bebecd::t_f63f7a506cf439 5,8-9,12,15
+iconfn/docs/README.md
+  s_baff4645bebecd::t_3392a4f60e6df8 5,8-9,12,15
+logfn/docs/README.md
+  s_baff4645bebecd::t_489b082b80d1c1 5,8-9,12,15
+uifn/docs/README.md
+  s_baff4645bebecd::t_64558f57d7676a 5,8-9,12,15
+watchfn/docs/README.md
+  s_baff4645bebecd::t_fcdaf46bbb754f 5,8-9,12,15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "afcabf8622fcb8b9c091bbde79d2b1d3388d37e3",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+uifn/components/src/styles.css
+  s_0b69746b0c6e0a::t_c07e4ec7e08fdf 572,899,1039,1126,1183,1492,1504,1554,2349,2389,2467,2805-2814,2859
+uifn/components/styles.css
+  s_0b69746b0c6e0a::t_c07e4ec7e08fdf 572,899,1039,1126,1183,1492,1504,1554,2349,2389,2467,2805-2814,2859
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_0b69746b0c6e0a::t_9700c82974fa17 81-82,122-125
+  s_0b69746b0c6e0a::t_3145550a76fdbe 126
+uifn/components/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_442bc532953200 1204-1207,3370-3375,3690-3693,5183-5188,7150-7153,7937-7942,8177-8182,8413-8418,8652-8657,10795-10798,12472-12475,12887-12892,15000-15003,15441-15450
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_5e349aa0eb518c 4310-4311,11526-11527,12558-12559,17314-17315,24186-24187,26602-26603,27390-27391,28198-28199,29046-29047,36546-36547,42106-42107,43642-43643,50962-50963,52826-52827
+uifn/docs/generated/primitives/button.md
+  s_0b69746b0c6e0a::t_3ece4001c84114 140
+uifn/docs/generated/primitives/date-input.md
+  s_0b69746b0c6e0a::t_d06d927afe2515 140
+uifn/docs/generated/primitives/date-picker.md
+  s_0b69746b0c6e0a::t_82e1877680f667 156
+uifn/docs/generated/primitives/file-upload.md
+  s_0b69746b0c6e0a::t_baae48105461ee 143
+uifn/docs/generated/primitives/input-group.md
+  s_0b69746b0c6e0a::t_dc288e2bbe925e 132
+uifn/docs/generated/primitives/menubar.md
+  s_0b69746b0c6e0a::t_ea3d35d03fe104 132
+uifn/docs/generated/primitives/number-input.md
+  s_0b69746b0c6e0a::t_cb9c3c6789565a 150
+uifn/docs/generated/primitives/pagination.md
+  s_0b69746b0c6e0a::t_f66bff3f9a3860 138
+uifn/docs/generated/primitives/password-input.md
+  s_0b69746b0c6e0a::t_242f2c2fe195f2 139
+uifn/docs/generated/primitives/pin-input.md
+  s_0b69746b0c6e0a::t_7550ad93be586d 143
+uifn/docs/generated/primitives/signature-pad.md
+  s_0b69746b0c6e0a::t_8d6e50070203f7 141
+uifn/docs/generated/primitives/textarea.md
+  s_0b69746b0c6e0a::t_8ddffc679e1124 133-134
+uifn/docs/generated/primitives/timer.md
+  s_0b69746b0c6e0a::t_416433374cf401 138
+uifn/docs/generated/primitives/toggle.md
+  s_0b69746b0c6e0a::t_fe5df5147858fd 124
+uifn/docs/generated/site/primitives/button.html
+  s_0b69746b0c6e0a::t_58ffd2a8a69dec 78
+uifn/docs/generated/site/primitives/date-input.html
+  s_0b69746b0c6e0a::t_385e131039dfa4 77-78
+uifn/docs/generated/site/primitives/date-picker.html
+  s_0b69746b0c6e0a::t_06c4f6f59cb1a6 94
+uifn/docs/generated/site/primitives/file-upload.html
+  s_0b69746b0c6e0a::t_4a70939058cb3b 81
+uifn/docs/generated/site/primitives/input-group.html
+  s_0b69746b0c6e0a::t_9f4b9a315bf245 69-70
+uifn/docs/generated/site/primitives/menubar.html
+  s_0b69746b0c6e0a::t_659d27c492f215 70
+uifn/docs/generated/site/primitives/number-input.html
+  s_0b69746b0c6e0a::t_e62cfdafc6a3b1 87-88
+uifn/docs/generated/site/primitives/pagination.html
+  s_0b69746b0c6e0a::t_fcb06ba7bd24b6 75-76
+uifn/docs/generated/site/primitives/password-input.html
+  s_0b69746b0c6e0a::t_a731d8aa8e1fe0 76-77
+uifn/docs/generated/site/primitives/pin-input.html
+  s_0b69746b0c6e0a::t_a5c9fdde858aa2 80-81
+uifn/docs/generated/site/primitives/signature-pad.html
+  s_0b69746b0c6e0a::t_267a7a424f421a 78-79
+uifn/docs/generated/site/primitives/textarea.html
+  s_0b69746b0c6e0a::t_b855965d3ae38d 70-72
+uifn/docs/generated/site/primitives/timer.html
+  s_0b69746b0c6e0a::t_5b48e92198c200 75-76
+uifn/docs/generated/site/primitives/toggle.html
+  s_0b69746b0c6e0a::t_f4673802606c90 61-62
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_9ccfa2101d1cbc 3388-3389,3393-3394
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0da62e5e7ec09ab82e29d43d83fa1eaa598a0ba",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

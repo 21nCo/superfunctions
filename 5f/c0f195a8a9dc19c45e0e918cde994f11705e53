@@ -1,0 +1,58 @@
+clifn/core/tests/fixtures/openapi-paging.mjs
+  s_0b69746b0c6e0a::t_3b4cadea503a82 3-4,10-11,30-68,74-78,81-83,107-108,116-117,119,121,127-138,140-170,172,175-176
+  s_38379aeee86e7e::t_8a24a77849ea11 173-174,177-194
+clifn/docs/static/llms-full.txt
+  s_c3ffc990ba41f0::t_8913d6d52d5551 690
+clifn/docs/content/docs/reference/core-readme.md
+  s_0b69746b0c6e0a::t_9394a3fb2ceb3a 359
+clifn/core/tests/openapi.test.ts
+  s_0b69746b0c6e0a::t_2709dd3b97efd7 2297-2300,2303,2312-2320,2322-2324,2329,2331-2335,2341,2349-2350,2360-2366,2369-2386,2390-2407,2428-2434,2437-2459,2462-2467
+  s_bb8d008256f4de::t_2d85d0ac2f02c7 2357-2358
+  s_38379aeee86e7e::t_7431a8af1911d6 2460-2461
+clifn/core/README.md
+  s_0b69746b0c6e0a::t_655823bfafef08 356
+clifn/core/src/openapi/generate.ts
+  s_bb8d008256f4de::t_421cf0f7912667 555-556,559-560,564,576,584,591-592,596-600,617,619,624-627
+  s_0b69746b0c6e0a::t_c5363731e319ad 2-3,551-554,557-558,561-563,565-575,578-581,583,587,601-602,605-615
+  s_38379aeee86e7e::t_c8e3c56ed8dd3d 577,588-590,616,618,628-632
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5fc0f195a8a9dc19c45e0e918cde994f11705e53",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_38379aeee86e7e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2b0511b-2a74-4962-84e0-f312e2c8c08a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bb8d008256f4de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a251c4-00cb-7180-82d3-e1f5f74bf54d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c3ffc990ba41f0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ff3-da35-7e53-865a-e8fb627e14d7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

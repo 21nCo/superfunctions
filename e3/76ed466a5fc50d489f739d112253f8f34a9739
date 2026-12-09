@@ -1,0 +1,21 @@
+devfn/testing/package.json
+  s_dda303cf502317::t_a186a7a357479f 17
+devfn/testing/test/leak-guard.test.ts
+  s_dda303cf502317::t_e02faf25083b12 4,1544-1548
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e376ed466a5fc50d489f739d112253f8f34a9739",
+  "prompts": {},
+  "sessions": {
+    "s_dda303cf502317": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25198-d699-7fc1-ab58-5efffa974389",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

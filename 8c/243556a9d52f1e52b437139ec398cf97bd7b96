@@ -1,0 +1,23 @@
+packages/db/README.md
+  s_6cb6475f9bda75::t_a5ce9ed15c85c8 284-285
+packages/db/src/adapter/row-level-namespace.ts
+  s_6cb6475f9bda75::t_9c064707a23407 186-188
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_6cb6475f9bda75::t_cae06868dbf975 8,159,161-164,166-173,176,179,207-214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c243556a9d52f1e52b437139ec398cf97bd7b96",
+  "prompts": {},
+  "sessions": {
+    "s_6cb6475f9bda75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25015-d25f-7600-bfe3-a2ff201547ee",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

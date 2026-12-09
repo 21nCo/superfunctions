@@ -1,0 +1,45 @@
+reviewfn/core/src/context/code-references.ts
+  s_c4d96e20c11314::t_00f47906d4061f 13,16
+reviewfn/core/src/context/source-references.ts
+  s_c4d96e20c11314::t_9790f5aa27d1cc 1-24
+reviewfn/core/src/redaction.ts
+  s_c4d96e20c11314::t_44393ecc6e2ee0 134-147,210
+reviewfn/core/src/validator.ts
+  s_c4d96e20c11314::t_665f6e50f11093 3,6-7
+reviewfn/core/test/fixtures/rev37-source-context.json
+  s_c4d96e20c11314::t_d55fc3411671be 1-15
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_c4d96e20c11314::t_606e2d3290d4a9 5-6,10,87,107-111,123,126,133-134,141-142,146-154
+reviewfn/docs/content/docs/reference/security.md
+  s_039107285a9827::t_a58f783a1ad966 18
+reviewfn/docs/security.md
+  s_039107285a9827::t_779e0ca9663a89 15
+reviewfn/testing/test/coordinator.test.ts
+  s_039107285a9827::t_93e4252b2f46bf 19-22,30
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_c4d96e20c11314::t_23e358ff0d07ae 998-1000,1012-1013,1032,1040-1041
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e811cc329b56407274116d0001e86d52249b53b8",
+  "prompts": {},
+  "sessions": {
+    "s_039107285a9827": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25111-8477-7911-ba91-c48cc1e63dbf",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_c4d96e20c11314": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2510e-afa7-74d2-884b-40e92d95c8d2",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+packages/db/README.md
+  s_72f4cb15f7a6b7::t_bff86723734ced 298-299
+packages/db/src/adapters/kysely/index.ts
+  s_21ea198f32e9dd::t_a74bac1d067996 161-172,175-181,186
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_72f4cb15f7a6b7::t_a0e8471a2bb668 98-106,141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "16890c9db7f1bc210239a12fc6cdf0e0f2f43d79",
+  "prompts": {},
+  "sessions": {
+    "s_21ea198f32e9dd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2513f-d3b0-71d3-88eb-54c18fa699b2",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_72f4cb15f7a6b7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2514a-3895-7c60-acad-f957bc5c07e3",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

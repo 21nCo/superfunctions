@@ -1,0 +1,31 @@
+uifn/svelte/tests/aria-references-ssr-entry.ts
+  s_89dbcbe948583a::t_25e2929b2f3939 1-6
+uifn/svelte/tests/aria-references-ssr.test.ts
+  s_89dbcbe948583a::t_2162e9f486e7e9 1-85
+uifn/svelte/README.md
+  s_19cb639e257fd4::t_18008a07e14ee9 60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "875d4b2c01ee2d4d5d221d741865d85f4f442a11",
+  "prompts": {},
+  "sessions": {
+    "s_19cb639e257fd4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25222-42bc-7721-a9b2-1a74ddef2da9",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

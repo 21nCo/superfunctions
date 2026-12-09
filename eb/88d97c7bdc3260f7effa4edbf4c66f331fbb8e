@@ -1,0 +1,19 @@
+uifn/bare/CHANGELOG.md
+  s_2947f123ebd9a6::t_e43c799c5b2b7d 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb88d97c7bdc3260f7effa4edbf4c66f331fbb8e",
+  "prompts": {},
+  "sessions": {
+    "s_2947f123ebd9a6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c0af8cf7-c0f4-41d3-98b6-12f019714f8b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

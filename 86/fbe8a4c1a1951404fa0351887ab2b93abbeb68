@@ -1,0 +1,89 @@
+clifn/core/CHANGELOG.md
+  s_79ecff1a9a0c10::t_869fb88e7c339c 3-6
+clifn/core/README.md
+  s_e0578700b5ea81::t_fb6a18941e401e 1,3,5,7,9-15,18,20,22,24,26,28,30-33,35-36,40,42,44,46,48,50-55,58,60,62,64,66-69,72,74,76,78,80-87,89-93,96,98,100,102-113,115,117,119,121-123,125
+clifn/core/package.json
+  s_79ecff1a9a0c10::t_dbef43a3b88b9a 3
+clifn/core/tests/readme-examples.test.ts
+  s_e0578700b5ea81::t_a8756c3631bfb1 1,3,5,11-15,17-23,25-97,99-104,107-112,115
+clifn/core/turbo.json
+  s_79ecff1a9a0c10::t_a21f32ec5e3f8f 14
+clifn/docs/content/docs/app-directories.md
+  s_79ecff1a9a0c10::t_8660c7160add88 1-46
+clifn/docs/content/docs/built-with-clifn.md
+  s_79ecff1a9a0c10::t_ed0a8d455730a4 1-28
+clifn/docs/content/docs/cli-builder.md
+  s_79ecff1a9a0c10::t_5ed9aec11fbe6f 10,27,32,34,36
+clifn/docs/content/docs/completion.md
+  s_e0578700b5ea81::t_14fb0770e5ccd6 1-61
+clifn/docs/content/docs/configuration.md
+  s_79ecff1a9a0c10::t_fa14cd992920ba 51
+clifn/docs/content/docs/getting-started.md
+  s_b4e07517330edf::t_ff6561ac24e9ec 3,6-8,11-17,20,22-24,26,28,30-32,34-42,44
+clifn/docs/content/docs/index.md
+  s_b4e07517330edf::t_3804b35cfa92ad 2-3,6,8-10,12,14-18
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_79ecff1a9a0c10::t_75b0aac1c937eb 9,13,24-25
+clifn/docs/content/docs/json-output.md
+  s_b4e07517330edf::t_2fe6b1a3d3d429 1-52
+clifn/docs/content/docs/meta.json
+  s_79ecff1a9a0c10::t_a1dc21e8dbd05f 2,7-11,17
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_79ecff1a9a0c10::t_779fcf271cf4f5 16
+clifn/docs/content/docs/reference/core-readme.md
+  s_e0578700b5ea81::t_f745ede9d5e65e 3,6,8,10,12-18,21,23,25,27,29,31,33-36,38-39,43,45,47,49,51,53-58,61,63,65,67,69-72,75,77,79,81,83-90,92-96,99,101,103,105-116,118,120,122,124-126,128
+clifn/docs/content/docs/reference/exports.md
+  s_79ecff1a9a0c10::t_400eb8b8b114c8 10,22-23,32
+clifn/docs/content/docs/reference/index.md
+  s_79ecff1a9a0c10::t_a9891e2b4b55b1 7
+clifn/docs/content/docs/terminal.md
+  s_b4e07517330edf::t_2daeacc5265365 1-32
+clifn/docs/content/docs/update-checks.md
+  s_79ecff1a9a0c10::t_e80d186f4cc3b1 1-39
+package-lock.json
+  s_b4e07517330edf::t_e110406afe8176 8939
+clifn/docs/static/llms-full.txt
+  s_fafe04ad077163::t_814f005a8e6f9c 10-59,96-127,138,155,160-198,200-205,207,209-229,284,337,340-342,345-351,354,356-358,360,362,364-366,368-370,372-378,383,385,388,390-392,394,396-400,413,417,428-429,436-491,508,548,551,553,555,557-563,566,568,570,572,574,576,578-581,583-584,588,590,592,594,596,598-603,606,608,610,612,614,616-617,620,622,624,626,628-635,637-641,644,646,648,650-661,663,665,667,669-671,673,687,699-700,709,720,726-804
+clifn/docs/static/llms.txt
+  s_fafe04ad077163::t_967b1331d5e77f 7,9,11,14-15,17,20,23-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86fbe8a4c1a1951404fa0351887ab2b93abbeb68",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b4e07517330edf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252da-1ffb-7f72-9752-6f79d8c0d6c1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_e0578700b5ea81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25351-90f9-7ef2-9b8b-fd2e213df7b1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_fafe04ad077163": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2534a-a0d5-7de1-a480-4bf8f741df45",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

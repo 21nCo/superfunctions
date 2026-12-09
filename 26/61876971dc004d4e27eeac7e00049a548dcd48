@@ -1,0 +1,47 @@
+reviewfn/core/src/coordinator.ts
+  s_7bffded5ba0587::t_954f83282f8d4c 6,212,231,244
+reviewfn/core/src/redaction.ts
+  s_b86489d5ad672b::t_c8dc8b87f3104e 1,144-154,156,161,267-275,286,297,303,307-310,314
+reviewfn/core/src/panel/coordinator.ts
+  s_3bf56237bf7499::t_a7eecb1c86e528 11,156,355,368,594
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_3bf56237bf7499::t_cc35a20b4eab30 2,8,231-233,236-239,254,256,258,260-263
+reviewfn/testing/src/fakes.ts
+  s_3bf56237bf7499::t_f6d372a8e1c086 9-13
+reviewfn/testing/test/coordinator.test.ts
+  s_3bf56237bf7499::t_92c907daeaef33 2,52,64,134
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_3bf56237bf7499::t_df41e67b7d26c2 561,1101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2661876971dc004d4e27eeac7e00049a548dcd48",
+  "prompts": {},
+  "sessions": {
+    "s_3bf56237bf7499": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25262-2bf5-74a3-88cf-a94721d60857",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_7bffded5ba0587": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3735079-c062-47cb-9b7c-1dcfe0272944",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_b86489d5ad672b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88343a7d-419d-43d1-8e8c-df3842448cf0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

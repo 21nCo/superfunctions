@@ -1,0 +1,29 @@
+uifn/svelte/CHANGELOG.md
+  s_39a868e1585a27::t_17a0b310796621 5
+uifn/svelte/README.md
+  s_39a868e1585a27::t_3a838db76d7b19 60
+uifn/svelte/lib/internal/compound.ts
+  s_39a868e1585a27::t_fb3189533c45e6 130-142,272,555-561,563,565-566
+uifn/svelte/tests/aria-references-ssr.test.ts
+  s_39a868e1585a27::t_015c1ec6c9e437 6,11-45,58,93-95,97-100,115-117,119-121
+uifn/svelte/tests/aria-references.test.ts
+  s_39a868e1585a27::t_dcb17fd02bebcf 6,44-71,86-107,282,286,314,325
+uifn/svelte/tests/fixtures/AriaReferencesDetachedPortalHarness.svelte
+  s_39a868e1585a27::t_1c262ff9d26d96 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a81c817c84c2132ebcecfa4c023ca38d751408da",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

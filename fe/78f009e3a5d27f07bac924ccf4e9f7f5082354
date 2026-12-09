@@ -1,0 +1,14 @@
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  h_2d4740d904158b 14-17,32-42,109,112-114,119,153,192,195-196,200,312-316,338,341-342,357,360-362,367
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe78f009e3a5d27f07bac924ccf4e9f7f5082354",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

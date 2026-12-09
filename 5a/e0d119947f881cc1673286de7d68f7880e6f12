@@ -1,0 +1,33 @@
+uifn/core/src/primitives/status-feedback-controllers.ts
+  s_d6999fbe5a48d1::t_698b075d201af0 179-181,184,190
+uifn/core/src/primitives/toast-buttons.test.ts
+  s_d6999fbe5a48d1::t_638669121be484 1-15
+uifn/evidence/generated/phase-14/phase-14-public-vectors.json
+  s_d6999fbe5a48d1::t_cbd6b5ff1e7617 6-7
+uifn/evidence/generated/phase-18/automation-manifest.json
+  s_d6999fbe5a48d1::t_02a0b1e5756b4e 5
+uifn/evidence/generated/phase-18/manual-handoff.json
+  s_d6999fbe5a48d1::t_78551e5fb33e98 5
+uifn/evidence/generated/phase-18/normative-ledger.json
+  s_d6999fbe5a48d1::t_0fd2a66e354bb0 6
+uifn/svelte/tests/fixtures/ToastFormHarness.svelte
+  s_d6999fbe5a48d1::t_d48ac0ff2d9439 1-20
+uifn/svelte/tests/toast-buttons.test.ts
+  s_d6999fbe5a48d1::t_02d541e8f24cff 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5ae0d119947f881cc1673286de7d68f7880e6f12",
+  "prompts": {},
+  "sessions": {
+    "s_d6999fbe5a48d1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a925360-fc87-4d97-8f23-6ae2d7cac41d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,359 @@
+.github/workflows/superfunctions-docs-cloudflare-routes.yml
+  s_baff4645bebecd::t_80fc59cad35b0f 103-107
+catchfn/docs/.gitignore
+  s_baff4645bebecd::t_1ca0c243a36b38 1-13
+catchfn/docs/README.md
+  s_baff4645bebecd::t_84dec20b213320 1-21
+catchfn/docs/content/docs/evidence-event-formats.md
+  s_baff4645bebecd::t_378fc23d21dbdf 1-34
+catchfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_45db0464df90f3 1-27
+catchfn/docs/content/docs/install.md
+  s_baff4645bebecd::t_f45f358137ba87 1-10
+catchfn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_b68839ad206b4b 1-14
+catchfn/docs/content/docs/packages.md
+  s_baff4645bebecd::t_b01a0566173c1f 1-7
+catchfn/docs/content/docs/patching-and-stop.md
+  s_baff4645bebecd::t_51aea4e93393c9 1-225
+catchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_1db46f05670c31 1-31
+catchfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_13f987312a318d 1-15
+catchfn/docs/content/docs/serialization.md
+  s_baff4645bebecd::t_a2cae660a4d80d 1-24
+catchfn/docs/content/docs/time-window-queries.md
+  s_baff4645bebecd::t_d4b25255857124 1-10
+catchfn/docs/docsfn.config.ts
+  s_baff4645bebecd::t_ea1954e195e690 1-35
+catchfn/docs/package.json
+  s_baff4645bebecd::t_1dcdc288ee2982 1-38
+catchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_399acbbc6da059 1-22
+catchfn/docs/scripts/generate-llms.test.mjs
+  s_baff4645bebecd::t_3e9629ef0f4c32 1-110
+catchfn/docs/src/app.css
+  s_baff4645bebecd::t_e694d74cb3f17d 1-5
+catchfn/docs/src/app.html
+  s_baff4645bebecd::t_3686068b8a6503 1-11
+catchfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_94bdfcd709e0b7 1-5
+catchfn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_af6bff3e307fba 1-5
+catchfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_da6663359657a1 1-8
+catchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_e4ff5f82ee669d 1-26
+catchfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_ffb970186549af 1-12
+catchfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_f0d3304a5ca684 1-15
+catchfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_6df57ebd09e4b0 1-19
+catchfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_2778283f8f63b0 1-4
+catchfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_8032337695e665 1-11
+catchfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_cfdbf6b79b24dc 1-9
+catchfn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_949e69e3df0f7d 1-7
+catchfn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_8919dd0a6e66b6 1-7
+catchfn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_d01eb258a1f758 1-8
+catchfn/docs/svelte.config.js
+  s_baff4645bebecd::t_f9b5ebf45c8b9d 1-26
+catchfn/docs/tsconfig.json
+  s_baff4645bebecd::t_b415eaccde1b77 1-63
+catchfn/docs/turbo.json
+  s_baff4645bebecd::t_35406acfa194ef 1-20
+catchfn/docs/vite.config.ts
+  s_baff4645bebecd::t_17f5468e4ede9b 1-12
+iconfn/docs/.gitignore
+  s_baff4645bebecd::t_f5c7fec7f7ddcc 1-13
+iconfn/docs/README.md
+  s_baff4645bebecd::t_336d461d362a50 1-21
+iconfn/docs/content/docs/check-icon-usage-in-source-files.md
+  s_baff4645bebecd::t_7764f24423745c 1-53
+iconfn/docs/content/docs/component-size-and-stroke.md
+  s_baff4645bebecd::t_da10c7145b78d5 1-18
+iconfn/docs/content/docs/configuration-and-generation.md
+  s_baff4645bebecd::t_e1ea9b4de73808 1-27
+iconfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_19d46ecbea1cc0 1-97
+iconfn/docs/content/docs/license-policy.md
+  s_baff4645bebecd::t_c1fd327bb0ec4a 1-25
+iconfn/docs/content/docs/local-svg-sets.md
+  s_baff4645bebecd::t_dee59a2eb9de4a 1-47
+iconfn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_c39ed7f1288967 1-16
+iconfn/docs/content/docs/pick-icons-from-installed-sets.md
+  s_baff4645bebecd::t_b8aeebaf1a1f84 1-29
+iconfn/docs/content/docs/pin-and-compare-installed-sets.md
+  s_baff4645bebecd::t_5f7a72261f4d06 1-39
+iconfn/docs/content/docs/runnable-examples.md
+  s_baff4645bebecd::t_29633ee9963de0 1-20
+iconfn/docs/content/docs/svelte-target.md
+  s_baff4645bebecd::t_f8f8f456b78091 1-14
+iconfn/docs/content/docs/svg-sprites.md
+  s_baff4645bebecd::t_e2a48225b69f75 1-40
+iconfn/docs/docsfn.config.ts
+  s_baff4645bebecd::t_c789ca5ef50311 1-35
+iconfn/docs/package.json
+  s_baff4645bebecd::t_243376eaad8586 1-38
+iconfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_ab787f4f6fd68e 1-22
+iconfn/docs/scripts/generate-llms.test.mjs
+  s_baff4645bebecd::t_4ccf3fc95ae8e4 1-110
+iconfn/docs/src/app.css
+  s_baff4645bebecd::t_3207909d80f7f1 1-5
+iconfn/docs/src/app.html
+  s_baff4645bebecd::t_e76cb85d600e8a 1-11
+iconfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_733f17401191c6 1-5
+iconfn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_523c7e61db1f67 1-5
+iconfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_52656070725102 1-8
+iconfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_4a6e7c422f2f5b 1-26
+iconfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_ddf0a925158769 1-12
+iconfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_7ccfcf5cc62738 1-15
+iconfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_67a3461b3be239 1-19
+iconfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_6b0249ccdb86bc 1-4
+iconfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_3a081bae7c933f 1-11
+iconfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_e601055740885c 1-9
+iconfn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_133abde49b6357 1-7
+iconfn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_4748a03d820e56 1-7
+iconfn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_99d0721a8af3fd 1-8
+iconfn/docs/svelte.config.js
+  s_baff4645bebecd::t_abe590ded80abc 1-26
+iconfn/docs/tsconfig.json
+  s_baff4645bebecd::t_c3cd6d36065d83 1-63
+iconfn/docs/turbo.json
+  s_baff4645bebecd::t_fd233282f98821 1-20
+iconfn/docs/vite.config.ts
+  s_baff4645bebecd::t_79215921496c91 1-12
+logfn/docs/.gitignore
+  s_baff4645bebecd::t_e6ec7ba39b08d6 1-13
+logfn/docs/README.md
+  s_baff4645bebecd::t_18a92f51c34b18 1-21
+logfn/docs/content/docs/development.md
+  s_baff4645bebecd::t_f01d4cb8991039 1-13
+logfn/docs/content/docs/entry-points.md
+  s_baff4645bebecd::t_83f041196758f1 1-16
+logfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_575c008886c2d1 1-31
+logfn/docs/content/docs/logger.md
+  s_baff4645bebecd::t_6561fa63241db2 1-42
+logfn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_298d8930dca9e4 1-13
+logfn/docs/content/docs/other-stages.md
+  s_baff4645bebecd::t_27cc6b7cf0793d 1-11
+logfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_2b51efb8a38279 1-27
+logfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_71ae9ff40f1cd1 1-86
+logfn/docs/content/docs/sinks.md
+  s_baff4645bebecd::t_a484f4ac161055 1-64
+logfn/docs/docsfn.config.ts
+  s_baff4645bebecd::t_eccc63f1ed9126 1-35
+logfn/docs/package.json
+  s_baff4645bebecd::t_7e881a864a8789 1-38
+logfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_7b2f1a350ae3e5 1-22
+logfn/docs/scripts/generate-llms.test.mjs
+  s_baff4645bebecd::t_718e59d65ddc7f 1-110
+logfn/docs/src/app.css
+  s_baff4645bebecd::t_e3a85f3b8d66d7 1-5
+logfn/docs/src/app.html
+  s_baff4645bebecd::t_642fa0bf2e3e73 1-11
+logfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_b84c4e0b51c21d 1-5
+logfn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_592e330e948120 1-5
+logfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_633d68ab1f9e06 1-8
+logfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_7e56af1e193abd 1-26
+logfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_c334622638df3b 1-12
+logfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_6599998221cead 1-15
+logfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_2ad371e932ddea 1-19
+logfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_cc429efc77ac69 1-4
+logfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_d5e772cc904f94 1-11
+logfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_bae18553a24e01 1-9
+logfn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_8800250fbf50bc 1-7
+logfn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_f8e65a6cf4aa48 1-7
+logfn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_5b962e9abda5d2 1-8
+logfn/docs/svelte.config.js
+  s_baff4645bebecd::t_c5056025b02a85 1-26
+logfn/docs/tsconfig.json
+  s_baff4645bebecd::t_f87683eb2a4a23 1-63
+logfn/docs/turbo.json
+  s_baff4645bebecd::t_074527f21414f3 1-20
+logfn/docs/vite.config.ts
+  s_baff4645bebecd::t_9637e778176fd1 1-12
+package.json
+  s_baff4645bebecd::t_a81352da7ae3fe 59-62
+scripts/cloudflare-docs/config.mjs
+  s_baff4645bebecd::t_88904a340cd077 84-133
+uifn/docs/.gitignore
+  s_baff4645bebecd::t_6ad12c02f25a41 1-13
+uifn/docs/README.md
+  s_baff4645bebecd::t_ee8cc31c910cb5 1-21
+uifn/docs/content/docs/experimental-products.md
+  s_baff4645bebecd::t_0550c01e6e999a 1-6
+uifn/docs/content/docs/index.md
+  s_baff4645bebecd::t_659498e0b379ad 1-21
+uifn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_f72647aa67a574 1-10
+uifn/docs/content/docs/stable-package-graph.md
+  s_baff4645bebecd::t_f9862696632ca5 1-27
+uifn/docs/content/docs/verification.md
+  s_baff4645bebecd::t_890e507f0f89c4 1-18
+uifn/docs/content/docs/versioning.md
+  s_baff4645bebecd::t_e6e7678903d8d0 1-6
+uifn/docs/docsfn.config.ts
+  s_baff4645bebecd::t_dc5d74acd7e016 1-35
+uifn/docs/package.json
+  s_baff4645bebecd::t_34d9fb4020173b 1-38
+uifn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_db878b4e8abc6e 1-22
+uifn/docs/scripts/generate-llms.test.mjs
+  s_baff4645bebecd::t_e1dfd62e7af9f3 1-110
+uifn/docs/src/app.css
+  s_baff4645bebecd::t_170ce394e61a0e 1-5
+uifn/docs/src/app.html
+  s_baff4645bebecd::t_3237d2f01f8179 1-11
+uifn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_2fd17b8a19f7da 1-5
+uifn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_2b0b225e5d1eaf 1-5
+uifn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_49f14e3dff13fa 1-8
+uifn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_cdcd7536e2f2c2 1-26
+uifn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_e9737bc6652afb 1-12
+uifn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_0da566ddfecdf5 1-15
+uifn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_fb4821f85c8578 1-19
+uifn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_c696ce128b9ca9 1-4
+uifn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_dac62d9a5d75c4 1-11
+uifn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_033f0c1b210155 1-9
+uifn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_63ff28e4cf67ca 1-7
+uifn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_f015090d58374d 1-7
+uifn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_33610463ba6118 1-8
+uifn/docs/svelte.config.js
+  s_baff4645bebecd::t_b9ece1d1281243 1-26
+uifn/docs/tsconfig.json
+  s_baff4645bebecd::t_98b5d7ecdaa7b8 1-63
+uifn/docs/turbo.json
+  s_baff4645bebecd::t_ec91aa52ae6c0c 1-20
+uifn/docs/vite.config.ts
+  s_baff4645bebecd::t_b3bd17098a3d19 1-12
+watchfn/docs/.gitignore
+  s_baff4645bebecd::t_a76fc1237c2693 1-13
+watchfn/docs/README.md
+  s_baff4645bebecd::t_b8e41c1f789f03 1-21
+watchfn/docs/content/docs/behaviour.md
+  s_baff4645bebecd::t_f3e4fb22681918 1-76
+watchfn/docs/content/docs/entry-points.md
+  s_baff4645bebecd::t_5ba22fc238bebe 1-13
+watchfn/docs/content/docs/index.md
+  s_baff4645bebecd::t_33291ec43ed9da 1-23
+watchfn/docs/content/docs/meta.json
+  s_baff4645bebecd::t_f87f5002e0a002 1-10
+watchfn/docs/content/docs/provenance-and-versions.md
+  s_baff4645bebecd::t_35a3df4f7cf782 1-10
+watchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_8c31d696ab4032 1-53
+watchfn/docs/docsfn.config.ts
+  s_baff4645bebecd::t_4b8ed575a561fa 1-35
+watchfn/docs/package.json
+  s_baff4645bebecd::t_86205215f1f390 1-38
+watchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_31c16deadf5054 1-22
+watchfn/docs/scripts/generate-llms.test.mjs
+  s_baff4645bebecd::t_3b5ab35abc0098 1-110
+watchfn/docs/src/app.css
+  s_baff4645bebecd::t_c50768f94b1f46 1-5
+watchfn/docs/src/app.html
+  s_baff4645bebecd::t_47bfafa1b81e78 1-11
+watchfn/docs/src/hooks.server.ts
+  s_baff4645bebecd::t_7a5f0025a1f223 1-5
+watchfn/docs/src/lib/components/DocsSiteSearch.svelte
+  s_baff4645bebecd::t_06b359a0b3e971 1-5
+watchfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_d00062db66cea1 1-8
+watchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_3a6eaf1759b6f0 1-26
+watchfn/docs/src/routes/+error.svelte
+  s_baff4645bebecd::t_12661fa8aa159b 1-12
+watchfn/docs/src/routes/+layout.server.ts
+  s_baff4645bebecd::t_accc9c38595170 1-15
+watchfn/docs/src/routes/+layout.svelte
+  s_baff4645bebecd::t_2034968bd71458 1-19
+watchfn/docs/src/routes/+server.ts
+  s_baff4645bebecd::t_8d6c84be41237f 1-4
+watchfn/docs/src/routes/docs/[...slug]/+page.server.ts
+  s_baff4645bebecd::t_5676e2a86871e2 1-11
+watchfn/docs/src/routes/docs/[...slug]/+page.svelte
+  s_baff4645bebecd::t_0b730f51ea9134 1-9
+watchfn/docs/src/routes/docs/llms-full.txt/+server.ts
+  s_baff4645bebecd::t_635cc3586530ca 1-7
+watchfn/docs/src/routes/docs/llms.txt/+server.ts
+  s_baff4645bebecd::t_2f69de5f8f6369 1-7
+watchfn/docs/src/routes/docs/search.json/+server.ts
+  s_baff4645bebecd::t_9cc2df096dbfff 1-8
+watchfn/docs/svelte.config.js
+  s_baff4645bebecd::t_8d40d086323e20 1-26
+watchfn/docs/tsconfig.json
+  s_baff4645bebecd::t_bc67e27a4d6417 1-63
+watchfn/docs/turbo.json
+  s_baff4645bebecd::t_d09b69aaf73b35 1-20
+watchfn/docs/vite.config.ts
+  s_baff4645bebecd::t_b4cea4720b2858 1-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "51ef7c881af0ef3a03245ce510090c5aae37a3b7",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

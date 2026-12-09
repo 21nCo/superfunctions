@@ -1,0 +1,73 @@
+filefn/docs/content/api/filefn.json
+  s_5bd255707c8687::t_ca7581f4dca39d 2602-2605
+filefn/docs/static/llms-full.txt
+  s_5bd255707c8687::t_86aa5177e98eee 8295-8298
+filefn/server/src/__tests__/client-file-ids.test.ts
+  s_5bd255707c8687::t_913c0e2415a153 2671,2774,2798
+filefn/bare/package.json
+  s_7c7456bc9ee6b4::t_030b877b45ffbb 3,23
+filefn/docs/content/docs/reference/changelog.md
+  s_7c7456bc9ee6b4::t_a8653e46e1e464 17-20
+filefn/docs/package.json
+  s_7c7456bc9ee6b4::t_3cd2da70d70b95 47
+filefn/processing/container/package.json
+  s_7c7456bc9ee6b4::t_d9d7dfdb79a134 18
+filefn/server/contracts/filefn-client-v1.openapi.json
+  s_7c7456bc9ee6b4::t_42c321aca0705b 2602-2605
+filefn/server/package.json
+  s_7c7456bc9ee6b4::t_53f655c4c42c97 3
+filefn/server/src/__tests__/completion-replay-session.test.ts
+  s_7c7456bc9ee6b4::t_215088837785f7 1-182
+filefn/server/src/__tests__/upload-proxy.test.ts
+  s_7c7456bc9ee6b4::t_e9fdc698ac0580 635,666
+filefn/server/src/client-contract.ts
+  s_7c7456bc9ee6b4::t_541e059823d18d 835
+filefn/server/src/upload-sessions/service.ts
+  s_7c7456bc9ee6b4::t_dce8d4bb1b7545 177-178,180,740,742,758,1238,1246,1273,2023,2152
+filefn/server/tests/completion-replay-contract.test.mjs
+  s_7c7456bc9ee6b4::t_c566bd38f9bdd0 1-33
+filefn/server/vitest.config.ts
+  s_0853cdfa80f16c::t_71d46833e3666d 8-9
+package-lock.json
+  s_5a74fa80b721cd::t_0041025e59ab97 12989,12992,13036,13702,13760
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "252d9f36ab10aa6f30c1ed8299c5631623807187",
+  "prompts": {},
+  "sessions": {
+    "s_0853cdfa80f16c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25003-ef3f-7853-bcd0-5f0c36563396",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_5a74fa80b721cd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "49fe3e0f-687e-4778-bc99-a47cee17dd34",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_5bd255707c8687": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53ccdc7a-a7ad-4135-9b38-a96125d66f88",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_7c7456bc9ee6b4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fff-e8b2-7593-b8c4-c6730e62cca4",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

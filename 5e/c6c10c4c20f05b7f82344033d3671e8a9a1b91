@@ -1,0 +1,19 @@
+scripts/vitest-oauth-shared.mjs
+  s_f6d6e3cf2e378a::t_19ecfadcd5c510 21-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5ec6c10c4c20f05b7f82344033d3671e8a9a1b91",
+  "prompts": {},
+  "sessions": {
+    "s_f6d6e3cf2e378a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2563e-4f56-70f3-a218-3096819d6886",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,81 @@
+scripts/generate-uifn-phase-12.mjs
+  s_89dbcbe948583a::t_8468d9da3fc576 46-50,82-85,124-128,134-135,142,145,153,167,173,184
+uifn/evidence/generated/phase-12/phase-12-svelte-compounds.json
+  s_89dbcbe948583a::t_b6f7f00a444966 7
+uifn/svelte/lib/generated/field/Control.svelte
+  s_89dbcbe948583a::t_f730874373d51e 6,18
+uifn/svelte/lib/generated/field/Root.svelte
+  s_89dbcbe948583a::t_922fd1be6389e1 6,10,12,19
+uifn/svelte/lib/generated/field/definition.ts
+  s_89dbcbe948583a::t_b9a6b4acb93ed5 9
+uifn/svelte/lib/generated/input/Root.svelte
+  s_89dbcbe948583a::t_aabee4cbf102ba 6,10,15
+uifn/svelte/lib/generated/input/definition.ts
+  s_89dbcbe948583a::t_82ec310e9e12e1 9
+uifn/svelte/lib/generated/textarea/Root.svelte
+  s_89dbcbe948583a::t_4fb7399a8fae86 6,10,12
+uifn/svelte/lib/generated/textarea/definition.ts
+  s_89dbcbe948583a::t_229526192df3d3 9
+uifn/svelte/lib/internal/PrimitiveRoot.svelte
+  s_89dbcbe948583a::t_fd714ccf5adae4 25-26,36,51
+uifn/svelte/package.json
+  s_89dbcbe948583a::t_127fdd2c62bb1d 59-60
+uifn/svelte/tests/field-control-binding-ssr-entry.ts
+  s_89dbcbe948583a::t_7fcfb18c9817b1 1-6
+uifn/svelte/tests/fixtures/FieldControlBindingHarness.svelte
+  s_89dbcbe948583a::t_cb366cc11472be 1-52
+uifn/core/src/primitives/field-control-binding.test.ts
+  s_19cb639e257fd4::t_b8126e7e78c76f 1-87
+uifn/core/src/primitives/foundation-extensions.ts
+  s_19cb639e257fd4::t_196b12d687e441 3,300-301,316-317,329-332,335,346
+uifn/core/src/primitives/index.ts
+  s_19cb639e257fd4::t_0183a6ea83fd12 212
+uifn/core/src/primitives/input.ts
+  s_19cb639e257fd4::t_acdf0fcabd4b92 3,9-10,17-18,22-25,27,36
+package-lock.json
+  s_39a868e1585a27::t_230e75dc997226 73721-73722
+uifn/core/scripts/build.mjs
+  s_39a868e1585a27::t_200593f66b1b03 13-17,23,26-27,50,73-79
+uifn/core/src/primitives/field.ts
+  s_39a868e1585a27::t_77441d4b1c0645 11-16,19-37,67,87-133
+uifn/svelte/README.md
+  s_39a868e1585a27::t_e60e3f814a3b6b 66-82
+uifn/svelte/lib/internal/field-control.svelte.ts
+  s_39a868e1585a27::t_07ba02ac18bca7 1-120
+uifn/svelte/tests/field-control-binding-ssr.test.ts
+  s_39a868e1585a27::t_813e7268a52403 1-93
+uifn/svelte/tests/field-control-binding.test.ts
+  s_39a868e1585a27::t_d2f54d90bfdd2c 1-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "64392a17625f9df3cb8832914a97f6eaf658b2f7",
+  "prompts": {},
+  "sessions": {
+    "s_19cb639e257fd4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25222-42bc-7721-a9b2-1a74ddef2da9",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_89dbcbe948583a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25166-7922-7c13-9283-2b40cd8e5ca2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
