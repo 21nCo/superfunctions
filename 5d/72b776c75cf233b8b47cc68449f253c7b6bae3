@@ -1,0 +1,14 @@
+probefn/packages/core/src/checkpoint-html.ts
+  h_2d4740d904158b 94-95,143-150,156,182,187-188,201-204,230-232,234,256,278,280-282
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d72b776c75cf233b8b47cc68449f253c7b6bae3",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

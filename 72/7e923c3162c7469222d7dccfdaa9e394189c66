@@ -1,0 +1,16 @@
+probefn/packages/visual-baselines/src/semantic-diff.ts
+  h_2d4740d904158b 166,185-198,203-209,214
+probefn/packages/visual-baselines/test/compare.test.ts
+  h_2d4740d904158b 253-265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "727e923c3162c7469222d7dccfdaa9e394189c66",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
