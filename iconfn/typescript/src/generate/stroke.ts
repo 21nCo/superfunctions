@@ -13,13 +13,13 @@ const strokeLength = /^\+?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|px|cm|mm|q|in|pt|pc
 
 const singleDisplay = new Set([
   "none", "contents", "inherit", "initial", "unset", "revert", "revert-layer",
-  "inline-block", "inline-table", "inline-flex", "inline-grid",
+  "inline-block", "inline-table", "inline-flex", "inline-grid", "inline-grid-lanes",
   "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-cell",
   "table-column-group", "table-column", "table-caption", "ruby-base", "ruby-text",
   "ruby-base-container", "ruby-text-container", "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
 ]);
 const displayOutside = new Set(["block", "inline", "run-in"]);
-const displayInside = new Set(["flow", "flow-root", "table", "flex", "grid", "ruby", "math"]);
+const displayInside = new Set(["flow", "flow-root", "table", "flex", "grid", "grid-lanes", "ruby", "math"]);
 
 function validDisplay(value: string): boolean {
   const words = value.toLowerCase().split(/[ \t\r\n\f]+/);
