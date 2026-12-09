@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+const paintProperty = /^(?:color|background(?:-color|-image)?|(?:border|outline)(?:-[\w-]+)?|(?:box|text)-shadow|fill|stroke|--[\w-]+-(?:bg|fg|border|base|highlight|shadow|color))$/;
+const paintKeyword = /^(?:var|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
 
 function declarationsFor(selector: string): string {
   return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
@@ -80,7 +82,14 @@ describe('styled presentation contract', () => {
     const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
     const declarations = declarationsFor(selector);
     expect(declarations).toContain(`var(${token}`);
-    expect(declarations).not.toMatch(/#[\da-f]{3,8}\b|\brgba?\(|(?<![\w-])(?:Canvas|CanvasText|LinkText|white|black)(?![\w-])/i);
+    for (const [, property, value] of declarations.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)) {
+      if (!paintProperty.test(property)) continue;
+      const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
+      const unexpected = terms.filter(term => !(
+        term.startsWith('--uifn-') || paintKeyword.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+      ));
+      expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
+    }
   });
 
   it('keeps the validated accent text and subtle surface together on hover', () => {
