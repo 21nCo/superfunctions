@@ -252,7 +252,7 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
   const submenu = document.createElement('div');
   const child = button('Nested action');
   content.style.cssText = 'overflow-y:auto;inline-size:160px;max-block-size:96px;';
-  more.style.blockSize = '40px';
+  more.style.cssText = 'block-size:40px;inline-size:100%;';
   submenu.style.inlineSize = '140px';
   submenu.append(child);
   content.append(more, submenu);
@@ -273,7 +273,8 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
     const row = child.getBoundingClientRect();
     const x = (row.left + row.right) / 2;
     const y = (row.top + row.bottom) / 2;
-    invariant(x > content.getBoundingClientRect().right, 'ContextMenu fallback submenu did not open beside the root');
+    const rootEdge = content.getBoundingClientRect().right;
+    invariant(x > rootEdge, `ContextMenu fallback submenu did not open beside the root (child x=${x}, root edge=${rootEdge})`);
     invariant(child.contains(document.elementFromPoint(x, y)), 'ContextMenu fallback submenu was clipped by the root');
   } finally {
     binding.destroy();
