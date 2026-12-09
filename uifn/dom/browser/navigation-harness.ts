@@ -122,12 +122,23 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
   const items = Array.from({ length: 8 }, (_, index) => ({ id: `action-${index + 1}`, textValue: `Action ${index + 1}` }));
   const controller = createContextMenuController({ items });
   const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div');
-  if (!styled) content.style.cssText = 'max-block-size:96px;overflow-y:auto;';
   const actions = items.map(({ textValue }) => {
     const action = button(textValue);
     if (!styled) action.style.cssText = 'display:block;min-block-size:40px;';
     return action;
   });
+  if (styled) {
+    const parts: Array<[HTMLElement, string]> = [
+      [root, 'root'], [trigger, 'trigger'], [positioner, 'positioner'], [content, 'content'],
+    ];
+    actions.forEach((action) => parts.push([action, 'item']));
+    for (const [node, part] of parts) {
+      node.dataset.uifnComponent = 'context-menu';
+      node.dataset.uifnPart = part;
+    }
+  } else {
+    content.style.cssText = 'max-block-size:96px;overflow-y:auto;';
+  }
   content.append(...actions); positioner.append(content); root.append(trigger, positioner);
   const releaseParts = reactiveParts(controller, () => [
     [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
