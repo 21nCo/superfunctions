@@ -256,6 +256,22 @@ describe('createShortcuts', () => {
     expect(standalone).toHaveBeenCalledOnce();
   });
 
+  it('checks the shorter completion before continuing a chord in a text field', () => {
+    const short = vi.fn();
+    const long = vi.fn();
+    const standalone = vi.fn();
+    shortcuts.register({ id: 'short', keys: 'Ctrl+K then Ctrl+S', run: short });
+    shortcuts.register({ id: 'long', keys: 'Ctrl+K then Ctrl+S then D', allowInInput: true, run: long });
+    shortcuts.register({ id: 'standalone', keys: 'Ctrl+S', allowInInput: true, run: standalone });
+    const input = [{ localName: 'textarea' }];
+    press('k', { ctrlKey: true }, input);
+    press('s', { ctrlKey: true }, input);
+    expect(standalone).toHaveBeenCalledOnce();
+    expect(short).not.toHaveBeenCalled();
+    expect(long).not.toHaveBeenCalled();
+    expect(shortcuts.getSnapshot().pending).toBeNull();
+  });
+
   it('leaves AltGraph text entry alone when it also sets Ctrl and Alt', () => {
     const run = vi.fn();
     shortcuts.register({ id: 'at-sign', keys: 'Ctrl+Alt+@', allowInInput: true, run });

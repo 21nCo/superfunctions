@@ -262,25 +262,28 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
       return;
     }
     const inInput = isTextEntry(event);
-    const matching = (entries: Iterable<RegisteredShortcut>, index: number) =>
-      [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed));
+    const matching = (entries: Iterable<RegisteredShortcut>, index: number) => {
+      const candidates = [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed));
+      const selected = highestScope(candidates);
+      const complete = selected.filter(({ steps }) => steps.length === index + 1);
+      return { candidates, selected, complete };
+    };
     const now = performance.now();
     const previous = pending;
     const continuing = previous && previous.deadline > now && (!inInput || previous.inputPrefix) ? previous : null;
     let entered = continuing?.entered ?? [];
-    let candidates = continuing ? matching(continuing.candidates, entered.length) : [];
-    let selected = highestScope(candidates);
+    let match = matching(continuing?.candidates ?? [], entered.length);
+    const preferred = match.complete.length ? match.complete : match.selected;
     let inputPrefix = continuing?.inputPrefix ?? acceptsInputPrefix(pressed);
     clearPending();
-    if (!selected.length || (inInput && !selected.some(({ allowInInput }) => allowInInput === true))) {
+    if (!preferred.length || (inInput && !preferred.some(({ allowInInput }) => allowInInput === true))) {
       entered = [];
       inputPrefix = acceptsInputPrefix(pressed);
       const activeScopes = new Set(scopes.map(({ name }) => name));
-      candidates = matching([...shortcuts.values()].filter(({ scope }) => activeScopes.has(scope)), 0);
-      selected = highestScope(candidates);
+      match = matching([...shortcuts.values()].filter(({ scope }) => activeScopes.has(scope)), 0);
     }
+    const { candidates, complete, selected } = match;
     const stepCount = entered.length + 1;
-    const complete = selected.filter(({ steps }) => steps.length === stepCount);
     const eligible = (shortcut: RegisteredShortcut) => !inInput || (shortcut.allowInInput === true && inputPrefix);
     if (complete.length || !selected.some(eligible)) {
       const completion = previous ? makeSnapshot() : null;
