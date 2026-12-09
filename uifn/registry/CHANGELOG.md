@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23
+
+- Regenerate the catalog for the updated styled controls.
+
 ## 0.0.22
 
 - Regenerate the catalog for the new theme color roles.

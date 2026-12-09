@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.17
+
+- Refine styled controls with tokenized surfaces, sizes, and interaction states.
+
 ## 0.0.16
 
 - Update exact UIfn package versions for the new theme color roles.

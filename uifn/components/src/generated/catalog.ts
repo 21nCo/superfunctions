@@ -1039,7 +1039,23 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-6",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-bold",
         "scope": "shared"
       }
     ],
@@ -1158,11 +1174,59 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-action-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-shadow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
       {
         "name": "--uifn-component-icon-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
         "scope": "shared"
       },
       {
@@ -1186,11 +1250,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-elevation-shadow-md",
+        "name": "--uifn-elevation-shadow-sm",
         "scope": "shared"
       },
       {
-        "name": "--uifn-elevation-shadow-sm",
+        "name": "--uifn-icon-stroke-regular",
         "scope": "shared"
       },
       {
@@ -1198,11 +1262,43 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-motion-duration-slow",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-motion-easing-standard",
         "scope": "shared"
       },
       {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       },
       {
@@ -4755,7 +4851,47 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
         "scope": "shared"
       },
       {
@@ -4764,6 +4900,46 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -6216,6 +6392,18 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-control-padding-block",
         "scope": "shared"
       },
@@ -6224,7 +6412,47 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
@@ -8408,7 +8636,111 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-password-input-gap",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-block",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-inline",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-size",
+        "scope": "component"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-5",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
@@ -12897,7 +13229,111 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-action-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-shadow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -14144,6 +14580,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
+        "name": "--uifn-color-danger-contrast",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-success-contrast",
         "scope": "shared"
       },
@@ -14152,7 +14592,71 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-6",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -15002,7 +15506,43 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
         "scope": "shared"
       },
       {
@@ -15011,6 +15551,38 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
@@ -15126,6 +15698,18 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-slow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },
@@ -15136,6 +15720,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-skeleton-highlight",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -15451,11 +16039,75 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },
       {
         "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
