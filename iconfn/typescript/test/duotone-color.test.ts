@@ -11,13 +11,17 @@ const first = '<path d="M0 0h8v16H0z"';
 const second = '<path d="M8 0h8v16H8z"';
 const phosphor = `<g fill="currentColor">${first} opacity=".2"/>${second}/></g>`;
 const solarBold = `${first} fill="currentColor" opacity=".5"/>${second} fill="currentColor"/>`;
-const solarLine = `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first}/>${second} opacity=".5"/></g>`;
+const solarLine = `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first} stroke-linejoin="round"/>${second} opacity=".5"/></g>`;
 
 it.each([
   ["ph:mark-duotone", phosphor, `<g fill="currentColor">${first} opacity=".2" fill="${color}"/>${second}/></g>`],
+  ["ph:flat-duotone", `${first} fill="currentColor" opacity=".2"/>${second} fill="currentColor"/>`,
+    `${first} opacity=".2" fill="${color}"/>${second} fill="currentColor"/>`],
   ["solar:mark-bold-duotone", solarBold, `${first} opacity=".5" fill="${color}"/>${second} fill="currentColor"/>`],
+  ["solar:grouped-bold-duotone", `<g fill="currentColor">${first} opacity=".5"/>${second}/></g>`,
+    `<g fill="currentColor">${first} opacity=".5" fill="${color}"/>${second}/></g>`],
   ["solar:mark-line-duotone", solarLine,
-    `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first}/>${second} opacity=".5" stroke="${color}"/></g>`],
+    `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">${first} stroke-linejoin="round"/>${second} opacity=".5" stroke="${color}"/></g>`],
   ["ph:mark-bold", phosphor, phosphor],
   ["fixture:mark-duotone", phosphor, phosphor],
   ["ph:unsupported-duotone", phosphor.replace('opacity=".2"', 'opacity=".3"'), phosphor.replace('opacity=".2"', 'opacity=".3"')],

@@ -219,12 +219,6 @@ client, for example `idNamespace="sidebar"` for icons in the sidebar root.
 Name a family once and map each supported style to its exact local icon ID.
 The default must be a key in `variants`.
 
-For supported Phosphor duotone and Solar bold/line duotone artwork, set
-`--iconfn-secondary-color` on an icon or an ancestor to change only its
-secondary layer. The fallback is `currentColor`, and the artwork keeps its
-original opacity. This also works with a same-origin external sprite. Artwork
-outside the supported set structures keeps its authored paint.
-
 ```json
 {
   "name": "Bookmark",
@@ -241,6 +235,15 @@ React and Svelte generate one `Bookmark` component that accepts the family's
 typed `variant` prop. Use `<Bookmark variant="solid" />` for the filled artwork
 or omit `variant` for the default. The sprite wrappers accept the same variant
 with `<Icon name="bookmark" variant="solid" />`. All variants share one sheet.
+
+## Duotone secondary color
+
+For supported Phosphor duotone and Solar bold/line duotone artwork, set
+`--iconfn-secondary-color` on an icon or an ancestor to change only its
+secondary layer. The fallback is `currentColor`, and the artwork keeps its
+original opacity. This works on exact entries and style families, including
+same-origin external sprites. Artwork outside the supported set structures
+keeps its authored paint.
 The default symbol keeps the plain ID `bookmark`. Other symbols use IDs such
 as `bookmark--solid`, with the viewBox taken from that variant's artwork.
 The standalone SVG target exports the default artwork. Every variant is
