@@ -75,6 +75,13 @@ describe("iconfn check", () => {
     expect(new Ajv().validate(cliSchema, output())).toBe(true);
   });
 
+  it("accepts an implicit sprite type import in TypeScript", async () => {
+    configure({ icons: [{ name: "Bookmark", default: "outline", variants: { outline: "test:house" } }] });
+    file("src/app.ts", "import { IconVariant } from '$lib/sprite'; export type Variant = IconVariant;");
+    expect(await run("--json")).toBe(0);
+    expect(output().missing).toEqual([]);
+  });
+
   it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {
     const path = `src/app.${extension}`;
     const imports = [

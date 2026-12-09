@@ -45,10 +45,9 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     "export const iconSizes: Readonly<Record<string, { width: number; height: number; tokenStroke?: true } | undefined>> = sizes;",
     ...(hasFamilies ? [
       `const variants = ${JSON.stringify(families, null, 2)} as const;`,
-      "export type IconVariant = { [Name in IconName]: {",
-      "  name: Name;",
-      "  variant?: Name extends keyof typeof variants ? keyof (typeof variants)[Name] : never;",
-      "} }[IconName];",
+      "export type IconVariant = { name: IconName; variant?: never } | {",
+      "  [Name in keyof typeof variants]: { name: Name; variant: keyof (typeof variants)[Name] };",
+      "}[keyof typeof variants];",
       "export function resolveSymbol(name: IconName, variant?: string): string {",
       "  if (!Object.prototype.hasOwnProperty.call(variants, name)) return name;",
       "  const family = (variants as Readonly<Record<string, Readonly<Record<string, string>>>>)[name];",

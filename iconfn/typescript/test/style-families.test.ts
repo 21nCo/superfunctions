@@ -89,12 +89,15 @@ it.each([
 });
 
 it("types per-icon React variants and renders omitted, explicit and legacy variants", async () => {
-  writeConfig();
+  const legacyNames = Array.from({ length: 30 }, (_, index) => ({ name: `Legacy${index}`, icon: "ph:heart" }));
+  writeConfig([bookmark, heart, "ph:heart", ...legacyNames]);
   await generate(config);
   for (const dependency of ["react", "react-dom", "@types/react"]) linkFixturePackage(project, dependency);
   writeFileSync(join(project, "App.tsx"), [
     'import { Bookmark, Heart, PhHeart } from "./react/index.js";',
     'import { Icon } from "./sprite/Icon.js";',
+    'import type { IconName } from "./sprite/index.js";',
+    'export const dynamicIcon = (name: IconName) => <Icon name={name} />;',
     'export const examples = [<Bookmark />, <Bookmark variant="solid" />, <PhHeart />,',
     '  <Icon name="bookmark" />, <Icon name="bookmark" variant="solid" />, <Icon name="ph-heart" />];',
     '// @ts-expect-error The heart only has a solid style.',
@@ -115,18 +118,21 @@ it("types per-icon React variants and renders omitted, explicit and legacy varia
 }, 45_000);
 
 it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs", async () => {
-  writeConfig();
+  const legacyNames = Array.from({ length: 30 }, (_, index) => ({ name: `Legacy${index}`, icon: "ph:heart" }));
+  writeConfig([bookmark, heart, "ph:heart", ...legacyNames]);
   await generate(config);
   linkFixturePackage(project, "svelte");
   const imports = [
     '<script lang="ts">',
     '  import { Bookmark, Heart, PhHeart } from "./svelte/index.js";',
     '  import Icon from "./sprite/Icon.svelte";',
+    '  import type { IconName } from "./sprite/index.js";',
+    '  let { iconName }: { iconName: IconName } = $props();',
     "</script>",
   ];
   const markup = [
     "<Bookmark />", '<Bookmark variant="solid" />', "<PhHeart />",
-    '<Icon name="bookmark" />', '<Icon name="bookmark" variant="solid" />', '<Icon name="ph-heart" />',
+    '<Icon name="bookmark" />', '<Icon name="bookmark" variant="solid" />', '<Icon name="ph-heart" />', '<Icon name={iconName} />',
   ];
   const app = join(project, "App.svelte");
   writeFileSync(app, [...imports, ...markup].join("\n"));

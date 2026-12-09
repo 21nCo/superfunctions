@@ -10,6 +10,7 @@ import { symbolName } from "./targets/sprite.js";
 
 const defaultIncludes = ["src/**/*.{ts,tsx,js,jsx,svelte}"];
 const supported = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".svelte"]);
+const typescript = new Set([".ts", ".tsx", ".mts", ".cts"]);
 
 const targetSupportExports = {
   react: ["IconName"],
@@ -21,6 +22,7 @@ const targetSupportExports = {
 interface TargetExports {
   components: boolean;
   support: Set<string>;
+  typeSupport: Set<string>;
 }
 
 function configuredImports({ icons, targets }: IconFnConfig): Map<string, TargetExports> {
@@ -28,10 +30,13 @@ function configuredImports({ icons, targets }: IconFnConfig): Map<string, Target
   const hasFamilies = icons.some(isIconStyleFamily);
   for (const { framework, importPath } of targets) {
     if (importPath === undefined) continue;
-    const exports = imports.get(importPath) ?? { components: false, support: new Set<string>() };
+    const exports = imports.get(importPath) ?? { components: false, support: new Set<string>(), typeSupport: new Set<string>() };
     exports.components ||= framework !== "sprite";
     for (const name of targetSupportExports[framework]) exports.support.add(name);
-    if (framework === "sprite" && hasFamilies) exports.support.add("resolveSymbol");
+    if (framework === "sprite" && hasFamilies) {
+      exports.support.add("resolveSymbol");
+      exports.typeSupport.add("IconVariant");
+    }
     imports.set(importPath, exports);
   }
   return imports;
@@ -119,10 +124,17 @@ export function checkIcons(configPath: string): CheckResult {
     const source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
     if (isGenerated(source)) continue;
     let tree: unknown;
+    let typeImport = (_offset: number) => typescript.has(extension);
     try {
       if (extension === ".svelte") {
         svelte ??= require("svelte/compiler") as typeof import("svelte/compiler");
-        tree = svelte.parse(source, { modern: true });
+        const root = svelte.parse(source, { modern: true });
+        const scripts = [root.instance, root.module].filter((script) => script?.attributes.some(
+          (attr) => attr.name === "lang" && Array.isArray(attr.value) && attr.value.length === 1 &&
+            attr.value[0].type === "Text" && attr.value[0].data === "ts",
+        ));
+        typeImport = (offset) => scripts.some((script) => script && offset >= script.start && offset < script.end);
+        tree = root;
       } else {
         tree = parseJavaScript(source, file);
       }
@@ -142,7 +154,7 @@ export function checkIcons(configPath: string): CheckResult {
     // source order without sorting all the usages.
     for (const atOffset of uses) {
       if (!atOffset) continue;
-      for (const { kind, offset, name, module } of atOffset) {
+      for (const { kind, offset, name, module, canImportType } of atOffset) {
         const location = { file, line: lines[offset] ?? 1, kind };
         if (name === undefined) {
           result.unknown.push(location);
@@ -153,7 +165,9 @@ export function checkIcons(configPath: string): CheckResult {
           : kind === "sprite" ? symbols.get(name) : iconsByRef.get(name);
         if (typeof refs === "string") used.add(refs);
         else if (refs) for (const ref of refs) used.add(ref);
-        else if (!exports?.support.has(name)) result.missing.push({ ...location, name });
+        else if (!exports?.support.has(name) && !(canImportType && exports?.typeSupport.has(name) && typeImport(offset))) {
+          result.missing.push({ ...location, name });
+        }
       }
     }
   }
