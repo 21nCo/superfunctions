@@ -31,6 +31,7 @@ export interface CleanupBearer {
   issuer: string;
   clientId: string;
   accessToken: string;
+  supersededByRefresh?: true;
 }
 
 export interface CleanupGrant extends Pick<OAuthClient, "issuer" | "clientId">, Partial<OAuthCredentials> {
@@ -88,7 +89,8 @@ export class KeychainAccessError extends CliAuthError {
 function isCleanupBearers(value: unknown): value is CleanupBearer[] {
   return Array.isArray(value) && value.every((bearer) => {
     const entry = requireObject(bearer);
-    return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken);
+    return typeof entry.issuer === "string" && typeof entry.clientId === "string" && isBearer(entry.accessToken) &&
+      (entry.supersededByRefresh === undefined || entry.supersededByRefresh === true);
   });
 }
 

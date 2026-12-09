@@ -108,6 +108,18 @@ function sameBearer(a: CleanupBearer, b: CleanupBearer): boolean {
   return a.issuer === b.issuer && a.clientId === b.clientId && a.accessToken === b.accessToken;
 }
 
+function retainSupersededBearer(previous: Session, next: CleanupBearer, supersededByRefresh?: true) {
+  if (sameBearer(previous, next)) return previous.cleanupBearers;
+  // Keep re-login entries and at most one refresh predecessor for logout.
+  const retained = (previous.cleanupBearers ?? []).filter((bearer) =>
+    !sameBearer(bearer, next) && !(supersededByRefresh && bearer.supersededByRefresh));
+  if (!retained.some((bearer) => sameBearer(bearer, previous))) {
+    const { issuer, clientId, accessToken } = previous;
+    retained.push({ issuer, clientId, accessToken, supersededByRefresh });
+  }
+  return retained;
+}
+
 function revocationError(warning?: RevocationWarning): CliAuthError | undefined {
   if (warning) return new CliAuthError(warning, revocationWarnings[warning]);
 }
@@ -380,14 +392,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             priorEndpoints = await discover(fetcher, previousSession.issuer, signal).catch(() => undefined);
             checkCancellation(signal);
           }
-          if (previousSession?.cleanupBearers) session.cleanupBearers = [...previousSession.cleanupBearers];
-          if (previousSession && shared) {
-            const { issuer, clientId, accessToken } = previousSession;
-            session.cleanupBearers ??= [];
-            const superseded = { issuer, clientId, accessToken };
-            if (accessToken !== session.accessToken && !session.cleanupBearers.some((bearer) => sameBearer(bearer, superseded))) {
-              session.cleanupBearers.push(superseded);
-            }
+          if (previousSession) {
+            session.cleanupBearers = shared
+              ? retainSupersededBearer(previousSession, session)
+              : previousSession.cleanupBearers;
           }
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(staged.id, session);
           checkCancellation(signal);
@@ -484,6 +492,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         const { staged, session: replacement, error, unstaged } = await stageExchange({ data, requestedAt }, session, session.scopes,
           (tokens) => ({
             ...session, ...tokens,
+            cleanupBearers: retainSupersededBearer(session, { ...session, accessToken: tokens.accessToken }, true),
             previousAccessTokenHash: tokens.accessToken === session.accessToken
               ? session.previousAccessTokenHash : tokenHash(session.accessToken),
           }), session.refreshToken);
@@ -493,10 +502,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         } catch (refreshError) {
           let warning: RevocationWarning | undefined;
           if (staged) {
-            // The saved, unusable session still owns its earlier logout-only bearers.
-            const { issuer, clientId, cleanupBearers } = session;
+            // The saved, unusable session still owns the superseded bearer and its earlier logout-only bearers.
+            const { issuer, clientId, accessToken, cleanupBearers } = session;
             warning = (await revokeStagedGrants({
-              protectedGrant: { issuer, clientId, cleanupBearers },
+              protectedGrant: {
+                issuer, clientId, cleanupBearers,
+                accessToken: staged.grant.accessToken === accessToken ? undefined : accessToken,
+              },
               known: { issuer, endpoints },
               cachedGrant: staged,
             })).warning;

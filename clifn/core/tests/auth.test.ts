@@ -1267,13 +1267,35 @@ describe("CLI OAuth authentication", () => {
     },
   );
 
-  it("keeps a same-grant superseded bearer for logout, even after refreshing the replacement", async () => {
+  it.each([true, false])("revokes superseded bearers on logout (rotate refresh token: %s)", async (rotate) => {
+    const { expectNoStdout } = captureOutput();
     const auth = await loggedInAuth();
     await replaceWithSharedRefreshToken(auth);
-    expect(provider.state.revocationAttempts).toEqual([]);
+    provider.state.rotateRefreshToken = rotate;
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).rejects.toMatchObject({ code: "session_changed" });
     await expect(auth.getAccessToken({ rejectedToken: replacementAccessToken })).resolves.toBe(rotatedAccessToken);
-    await expectLoggedOutAndRevoked(auth, initialAccessToken, rotatedAccessToken);
+    expect(provider.state.revocationAttempts).toEqual([]);
+    await expectLoggedOutAndRevoked(createCliAuth(options), replacementAccessToken, rotatedAccessToken, initialAccessToken);
+    expect(provider.hasActiveRefreshToken(rotate ? "test-refresh-token-1" : initialRefreshToken)).toBe(false);
+    expect(credentials().listProfiles()).toEqual([]);
+    expectNoStdout();
+  });
+
+  it("retains only the latest refresh predecessor alongside the re-login bearer", async () => {
+    const auth = await loggedInAuth();
+    await replaceWithSharedRefreshToken(auth);
+
+    let bearer = replacementAccessToken;
+    let predecessor = bearer;
+    for (let refresh = 0; refresh < 5; refresh++) {
+      predecessor = bearer;
+      bearer = await createCliAuth(options).getAccessToken({ rejectedToken: bearer });
+    }
+
+    expect(provider.state.revocationAttempts).toEqual([]);
+    expect(readFileSession().cleanupBearers.map((entry: { accessToken: string }) => entry.accessToken))
+      .toEqual([initialAccessToken, predecessor]);
+    await expectLoggedOutAndRevoked(auth, predecessor, bearer, initialAccessToken);
   });
 
   it.each(["replacement", "invalid refresh", "malformed login", "native candidate"] as const)(
