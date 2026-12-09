@@ -10,7 +10,7 @@ export function familyComponentData(family: NonNullable<PreparedIcon["family"]>)
   return {
     attribution: entries.map(([variant, { license }]) => `${variant}: ${attribution(license)}`),
     declaration: `const artwork = ${JSON.stringify(artwork)};`,
-    prop: `variant?: ${variants};`,
+    props: ["variant", "hoverVariant", "activeVariant"].map((name) => `${name}?: ${variants};`),
     selection: `Object.prototype.hasOwnProperty.call(artwork, variant) ? artwork[variant] : artwork[${JSON.stringify(family.default)}]`,
     default: JSON.stringify(family.default),
     hasIds: entries.some(([, { instanceParts }]) => instanceParts.length > 1),

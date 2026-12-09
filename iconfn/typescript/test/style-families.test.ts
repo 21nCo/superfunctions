@@ -99,14 +99,16 @@ it("types per-icon React variants and renders omitted, explicit and legacy varia
     'import type { IconName } from "./sprite/index.js";',
     'export const dynamicIcon = (name: IconName) => <Icon name={name} />;',
     'export const examples = [<Bookmark />, <Bookmark variant="solid" />, <PhHeart />,',
-    '  <Icon name="bookmark" />, <Icon name="bookmark" variant="solid" />, <Icon name="ph-heart" />];',
+    '  <Icon name="bookmark" />, <Icon name="bookmark" variant="solid" />, <Icon name="ph-heart" />,',
+    '  <Bookmark hoverVariant="solid" activeVariant="duotone" />,',
+    '  <Icon name="bookmark" hoverVariant="solid" activeVariant="duotone" />];',
     '// @ts-expect-error The heart only has a solid style.',
     'void <Heart variant="duotone" />;',
     '// @ts-expect-error The selected name controls valid sprite styles.',
     'void <Icon name="heart" variant="outline" />;',
   ].join("\n"));
   execFileSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "--strict", "--noUncheckedIndexedAccess", "--skipLibCheck", "--target", "es2022",
+    require.resolve("typescript/bin/tsc"), "--strict", "--noImplicitReturns", "--noUncheckedIndexedAccess", "--skipLibCheck", "--target", "es2022",
     "--module", "node16", "--jsx", "react-jsx", "--outDir", "compiled", "App.tsx",
   ], childOptions());
   const output = execFileSync(process.execPath, ["-e", [
@@ -137,12 +139,14 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
   const app = join(project, "App.svelte");
   writeFileSync(app, [...imports, ...markup].join("\n"));
   writeFileSync(join(project, "tsconfig.json"), JSON.stringify({
-    compilerOptions: { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true },
+    compilerOptions: { strict: true, noImplicitReturns: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true },
     include: ["**/*"], exclude: ["react", "sprite/Icon.tsx"],
   }));
   const checker = join(dirname(require.resolve("svelte-check/package.json")), "bin", "svelte-check");
   const args = [checker, "--workspace", project, "--tsconfig", "tsconfig.json"];
-  expect(execFileSync(process.execPath, args, childOptions())).toContain("found 0 errors and 0 warnings");
+  const checked = spawnSync(process.execPath, args, childOptions());
+  expect(checked.stdout).toContain("found 0 errors and 0 warnings");
+  expect(checked.status).toBe(0);
   writeFileSync(app, [...imports, '<Heart variant="duotone" />', '<Icon name="heart" variant="outline" />'].join("\n"));
   const rejected = spawnSync(process.execPath, args, childOptions());
   expect(rejected.status).toBe(1);
@@ -155,11 +159,12 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
     expect(warnings).toEqual([]);
     writeFileSync(join(project, `${file}.js`), js.code);
   }
-  for (const module of ["index", "variants"]) {
+  for (const module of ["index", "variants", "iconfn-interaction"]) {
     const index = ts.transpileModule(read("sprite/" + module + ".ts"), {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
     });
     writeFileSync(join(project, "sprite", module + ".js"), index.outputText);
+    if (module === "iconfn-interaction") writeFileSync(join(project, "svelte", module + ".js"), index.outputText);
   }
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", [
     'import { render } from "svelte/server";',
@@ -167,13 +172,17 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
     'import PhHeart from "./svelte/PhHeart.js";',
     'import Icon from "./sprite/Icon.js";',
     'const examples = [[Bookmark, {}], [Bookmark, {variant: "solid"}], [PhHeart, {}],',
-    '  [Icon, {name: "bookmark"}], [Icon, {name: "bookmark", variant: "solid"}], [Icon, {name: "ph-heart"}]];',
+    '  [Icon, {name: "bookmark"}], [Icon, {name: "bookmark", variant: "solid"}], [Icon, {name: "ph-heart"}],',
+    '  [Bookmark, {hoverVariant: "solid", activeVariant: "duotone"}],',
+    '  [Icon, {name: "bookmark", hoverVariant: "solid", activeVariant: "duotone"}]];',
     'console.log(JSON.stringify(examples.map(([Component, props]) => render(Component, {props}).body)));',
   ].join("\n")], childOptions());
   expectRendered(JSON.parse(output));
 }, 45_000);
 
-function expectRendered([outline, solid, legacy, spriteOutline, spriteSolid, spriteLegacy]: string[]) {
+function expectRendered([
+  outline, solid, legacy, spriteOutline, spriteSolid, spriteLegacy, interactive, interactiveSprite,
+]: string[]) {
   expect(outline).toContain('<path d="M0 0h8"');
   expect(solid).toContain("<circle");
   expect(solid).toContain('viewBox="0 0 22 25"');
@@ -184,4 +193,8 @@ function expectRendered([outline, solid, legacy, spriteOutline, spriteSolid, spr
   expect(spriteSolid).toContain('href="/assets/sprite.svg#bookmark--solid"');
   expect(spriteSolid).toContain('viewBox="0 0 22 25"');
   expect(spriteLegacy).toContain('href="/assets/sprite.svg#ph-heart"');
+  expect(interactive).toMatch(/data-iconfn-state="hover"[^>]*><circle/);
+  expect(interactive).toMatch(/data-iconfn-state="active"[^>]*><defs/);
+  expect(interactiveSprite).toMatch(/data-iconfn-state="hover"[^>]*><use href="\/assets\/sprite\.svg#bookmark--solid"/);
+  expect(interactiveSprite).toMatch(/data-iconfn-state="active"[^>]*><use href="\/assets\/sprite\.svg#bookmark--duotone"/);
 }
