@@ -15,6 +15,8 @@ export interface PreparedArtwork {
   icon: ResolvedIcon;
   instanceParts: readonly string[];
   tokenStroke: boolean;
+  /** Artwork whose stroke token reaches only revealed geometry, for components without an inline style. */
+  revealedParts?: readonly string[];
   license: LicenseManifestEntry;
 }
 
