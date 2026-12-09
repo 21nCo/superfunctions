@@ -9,7 +9,7 @@ const launch = "reviewfn:exec:1\n";
 export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n" };
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 
-export function isolatedFixture({ execution, setup, beforeExecution, containerState, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
+export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
   const owned = path.resolve("fixture-tmp", "reviewfn-execution");
@@ -19,13 +19,21 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
   const calls = [];
   const fileWrites = [];
   const cleaned = [];
+  const attached = {
+    ...gateOutput,
+    stderr: launch + gateOutput.stderr + `reviewfn:exit:${execution?.exitCode ?? 0}\n`,
+    ...execution,
+  };
   const host = {
     mkdtemp: async () => owned,
     mkdir: async () => {},
     writeFile: async (...args) => { fileWrites.push(args); },
     stat: async () => ({ size: 1024 }),
     chmod: async (...args) => { fileWrites.push(args); },
-    rm: async location => { cleaned.push(location); },
+    rm: async location => {
+      cleaned.push(location);
+      if (archiveCleanupError) throw archiveCleanupError;
+    },
     runProcess: async (tool, args, cwd, timeout, budget, signal) => {
       const step = tool === "git" && args[0] === "-c" ? args[2] : args[0];
       calls.push({ tool, args, step, cwd, timeout, budget, signal });
@@ -37,14 +45,14 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
       if (args[0] === "start") {
         beforeExecution?.();
         if (execution instanceof Error) throw execution;
-        result = { ...result, ...gateOutput, stderr: launch + gateOutput.stderr, ...execution };
+        result = { ...result, ...attached };
       }
       if (args[0] === "inspect") {
         result.stdout = JSON.stringify({ Status: "exited", ExitCode: execution?.exitCode ?? 0, OOMKilled: false, Error: "", ...containerState });
       }
       if (args[0] === "logs") {
-        result.stdout = execution?.stdout ?? gateOutput.stdout;
-        result.stderr = execution?.stderr ?? launch + gateOutput.stderr;
+        result.stdout = attached.stdout;
+        result.stderr = attached.stderr;
       }
       const override = setup?.[step];
       if (override instanceof Error) throw override;

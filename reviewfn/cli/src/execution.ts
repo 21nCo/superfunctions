@@ -11,22 +11,37 @@ export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const STARTED = "reviewfn:exec:1\n";
 const SIGNAL_EXIT = 124;
+// Leave room for the longest supervisor record independently of the command's output budget.
+const MAX_TERMINAL_RECORD_BYTES = 56;
 // Only the trusted wrapper can write the first attached stderr record. Setup runs separately.
 const GATE_SUPERVISOR = `
-const { writeSync } = require("node:fs");
+const { statSync, writeSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 const [command, ...args] = process.argv.slice(1);
+function finish(record, code) {
+  writeSync(2, "reviewfn:" + record + "\\n");
+  process.exit(code);
+}
+function hasCandidate() {
+  const candidates = command.includes("/")
+    ? [command]
+    : (process.env.PATH ?? "/usr/bin:/bin").split(":").map(directory => directory ? directory + "/" + command : command);
+  return candidates.some(candidate => {
+    try { return statSync(candidate, { throwIfNoEntry: false })?.isFile(); }
+    catch { return false; }
+  });
+}
 function launchFailed(error) {
-  writeSync(2, "reviewfn:exec:0:" + (error.code || "UNKNOWN") + "\\n");
-  process.exitCode = 127;
+  const code = /^[A-Z][A-Z0-9_]{0,31}$/.test(error.code) ? error.code : "UNKNOWN";
+  finish("exec:0:" + (code === "ENOENT" && hasCandidate() ? "ENOEXEC" : code), 127);
 }
 writeSync(2, ${JSON.stringify(STARTED)});
 try {
   spawn(command, args, { stdio: "inherit", shell: false })
     .once("error", launchFailed)
     .once("exit", (code, signal) => {
-      if (signal) writeSync(2, "reviewfn:signal:" + signal + "\\n");
-      process.exitCode = signal ? ${SIGNAL_EXIT} : code;
+      if (signal) finish("signal:" + signal, ${SIGNAL_EXIT});
+      else finish("exit:" + code, code);
     });
 } catch (error) {
   launchFailed(error);
@@ -49,7 +64,6 @@ interface ProcessResult {
   runtimeMs: number;
   outputLimited: boolean;
   incompleteCapture?: boolean;
-  cleanupUnconfirmed?: boolean;
 }
 
 const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, chmod, rm };
@@ -69,7 +83,17 @@ type GateExecutionFailure =
   | { status: "crashed"; reason: "interrupted-capture" | "signal" | "cleanup" | "log-retention" }
   | { status: "timed-out" | "canceled" | "output-limited" };
 
-type GateExecutionReceipt = LiveGateReceipt & { terminal: { status: "completed" } | GateExecutionFailure };
+interface GateCleanup {
+  container?: "unconfirmed";
+  archive?: "failed";
+}
+
+type GateExecutionReceipt = LiveGateReceipt & {
+  terminal: { status: "completed" } | GateExecutionFailure;
+  cleanup?: Readonly<GateCleanup>;
+};
+
+type GateCapture = GateExecutionFailure | { status: "completed"; exitCode: number; stdout: string; stderr: string };
 
 function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutionFailure | undefined {
   if (result.canceled || signal?.aborted) return { status: "canceled" };
@@ -77,6 +101,30 @@ function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutio
   if (result.outputLimited) return { status: "output-limited" };
   if (result.exitCode === null || result.signal || result.incompleteCapture) return { status: "crashed", reason: "interrupted-capture" };
   return undefined;
+}
+
+function classifyGateCapture(result: ProcessResult, budget: number, signal?: AbortSignal): GateCapture {
+  const interrupted = interruption(result, signal);
+  if (interrupted?.status === "canceled") return interrupted;
+  const launched = result.stderr.startsWith(STARTED);
+  // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
+  if (result.outputLimited && (launched || result.stdoutBytes > 0)) return { status: "output-limited" };
+  if (!launched) return { status: "not-run", reason: "setup" };
+  if (interrupted) return interrupted;
+
+  const stderr = result.stderr.slice(STARTED.length);
+  const record = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
+  if (!record || record.index + record[0].length !== stderr.length || record[0].length > MAX_TERMINAL_RECORD_BYTES) {
+    return { status: "crashed", reason: "interrupted-capture" };
+  }
+  if (result.outputBytes - STARTED.length - record[0].length > budget) return { status: "output-limited" };
+
+  const [, normalExit, childSignal, launchError] = record;
+  const exitCode = result.exitCode!;
+  if (normalExit === String(exitCode)) return { status: "completed", exitCode, stdout: result.stdout, stderr: stderr.slice(0, record.index) };
+  if (childSignal && exitCode === SIGNAL_EXIT) return { status: "crashed", reason: "signal" };
+  if (launchError && exitCode === 127) return { status: "not-run", reason: launchError === "ENOENT" ? "missing-command" : "launch-failed" };
+  return { status: "crashed", reason: "interrupted-capture" };
 }
 
 class CanceledSetup extends Error {}
@@ -109,7 +157,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     return { ok: !diagnostics.some(item => item.level === "error"), diagnostics };
   }
 
-  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: string, image: string) => Promise<T>): Promise<T> {
+  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: string, image: string) => Promise<T>, cleanup?: GateCleanup): Promise<T> {
     const owned = await this.host.mkdtemp(path.join(tmpdir(), "reviewfn-execution-"));
     const archive = path.join(owned, "source.tar");
     try {
@@ -135,11 +183,16 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Required isolated test image is unavailable.");
       return await use(archive, imageId);
     } finally {
-      await this.host.rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      try {
+        await this.host.rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch (error) {
+        if (!cleanup) throw error;
+        cleanup.archive = "failed";
+      }
     }
   }
 
-  private async runCommand(root: string, archive: string, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal?: AbortSignal): Promise<ProcessResult> {
+  private async runCommand(root: string, archive: string, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal?: AbortSignal, cleanup?: GateCleanup): Promise<ProcessResult> {
     const name = `reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-${randomUUID()}`;
     const script = kind === "gate" ? GATE_SCRIPT : TEST_SCRIPT;
     const options = [
@@ -150,26 +203,25 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test",
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
-    let result: ProcessResult;
-    let removed: boolean;
     try {
       if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal);
 
       // Creation warnings are host diagnostics and must stay off the gate's captured streams.
       const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
-      const captureBudget = budget + STARTED.length;
-      result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
+      const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES;
+      const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
       if (!interruption(result, signal) && result.stderr.startsWith(STARTED)) {
         const exitCode = result.exitCode!;
         if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255 ||
             !await this.confirmsGateExit(root, name, result, captureBudget, signal)) result.incompleteCapture = true;
       }
+      return result;
     } finally {
       // Container teardown kills all descendants even after their parent exits or detaches.
-      removed = await this.removeContainer(root, name, kind);
+      const removed = await this.removeContainer(root, name, kind);
+      if (!removed && cleanup) cleanup.container = "unconfirmed";
     }
-    return { ...result, cleanupUnconfirmed: !removed };
   }
 
   private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<boolean> {
@@ -202,7 +254,10 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   public async runGate({ root, commit, gate, runId, attemptId, policy, signal }: GateExecutionRequest): Promise<GateExecutionReceipt> {
     const argv = Object.freeze(Array.isArray(gate.argv) ? [...gate.argv] : []);
     const binding = { kind: "live-gate-receipt" as const, gateId: gate.id, runId, attemptId, commit, argv };
-    const failed = (terminal: GateExecutionFailure): GateExecutionReceipt => ({ ...binding, terminal });
+    const cleanup: GateCleanup = {};
+    const failed = (terminal: GateExecutionFailure): GateExecutionReceipt => ({
+      ...binding, terminal, ...(cleanup.container || cleanup.archive ? { cleanup } : {}),
+    });
     if (signal?.aborted) return failed({ status: "canceled" });
     if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
         typeof runId !== "string" || !runId || typeof attemptId !== "string" || !attemptId ||
@@ -213,33 +268,20 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     }
     let retainingLogs = false;
     try {
-      const receipt = await this.withArchive(root, commit, signal, async (archive, image): Promise<GateExecutionReceipt> => {
+      const capture = await this.withArchive(root, commit, signal, async (archive, image) => {
         const budget = policy.limits.maxOutputBytes;
-        const result = await this.runCommand(root, archive, image, argv, "gate", policy.limits.testTimeoutMs, budget, signal);
-        const interrupted = interruption(result, signal);
-        if (interrupted?.status === "canceled") return failed(interrupted);
-        const launched = result.stderr.startsWith(STARTED);
-        // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
-        if (result.outputLimited && (launched || result.stdoutBytes > 0)) return failed({ status: "output-limited" });
-        if (!launched) return failed({ status: "not-run", reason: "setup" });
-        if (interrupted) return failed(interrupted);
-        if (result.outputBytes - STARTED.length > budget) return failed({ status: "output-limited" });
-        const exitCode = result.exitCode!;
-        const stderrText = result.stderr.slice(STARTED.length);
-        // A child can mimic a failure record, which can only withhold proof. A descendant can write after a signal record.
-        if (exitCode === 127) {
-          const launchError = /^reviewfn:exec:0:([A-Z][A-Z0-9_]*)\n$/.exec(stderrText);
-          if (launchError) return failed({ status: "not-run", reason: launchError[1] === "ENOENT" ? "missing-command" : "launch-failed" });
-        }
-        if (exitCode === SIGNAL_EXIT && /reviewfn:signal:SIG[A-Z0-9]+\n/.test(stderrText)) return failed({ status: "crashed", reason: "signal" });
-        if (result.cleanupUnconfirmed) return failed({ status: "crashed", reason: "cleanup" });
-        retainingLogs = true;
-        const stdout = await this.retainGateLog("test-stdout", result.stdout, policy);
-        if (signal?.aborted) return failed({ status: "canceled" });
-        const stderr = await this.retainGateLog("test-stderr", stderrText, policy);
-        return { ...binding, terminal: { status: "completed", exitCode }, stdout, stderr };
-      });
-      return signal?.aborted ? failed({ status: "canceled" }) : receipt;
+        const result = await this.runCommand(root, archive, image, argv, "gate", policy.limits.testTimeoutMs, budget, signal, cleanup);
+        return classifyGateCapture(result, budget, signal);
+      }, cleanup);
+      if (signal?.aborted) return failed({ status: "canceled" });
+      if (capture.status !== "completed") return failed(capture);
+      if (cleanup.container || cleanup.archive) return failed({ status: "crashed", reason: "cleanup" });
+      retainingLogs = true;
+      const stdout = await this.retainGateLog("test-stdout", capture.stdout, policy);
+      if (signal?.aborted) return failed({ status: "canceled" });
+      const stderr = await this.retainGateLog("test-stderr", capture.stderr, policy);
+      if (signal?.aborted) return failed({ status: "canceled" });
+      return { ...binding, terminal: { status: "completed", exitCode: capture.exitCode }, stdout, stderr };
     } catch (error) {
       if (signal?.aborted || error instanceof CanceledSetup) return failed({ status: "canceled" });
       if (error instanceof InvalidCommit) return failed({ status: "not-run", reason: "invalid-input" });

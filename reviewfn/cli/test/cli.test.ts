@@ -68,16 +68,24 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
   it.each([
     { name: "normal exit", args: ["true"], code: 0 },
     { name: "child exit 126", args: ["sh", "-c", "exit 126"], code: 126 },
-    { name: "child exit 127", args: ["sh", "-c", "exit 127"], code: 127 },
+    { name: "child exit 137", args: ["sh", "-c", "exit 137"], code: 137 },
     { name: "missing command", args: ["reviewfn-fixture-missing-tool"], code: 127, record: "reviewfn:exec:0:ENOENT\n" },
-    { name: "non-executable path", args: [], denied: "absolute", code: 127, record: "reviewfn:exec:0:EACCES\n" },
-    { name: "non-executable PATH match", args: [], denied: "search", code: 127, record: "reviewfn:exec:0:EACCES\n" },
+    { name: "non-executable path", args: [], candidate: "absolute", mode: 0o644, code: 127, record: "reviewfn:exec:0:EACCES\n" },
+    { name: "non-executable PATH match", args: [], candidate: "search", mode: 0o644, code: 127, record: "reviewfn:exec:0:EACCES\n" },
+    { name: "missing interpreter by path", args: [], candidate: "absolute", interpreter: "/reviewfn-missing-interpreter", code: 127, record: "reviewfn:exec:0:ENOEXEC\n" },
+    { name: "missing interpreter via PATH", args: [], candidate: "search", interpreter: "/reviewfn-missing-interpreter", code: 127, record: "reviewfn:exec:0:ENOEXEC\n" },
+    { name: "later PATH candidate", args: [], candidate: "search", interpreter: "/reviewfn-missing-interpreter", fallback: true, code: 0 },
     { name: "child killed by a signal", args: [process.execPath, "-e", "process.kill(process.pid, 'SIGKILL')"], code: 124, record: "reviewfn:signal:SIGKILL\n" },
     { name: "archive setup failure", args: ["true"], code: 125, tarStatus: 1 },
-    ...["/bin/sh", "/bin/dash"].filter(shell => existsSync(shell)).map(shell => ({
-      name: `literal arguments under ${shell}`, shell, args: ["printf", "%s", "two words $(echo literal)"], code: 0, stdout: "two words $(echo literal)",
-    })),
-  ])("reports $name", async ({ args, code, denied, record = "", shell = "/bin/sh", stdout = "", tarStatus = 0 }) => {
+    ...["/bin/sh", "/bin/dash"].filter(shell => existsSync(shell)).flatMap(shell => [
+      { name: `literal arguments under ${shell}`, shell, args: ["printf", "%s", "two words $(echo literal)"], code: 0, stdout: "two words $(echo literal)" },
+      ...[{ code: 124, diagnostic: "reviewfn:signal:SIGKILL\n" }, { code: 127, diagnostic: "reviewfn:exec:0:ENOENT\n" }].map(({ code, diagnostic }) => ({
+        name: `child exit ${code} with a matching diagnostic under ${shell}`, shell,
+        args: ["sh", "-c", 'printf "%s" "$1" >&2; exit "$2"', "fixture-child", diagnostic, String(code)],
+        code, diagnostic,
+      })),
+    ]),
+  ])("reports $name", async ({ args, code, candidate, mode: fileMode = 0o755, interpreter = "/bin/sh", fallback, diagnostic = "", record = `reviewfn:exit:${code}\n`, shell = "/bin/sh", stdout = "", tarStatus = 0 }) => {
     const { request, host, store, calls, image } = isolatedFixture();
     await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
     const create = calls.find(({ args }) => args[0] === "create");
@@ -85,32 +93,39 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     const [, mode, script, wrapperName, supervisor] = create.args.slice(create.args.indexOf(image) + 1);
     let command = args;
     let searchPath = `${path.dirname(process.execPath)}:/usr/bin:/bin`;
-    if (denied) {
+    if (candidate) {
       const bin = await mkdtemp(path.join(tmpdir(), "reviewfn-wrapper-bin-"));
       roots.push(bin);
-      const filename = "reviewfn-fixture-denied-tool";
+      const filename = "reviewfn-fixture-tool";
       const executable = path.join(bin, filename);
-      await writeFile(executable, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+      await writeFile(executable, `#!${interpreter}\nexit 0\n`, { mode: fileMode });
+      if (fallback) {
+        const later = path.join(bin, "later");
+        await mkdir(later);
+        await writeFile(path.join(later, filename), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        searchPath = `${later}:${searchPath}`;
+      }
       searchPath = `${bin}:${searchPath}`;
-      command = [denied === "absolute" ? executable : filename];
+      command = [candidate === "absolute" ? executable : filename];
     }
     const wrapper = exec(shell, [mode, `tar() { return ${tarStatus}; }\n${script}`, wrapperName, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
-    const stderr = tarStatus ? "" : started + record;
+    const stderr = tarStatus ? "" : started + diagnostic + record;
     if (code === 0) await expect(wrapper).resolves.toEqual({ stdout, stderr });
     else await expect(wrapper).rejects.toMatchObject({ code, stdout, stderr });
   });
 });
-describe("stdout overflow", () => {
+describe("process capture overflow", () => {
   const launch = "reviewfn:exec:1\n";
   const writeLaunch = `writeSync(2, ${JSON.stringify(launch)})`;
   const writeOutput = "writeSync(1, 'x'.repeat(64))";
   it.each([
-    { order: "launch record first", writes: `${writeLaunch}; ${writeOutput};`, stderr: launch },
-    { order: "stdout first", writes: `${writeOutput}; setTimeout(() => ${writeLaunch}, 1_000);`, stderr: "" },
-  ])("counts discarded stdout bytes with $order", async ({ writes, stderr }) => {
+    { order: "launch record first", writes: `${writeLaunch}; ${writeOutput};`, stderr: launch, stdoutBytes: 64 },
+    { order: "stdout first", writes: `${writeOutput}; setTimeout(() => ${writeLaunch}, 1_000);`, stderr: "", stdoutBytes: 64 },
+    { order: "launch record in an oversized stderr chunk", writes: `writeSync(2, ${JSON.stringify(launch)} + 'x'.repeat(64));`, stderr: launch, stdoutBytes: 0 },
+  ])("keeps the launch prefix and counts discarded stdout with $order", async ({ writes, stderr, stdoutBytes }) => {
     const script = `const {writeSync} = require('node:fs'); ${writes}`;
     const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 5_000, 32, undefined, Buffer.byteLength(launch));
-    expect(result).toMatchObject({ stderr, stdout: "", stdoutBytes: 64, timedOut: false, outputLimited: true });
+    expect(result).toMatchObject({ stderr, stdout: "", stdoutBytes, timedOut: false, outputLimited: true });
   });
 });
 it("classifies non-UTF-8 output as interrupted capture", async () => {
@@ -129,6 +144,7 @@ it.each([
     } });
     const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
     expect(receipt.terminal).toEqual(absent ? { status: "completed", exitCode: 0 } : { status: "crashed", reason: "cleanup" });
+    expect(receipt.cleanup).toEqual(absent ? undefined : { container: "unconfirmed" });
     expect("stdout" in receipt || "stderr" in receipt).toBe(absent);
     expect(calls.at(-1)?.args.slice(0, 2)).toEqual(["rm", "--force"]);
     expect(warn).toHaveBeenCalledTimes(warnings);

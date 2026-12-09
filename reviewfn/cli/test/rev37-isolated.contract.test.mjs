@@ -33,7 +33,8 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.ok(create.budget > Buffer.byteLength(createWarning));
   assert.deepEqual(attach.args, ["start", "--attach", name]);
   assert.equal(attach.timeout, policy.limits.testTimeoutMs);
-  assert.equal(attach.budget, policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\n"));
+  assert.ok(attach.budget >= policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\nreviewfn:exit:255\n"));
+  assert.ok(attach.budget <= policy.limits.maxOutputBytes + 128);
   assert.deepEqual(inspect.args, ["inspect", "--type=container", "--format", "{{json .State}}", name]);
   assert.deepEqual(logs.args, ["logs", name]);
   assert.equal(logs.budget, attach.budget);
@@ -57,6 +58,16 @@ for (const exitCode of [1, 7, 124, 125, 126, 127, 137, 200, 255]) {
   });
 }
 
+for (const [exitCode, childRecord] of [[124, "reviewfn:signal:SIGKILL\n"], [127, "reviewfn:exec:0:ENOENT\n"]]) {
+  test(`retains a child diagnostic resembling a failure record for exit ${exitCode}`, async () => {
+    const fixture = isolatedFixture({ execution: {
+      exitCode, stdout: "", stderr: `reviewfn:exec:1\n${childRecord}reviewfn:exit:${exitCode}\n`,
+    } });
+    await assertCompleted(fixture, exitCode);
+    assert.deepEqual([...fixture.retained.values()], [Buffer.from(""), Buffer.from(childRecord)]);
+  });
+}
+
 const failureCases = [
   ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
@@ -74,7 +85,12 @@ const failureCases = [
   ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:ENOENT\n" } }, { status: "not-run", reason: "missing-command" }],
   ["non-executable command", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:EACCES\n" } }, { status: "not-run", reason: "launch-failed" }],
   ["child signal", { execution: { exitCode: 124, stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\n" } }, { status: "crashed", reason: "signal" }],
-  ["child signal with trailing descendant output", { execution: { exitCode: 124, stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\nlate log\n" } }, { status: "crashed", reason: "signal" }],
+  ["missing command under a one-byte budget", { maxOutputBytes: 1, execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:ENOENT\n" } }, { status: "not-run", reason: "missing-command" }],
+  ["child signal under a one-byte budget", { maxOutputBytes: 1, execution: { exitCode: 124, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\n" } }, { status: "crashed", reason: "signal" }],
+  ["child signal with trailing descendant output", { execution: { exitCode: 124, stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\nlate log\n" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["confirmed exit without supervisor terminal", { execution: { exitCode: 137, stderr: "reviewfn:exec:1\n" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["terminal record disagrees with daemon-confirmed exit", { execution: { exitCode: 0, stderr: "reviewfn:exec:1\nreviewfn:exit:1\n" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["terminal record followed by a newline", { execution: { exitCode: 0, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n\n" } }, { status: "crashed", reason: "interrupted-capture" }],
   ["interrupted capture", { execution: { incompleteCapture: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["attach exit disagrees with the daemon", { execution: { exitCode: 1 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["high attach exit disagrees with the daemon", { execution: { exitCode: 137 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -94,10 +110,11 @@ const failureCases = [
   ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
 ];
-async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm") {
+async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm", cleanup) {
   const { request, host, store, cleaned, owned, calls } = fixture;
   const receipt = await new LocalIsolatedExecutionAdapter(artifactStore, host).runGate(request);
   assert.deepEqual(receipt.terminal, terminal);
+  assert.deepEqual(receipt.cleanup, cleanup);
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
   assert.equal("stdout" in receipt || "stderr" in receipt, false);
   assert.deepEqual(cleaned, [owned]);
@@ -147,17 +164,32 @@ for (const absent of [false, true]) {
   });
 }
 
-for (const timedOut of [true, false]) {
-  test(`warns once and withholds proof after three failed removals (timeout=${timedOut})`, async t => {
+for (const [name, options, terminal] of [
+  ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
+  ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
+  ["create exception", { setup: { create: new Error("fixture create error") } }, { status: "not-run", reason: "setup" }],
+  ["attach exception", { execution: new Error("fixture attach error") }, { status: "not-run", reason: "setup" }],
+  ["completed capture", {}, { status: "crashed", reason: "cleanup" }],
+]) {
+  test(`flags unconfirmed container removal after ${name}`, async t => {
     const warnings = t.mock.method(console, "warn", () => {});
     const fixture = isolatedFixture({
-      execution: { timedOut },
-      setup: { rm: { timedOut: true, exitCode: null } },
+      ...options,
+      setup: { ...options.setup, rm: { timedOut: true, exitCode: null } },
     });
-    await assertNoProof(fixture, fixture.store, timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup" });
+    await assertNoProof(fixture, fixture.store, terminal, "rm", { container: "unconfirmed" });
     assert.equal(fixture.retained.size, 0);
     const name = assertCleanupAttempts(fixture, 3);
     assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`ReviewFn could not remove isolated gate container ${name}.`]]);
+  });
+}
+
+for (const timedOut of [true, false]) {
+  test(`flags archive cleanup failure without proof (timeout=${timedOut})`, async () => {
+    const fixture = isolatedFixture({ execution: { timedOut }, archiveCleanupError: new Error("fixture archive cleanup error") });
+    const terminal = timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup" };
+    await assertNoProof(fixture, fixture.store, terminal, "rm", { archive: "failed" });
+    assert.equal(fixture.retained.size, 0);
   });
 }
 
