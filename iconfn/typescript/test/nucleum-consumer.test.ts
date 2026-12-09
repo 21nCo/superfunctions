@@ -15,6 +15,8 @@ function checkConsumerTypes(project: string) {
   writeFileSync(variants, [
     'import { Heart } from "./react/index.js";',
     'import { Icon } from "./sprite/Icon.js";',
+    'void <Heart variant="duotone" />;',
+    'void <Icon name="heart" hoverVariant="duotone" />;',
     "// @ts-expect-error Heart only provides its duotone variant.",
     'void <Heart variant="micro" />;',
     "// @ts-expect-error The sprite wrapper must also reject Bookmark-only variants for Heart.",
@@ -70,7 +72,7 @@ it("combines logical names, set selection, interaction and secondary paint in a 
     const legacy = join(project, "legacy.config.json");
     writeFileSync(legacy, JSON.stringify({ icons: ["lucide:heart"], targets: [{ framework: "svg", outDir: "legacy" }] }));
     await generate(legacy);
-    expect(read("legacy/LucideHeart.svg")).toContain('<path d="M2 2h12v10l-6 2-6-2z" fill="currentColor"/>');
+    expect(read("legacy/LucideHeart.svg")).toContain('<path d="M8 14 2 8Q0 2 5 2l3 3 3-3q5 0 3 6Z" fill="currentColor"/>');
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

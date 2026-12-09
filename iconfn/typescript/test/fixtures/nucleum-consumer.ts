@@ -19,7 +19,7 @@ export function createNucleumConsumer(project: string) {
   } });
   fixtureSet(project, "lucide", "ISC", { icons: {
     bookmark: { body: '<rect width="16" height="24" fill="currentColor"/>' },
-    heart: { body: solid },
+    heart: { body: '<path d="M8 14 2 8Q0 2 5 2l3 3 3-3q5 0 3 6Z" fill="currentColor"/>' },
   } });
   fixtureSet(project, "solar", "MIT", { width: 16, height: 16, icons: {
     "heart-bold-duotone": { body: `<g fill="currentColor" opacity=".5">${secondary}/></g>${primary} fill="currentColor"/>` },
