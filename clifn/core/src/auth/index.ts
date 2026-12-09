@@ -33,8 +33,8 @@ export interface CliAuthOptions {
   promptDevice?: (prompt: DevicePrompt) => void;
   openBrowser?: (url: string) => void | Promise<void>;
   /** Report incomplete revocation or outstanding native keychain cleanup during login
-   * or token retrieval. Outstanding grants (including unreadable keychain sessions)
-   * and native keys are saved for retry. Login reports each distinct warning at most once.
+   * or token retrieval. Saved outstanding grants and native keys are kept for retry.
+   * Login reports each distinct warning at most once.
    * Defaults to stderr. Logout reports failures by throwing. */
   onRevocationWarning?: (warning: CliAuthError) => void;
   /** Resolve account identity with the app's authenticated account API.
@@ -121,8 +121,17 @@ async function revokeGrant(
   fetcher: typeof fetch,
   grant: CleanupGrant,
   endpointsFor: (issuer: string) => Promise<OAuthEndpoints>,
+  protectedGrant?: CleanupGrant,
 ) {
   const { issuer, clientId, accessToken, refreshToken, cleanupBearers = [] } = grant;
+  const sharedRefreshToken = protectedGrant?.issuer === issuer && protectedGrant.clientId === clientId &&
+    protectedGrant.refreshToken === refreshToken;
+  const protectedBearers = [...(protectedGrant?.cleanupBearers ?? [])];
+  if (protectedGrant?.accessToken) {
+    const { issuer, clientId, accessToken } = protectedGrant;
+    protectedBearers.push({ issuer, clientId, accessToken });
+  }
+  const isProtected = (bearer: CleanupBearer) => protectedBearers.some((saved) => sameBearer(saved, bearer));
   let warning: RevocationWarning | undefined;
 
   async function revoke(issuer: string, clientId: string, token: string, hint: "access_token" | "refresh_token") {
@@ -142,14 +151,15 @@ async function revokeGrant(
   }
 
   const remaining: CleanupGrant = { issuer, clientId };
-  if (refreshToken && !await revoke(issuer, clientId, refreshToken, "refresh_token")) {
+  if (refreshToken && !sharedRefreshToken && !await revoke(issuer, clientId, refreshToken, "refresh_token")) {
     remaining.refreshToken = refreshToken;
   }
-  if (accessToken && !await revoke(issuer, clientId, accessToken, "access_token")) {
+  if (accessToken && !isProtected({ issuer, clientId, accessToken }) &&
+      !await revoke(issuer, clientId, accessToken, "access_token")) {
     remaining.accessToken = accessToken;
   }
   for (const bearer of cleanupBearers) {
-    if (!await revoke(bearer.issuer, bearer.clientId, bearer.accessToken, "access_token")) {
+    if (!isProtected(bearer) && !await revoke(bearer.issuer, bearer.clientId, bearer.accessToken, "access_token")) {
       (remaining.cleanupBearers ??= []).push(bearer);
     }
   }
@@ -196,9 +206,8 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     client: OAuthClient,
     scopes: string[],
     buildSession: (tokens: OAuthTokens) => Session,
-    reportCleanup: ReportCleanup,
     previousRefreshToken?: string,
-  ): Promise<{ id?: string; session?: Session; error?: unknown }> {
+  ): Promise<{ id?: string; session?: Session; error?: unknown; unstaged?: CleanupGrant }> {
     let session: Session | undefined;
     let error: unknown;
     try {
@@ -215,16 +224,19 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       try {
         return { id: await write(), error: storageError };
       } catch {
-        reportCleanup(new CliAuthError("revocation_unavailable", "The exchanged OAuth credentials could not be saved for cleanup."));
-        return { error: storageError };
+        const { issuer, clientId, accessToken, refreshToken } = grant;
+        return { error: storageError, unstaged: { issuer, clientId, accessToken, refreshToken } };
       }
     }
   }
 
   async function revokeStagedGrants(
     ids: string[],
-    protectedGrant?: CleanupGrant,
-    known?: { issuer: string; endpoints: OAuthEndpoints },
+    { protectedGrant, known, previous }: {
+      protectedGrant?: CleanupGrant;
+      known?: { issuer: string; endpoints: OAuthEndpoints };
+      previous?: { id?: string; session?: Session };
+    } = {},
   ) {
     const discoveries = new Map<string, Promise<OAuthEndpoints>>();
     if (known) discoveries.set(known.issuer, Promise.resolve(known.endpoints));
@@ -239,25 +251,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     let warning: RevocationWarning | undefined;
     for (const id of ids) {
       try {
-        const grant = await store.readStaged(id);
+        const { grant, wasActive } = await store.readStaged(id, previous?.id === id ? previous.session : undefined);
         if (!grant) {
+          if (wasActive) warning = "revocation_unavailable";
           await store.saveStaged(id);
           continue;
         }
-        const { issuer, clientId } = grant;
-        if (protectedGrant?.issuer === issuer && protectedGrant.clientId === clientId) {
-          if (grant.refreshToken === protectedGrant.refreshToken) grant.refreshToken = undefined;
-        }
-        if (protectedGrant) {
-          const protectedBearers = [...(protectedGrant.cleanupBearers ?? [])];
-          if (protectedGrant.accessToken) protectedBearers.push({
-            issuer: protectedGrant.issuer, clientId: protectedGrant.clientId, accessToken: protectedGrant.accessToken,
-          });
-          const isProtected = (bearer: CleanupBearer) => protectedBearers.some((saved) => sameBearer(saved, bearer));
-          if (grant.accessToken && isProtected({ issuer, clientId, accessToken: grant.accessToken })) grant.accessToken = undefined;
-          grant.cleanupBearers = grant.cleanupBearers?.filter((bearer) => !isProtected(bearer));
-        }
-        const outcome = await revokeGrant(fetcher, grant, endpointsFor);
+        const outcome = await revokeGrant(fetcher, grant, endpointsFor, protectedGrant);
         if (outcome.warning === "revocation_unavailable") warning = outcome.warning;
         else warning ??= outcome.warning;
         await store.saveStaged(id, outcome.remaining);
@@ -311,10 +311,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       const reported = new Set<string>();
       const handleExchange = (send: () => Promise<OAuthTokenExchange>) => withSessionWarnings(async (reportCleanup) => {
         const exchange = await send();
-        const { id, session, error } = await stageExchange(exchange, client, [...grant.scopes],
-          (tokens) => ({ ...client, ...tokens, account: null }), reportCleanup);
+        const { id, session, error, unstaged } = await stageExchange(exchange, client, [...grant.scopes],
+          (tokens) => ({ ...client, ...tokens, account: null }));
         let previous: Awaited<ReturnType<typeof loadForSessionChange>> = undefined;
         let previousRead = false;
+        let previousId: string | undefined;
         let priorEndpoints: OAuthEndpoints | undefined;
         try {
           previous = await loadForSessionChange();
@@ -350,19 +351,24 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(id, session);
           checkCancellation(signal);
           const retainPrevious = previous?.keychainUnreadable || (previousSession !== undefined && !shared);
-          await store.install(id, { retainPrevious, signal });
+          previousId = await store.install(id, { retainPrevious, signal });
         } catch (loginError) {
-          if (id) {
-            const warning = !previousRead || previous?.keychainUnreadable ? "revocation_unavailable" :
-              await revokeStagedGrants([id], previous?.session, { issuer, endpoints });
+          if (id || unstaged) {
+            let warning: RevocationWarning | undefined;
+            if (!previousRead || previous?.keychainUnreadable) warning = "revocation_unavailable";
+            else if (id) warning = await revokeStagedGrants([id], { protectedGrant: previous?.session, known: { issuer, endpoints } });
+            else if (unstaged) warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, previous?.session)).warning;
             if (warning) reportCleanup(new CliAuthError(
               warning, "The issuer could not revoke all credentials from the unsuccessful OAuth login.",
             ));
           }
-          throw loginError;
+          throw unstaged ? error : loginError;
         }
-        const warning = revocationError(await revokeStagedGrants(store.pendingIds(), session,
-          priorEndpoints && previous?.session ? { issuer: previous.session.issuer, endpoints: priorEndpoints } : { issuer, endpoints }));
+        const warning = revocationError(await revokeStagedGrants(store.pendingIds(), {
+          protectedGrant: session,
+          known: priorEndpoints && previous?.session ? { issuer: previous.session.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
+          previous: { id: previousId, session: previous?.session },
+        }));
         if (previous && !previous.session && !previous.keychainUnreadable) reportCleanup(unreadableSession());
         if (warning) reportCleanup(warning);
         return { account: session.account, scopes: session.scopes };
@@ -418,22 +424,29 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           }
           throw error;
         }
-        const { id, session: replacement, error } = await stageExchange({ data, requestedAt }, session, session.scopes,
+        const { id, session: replacement, error, unstaged } = await stageExchange({ data, requestedAt }, session, session.scopes,
           (tokens) => ({
             ...session, ...tokens,
             previousAccessTokenHash: tokens.accessToken === session.accessToken
               ? session.previousAccessTokenHash : tokenHash(session.accessToken),
-          }), reportCleanup, session.refreshToken);
+          }), session.refreshToken);
         try {
           if (error || !id || !replacement) throw error;
           await store.install(id);
         } catch (refreshError) {
+          let warning: RevocationWarning | undefined;
           if (id) {
             // The saved, unusable session still owns its earlier logout-only bearers.
             const { issuer, clientId, cleanupBearers } = session;
-            const warning = revocationError(await revokeStagedGrants([id], { issuer, clientId, cleanupBearers }, { issuer, endpoints }));
-            if (warning) reportCleanup(warning);
+            warning = await revokeStagedGrants([id], {
+              protectedGrant: { issuer, clientId, cleanupBearers },
+              known: { issuer, endpoints },
+            });
+          } else if (unstaged) {
+            warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, session)).warning;
           }
+          const cleanup = revocationError(warning);
+          if (cleanup) reportCleanup(cleanup);
           throw refreshError;
         }
         return replacement.accessToken;
@@ -447,13 +460,16 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           if (revoke === false) return store.clear({ pending: true });
           const stored = await loadForSessionChange();
           const missing = stored && !stored.session && !stored.keychainUnreadable;
+          let previousId: string | undefined;
           if (missing) await store.clear();
           else {
             // Disable token retrieval before the first remote revocation. Partial
             // outcomes can now keep only the remaining credentials in the journal.
-            await store.stageActive();
+            previousId = await store.stageActive();
           }
-          const pending = revocationError(await revokeStagedGrants(store.pendingIds()));
+          const pending = revocationError(await revokeStagedGrants(store.pendingIds(), {
+            previous: { id: previousId, session: stored?.session },
+          }));
           if (stored?.keychainUnreadable && pending?.code === "revocation_unavailable") {
             throw new CliAuthError(
               pending.code,

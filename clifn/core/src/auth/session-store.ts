@@ -18,6 +18,7 @@ interface StoredProfile {
 interface StagedGrant {
   id: string;
   profile: CredentialProfile;
+  wasActive?: true;
 }
 
 export interface CliAuthKeychain {
@@ -62,7 +63,8 @@ function readCleanupProfile(key: string): StoredProfile {
     if (active !== undefined && !isActiveProfile(active)) throw storeError();
     if (!Array.isArray(pending) || !pending.every((value): value is StagedGrant => {
       const entry = requireObject(value);
-      return typeof entry.id === "string" && isActiveProfile(entry.profile);
+      return typeof entry.id === "string" && isActiveProfile(entry.profile) &&
+        (entry.wasActive === undefined || entry.wasActive === true);
     }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
     const liveKeys = [active, ...pending.map(({ profile }) => profile)]
       .filter((profile) => profile?.backend === keychainBackend).map((profile) => profile?.key);
@@ -109,6 +111,10 @@ function storedGrant(value: string): CleanupGrant {
     throw storeError();
   }
   throw storeError();
+}
+
+function retiredGrant(profile: CredentialProfile): StagedGrant {
+  return { id: randomUUID(), profile, wasActive: true };
 }
 
 function storedSession(value: string): Session {
@@ -354,22 +360,28 @@ export function createSessionStore(
     async install(id: string, { retainPrevious = false, signal }: { retainPrevious?: boolean; signal?: AbortSignal } = {}) {
       const state = readState();
       const entry = stagedGrant(state, id);
+      const previous = retainPrevious && state.active ? retiredGrant(state.active) : undefined;
       state.pending = state.pending.filter((candidate) => candidate !== entry);
-      if (retainPrevious && state.active) state.pending.push({ id: randomUUID(), profile: state.active });
+      if (previous) state.pending.push(previous);
       else retire(state, state.active);
       state.active = entry.profile;
       await writeState(state, signal);
+      return previous?.id;
     },
     async stageActive() {
       const state = readState();
       if (!state.active) return;
-      const grant = { id: randomUUID(), profile: state.active };
+      const grant = retiredGrant(state.active);
       await writeState({ ...state, active: undefined, pending: [grant, ...state.pending] });
+      return grant.id;
     },
     pendingIds() { return readState().pending.map(({ id }) => id); },
-    async readStaged(id: string) {
+    async readStaged(id: string, cachedGrant?: CleanupGrant) {
       const entry = stagedGrant(readState(), id);
-      return readValue(entry.profile, storedGrant);
+      // The caller may already have read this session under the OAuth lock.
+      // A native entry can disappear independently of that lock.
+      const grant = cachedGrant ?? await readValue(entry.profile, storedGrant);
+      return { grant, wasActive: entry.wasActive };
     },
     saveStaged,
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
