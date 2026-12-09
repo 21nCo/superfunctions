@@ -46,6 +46,33 @@ afterEach(() => {
 });
 
 describe("iconfn check", () => {
+  it("credits both families when they share artwork used by a string prop", async () => {
+    file("src/app.tsx", "export const app = <Tile icon=\"test:shared\" />;");
+    const icons = ["Home", "Star"].map((name) => ({
+      name, default: "outline", variants: { outline: `test:${name.toLowerCase()}`, solid: "test:shared" },
+    }));
+    for (const entries of [icons, [...icons].reverse()]) {
+      configure({ icons: entries });
+      expect(await run("--json", "--unused-fail")).toBe(0);
+      expect(output()).toEqual({ missing: [], unused: [], unknown: [] });
+    }
+  });
+
+  it("checks family usage by logical name even when defaults are shared", async () => {
+    const path = "src/app.js";
+    configure({ icons: ["Bookmark", "Heart"].map((name) => ({
+      name, default: "outline", variants: { outline: "test:shared", solid: `test:${name.toLowerCase()}` },
+    })) });
+    file(path, "import { Bookmark } from '$lib/icons';\nimport { IconVariant } from '$lib/sprite';");
+    expect(await run("--json", "--unused-fail")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 2, kind: "import", name: "IconVariant" }],
+      unused: ["Heart"],
+      unknown: [],
+    });
+    expect(new Ajv().validate(cliSchema, output())).toBe(true);
+  });
+
   it.each(["ts", "tsx", "js", "jsx", "svelte"])("matches named index imports in %s", async (extension) => {
     const path = `src/app.${extension}`;
     const imports = [
@@ -382,6 +409,30 @@ ${source}
     });
   });
 
+  it("ignores ambient import-equals aliases while reporting genuinely unused icons", async () => {
+    file("src/icons.d.ts", "declare module 'icon-extension' { import icons = require('$lib/icons'); import * as related from '$lib/icons'; export type Names = keyof typeof icons | keyof typeof related; }");
+    file("src/app.tsx", "import { TestHouse } from '$lib/icons';");
+    expect(await run("--json", "--unused-fail")).toBe(1);
+    expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
+  });
+
+  it("recognizes static CommonJS specifiers and ignores the same calls under a shadow", async () => {
+    const path = "src/static-specifiers.ts";
+    file(path, [
+      "require('$lib/' + 'icons').TestHouse;",
+      "require(`$lib/icons`).TestArrow;",
+      "require('$lib/' + 'icons').Missing;",
+      "require('$lib/' + 'other').Unrelated;",
+      "function preview(require) { return require('$lib/' + 'icons').Shadowed; }",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [{ file: path, line: 3, kind: "import", name: "Missing" }],
+      unknown: [],
+      unused: ["test:star", "test:unused"],
+    });
+  });
+
   it("reports both TypeScript import-equals CommonJS namespace forms as unknown", async () => {
     const path = "src/import-equals.cts";
     configure({ check: { ...definitions.check, include: ["src/*.cts"] } });
@@ -455,6 +506,99 @@ ${source}
     ].join("\n"));
     expect(await run("--json", "--unused-fail")).toBe(0);
     expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 7, kind: "prop" }] });
+  });
+
+  it.each([
+    ["export const enum Flags { A }", true],
+    ["export enum Flags { A }", false],
+    ["export const enum Flags { A };", false],
+    ["export const enum Flags { A } export declare const runtime: string;", false],
+    ["export const enum Flags { A } declare const runtime: string;", false],
+    ["export const enum Flags { A } export declare namespace Types { export interface Marker {} }", true],
+  ])("accounts for optional TypeScript namespace emission with %s", async (declaration, ambiguous) => {
+    const path = "src/namespace-const-enum.tsx";
+    file(path, [
+      "const Tile = renderTile;",
+      "const summary = <Tile icon='test:house'/>;",
+      "namespace Preview {",
+      "  namespace Tile { " + declaration + " }",
+      "  const props = { icon: 'test:arrow' };",
+      "  export const view = <Tile {...props}/>;",
+      "}",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({
+      missing: [],
+      unknown: ambiguous ? [{ file: path, line: 6, kind: "prop" }] : [],
+      unused: ambiguous ? [] : ["test:arrow", "test:star", "test:unused"],
+    });
+  });
+
+  it("learns props from an optional namespace when checking a spread on the outer component", async () => {
+    const path = "src/outer-spread.tsx";
+    file(path, [
+      "const Tile = renderTile;",
+      "const summary = <Tile {...props}/>;",
+      "namespace Preview {",
+      "  namespace Tile { export const enum Flags { A } }",
+      "  export const view = <Tile icon='test:house'/>;",
+      "}",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unused: [], unknown: [{ file: path, line: 2, kind: "prop" }] });
+  });
+
+  it("accounts for conditional shadowing and type-only CommonJS wrappers", async () => {
+    const path = "src/commonjs-wrappers.ts";
+    file(path, [
+      "namespace Consumer {",
+      "  namespace require { export const enum Flags { A } }",
+      "  const { iconSizes } = require('$lib/' + 'sprite'); if (typeof require === 'function') require('$lib/' + 'icons').Possible;",
+      "}",
+      "(require('$lib/' + 'icons') as any).Missing;",
+      "require(('$lib/' + 'icons') as string).TestHouse;",
+      "(require as typeof require)('$lib/' + 'icons').AlsoMissing;",
+    ].join("\n"));
+    expect(await run("--json")).toBe(1);
+    expect(output()).toEqual({
+      missing: [
+        { file: path, line: 5, kind: "import", name: "Missing" },
+        { file: path, line: 7, kind: "import", name: "AlsoMissing" },
+      ],
+      unused: ["test:arrow", "test:star", "test:unused"],
+      unknown: [],
+    });
+  });
+
+  it.each([
+    "let TestHouse; (({ TestHouse } = require('$lib/' + 'icons')) as unknown);",
+    "let TestHouse; void (0, ({ TestHouse } = require('$lib/' + 'icons')));",
+    "let TestHouse; const last = (({ TestHouse } = require('$lib/' + 'icons')), 0);",
+    "let TestHouse; void ({ TestHouse } = require('$lib/' + 'icons'));",
+    "let TestHouse; void (enabled ? ({ TestHouse } = require('$lib/' + 'icons')) : null);",
+    "let TestHouse; false ?? ({ TestHouse } = require('$lib/' + 'icons'));",
+    "let TestHouse; for (({ TestHouse } = require('$lib/' + 'icons')); false;) {}",
+    "function render({ TestHouse } = require('$lib/' + 'icons')) { return TestHouse; }",
+  ])("keeps unused results for a named destructure in %s", async (source) => {
+    file("src/destructure.ts", source);
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
+  });
+
+  it("checks optional calls inside Svelte without treating reactive require as global", async () => {
+    const path = "src/svelte-optional.svelte";
+    linkFixturePackage(project, "svelte");
+    file(path, [
+      "<script module>",
+      "const { TestHouse } = require?.('$lib/' + 'icons');",
+      "</script>",
+      "<script>",
+      "$: require = lookup;",
+      "const unrelated = require('$lib/' + 'icons').Missing;",
+      "</script>",
+    ].join("\n"));
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
   });
 
   it("recognizes optional CommonJS loads of the configured specifier", async () => {

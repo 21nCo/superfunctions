@@ -7,6 +7,8 @@
   import InstallBar from "./InstallBar.svelte";
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
+  import { afterNavigate } from "$app/navigation";
+  import { selectTabFromHash, tabKeydown } from "./tab-keys";
 
   interface Props {
     site: RailsSite;
@@ -40,7 +42,15 @@
       ],
     }).replaceAll("<", "\\u003c")}<\/script>`,
   );
+  // Open the tab a saved #fragment names, on load and after each client-side page change.
+  // Scrolling is left to the browser and SvelteKit (see tab-anchors.ts).
+  afterNavigate(() => {
+    selectTabFromHash(location.hash);
+  });
 </script>
+
+<svelte:document onkeydown={tabKeydown} />
+<svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
 
 <svelte:head>
   <title>{pageTitle}</title>

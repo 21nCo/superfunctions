@@ -7,6 +7,7 @@ import {
   devAccountId,
   docsProducts,
   hasDocsPackage,
+  indexNowKey,
   normalizeEnvironment,
   parseProducts,
   repoRoot,
@@ -70,7 +71,7 @@ for (const productId of products) {
   if (product.kind === "next-static") {
     deployNextStatic(productId, docsDir, name);
   } else if (product.kind === "sveltekit-cloudflare") {
-    deploySvelteKitCloudflare(docsDir, name);
+    deploySvelteKitCloudflare(productId, docsDir, name);
   } else {
     throw new Error(`Unsupported docs deployment kind: ${product.kind}`);
   }
@@ -90,6 +91,14 @@ function writeIndexingHeaders(assetsDir) {
   const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   if (existing.includes(noindexRule)) return;
   fs.writeFileSync(file, `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${noindexRule}`);
+}
+
+// Live docs serve their IndexNow key at /docs/<key>.txt, so pings for /docs/* URLs verify.
+function writeIndexNowKey(assetsDir, product) {
+  if (environment !== "live") return;
+  const key = indexNowKey(product.hosts.live);
+  fs.mkdirSync(path.join(assetsDir, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(assetsDir, "docs", `${key}.txt`), `${key}\n`);
 }
 
 function buildDocs(product, docsDir, environment) {
@@ -150,6 +159,7 @@ function deployNextStatic(productId, docsDir, name) {
   }
 
   writeIndexingHeaders(stageDir);
+  writeIndexNowKey(stageDir, docsProducts[productId]);
 
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,
@@ -158,12 +168,13 @@ function deployNextStatic(productId, docsDir, name) {
   runWranglerDeploy(docsDir, wranglerConfig, name);
 }
 
-function deploySvelteKitCloudflare(docsDir, name) {
+function deploySvelteKitCloudflare(productId, docsDir, name) {
   const cloudflareOutputDir = path.join(docsDir, ".svelte-kit", "cloudflare");
   const workerEntry = path.join(cloudflareOutputDir, "_worker.js");
   assertFile(workerEntry, `SvelteKit Cloudflare build did not produce ${path.relative(repoRoot, workerEntry)}`);
   fs.writeFileSync(path.join(cloudflareOutputDir, ".assetsignore"), "_worker.js\n");
   writeIndexingHeaders(cloudflareOutputDir);
+  writeIndexNowKey(cloudflareOutputDir, docsProducts[productId]);
 
   const wranglerConfig = writeWranglerConfig(docsDir, {
     name,

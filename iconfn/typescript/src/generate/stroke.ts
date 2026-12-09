@@ -11,6 +11,27 @@ const paintServers = new Set(["linearGradient", "radialGradient"]);
 const nonRendering = new Set(["defs", "clipPath", "mask", "linearGradient", "radialGradient"]);
 const strokeLength = /^\+?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|px|cm|mm|q|in|pt|pc|em|ex|cap|ch|ic|lh|rem|rex|rcap|rch|ric|rlh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))?$/i;
 
+const singleDisplay = new Set([
+  "none", "contents", "inherit", "initial", "unset", "revert", "revert-layer",
+  "inline-block", "inline-table", "inline-flex", "inline-grid", "inline-grid-lanes",
+  "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-cell",
+  "table-column-group", "table-column", "table-caption", "ruby-base", "ruby-text",
+  "ruby-base-container", "ruby-text-container", "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
+]);
+const displayOutside = new Set(["block", "inline", "run-in"]);
+const displayInside = new Set(["flow", "flow-root", "table", "flex", "grid", "grid-lanes", "ruby", "math"]);
+
+function validDisplay(value: string): boolean {
+  const words = value.toLowerCase().split(/[ \t\r\n\f]+/);
+  if (words.length === 1 && singleDisplay.has(words[0])) return true;
+  const outside = words.filter((word) => displayOutside.has(word));
+  const inside = words.filter((word) => displayInside.has(word));
+  const listItem = words.includes("list-item");
+  return outside.length <= 1 && inside.length <= 1 &&
+    words.length === outside.length + inside.length + Number(listItem) &&
+    (!listItem || inside.length === 0 || inside[0] === "flow" || inside[0] === "flow-root");
+}
+
 function attribute(node: StrokeElement, name: string): string | undefined {
   return node.attributes.find(([key]) => key === name)?.[1];
 }
@@ -28,9 +49,11 @@ function presentationValue(node: StrokeElement, name: string) {
     if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== name) continue;
     const match = /^\s*([^!]+?)(\s*!\s*important)?\s*$/i.exec(declaration.slice(colon + 1));
     if (!match || !match[1].trim() || (important && !match[2])) continue;
+    const value = match[1].trim();
+    if (name === "display" && !validDisplay(value)) continue;
     // A length is a stroke width, even when written in the stroke declaration.
-    if (name === "stroke" && strokeLength.test(match[1].trim().replace(/^-/, ""))) continue;
-    inline = match[1].trim();
+    if (name === "stroke" && strokeLength.test(value.replace(/^-/, ""))) continue;
+    inline = value;
     important = match[2] !== undefined;
   }
   return inline ?? attribute(node, name)?.trim();

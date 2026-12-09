@@ -30,7 +30,8 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | Field | Meaning |
 | --- | --- |
 | `$schema` | Optional schema URL for editor validation and completion. |
-| `icons` | Icon references in `prefix:name` form, or objects with `icon` and `name` to assign a PascalCase component name. |
+| `icons` | Exact references in `prefix:name` form, named icons with `icon` and `name`, style families with `name`, `default`, and `variants`, or logical names with only `name`. |
+| `iconSets` | App-defined artwork `mappings`, a `selected` set, a `default` set, and optional per-icon `overrides`. |
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
@@ -157,7 +158,7 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports and re-exports, direct named CommonJS accesses and destructuring,
+named index imports and re-exports, direct named CommonJS accesses and destructuring for static string specifiers,
 and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
@@ -173,13 +174,15 @@ ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
 supported usages are ignored. A dynamic import of a configured specifier is
 unknown, including a specifier formed from string literals. A TypeScript
-`import icons = require(...)` is also unknown for a configured specifier.
+`import icons = require(...)` is unknown for a configured specifier in executable TypeScript.
+Imports in ambient declarations are ignored.
 A spread can
 be unknown when another tag using the same component binding in the same file
 explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
-default and also fail with `--unused-fail`. When a name cannot be resolved
+reference, or by family name for a style family. Unused icons also fail with
+`--unused-fail`. When a name cannot be resolved
 statically, the check reports an unknown usage and avoids claiming icons are
 unused. Pass `--config path` to select a config. `--json` returns `missing`,
 `unused` and `unknown` using the published CLI schema. Missing and unknown
@@ -212,6 +215,85 @@ Instances within one Svelte root get distinct IDs automatically. If you combine
 independently server-rendered roots in one document, pass a distinct `idNamespace`
 prop to the icons with SVG IDs in each root. Use the same value on the server and
 client, for example `idNamespace="sidebar"` for icons in the sidebar root.
+
+## App icon names
+
+Use a name-only entry to keep the same component import or sprite name when
+changing sets. IconFn looks up the name in `overrides`, then the `selected`
+set, then the `default` set. Both sets must be declared in `mappings`.
+Each mapping supplies an exact reference or a style family with `default`
+and `variants`. A winning entry supplies the entire icon or family.
+
+```json
+{
+  "icons": [{ "name": "Bookmark" }, "lucide:house"],
+  "iconSets": {
+    "selected": "solar",
+    "default": "lucide",
+    "mappings": {
+      "lucide": { "Bookmark": "lucide:bookmark" },
+      "solar": { "Bookmark": "solar:bookmark-outline" }
+    }
+  },
+  "targets": [{ "framework": "react", "outDir": "src/icons" }]
+}
+```
+
+Change `selected` and rerun `iconfn generate` to update the artwork, lock and
+license files. Exact entries such as `lucide:house` keep their configured
+references. If a logical name has no mapping, generation reports the name
+and its position in `icons`.
+
+In the SDK, `loadConfig` exposes resolved entries through the existing
+`IconFnConfig` type. Use `loadDeclaredConfig` to read the original names and
+set mappings as `DeclaredIconFnConfig`.
+
+## Style families
+
+Name a family once and map each supported style to its exact local icon ID.
+The default must be a key in `variants`.
+
+```json
+{
+  "name": "Bookmark",
+  "default": "outline",
+  "variants": {
+    "outline": "ph:bookmark",
+    "solid": "ph:bookmark-fill",
+    "duotone": "ph:bookmark-duotone"
+  }
+}
+```
+
+React and Svelte generate one `Bookmark` component that accepts the family's
+typed `variant` prop. Use `<Bookmark variant="solid" />` for the filled artwork
+or omit `variant` for the default. The sprite wrappers accept the same variant
+with `<Icon name="bookmark" variant="solid" />`. All variants share one sheet.
+
+For an icon directly inside a native `button`, set `hoverVariant` to preview
+artwork on mouse hover or keyboard focus. Set `activeVariant` for a held press
+or `aria-pressed="true"` on the button. The active artwork takes precedence, and
+the base artwork is used at rest. React, Svelte, and both sprite wrappers use
+the same props. Load the generated `iconfn-interaction.css` once from any of
+these targets, for example by importing it in the app entry point. The CSS
+swaps states immediately, keeps the button's existing accessible name, and
+shares the same generated sprite.
+If the app defines a CSS layer order, list `iconfn-layout` before any layers
+that set icon widths, heights, or aspect ratios.
+
+The default symbol keeps the plain ID `bookmark`. Other symbols use IDs such
+as `bookmark--solid`, with the viewBox taken from that variant's artwork.
+The standalone SVG target exports the default artwork. Every variant is
+included in the pin and license manifests.
+
+## Duotone secondary color
+
+For supported Phosphor duotone and Solar bold/line duotone artwork, set
+`--iconfn-secondary-color` on an icon or an ancestor to change only its
+secondary layer. The fallback follows the icon's existing paint, and the artwork
+keeps its original opacity. This works on exact entries and style families, including
+same-origin external sprites. Artwork outside the supported set structures
+keeps its authored paint.
 
 ## SVG sprites
 
@@ -276,9 +358,14 @@ directory. Use a separate folder for generated output. Icon names come from
 filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names.
 An invalid SVG filename stops generation and reports a suggested name. It skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
-If a file contains an embedded stylesheet, generation stops before writing
-output and names the file. Inline its styles directly on the SVG elements
-before importing. IconFn accepts declarations that the importer can preserve
+A root-level `<style>` can set `fill` and `stroke` using a single type, class,
+or ID selector or a compound such as `path.mark.highlight`. Rules honor
+specificity and source order. Inline declarations take precedence. Use
+named colors, hex colors, `currentColor`, `inherit`, or `none`. Inline any
+stylesheet using combinators, attribute selectors, selector lists, at-rules,
+or other unsupported CSS before importing.
+Comments inside an overlapping inline paint declaration are unsupported.
+IconFn accepts declarations that the importer can preserve
 as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
 attribute directly. CSS escapes, `all` resets and `!important` declarations
