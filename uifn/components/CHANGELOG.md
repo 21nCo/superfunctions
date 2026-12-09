@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.0.15
 
 - Add `Select.Native`, a native `<select>` part for system pickers.
