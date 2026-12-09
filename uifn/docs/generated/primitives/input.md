@@ -114,12 +114,14 @@ Stable data attributes:
 
 CSS variables:
 
+- `--uifn-color-text-disabled` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
 - `--uifn-component-bg` (shared)
 - `--uifn-component-bg-muted` (shared)
 - `--uifn-component-border` (shared)
 - `--uifn-component-border-strong` (shared)
+- `--uifn-component-border-width` (shared)
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
@@ -129,9 +131,20 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-control-gap-md` (shared)
 - `--uifn-control-padding-block` (shared)
 - `--uifn-control-padding-inline` (shared)
+- `--uifn-control-size-md` (shared)
+- `--uifn-disabled-control-bg` (shared)
+- `--uifn-motion-duration-fast` (shared)
+- `--uifn-motion-easing-standard` (shared)
 - `--uifn-shape-control-radius` (shared)
+- `--uifn-space-2` (shared)
+- `--uifn-space-3` (shared)
+- `--uifn-styled-controls-gap` (shared)
+- `--uifn-styled-controls-padding-block` (shared)
+- `--uifn-styled-controls-padding-inline` (shared)
+- `--uifn-styled-controls-size` (shared)
 
 ## Package install
 

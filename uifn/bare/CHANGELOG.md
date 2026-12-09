@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23
+
+- Align the front-door package with the core and registry versions.
+
 ## 0.0.22
 
 - Update exact UIfn package versions for the new theme color roles.
