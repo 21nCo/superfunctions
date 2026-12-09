@@ -212,5 +212,6 @@ export type {
   LegacyGrantClassification,
   LegacyGrantClassificationResult,
   QualifiedRecordGrantIdentity,
+  ReadLegacyGrantClassificationOptions,
 } from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

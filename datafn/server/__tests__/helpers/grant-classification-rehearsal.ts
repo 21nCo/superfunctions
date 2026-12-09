@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import type { Adapter } from "@superfunctions/db";
+import type { Adapter, RawSqlValue } from "@superfunctions/db";
 import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
@@ -27,15 +27,36 @@ export async function loadGrant(db: Adapter, id: string, namespace = grantNamesp
   return row;
 }
 
+export async function seedLegacyGrant(
+  db: Adapter,
+  id: string,
+  resourceId: string,
+  grantedAt: number,
+  storageFields: Partial<Record<"__ns" | "tenant_key" | "resource_region", RawSqlValue>> = {},
+): Promise<void> {
+  const row = {
+    id, resource_type: "notes", resource_ns: grantNamespace, resource_id: resourceId,
+    principal_id: recipient.principalId, level: "viewer", grant_kind: "record",
+    source_ref: null, granted_by: "user:owner", granted_at: grantedAt, revoked_at: null,
+    ...storageFields,
+  };
+  const fields = Object.keys(row);
+  await db.rawSql!.execute(
+    `INSERT INTO ${GLOBAL_PERMISSIONS_TABLE} (${fields.join(", ")}) VALUES (${fields.map(() => "?").join(", ")})`,
+    Object.values(row),
+  );
+}
+
 /** The dialect fixture seeds grants a and b, then applies the additive ALTER. */
 export async function rehearseInterruptedGrantClassification({
-  db, retryDb = db, editSecondGrant, editedFields, grantedAt,
+  db, retryDb = db, editSecondGrant, editedFields, grantedAt, rowLevelNamespace,
 }: {
   db: Adapter;
   retryDb?: Adapter;
   editSecondGrant: () => Promise<void>;
   editedFields: GrantRow;
   grantedAt: number;
+  rowLevelNamespace?: ClassifyLegacyGrantIdentitiesOptions["rowLevelNamespace"];
 }): Promise<void> {
   const namespace = grantNamespace;
   const proof = proveGrantRecipient();
@@ -44,9 +65,9 @@ export async function rehearseInterruptedGrantClassification({
     identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId } },
   });
   const classify = (adapter: Adapter, verifyRecipients = proof, dryRun = false) =>
-    classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun });
-  const read = async (adapter: Adapter, id: string) =>
-    readLegacyGrantClassification(await loadGrant(adapter, id), namespace);
+    classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun, rowLevelNamespace });
+  const read = async (adapter: Adapter, id: string, wrappedRow = false) =>
+    readLegacyGrantClassification(await loadGrant(adapter, id), namespace, { rowLevelNamespace, wrappedRow });
 
   expect((await classify(db, proof, true)).map(({ outcome }) => outcome)).toEqual(["planned", "planned"]);
   expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });
@@ -54,7 +75,7 @@ export async function rehearseInterruptedGrantClassification({
     if (row.id === "b") throw new Error("interrupted");
     expect(row.grantedAt).toBe(grantedAt);
   }))).rejects.toThrow("interrupted");
-  expect(await read(retryDb, "a")).toEqual(qualified("note-1"));
+  expect(await read(retryDb, "a", retryDb !== db)).toEqual(qualified("note-1"));
 
   expect(await classify(retryDb, proveGrantRecipient(async (row) => {
     if (row.id === "b") await editSecondGrant();

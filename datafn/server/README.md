@@ -841,20 +841,26 @@ Existing PostgreSQL and SQLite SPV2 installations can add the nullable
 Drizzle migration. Apply the schema migration once before using the updated
 Drizzle table mapping. V1-only installations first need canonical SPV2 rows.
 
-Use `classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun })`
-from server-side migration code. The verifier supplies recipient identities
+Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, verifyRecipients, dryRun })`
+from server-side migration code. Pass the effective row-level namespace policy.
+The default scans the `__ns` partition. Supply the adapter's discriminator field
+as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
+without row-level partitioning, which scans by `resourceNs` instead.
+The verifier supplies recipient identities
 from authoritative evidence about the exact historical grant passed to it.
 The grant's resource namespace and a matching directory name alone are
 insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
-a visible storage partition mismatch, wildcard or inherited scope, and
-unsupported levels are classified for quarantine.
+a grant stored in a partition other than its resource namespace, wildcard or
+inherited scope, and unsupported levels are classified for quarantine.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was
 read. After an interruption or concurrent edit, rerun the sweep and verify
 the evidence against the current row snapshot.
-Pass a complete stored row and the server-selected read namespace to
-`readLegacyGrantClassification(row, namespace)`. Partial rows and stale markers
-read as unclassified. Existing authorization continues to use the legacy lookup
-until the qualified cutover.
+Pass the complete stored row, the server-selected read namespace and the same
+`rowLevelNamespace` policy to `readLegacyGrantClassification(row, namespace, options)`.
+Set `wrappedRow: true` only for a complete read through the matching wrapper,
+which strips the discriminator after enforcing it. Partial rows and stale
+markers read as unclassified. Existing authorization continues to use the
+legacy lookup until the qualified cutover.

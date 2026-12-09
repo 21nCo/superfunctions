@@ -25,6 +25,7 @@ import {
   loadGrant,
   proveGrantRecipient,
   rehearseInterruptedGrantClassification,
+  seedLegacyGrant,
 } from "../helpers/grant-classification-rehearsal.js";
 import {
   allTables,
@@ -107,20 +108,19 @@ export function describeDrizzleSqliteConformance(
     const count = async (table: string) =>
       Number((await harness.all(`SELECT count(*) AS n FROM "${table}"`))[0]?.n ?? 0);
 
+    async function createLegacyGrantStore() {
+      await harness.exec(createTableStatements([legacyGrantTable]));
+      return drizzleAdapter({ db: harness.db, dialect: "sqlite" });
+    }
+
     it("rehearses additive grant classification and retries guarded writes", async () => {
       const model = GLOBAL_PERMISSIONS_TABLE;
       const namespace = grantNamespace;
-      await harness.exec([
-        ...createTableStatements([legacyGrantTable]),
-        `INSERT INTO ${model}
-          (__ns, id, resource_type, resource_ns, resource_id, principal_id, level, grant_kind,
-           source_ref, granted_by, granted_at, revoked_at, resource_region) VALUES
-          ('org:owner', 'a', 'notes', 'org:owner', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL, NULL),
-          ('org:owner', 'b', 'notes', 'org:owner', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL, 'region:before'),
-          ('org:other', 'c', 'notes', 'org:other', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL, NULL)`,
-        ADD_GRANT_IDENTITY_SQL,
-      ]);
-      const db = drizzleAdapter({ db: harness.db, dialect: "sqlite" });
+      const db = await createLegacyGrantStore();
+      await seedLegacyGrant(db, "a", "note-1", 1, { __ns: namespace });
+      await seedLegacyGrant(db, "b", "note-2", 1, { __ns: namespace, resource_region: "region:before" });
+      await seedLegacyGrant(db, "c", "note-3", 1, { __ns: "org:other" });
+      await harness.exec([ADD_GRANT_IDENTITY_SQL]);
       const wrapped = wrapWithRowLevelNamespace(db, { enabled: true });
       await rehearseInterruptedGrantClassification({
         db,
@@ -150,21 +150,73 @@ export function describeDrizzleSqliteConformance(
       await harness.exec([`UPDATE ${model} SET resource_region = 'region:later' WHERE id = 'b'`]);
       expect(readLegacyGrantClassification(await loadGrant(db, "b"), namespace))
         .toEqual({ status: "unclassified" });
+      expect((await loadGrant(db, "c")).grantIdentity).toBeNull();
+    });
 
-      await harness.exec([`UPDATE ${model} SET resource_region = 'region:after', __ns = 'org:other' WHERE id = 'b'`]);
-      const misplaced = await loadGrant(db, "b");
-      expect(readLegacyGrantClassification(misplaced, namespace)).toEqual({ status: "unclassified" });
-      expect(readLegacyGrantClassification(await loadGrant(wrapped, "b", "org:other"), "org:other"))
-        .toEqual({ status: "unclassified" });
+    it("binds grant markers and guarded writes to a configured custom partition", async () => {
+      const db = await createLegacyGrantStore();
+      const namespace = grantNamespace;
+      const other = "org:other";
+      await seedLegacyGrant(db, "a", "note-1", 1, { __ns: namespace, tenant_key: namespace });
+      await harness.exec([ADD_GRANT_IDENTITY_SQL]);
+      const rowLevelNamespace = { enabled: true, columnName: "tenantPartition" };
+      const wrapped = wrapWithRowLevelNamespace(db, rowLevelNamespace);
+      const classify = (adapter: Adapter, sweepNamespace: string, verifyRecipients = proveGrantRecipient()) =>
+        classifyLegacyGrantIdentities(adapter, { namespace: sweepNamespace, rowLevelNamespace, verifyRecipients });
+      const read = (row: Record<string, unknown>, readNamespace: string, wrappedRow = false) =>
+        readLegacyGrantClassification(row, readNamespace, { rowLevelNamespace, wrappedRow });
+      const move = (partition: string) =>
+        db.rawSql!.execute(`UPDATE ${GLOBAL_PERMISSIONS_TABLE} SET tenant_key = ? WHERE id = 'a'`, [partition]);
+
+      expect(await classify(db, namespace)).toEqual([{ id: "a", status: "qualified", outcome: "written" }]);
+      const wrappedGrant = await loadGrant(wrapped, "a");
+      expect(wrappedGrant).not.toHaveProperty("tenantPartition");
+      expect(read(wrappedGrant, namespace, true)).toMatchObject({ status: "qualified" });
+      expect(read(wrappedGrant, namespace)).toEqual({ status: "unclassified" });
+      expect(await classify(db, namespace, proveGrantRecipient(() => move(other))))
+        .toEqual([{ id: "a", outcome: "changed" }]);
+
+      const misplaced = await loadGrant(db, "a");
+      expect(read(misplaced, namespace)).toEqual({ status: "unclassified" });
+      expect(read(misplaced, other)).toEqual({ status: "unclassified" });
+      expect(read(await loadGrant(wrapped, "a", other), other, true)).toEqual({ status: "unclassified" });
       const rejectProof = proveGrantRecipient(() => { throw new Error("Mismatched partition reached verifier"); });
-      expect(await classify(rejectProof)).toEqual([{ id: "b", status: "quarantined", outcome: "written" }]);
-      const { grantIdentity, ...unchangedGrant } = await loadGrant(db, "b");
+      expect(await classify(db, namespace, rejectProof)).toEqual([]);
+      expect(await classify(wrapped, other, rejectProof))
+        .toEqual([{ id: "a", status: "quarantined", outcome: "written" }]);
+      const { grantIdentity, ...unchangedGrant } = await loadGrant(db, "a");
       expect({ ...unchangedGrant, grantIdentity: misplaced.grantIdentity }).toEqual(misplaced);
-      expect(readLegacyGrantClassification({ ...unchangedGrant, grantIdentity }, "org:other"))
+      expect(read({ ...unchangedGrant, grantIdentity }, other)).toEqual({ status: "quarantined" });
+      for (const adapter of [db, wrapped]) {
+        expect(await classify(adapter, other, rejectProof))
+          .toEqual([{ id: "a", status: "quarantined", outcome: "unchanged" }]);
+      }
+      await move(namespace);
+      expect(read(await loadGrant(db, "a"), namespace)).toEqual({ status: "unclassified" });
+      expect(await classify(wrapped, namespace)).toEqual([{ id: "a", status: "qualified", outcome: "written" }]);
+      expect(read(await loadGrant(db, "a"), namespace)).toMatchObject({ status: "qualified" });
+    });
+
+    it("quarantines an empty grant id and qualifies later rows with partitioning disabled", async () => {
+      const db = await createLegacyGrantStore();
+      await seedLegacyGrant(db, "", "note-1", 1);
+      await seedLegacyGrant(db, "a", "note-2", 1);
+      await harness.exec([ADD_GRANT_IDENTITY_SQL]);
+
+      const policy = { rowLevelNamespace: false } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient((row) => expect(row.id).toBe("a")),
+      })).toEqual([
+        { id: "", status: "quarantined", outcome: "written" },
+        { id: "a", status: "qualified", outcome: "written" },
+      ]);
+      const valid = await loadGrant(db, "a");
+      expect(valid.__ns).toBeNull();
+      expect(readLegacyGrantClassification(valid, grantNamespace, policy)).toMatchObject({ status: "qualified" });
+      expect(readLegacyGrantClassification(await loadGrant(db, ""), grantNamespace, policy))
         .toEqual({ status: "quarantined" });
-      expect(await classify(rejectProof)).toEqual([{ id: "b", status: "quarantined", outcome: "unchanged" }]);
-      expect((await loadGrant(db, "b")).grantIdentity).toBe(grantIdentity);
-      expect((await loadGrant(db, "c", "org:other")).grantIdentity).toBeNull();
     });
 
     function insertTask(id: string, title: string, priority: number, extra: Json = {}) {

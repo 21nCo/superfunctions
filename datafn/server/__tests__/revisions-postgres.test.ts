@@ -18,7 +18,7 @@ import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js"
 import { executeTransaction } from "../src/execution/transact.js";
 import { ADD_GRANT_IDENTITY_SQL } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
-import { rehearseInterruptedGrantClassification } from "./helpers/grant-classification-rehearsal.js";
+import { rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -73,6 +73,7 @@ afterEach(async () => {
 
 it("rehearses an interrupted grant classification on PostgreSQL", async () => {
   const model = GLOBAL_PERMISSIONS_TABLE;
+  const grantedAt = 1_700_000_000_000;
   const grantTable = pgTable(model, {
     id: text("id").primaryKey(),
     resourceType: text("resource_type").notNull(),
@@ -93,17 +94,17 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
       resource_id text, principal_id text NOT NULL, level text NOT NULL, grant_kind text NOT NULL,
       source_ref text, granted_by text NOT NULL, granted_at bigint NOT NULL, revoked_at bigint
     );
-    INSERT INTO ${model} VALUES
-      ('a', 'notes', 'org:owner', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1700000000000, NULL),
-      ('b', 'notes', 'org:owner', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1700000000000, NULL);
   `);
-  await pg.exec(ADD_GRANT_IDENTITY_SQL);
   const db = drizzleAdapter({ db: drizzle(pg, { schema: { [model]: grantTable } }), dialect: "postgres" });
+  await seedLegacyGrant(db, "a", "note-1", grantedAt);
+  await seedLegacyGrant(db, "b", "note-2", grantedAt);
+  await pg.exec(ADD_GRANT_IDENTITY_SQL);
   await rehearseInterruptedGrantClassification({
     db,
     editSecondGrant: async () => { await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`); },
     editedFields: { level: "editor" },
-    grantedAt: 1_700_000_000_000,
+    grantedAt,
+    rowLevelNamespace: false,
   });
 }, PG_TIMEOUT_MS);
 

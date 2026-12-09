@@ -141,6 +141,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     await harness.db.create({ model, data: row, namespace: NAMESPACE });
     const result = await classifyLegacyGrantIdentities(harness.db, {
       namespace: NAMESPACE,
+      rowLevelNamespace: false,
       verifyRecipients: async () => (fixture.namespaces ?? ["org:east"])
         .map((namespace) => ({ namespace, principalId: fixture.principalId ?? row.principalId })),
     });
@@ -150,11 +151,13 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
       model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq", value: row.id }],
     });
     expect(persisted).toMatchObject(row);
-    expect(readLegacyGrantClassification(persisted, NAMESPACE)).toMatchObject({ status });
+    const read = (row: Record<string, unknown>) =>
+      readLegacyGrantClassification(row, NAMESPACE, { rowLevelNamespace: false });
+    expect(read(persisted)).toMatchObject({ status });
     if (fixture.verifyReadGuard) {
       const [version, snapshot] = JSON.parse(persisted.grantIdentity);
       const grantIdentity = JSON.stringify([version, snapshot, "org:east"]);
-      expect(readLegacyGrantClassification({ ...persisted, grantIdentity }, NAMESPACE))
+      expect(read({ ...persisted, grantIdentity }))
         .toEqual({ status: "quarantined" });
     }
   });

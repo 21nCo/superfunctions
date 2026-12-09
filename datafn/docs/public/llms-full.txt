@@ -17174,7 +17174,6 @@ Maps actors to their direct principal memberships within a namespace.
 | `principalId` | `text` | The principal group the actor belongs to (e.g. `"team:eng"`). |
 | `grantedAt` | `bigint` | Epoch milliseconds when the membership was created. |
 | `revokedAt` | `bigint` (nullable) | Epoch milliseconds when revoked, or `null` if active. |
-| `grantIdentity` | `text` (nullable) | Snapshot-bound classification for a legacy grant. Records a qualified recipient and record scope or a quarantine decision. |
 
 **Indexes:** unique on `(namespace, actorId, principalId)`, plus lookup indexes on `(namespace, actorId)`, `(namespace, principalId)`, and `(namespace, actorId, revokedAt)`.
 
@@ -17232,6 +17231,7 @@ All SPV2 permission grants are stored in a single global table: `__datafn_permis
 | `grantedBy` | `text` | Actor who created the grant (or `"system"`). |
 | `grantedAt` | `bigint` | Epoch milliseconds when the grant was created. |
 | `revokedAt` | `bigint` (nullable) | Epoch milliseconds when revoked, or `null` if active. |
+| `grantIdentity` | `text` (nullable) | Snapshot-bound classification for a legacy grant. Records a qualified recipient and record scope or a quarantine decision. |
 
 ### Indexes
 
