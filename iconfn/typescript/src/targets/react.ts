@@ -1,5 +1,6 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
+import { familyComponentData } from "./family.js";
 import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
@@ -17,45 +18,51 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
-  const withIds = instanceParts.length > 1;
+function component({ name, icon, license, instanceParts, tokenStroke, family }: PreparedIcon): string {
+  const styles = family && familyComponentData(family);
+  const withIds = styles?.hasIds ?? instanceParts.length > 1;
+  const hasTokenStroke = styles?.hasTokenStroke ?? tokenStroke;
+  const tokenWidth = styles ? "tokenWidth" : "strokeToken";
   return [
     header,
-    `// ${attribution(license)}`,
+    ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
     'import * as React from "react";',
     'import type { IconProps } from "./types.js";',
     "",
-    withIds
+    styles?.declaration ?? (withIds
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
-      : `const body = ${JSON.stringify(icon.body)};`,
+      : `const body = ${JSON.stringify(icon.body)};`),
+    ...(styles ? [`type Props = IconProps & { ${styles.prop} };`] : []),
     "",
     sizeLookup,
     strokeLookup,
     "",
-    "const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function renderIcon(",
-    '  { size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },',
+    `const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, ${styles ? "Props" : "IconProps"}>(function renderIcon(`,
+    `  { ${styles ? `variant = ${styles.default}, ` : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, ...props },`,
     "  ref,",
     ") {",
+    ...(styles ? [`  const selected = ${styles.selection};`] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
-      `  const body = bodyParts.join("iconfn-${name}-" + instance + "-");`,
-    ] : []),
+      `  const body = ${styles ? "selected.parts" : "bodyParts"}.join("iconfn-${name}-" + instance + "-");`,
+    ] : styles ? ["  const body = selected.parts[0];"] : []),
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
+    ...(styles && hasTokenStroke ? ["  const tokenWidth = selected.tokenStroke ? strokeToken : undefined;"] : []),
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
     "  return (",
     "    <svg",
     "      {...props}",
     "      ref={ref}",
     '      xmlns="http://www.w3.org/2000/svg"',
-    ...(icon.body.includes("xlink:href=") ? ['      xmlnsXlink="http://www.w3.org/1999/xlink"'] : []),
-    `      viewBox={props.viewBox ?? "0 0 ${icon.width} ${icon.height}"}`,
+    ...((styles?.hasXlink ?? icon.body.includes("xlink:href=")) ? ['      xmlnsXlink="http://www.w3.org/1999/xlink"'] : []),
+    `      viewBox={props.viewBox ?? ${styles ? "selected.viewBox" : `"0 0 ${icon.width} ${icon.height}"`}}`,
     "      width={width === undefined ? iconSize : width}",
     "      height={height === undefined ? iconSize : height}",
     "      stroke={strokeToken ? undefined : stroke}",
-    ...(tokenStroke ? [
-      "      strokeWidth={strokeToken ?? props.strokeWidth}",
-      `      style={strokeToken ? { ...props.style, "${strokeProperty}": strokeToken } as React.CSSProperties : props.style}`,
+    ...(hasTokenStroke ? [
+      `      strokeWidth={${tokenWidth} ?? props.strokeWidth}`,
+      `      style={${tokenWidth} ? { ...props.style, "${strokeProperty}": ${tokenWidth} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',

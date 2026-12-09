@@ -11,12 +11,19 @@ export interface GeneratedFile {
   contents: string;
 }
 
-export interface PreparedIcon {
-  name: string;
+export interface PreparedArtwork {
   icon: ResolvedIcon;
   instanceParts: readonly string[];
   tokenStroke: boolean;
   license: LicenseManifestEntry;
+}
+
+export interface PreparedIcon extends PreparedArtwork {
+  name: string;
+  family?: {
+    default: string;
+    variants: Record<string, PreparedArtwork>;
+  };
 }
 
 export type Emitter = (icons: readonly PreparedIcon[], options: Pick<IconFnConfig, "spriteUrl">) => GeneratedFile[];

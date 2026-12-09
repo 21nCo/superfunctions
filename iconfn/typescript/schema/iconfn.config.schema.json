@@ -19,6 +19,21 @@
               "icon": { "$ref": "#/definitions/iconReference" },
               "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
             }
+          },
+          {
+            "type": "object",
+            "required": ["name", "default", "variants"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+              "default": { "$ref": "#/definitions/variant" },
+              "variants": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": { "$ref": "#/definitions/variant" },
+                "additionalProperties": { "$ref": "#/definitions/iconReference" }
+              }
+            }
           }
         ]
       }
@@ -77,6 +92,7 @@
     }
   },
   "definitions": {
+    "variant": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
     "iconReference": {
       "type": "string",
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$"
