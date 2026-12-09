@@ -18,6 +18,10 @@ import {
   setSpv2MigrationRuntimeConfig,
 } from "../../migration/spv2.js";
 import {
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "../../migration/grant-identity.js";
+import {
   deferFailedShareCompensation,
   drainPermissionDirectoryOutbox,
   drainPermissionDirectorySync,
@@ -257,7 +261,10 @@ describe("share SPV2 mutation semantics", () => {
     ]);
   });
 
-  it("compensates exact failed grant state without transactions", async () => {
+  it.each([
+    { priorShare: false, case: "deletes a new grant" },
+    { priorShare: true, case: "restores a grant without restoring its older classification" },
+  ])("compensation without transactions $case", async ({ priorShare }) => {
     setSpv2MigrationRuntimeConfig({
       readMode: "dual",
       writeMode: "dual",
@@ -277,6 +284,20 @@ describe("share SPV2 mutation semantics", () => {
       id: "note:share-no-transaction",
       shareWith: { principalId: "user:partner" },
     };
+    if (priorShare) {
+      await mutation({
+        ...failedMutation,
+        version: 1,
+        operation: "share",
+        clientId: "share-no-transaction",
+        mutationId: "share-no-transaction-viewer",
+        shareWith: { ...failedMutation.shareWith, level: "viewer" },
+      });
+      await classifyLegacyGrantIdentities(db, {
+        namespace,
+        verifyRecipients: async () => [{ namespace: "org:recipient", principalId: "user:partner" }],
+      });
+    }
     const snapshot = await snapshotDatafnPermissionGrantBeforeShare(
       db,
       failedMutation,
@@ -291,6 +312,7 @@ describe("share SPV2 mutation semantics", () => {
       id: "note:share-no-transaction",
       shareWith: { principalId: "user:partner", level: "editor" },
     });
+    if (priorShare) await classifyLegacyGrantIdentities(db, { namespace });
     const expectedFailedCanonical = (await listGlobalGrants())[0];
     (db.capabilities.transactions as { supported: boolean }).supported = false;
     const transactionSpy = vi.spyOn(db, "transaction");
@@ -307,12 +329,23 @@ describe("share SPV2 mutation semantics", () => {
     );
 
     expect(transactionSpy).not.toHaveBeenCalled();
-    await expect(listGlobalGrants()).resolves.toEqual([]);
+    const grants = await listGlobalGrants();
+    if (priorShare) {
+      expect(readLegacyGrantClassification(snapshot.canonical!)).toMatchObject({ status: "qualified" });
+      expect(readLegacyGrantClassification(expectedFailedCanonical)).toEqual({ status: "quarantined" });
+      expect(grants).toEqual([expect.objectContaining({
+        level: "viewer",
+        grantIdentity: expectedFailedCanonical.grantIdentity,
+      })]);
+      expect(readLegacyGrantClassification(grants[0])).toEqual({ status: "unclassified" });
+    } else {
+      expect(grants).toEqual([]);
+    }
     await expect(db.findMany({
       model: getLegacyPermissionsTable("notes"),
       where: [],
       namespace,
-    })).resolves.toEqual([]);
+    })).resolves.toEqual(priorShare ? [expect.objectContaining({ level: "viewer" })] : []);
   });
 
   it("retries compensation directory reconciliation after a concurrent share", async () => {

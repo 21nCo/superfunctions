@@ -129,7 +129,7 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeShareLevel(value: unknown): Spv2ShareLevel | null {
+export function normalizeShareLevel(value: unknown): Spv2ShareLevel | null {
   if (value === "viewer" || value === "editor" || value === "owner") {
     return value;
   }

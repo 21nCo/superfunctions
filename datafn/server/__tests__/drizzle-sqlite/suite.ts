@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { toHono } from "@superfunctions/http-hono";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import type { Adapter } from "@superfunctions/db";
+import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
 import {
   ADD_GRANT_IDENTITY_SQL,
   classifyLegacyGrantIdentities,
@@ -108,26 +108,27 @@ export function describeDrizzleSqliteConformance(
         `INSERT INTO ${model}
           (__ns, id, resource_type, resource_ns, resource_id, principal_id, level, grant_kind,
            source_ref, granted_by, granted_at, revoked_at) VALUES
-          ('org:owner', 'a', 'notes', 'org:owner', '*', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
+          ('org:owner', 'a', 'notes', 'org:owner', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
           ('org:owner', 'b', 'notes', 'org:owner', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
           ('org:other', 'c', 'notes', 'org:other', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL)`,
         ADD_GRANT_IDENTITY_SQL,
       ]);
       const db = drizzleAdapter({ db: harness.db, dialect: "sqlite" });
-      const classify = (options: Partial<Parameters<typeof classifyLegacyGrantIdentities>[1]> = {}) =>
-        classifyLegacyGrantIdentities(db, {
+      const wrapped = wrapWithRowLevelNamespace(db, { enabled: true });
+      const classify = (options: Partial<Parameters<typeof classifyLegacyGrantIdentities>[1]> = {}, adapter = db) =>
+        classifyLegacyGrantIdentities(adapter, {
           namespace,
           verifyRecipients: async (row) => row.level === "viewer"
             ? [{ namespace: "org:recipient", principalId: "user:sam" }]
             : [],
           ...options,
         });
-      const read = async (id: string, rowNamespace = namespace) => {
-        const row = await db.findOne<Record<string, unknown>>({
+      const read = async (id: string, adapter = db, rowNamespace = namespace) => {
+        const row = await adapter.findOne<Record<string, unknown>>({
           model, namespace: rowNamespace, where: [{ field: "id", operator: "eq", value: id }],
         });
         if (!row) throw new Error(`Missing fixture grant ${id}`);
-        return readLegacyGrantClassification(row);
+        return readLegacyGrantClassification({ ...row, resourceRegion: "region:query" });
       };
 
       expect((await classify({ dryRun: true })).map(({ outcome }) => outcome)).toEqual(["planned", "planned"]);
@@ -139,9 +140,9 @@ export function describeDrizzleSqliteConformance(
           return [recipient];
         },
       })).rejects.toThrow("interrupted");
-      expect(await read("a")).toEqual({
+      expect(await read("a", wrapped)).toEqual({
         status: "qualified",
-        identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId: "*" } },
+        identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId: "note-1" } },
       });
 
       expect(await classify({
@@ -151,19 +152,32 @@ export function describeDrizzleSqliteConformance(
           }
           return [recipient];
         },
-      })).toEqual([
+      }, wrapped)).toEqual([
         { id: "a", status: "qualified", outcome: "unchanged" },
         { id: "b", outcome: "changed" },
       ]);
       expect(await read("b")).toEqual({ status: "unclassified" });
-      expect(await classify()).toEqual([
+      expect(await classify({ verifyRecipients: async () => [recipient] }, wrapped)).toEqual([
         { id: "a", status: "qualified", outcome: "unchanged" },
-        { id: "b", status: "quarantined", outcome: "written" },
+        { id: "b", status: "qualified", outcome: "written" },
       ]);
-      expect(await read("b")).toEqual({ status: "quarantined" });
-      await harness.exec([`UPDATE ${model} SET revoked_at = 2 WHERE id = 'a'`]);
+      expect(await read("b")).toEqual({
+        status: "qualified",
+        identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId: "note-2" } },
+      });
+      expect(await classify({
+        verifyRecipients: async (row) => {
+          if (row.id === "a") {
+            await harness.exec([`UPDATE ${model} SET revoked_at = 2 WHERE id = 'a'`]);
+          }
+          return [recipient];
+        },
+      })).toEqual([
+        { id: "a", outcome: "changed" },
+        { id: "b", status: "qualified", outcome: "unchanged" },
+      ]);
       expect(await read("a")).toEqual({ status: "unclassified" });
-      expect(await read("c", "org:other")).toEqual({ status: "unclassified" });
+      expect(await read("c", db, "org:other")).toEqual({ status: "unclassified" });
     });
 
     function insertTask(id: string, title: string, priority: number, extra: Json = {}) {

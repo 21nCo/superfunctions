@@ -4,7 +4,7 @@ import {
   isGrantPrincipalId,
   type QualifiedGrantRecipient,
 } from "../auth/principal-resolver.js";
-import { GLOBAL_PERMISSIONS_TABLE } from "./spv2.js";
+import { GLOBAL_PERMISSIONS_TABLE, normalizeShareLevel } from "./spv2.js";
 
 export const ADD_GRANT_IDENTITY_SQL =
   `ALTER TABLE "${GLOBAL_PERMISSIONS_TABLE}" ADD COLUMN "grant_identity" text`;
@@ -19,30 +19,27 @@ export type LegacyGrantClassification =
   | { status: "quarantined" }
   | { status: "qualified"; identity: QualifiedRecordGrantIdentity };
 
-// Bind the classification to the source row, including its authorization and
-// provenance fields. Legacy writers do not know about grantIdentity.
+// Use the canonical stored fields shared by raw and namespaced adapter views.
+// Adapter partition columns and query decorations are separate from this marker.
 const SNAPSHOT_FIELDS = [
   "id", "resourceType", "resourceNs", "resourceId", "principalId", "level",
   "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt",
 ] as const;
-const OPTIONAL_SNAPSHOT_FIELDS = ["__ns", "resourceRegion"] as const;
 const CLASSIFICATION_VERSION = 1;
 
 type GrantRow = Readonly<Record<string, unknown>>;
 
 function grantSnapshot(row: GrantRow): GrantRow {
-  const fields = [...SNAPSHOT_FIELDS, ...OPTIONAL_SNAPSHOT_FIELDS.filter((field) => field in row)];
-  return Object.fromEntries(fields.map((field) => [field, row[field] ?? null]));
+  return Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null]));
 }
 
 function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | null {
   const { resourceNs, resourceType, resourceId } = row;
   if (
     row.grantKind !== "record" || row.sourceRef != null || row.revokedAt != null ||
-    !isGrantPrincipalId(row.principalId) || !isGrantIdentityPart(row.level) ||
+    !isGrantPrincipalId(row.principalId) || !normalizeShareLevel(row.level) ||
     !isGrantIdentityPart(resourceNs) || !isGrantIdentityPart(resourceType) ||
-    typeof resourceId !== "string" || resourceId.trim().length === 0 ||
-    (row.__ns != null && row.__ns !== resourceNs)
+    typeof resourceId !== "string" || resourceId.trim().length === 0 || resourceId === "*"
   ) return null;
   return { resourceNs, resourceType, resourceId };
 }
@@ -54,6 +51,7 @@ function serializeClassification(snapshot: GrantRow, recipientNs: string | null)
 /** Read the classification only if it still describes this exact grant. */
 export function readLegacyGrantClassification(row: GrantRow): LegacyGrantClassification {
   if (typeof row.grantIdentity !== "string") return { status: "unclassified" };
+  if (row.__ns != null && row.__ns !== row.resourceNs) return { status: "unclassified" };
   let encoded: unknown;
   try {
     encoded = JSON.parse(row.grantIdentity);
@@ -68,7 +66,7 @@ export function readLegacyGrantClassification(row: GrantRow): LegacyGrantClassif
   }
   if (recipientNs === null) return { status: "quarantined" };
   const scope = recordScope(row);
-  if (!scope || !isGrantPrincipalId(row.principalId)) return { status: "unclassified" };
+  if (!scope || !isGrantPrincipalId(row.principalId)) return { status: "quarantined" };
   return {
     status: "qualified",
     identity: { recipient: { namespace: recipientNs, principalId: row.principalId }, scope },
@@ -129,16 +127,20 @@ export async function classifyLegacyGrantIdentities(
     ) ? namespaceCandidate : null;
     const grantIdentity = serializeClassification(snapshot, recipientNs);
     const status = recipientNs === null ? "quarantined" : "qualified";
-    if (previous === grantIdentity) {
-      results.push({ id, status, outcome: "unchanged" });
-    } else if (dryRun) {
-      results.push({ id, status, outcome: "planned" });
-    } else {
-      const where = Object.entries({ ...snapshot, grantIdentity: previous })
-        .map(([field, value]): WhereClause => ({ field, operator: "eq", value }));
-      const affected = await db.updateMany({ model, namespace, where, data: { grantIdentity } });
-      results.push(affected === 1 ? { id, status, outcome: "written" } : { id, outcome: "changed" });
+    const unchanged = previous === grantIdentity;
+    if (dryRun) {
+      results.push({ id, status, outcome: unchanged ? "unchanged" : "planned" });
+      continue;
     }
+    const where = Object.entries({ ...snapshot, grantIdentity: previous })
+      .map(([field, value]): WhereClause => ({ field, operator: "eq", value }));
+    // The namespace wrapper adds its own predicate. Preserve the physical
+    // partition guard for raw adapters that expose the column.
+    if ("__ns" in row) where.push({ field: "__ns", operator: "eq", value: row.__ns ?? null });
+    const affected = await db.updateMany({ model, namespace, where, data: { grantIdentity } });
+    results.push(affected === 1
+      ? { id, status, outcome: unchanged ? "unchanged" : "written" }
+      : { id, outcome: "changed" });
   }
   return results;
 }

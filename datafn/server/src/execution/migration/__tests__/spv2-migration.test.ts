@@ -127,6 +127,8 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     { id: "ambiguous", changes: {}, namespaces: ["org:east", "org:west"] },
     { id: "wrong-principal", changes: {}, namespaces: ["org:east"], principalId: "user:other" },
     { id: "broad", changes: { resourceId: null, grantKind: "scope" } },
+    { id: "wildcard", changes: { resourceId: "*" } },
+    { id: "invalid-level", changes: { level: "admin" } },
     { id: "malformed", changes: { resourceId: " " } },
     { id: "inherited", changes: { grantKind: "relation_inherited", sourceRef: "note-1" } },
   ])("classifies the $id grant without modifying its access fields", async (fixture) => {

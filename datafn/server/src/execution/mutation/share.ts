@@ -260,6 +260,15 @@ export async function snapshotDatafnPermissionGrantBeforeShare(
   };
 }
 
+function grantFieldsForRestore(record: Record<string, unknown>): Record<string, unknown> {
+  const fields = { ...record };
+  delete fields.id;
+  // Classification is owned by the migration sweep. A newer marker may
+  // already have replaced the one captured in this compensation snapshot.
+  delete fields.grantIdentity;
+  return fields;
+}
+
 async function restoreGrantRecord(
   db: Adapter,
   model: string,
@@ -267,12 +276,11 @@ async function restoreGrantRecord(
   record: Record<string, unknown>,
   namespace: string,
 ): Promise<void> {
-  const update = { ...record };
-  delete update.id;
+  const update = grantFieldsForRestore(record);
   await db.upsert({
     model,
     where: [{ field: "id", operator: "eq", value: id }],
-    create: { ...record, id },
+    create: { ...update, id },
     update,
     namespace,
     conflictTarget: "id",
@@ -342,8 +350,7 @@ async function conditionallyRestoreGrantRecord(
   if (!desired) {
     return (await db.deleteMany({ model, where, namespace })) > 0;
   }
-  const update = { ...desired };
-  delete update.id;
+  const update = grantFieldsForRestore(desired);
   return (await db.updateMany({ model, where, data: update, namespace })) > 0;
 }
 

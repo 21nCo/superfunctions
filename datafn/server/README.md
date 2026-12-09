@@ -845,8 +845,9 @@ Use `classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRu
 from server-side migration code. The verifier supplies recipient identities
 from authoritative evidence about the exact historical grant passed to it.
 The grant's resource namespace and a matching directory name alone are
-insufficient evidence. Missing evidence, conflicting recipients, and grants
-without a direct record scope are classified for quarantine.
+insufficient evidence. Qualification requires a direct grant for one record and
+a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
+wildcard or inherited scope, and unsupported levels are classified for quarantine.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was
