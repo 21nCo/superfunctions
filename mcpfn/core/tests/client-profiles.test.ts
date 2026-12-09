@@ -20,6 +20,7 @@ import {
   type McpFnRequestExtra,
 } from "../src/index.js";
 import { createSchemaCompiler } from "../src/validation.js";
+import { compileMcpFnServerOwnedArgumentPolicy, type McpFnClientProfileExposure } from "../src/client-profiles.js";
 
 interface RequestContext {
   subject?: string;
@@ -314,6 +315,89 @@ describe("McpFn client profiles", () => {
       }),
     };
   }
+
+  function ownershipRegistration() {
+    const { registry } = lookupRegistry();
+    const canonicalTools = registry.listTools();
+    const owner = tenantProfile();
+    const matches = vi.fn(({ subject }: { subject: string }) => subject === "other-client");
+    const projectCatalog = vi.fn(owner.projectCatalog!);
+    const enrichArguments = vi.fn(owner.enrichArguments!);
+    const second = { ...owner, id: "consumer/other", matches, projectCatalog, enrichArguments };
+    const projectedTool = {
+      ...canonicalTools[0]!,
+      inputSchema: {
+        type: "object" as const,
+        properties: { query: { type: "string" } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    };
+    const exposures: McpFnClientProfileExposure<RequestContext>[] = [
+      { canonicalName: "lookup", profile: owner, projectedTool },
+      { canonicalName: "lookup", profile: second, projectedTool: { ...projectedTool, name: "search" } },
+    ];
+    return { canonicalTools, exposures, second, matches, projectCatalog, enrichArguments };
+  }
+
+  it("compiles the same server-owned arguments for two eligible profiles of an aliased tool", () => {
+    const registration = ownershipRegistration();
+    expect(compileMcpFnServerOwnedArgumentPolicy(registration)).toEqual(
+      new Map([["lookup", ["tenantId"]]]),
+    );
+    for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
+      expect(hook).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects an aliased exposure without a declared trusted binding and accepts a corrected retry", () => {
+    const registration = ownershipRegistration();
+    const original = registration.second.serverOwnedArguments;
+    registration.second.serverOwnedArguments = undefined;
+
+    expect(() => compileMcpFnServerOwnedArgumentPolicy(registration)).toThrow(
+      expect.objectContaining({
+        code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+        message: "Client profile consumer/other must bind server-owned argument lookup.tenantId",
+      }),
+    );
+    registration.second.serverOwnedArguments = original;
+    expect(compileMcpFnServerOwnedArgumentPolicy(registration).get("lookup")).toEqual(["tenantId"]);
+  });
+
+  it("includes ownership declared by a later exposure when checking earlier profiles", () => {
+    const registration = ownershipRegistration();
+    registration.second.serverOwnedArguments = { lookup: ["query", "tenantId"] };
+    expect(() => compileMcpFnServerOwnedArgumentPolicy(registration)).toThrow(
+      expect.objectContaining({
+        code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+        details: { profile: "consumer/trusted", tool: "lookup", property: "query" },
+      }),
+    );
+  });
+
+  it.each(["declared", "allowed as an extra property", "unprojected"] as const)(
+    "rejects an owned argument that is %s in a second exposure",
+    (visibility) => {
+      const registration = ownershipRegistration();
+      const secondExposure = registration.exposures[1]!;
+      if (visibility === "unprojected") {
+        const { projectCatalog: _projectCatalog, ...profile } = secondExposure.profile;
+        registration.exposures[1] = { ...secondExposure, profile, projectedTool: undefined };
+      } else {
+        const projected = secondExposure.projectedTool!;
+        projected.inputSchema = visibility === "declared"
+          ? registration.canonicalTools[0]!.inputSchema
+          : { ...projected.inputSchema, additionalProperties: true };
+      }
+      expect(() => compileMcpFnServerOwnedArgumentPolicy(registration)).toThrow(
+        expect.objectContaining({
+          code: "MCPFN_PROFILE_ASYMMETRIC",
+          message: "Server-owned argument lookup.tenantId remains model-visible",
+        }),
+      );
+    },
+  );
 
   it("projects and enriches one authenticated production lifecycle", async () => {
     const reported = vi.fn();
@@ -809,7 +893,7 @@ describe("McpFn client profiles", () => {
     await expect(client.listTools()).rejects.toThrow(/canonical schema/);
   });
 
-  it.each([[null], ["tenantId"], [["tenantId", "tenantId"]], [[42]], [["__proto__"]]])(
+  it.each([[null], ["tenantId"], [["tenantId", "tenantId"]], [[42]], [["__proto__"]], [Array(1)]])(
     "rejects malformed ownership declarations: %j", (value) => {
       const bad = tenantProfile();
       bad.serverOwnedArguments = { lookup: value } as never;
