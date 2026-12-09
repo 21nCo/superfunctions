@@ -574,7 +574,7 @@
       var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
   }
 
-  :where([data-uifn-component="context-menu"][data-uifn-part="content"]) {
+  :where([data-uifn-component="context-menu"][data-uifn-part="content"][data-uifn-context-menu-scroll]) {
     min-inline-size: min(
       calc(var(--uifn-space-4, 1rem) * 14),
       var(--uifn-position-available-width, 100vw)
@@ -586,22 +586,6 @@
     max-block-size: var(--uifn-position-available-height, 100dvh);
     overflow-y: auto;
     overflow-wrap: anywhere;
-  }
-
-  :where([data-uifn-component="context-menu"][data-uifn-part="content"]:has(> [data-uifn-context-menu-rows])) {
-    padding: 0;
-    overflow: visible;
-  }
-
-  :where([data-uifn-component="context-menu"][data-uifn-part="content"] > [data-uifn-context-menu-rows]) {
-    display: grid;
-    box-sizing: border-box;
-    max-block-size: calc(var(--uifn-position-available-height, 100dvh) - 2 * var(--uifn-component-border-width));
-    overflow-y: auto;
-    border-radius: inherit;
-    gap: var(--uifn-space-1, calc(var(--uifn-control-gap) / 2));
-    padding: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block))
-      var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
   }
 
   :where(

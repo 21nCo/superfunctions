@@ -32,6 +32,7 @@ export interface UIFnMenuDomBindingOptions {
   readonly portalTarget?: UIFnPortalTarget;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
+  /** The complete list of flyouts owned by the binding. Pass an empty list for a context menu with no flyouts to enable viewport scrolling. */
   readonly submenus?: readonly UIFnSubmenuDomElements[];
   readonly getItemElement?: (id: string) => HTMLElement | null;
   readonly longPressDelay?: number;
@@ -220,6 +221,13 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     }));
   }
 
+  const scrollAttribute = 'data-uifn-context-menu-scroll';
+  // Framework compositions can have flyouts that the binding cannot position.
+  const managesContextViewport = contextMenu && rootPositioner !== null && options.submenus !== undefined
+    && submenuPositioners.size === submenus.length;
+  const previousScrollAttribute = managesContextViewport ? rootContent.getAttribute(scrollAttribute) : null;
+  if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
+
   const openRootResources = () => {
     if (!rootFocus) {
       rootFocus = platform.focusScopes.register({
@@ -270,7 +278,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const activeItem = state.activeItem;
     if (state.open && activeItem) {
       const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
-      const revealOnOpen = opening && contextMenu;
+      const revealOnOpen = opening && managesContextViewport;
       scope.requestAnimationFrame(() => {
         const current = controller.getState();
         if (destroyed || !current.open || current.activeItem !== activeItem) return;
@@ -279,17 +287,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (scope.getActiveElement() !== target) target.focus({ preventScroll: true });
 
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
-        const menu = content();
-        if (!menu) return;
-        const scrollport = menu.querySelector<HTMLElement>(':scope > [data-uifn-context-menu-rows]') ?? menu;
-        if (!scrollport.contains(target) || scrollport.scrollHeight <= scrollport.clientHeight) return;
-        if (target.closest('[role="menu"]') !== menu) {
-          // Inline submenus share the root scrollport. Positioned flyouts have their own geometry.
-          for (let ancestor = target.parentElement; ancestor && ancestor !== scrollport; ancestor = ancestor.parentElement) {
-            const { position } = scope.window.getComputedStyle(ancestor);
-            if (position === 'absolute' || position === 'fixed') return;
-          }
-        }
+        const scrollport = content();
+        // The binding positions flyouts independently of the root scrollport.
+        if (!scrollport || target.closest('[role="menu"]') !== scrollport || scrollport.scrollHeight <= scrollport.clientHeight) return;
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
         const padding = scope.window.getComputedStyle(scrollport);
@@ -301,7 +301,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     }
   };
 
-  const releaseKeyDown = contextMenu
+  const releaseKeyDown = managesContextViewport
     ? scope.on('keydown', (event) => {
         // Capture the dispatch before the content handler changes the active item.
         if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
@@ -359,6 +359,10 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       cancelLongPress(); cancelGrace(); unsubscribe();
       contextMenuKeyDown = null;
       releaseKeyDown(); releasePointerOut(); releasePointerMove(); releasePointerDown(); releasePointerUp(); releasePointerCancel();
+      if (managesContextViewport) {
+        if (previousScrollAttribute === null) rootContent.removeAttribute(scrollAttribute);
+        else rootContent.setAttribute(scrollAttribute, previousScrollAttribute);
+      }
       closeRootResources(); rootPositioner?.destroy(); rootPresence?.destroy(); portal?.destroy();
       submenuPositioners.forEach((value) => value.destroy()); submenuPositioners.clear();
       submenuLayers.forEach((value) => value.destroy()); submenuLayers.clear();

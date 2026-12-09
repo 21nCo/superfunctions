@@ -155,7 +155,7 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
       action, controller.parts.item.getProps(items[index]!.id),
     ]),
   ]);
-  const binding = createUIFnMenuDomBinding({ platform, controller, trigger, content, positioner, longPressDelay: 30 });
+  const binding = createUIFnMenuDomBinding({ platform, controller, trigger, content, positioner, submenus: [], longPressDelay: 30 });
   trigger.dispatchEvent(pointer('pointerdown', { pointerType: 'touch', clientX: 80, clientY: 90 }));
   invariant(await waitUntil(() => controller.state.open && controller.state.contextPoint?.x === 80), 'ContextMenu long press did not open at touch point');
   touch.push('long-press-open');
@@ -210,36 +210,11 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
       menuBottom: content.getBoundingClientRect().bottom,
       itemBottom: lastAction.getBoundingClientRect().bottom,
     })}`);
-
-    const submenu = document.createElement('div');
-    submenu.style.cssText = 'position:absolute;inset-block-start:calc(100% + 20px);inset-inline-start:100%;inline-size:10rem;';
-    const childItems = ['first-child', 'last-child'].map((id) => ({ id, parentId: 'action-2' }));
-    const children = childItems.map(({ id }) => button(id));
-    submenu.append(...children);
-    content.append(submenu);
-    controller.actions.setItems([...items, ...childItems]);
-    const releaseSubmenu = reactiveParts(controller, () => [
-      [submenu, controller.parts.submenuContent.getProps('action-2')],
-      [children[0]!, controller.parts.item.getProps(childItems[0]!.id)],
-      [children[1]!, controller.parts.item.getProps(childItems[1]!.id)],
-    ]);
-    controller.actions.openSubmenu('action-2');
-    invariant(await waitUntil(() => document.activeElement === children[0]), 'ContextMenu submenu did not focus its first action');
-    content.scrollTop = 0;
-    invariant(children[1]!.getBoundingClientRect().bottom > content.getBoundingClientRect().bottom, 'ContextMenu submenu fixture overlaps the root scrollport');
-    submenu.dispatchEvent(keyboard('End'));
-    invariant(await waitUntil(() => document.activeElement === children[1]), 'ContextMenu submenu End did not focus its last action');
-    invariant(content.scrollTop === 0, 'ContextMenu submenu keyboard movement scrolled the root menu');
-
-    submenu.removeAttribute('style');
-    submenu.dispatchEvent(keyboard('Home'));
-    invariant(await waitUntil(() => document.activeElement === children[0] && content.scrollTop > 0), 'ContextMenu inline submenu focus stayed outside the root scrollport');
-    invariant(children[0]!.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1, 'ContextMenu inline submenu action is clipped');
-    releaseSubmenu();
-    submenu.remove();
   }
   controller.actions.close();
-  binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
+  binding.destroy();
+  invariant(!content.hasAttribute('data-uifn-context-menu-scroll'), 'ContextMenu viewport marker remained after cleanup');
+  releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
 
 async function exerciseContextMenuWithoutPositioner(): Promise<void> {
@@ -267,6 +242,7 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
     submenus: [{ id: 'more', trigger: more, content: submenu }],
   });
   try {
+    invariant(content.hasAttribute('data-uifn-context-menu-scroll'), 'Bound ContextMenu did not opt into viewport scrolling');
     invariant(await waitUntil(() => content.dataset.uifnPositioned === 'true'), 'ContextMenu fallback content was not positioned');
     controller.actions.openSubmenu('more');
     function flyoutGeometry() {

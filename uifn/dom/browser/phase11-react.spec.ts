@@ -34,38 +34,23 @@ test('Phase 11 React compounds run controller and DOM services in real browsers'
   await testInfo.attach('phase-11-react-result', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
 });
 
-for (const composition of ['default', 'asChild', 'render', 'fragment'] as const) {
-  test(`React ContextMenu rows scroll and keep a nested flyout visible with ${composition}`, async ({ page }) => {
+for (const [composition, host] of [['render', 'SECTION'], ['asChild', 'UL']] as const) {
+  test(`styled React ContextMenu preserves ${composition} markup and overflow`, async ({ page }) => {
     await page.setViewportSize({ width: 640, height: 350 });
     await page.goto('/browser/index.html');
     await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
-    await page.evaluate((mode) => window.__UIFN_PHASE11_REACT__.setupContextFlyout(mode), composition);
+    await page.addStyleTag({ content: '[aria-label="Project actions"] > [role="menuitem"] { margin-inline-start: 3px; }' });
+    await page.evaluate((mode) => window.__UIFN_PHASE11_REACT__.setupCustomContextMenu(mode), composition);
 
     const menu = page.getByRole('menu', { name: 'Project actions' });
-    const more = menu.getByRole('menuitem', { name: 'More actions' });
-    const last = menu.getByRole('menuitem', { name: 'Action 12' });
-    const scrollport = menu.locator(':scope > [data-uifn-context-menu-rows]');
-    await expect(more).toBeFocused();
-    await page.keyboard.press('End');
-    await expect(last).toBeFocused();
-    await expect.poll(() => scrollport.evaluate((rows) => rows.scrollTop)).toBeGreaterThan(0);
-    await page.keyboard.press('Home');
-    await expect(more).toBeFocused();
-    await page.keyboard.press('ArrowRight');
-    const nested = page.getByRole('menuitem', { name: 'Nested action' });
-    await expect(nested).toBeFocused();
-    const menuBox = (await menu.boundingBox())!;
-    const nestedBox = (await nested.boundingBox())!;
-    expect(nestedBox.x + nestedBox.width / 2).toBeGreaterThan(menuBox.x + menuBox.width);
-    await nested.click();
-    await expect(menu).toBeHidden();
+    await expect(menu).toBeVisible();
+    expect(await menu.evaluate((element) => element.tagName)).toBe(host);
+    await expect(menu.locator(':scope > *')).toHaveText(['Copy', 'Rename']);
+    if (host === 'UL') await expect(menu.locator(':scope > li')).toHaveCount(2);
+    await expect(menu.getByRole('menuitem', { name: 'Copy' })).toHaveCSS('margin-inline-start', '3px');
+    await expect(menu).toHaveCSS('overflow-x', 'visible');
+    await expect(menu).toHaveCSS('overflow-y', 'visible');
+    await expect(menu).toHaveCSS('max-block-size', 'none');
     expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
   });
 }
-
-test('React styled ContextMenu content can render raw HTML without adding children', async ({ page }) => {
-  await page.goto('/browser/index.html');
-  await page.evaluate(() => window.__UIFN_PHASE11_REACT__.setupContextWithRawHtml());
-  await expect(page.getByRole('menu', { name: 'Project actions' })).toHaveText('Static project actions');
-  expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
-});

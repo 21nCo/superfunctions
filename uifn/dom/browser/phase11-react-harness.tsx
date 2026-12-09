@@ -95,56 +95,33 @@ function setup(): DOMRect {
   return document.querySelector('[data-phase11-slider]')?.getBoundingClientRect() ?? new DOMRect();
 }
 
-type ContextMenuComposition = 'default' | 'asChild' | 'render' | 'fragment';
-
-function setupContextFlyout(composition: ContextMenuComposition): void {
+function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
+  warnings.length = 0;
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
   document.body.append(fixture);
   root = createRoot(fixture);
-  const rows = Array.from({ length: 12 }, (_, index) => ({
-    id: `action-${index + 1}`, textValue: `Action ${index + 1}`,
-  }));
-  const content = <>
-    <ContextMenu.SubmenuTrigger value="more" data-uifn-component="context-menu" data-uifn-part="submenuTrigger">
-      More actions
-    </ContextMenu.SubmenuTrigger>
-    {rows.map(({ id, textValue }) => (
-      <ContextMenu.Item key={id} value={id} data-uifn-component="context-menu" data-uifn-part="item">
-        {textValue}
-      </ContextMenu.Item>
-    ))}
-    <ContextMenu.SubmenuContent value="more" aria-label="More actions"
-      data-uifn-component="context-menu" data-uifn-part="submenuContent"
-      style={{ position: 'absolute', insetInlineStart: '100%', insetBlockStart: 0 }}>
-      <ContextMenu.Item value="nested" data-uifn-component="context-menu" data-uifn-part="item">Nested action</ContextMenu.Item>
-    </ContextMenu.SubmenuContent>
-  </>;
-  // These are the attributes the styled package passes to the React parts.
+  const items = [{ id: 'copy' }, { id: 'rename' }];
+  // Styled wrappers pass these same attributes to the React content part.
+  const styled = { 'data-uifn-component': 'context-menu', 'data-uifn-part': 'content' };
   root.render(
-    <ContextMenu defaultOpen items={[{ id: 'more', textValue: 'More actions' }, ...rows, { id: 'nested', parentId: 'more' }]}
-      style={{ position: 'fixed', left: 24, top: 24 }}>
-      <ContextMenu.Trigger style={{ inlineSize: 100 }}>Project</ContextMenu.Trigger>
-      <ContextMenu.Content aria-label="Project actions" data-uifn-component="context-menu" data-uifn-part="content"
-        asChild={composition === 'asChild'}
-        render={composition === 'fragment' ? ({ props }) => <><section {...props} /></>
-          : composition === 'render' ? ({ props }) => <section {...props} /> : undefined}>
-        {composition === 'asChild' ? <section>{content}</section> : content}
-      </ContextMenu.Content>
-    </ContextMenu>,
-  );
-}
-
-function setupContextWithRawHtml(): void {
-  const fixture = document.createElement('div');
-  fixture.id = 'phase11-react-root';
-  document.body.append(fixture);
-  root = createRoot(fixture);
-  root.render(
-    <ContextMenu defaultOpen>
+    <ContextMenu defaultOpen items={items} style={{ position: 'fixed', left: 24, top: 24 }}>
       <ContextMenu.Trigger>Project</ContextMenu.Trigger>
-      <ContextMenu.Content aria-label="Project actions" data-uifn-component="context-menu" data-uifn-part="content"
-        dangerouslySetInnerHTML={{ __html: '<span>Static project actions</span>' }} />
+      {composition === 'render' ? (
+        <ContextMenu.Content {...styled} aria-label="Project actions" render={({ props }) => (
+          <section {...props}>
+            <ContextMenu.Item value="copy">Copy</ContextMenu.Item>
+            <ContextMenu.Item value="rename">Rename</ContextMenu.Item>
+          </section>
+        )} />
+      ) : (
+        <ContextMenu.Content {...styled} aria-label="Project actions" asChild>
+          <ul>
+            <ContextMenu.Item value="copy" asChild><li>Copy</li></ContextMenu.Item>
+            <ContextMenu.Item value="rename" asChild><li>Rename</li></ContextMenu.Item>
+          </ul>
+        </ContextMenu.Content>
+      )}
     </ContextMenu>,
   );
 }
@@ -162,12 +139,11 @@ declare global {
   interface Window {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
-      setupContextFlyout(composition: ContextMenuComposition): void;
-      setupContextWithRawHtml(): void;
+      setupCustomContextMenu(composition: 'render' | 'asChild'): void;
       state(): Phase11State;
       finish(): Phase11State;
     };
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, setupContextFlyout, setupContextWithRawHtml, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, state, finish };
