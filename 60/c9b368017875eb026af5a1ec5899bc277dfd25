@@ -1,0 +1,38 @@
+apifn/docs/content/docs/getting-started.md
+  s_baff4645bebecd::t_eb01358cce9cff 28-33,35-37,40
+apifn/docs/content/docs/reference/overview.md
+  s_baff4645bebecd::t_2e458c1dbc91e6 115-117
+apifn/docs/content/docs/collections-and-tests.md
+  s_baff4645bebecd::t_2dc8cd9f78e8b0 8-9,11-12
+apifn/docs/content/docs/reference/cli.md
+  s_baff4645bebecd::t_3ac12bc7bfcc55 103,119-120,154-156
+apifn/docs/content/docs/diff-and-ci.md
+  s_baff4645bebecd::t_0815fbee1abe97 13-14,20
+apifn/docs/content/docs/reference/svelte.md
+  s_baff4645bebecd::t_45985e196ab987 72-73
+apifn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_b3e6b2d9cdac0b 21-22,46-47,53,88-93,95-97,100,180-181,185,304,320-321,355-357,567,777,779,1468,1523,1533,1723-1725,2311-2312
+  s_baff4645bebecd::t_0d703e4029b43c 18-19
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_1cdc04caa4f323 18,73,83
+apifn/docs/content/docs/openapi-from-router.md
+  s_baff4645bebecd::t_35845aa3046b05 14-15,19
+apifn/docs/content/docs/reference/collections.md
+  s_baff4645bebecd::t_776e61ef8651e5 19,229,231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60c9b368017875eb026af5a1ec5899bc277dfd25",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

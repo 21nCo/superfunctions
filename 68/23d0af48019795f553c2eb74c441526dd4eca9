@@ -1,0 +1,21 @@
+datafn/server/__tests__/relation-authorization.test.ts
+  s_d7621a418bb0e1::t_d4116e2b0e87af 171,181-185,187
+datafn/server/src/execution/mutation/relation-authorization.ts
+  s_d7621a418bb0e1::t_71daaa31456686 40,94-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6823d0af48019795f553c2eb74c441526dd4eca9",
+  "prompts": {},
+  "sessions": {
+    "s_d7621a418bb0e1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a253ee-8ec3-70c0-8afc-ebad43e16590",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

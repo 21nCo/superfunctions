@@ -1,0 +1,52 @@
+iconfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_48c0d6ec0f07fb 2,11
+watchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_0492e5b536efb4 2,11
+catchfn/docs/content/docs/patching-and-stop.md
+  s_baff4645bebecd::t_d9b85a9645265d 222-225
+scripts/docs-site/rails/source.ts
+  s_baff4645bebecd::t_5322e04d0739f8 1-30
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_962764697d018c 10
+  s_baff4645bebecd::t_6d43c611eaf5a2 222-241
+logfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_a48aa8f005a8a4 2,11
+uifn/docs/content/docs/index.md
+  s_baff4645bebecd::t_0af7558091088d 21-23
+uifn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_65d0c4dc1fb411 2,11
+uifn/docs/static/llms-full.txt
+  s_d64a464c67eb60::t_3aed06e987a5c4 41-43
+clifn/docs/package.json
+  s_baff4645bebecd::t_054c9ddc60fed8 10
+catchfn/docs/src/lib/server/docs-site-source.ts
+  s_baff4645bebecd::t_ef393bb83dd705 2,11
+scripts/docs-site/rails-prebuild.test.mjs
+  s_baff4645bebecd::t_c523d4b39e3a62 15-16
+catchfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_0b88217987da32 326-329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9dd9fb7b9b868120e1ceabba0cbe72f31e794c59",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d64a464c67eb60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2335ea11-1127-4b1d-a140-919d62f04beb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

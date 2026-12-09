@@ -1,0 +1,31 @@
+scripts/generate-uifn-phase-12.mjs
+  s_e113fcd2462b80::t_d467d0d6fad855 192
+uifn/evidence/generated/phase-12/phase-12-svelte-compounds.json
+  s_e113fcd2462b80::t_8734d91a409287 7
+uifn/svelte/lib/generated/field/Control.svelte
+  s_e113fcd2462b80::t_a478e5de20e82f 26
+uifn/svelte/lib/internal/PrimitivePart.svelte
+  s_e113fcd2462b80::t_ed09b88055ec32 96,98-108,111-116
+uifn/svelte/lib/internal/field-control.svelte.ts
+  s_e113fcd2462b80::t_66f22fb68efce4 40,95-98
+uifn/svelte/tests/field-control-binding.test.ts
+  s_e113fcd2462b80::t_e6241d3d916502 176-184
+uifn/svelte/tests/fixtures/FieldControlBindingHarness.svelte
+  s_e113fcd2462b80::t_1a3d027ed97a47 12,26,36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1abd45e4f4030e561f8faefda03464cb24752e94",
+  "prompts": {},
+  "sessions": {
+    "s_e113fcd2462b80": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6d5dceef-44f5-44be-bed3-740391a62d62",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

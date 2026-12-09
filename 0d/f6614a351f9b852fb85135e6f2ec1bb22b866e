@@ -1,0 +1,67 @@
+uifn/docs/generated/primitives/field.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 141
+uifn/examples/svelte-workbench/src/App.svelte
+  s_b86144c2f225a2::t_6e8bc775d0bb63 172-174,305
+uifn/docs/generated/primitives/button.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 121,123-124
+uifn/docs/generated/site/primitives/textarea.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 77
+uifn/examples/browser-qa/src/runner.mjs
+  s_b86144c2f225a2::t_6e8bc775d0bb63 30,254,284,286-288,1279,1299-1300,1312,1318,1326,1642
+uifn/components/src/styles.css
+  s_b86144c2f225a2::t_85d6b869b15bad 929,945,979
+  s_b86144c2f225a2::t_6e8bc775d0bb63 960,962-970,2839-2843,2881,3002,3035,3040-3047,3144-3164,3166
+uifn/docs/generated/primitives/password-input.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 141,143,146,148-149,153,157
+uifn/docs/generated/site/primitives/button.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 59,61-62
+uifn/docs/generated/site/primitives/field.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 79
+uifn/docs/generated/primitives/toggle.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 114,116,118-119
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_b86144c2f225a2::t_7e28d354b565ff 85-91
+uifn/docs/generated/site/primitives/password-input.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 79,81,84,86-87,91,95
+uifn/registry/generated/delivery-manifest.json
+  s_b86144c2f225a2::t_4bf41b6dcf3181 3393-3394,3398-3399
+uifn/docs/generated/site/primitives/toggle.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 52,54,56-57
+uifn/components/src/generated/catalog.ts
+  s_b86144c2f225a2::t_4bf41b6dcf3181 1204-1207,1213-1217,4885-4888,6418-6421,8646-8649,8654-8657,8666-8669,8674-8681,8694-8697,8710-8713,13235-13238,13243-13246,13251-13258,15528-15531,16049-16052
+uifn/docs/generated/docs-coverage.json
+  s_b86144c2f225a2::t_4bf41b6dcf3181 4310-4311,15742-15743,21058-21059,28198-28199,43654-43655,50974-50975,52838-52839
+uifn/docs/generated/primitives/textarea.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 139
+uifn/docs/generated/site/primitives/input-group.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 77
+uifn/docs/generated/primitives/input-group.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 139
+uifn/docs/generated/primitives/input.md
+  s_b86144c2f225a2::t_4bf41b6dcf3181 138
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_b86144c2f225a2::t_6e8bc775d0bb63 94,377-378,403
+uifn/components/styles.css
+  s_b86144c2f225a2::t_4bf41b6dcf3181 960,962-970,2839-2843,2881,3002,3035,3040-3047,3144-3164,3166
+  s_b86144c2f225a2::t_80137dc5ea51ad 929,945,979
+uifn/docs/generated/site/primitives/input.html
+  s_b86144c2f225a2::t_4bf41b6dcf3181 76
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_b86144c2f225a2::t_5d5cc2ead20de4 2781-2821,19491-19730
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0df6614a351f9b852fb85135e6f2ec1bb22b866e",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+reviewfn/core/src/coordinator.ts
+  s_d73a806a79cb09::t_d9c56a3480d3d9 6,259
+reviewfn/core/src/redaction.ts
+  s_d73a806a79cb09::t_6c022e983a0db6 66-78,95-111,116-122
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_d73a806a79cb09::t_a85e8b48851b98 45-76
+reviewfn/testing/test/coordinator.test.ts
+  s_d73a806a79cb09::t_02859f8f6aa71c 2,66-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "64c6f95b81f5c0284b6550b7c5633d3cc2ea6fff",
+  "prompts": {},
+  "sessions": {
+    "s_d73a806a79cb09": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b30a2f41-4b1c-49c3-b7bf-8d5e4ba90b5e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

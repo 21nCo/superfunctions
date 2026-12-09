@@ -1,0 +1,29 @@
+uifn/core/src/parts.ts
+  s_369fb84590ffd6::t_29aae8cc305ec8 518-520,524,527-530,534-536,539-554,558
+uifn/react/src/__tests__/select-native.test.tsx
+  s_369fb84590ffd6::t_f80c39a7a7e0f0 2,80-100
+uifn/react/src/internal/compound.tsx
+  s_369fb84590ffd6::t_54794d926acfa7 9,595-614
+uifn/solid/src/__tests__/select-native.test.tsx
+  s_369fb84590ffd6::t_9747a4cbf04a71 108-131
+uifn/svelte/tests/fixtures/SelectNativeOwnOptionsHarness.svelte
+  s_369fb84590ffd6::t_9acd30703c2011 9,12,29
+uifn/svelte/tests/select-native.test.ts
+  s_369fb84590ffd6::t_cf901b48661c4b 153-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3db94bcc884437ef24c34166b551122674f38e0d",
+  "prompts": {},
+  "sessions": {
+    "s_369fb84590ffd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5be80c81-6a54-4077-8f20-1b267411b338",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_91378f37dfb105::t_93c7bdbbffde92 1008-1009,1045-1049,1058,1077,1084-1093
+reviewfn/core/src/redaction.ts
+  s_4dc8c18dcba283::t_da851f512a7858 156-166,171-172,295-306,317-319,328,336
+reviewfn/core/test/fixtures/rev37-source-context.json
+  s_58abfcb1afd0f0::t_2076813885379b 9
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_58abfcb1afd0f0::t_55f26669aaa8bf 14-15,200,202-205,208-215,221-224,227,277-320,330-331,357-358
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cc4acaab23f1da92a198ccbe7b22f0c01faf9b57",
+  "prompts": {},
+  "sessions": {
+    "s_4dc8c18dcba283": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2531a-1942-7130-a528-4492134c4639",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_58abfcb1afd0f0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2531e-838c-7c80-97e2-ecaed6735d43",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_91378f37dfb105": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a787385e-ad19-4c47-bafe-2c73c9fcde08",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

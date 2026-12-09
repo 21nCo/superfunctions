@@ -1,0 +1,21 @@
+uifn/core/src/parts.ts
+  s_3f5ac832263daf::t_7826fc138f1516 632-633
+uifn/svelte/tests/select-native.test.ts
+  s_3f5ac832263daf::t_9ea1a9ab8cad3a 122-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0678d3dc5ad6ebe935bcdd77f30c36dfedf5af1d",
+  "prompts": {},
+  "sessions": {
+    "s_3f5ac832263daf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "84a2ff9b-81ad-4474-b3e4-9fc02101c1e3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

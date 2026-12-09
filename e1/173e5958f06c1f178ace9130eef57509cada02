@@ -1,0 +1,47 @@
+.github/workflows/ci.yml
+  s_236719a1d15860::t_15f7b14216417c 208,213-214
+reviewfn/core/src/coordinator.ts
+  s_236719a1d15860::t_48f97f1a2f6e2d 6,203-210,259
+reviewfn/core/src/panel/coordinator.ts
+  s_9b8c0bdbc33bdb::t_927c520a0c20a1 11,527,531-533,537,554,558,562,589-591,594,596-598,667,711,742,747
+reviewfn/core/src/redaction.ts
+  s_236719a1d15860::t_7c188e49d6a348 1-2,47-56,58-59,62-96
+reviewfn/core/test/fixtures/rev37-structured.json
+  s_236719a1d15860::t_bc313ec5f86877 1-44
+reviewfn/core/test/rev37-structured.contract.test.mjs
+  s_dd65152103a88d::t_e4436c89488707 1-44
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_dd65152103a88d::t_a68211bf1be003 11,997-1030
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1173e5958f06c1f178ace9130eef57509cada02",
+  "prompts": {},
+  "sessions": {
+    "s_236719a1d15860": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f1e-6f18-7220-9cfa-edf5771ab07c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9b8c0bdbc33bdb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f18-9eb1-7701-bda9-d2964fcf861e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_dd65152103a88d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f12-5893-75f1-bfef-79c6ad9dd35e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

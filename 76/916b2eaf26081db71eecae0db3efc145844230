@@ -1,0 +1,41 @@
+apifn/docs/content/docs/diff-and-ci.md
+  s_baff4645bebecd::t_bd0d1498f8d2a3 23
+apifn/docs/content/docs/reference/cli.md
+  s_baff4645bebecd::t_45297238db73c3 129-134,184
+apifn/docs/content/docs/reference/contracts.md
+  s_baff4645bebecd::t_4398053d08c82b 33
+apifn/docs/content/docs/reference/core.md
+  s_baff4645bebecd::t_8cd287f5ed4ec2 204-208
+apifn/docs/content/docs/reference/index.md
+  s_baff4645bebecd::t_d05d209b5f6230 3,6
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_1e2d86c71f7ee3 57,60
+apifn/docs/content/docs/reference/overview.md
+  s_baff4645bebecd::t_57333a4ce44096 24
+apifn/docs/content/docs/reference/react.md
+  s_baff4645bebecd::t_8830948932cbc6 116
+apifn/docs/content/docs/reference/sdk.md
+  s_baff4645bebecd::t_dc8f3c064d1821 60,104
+apifn/docs/content/docs/reference/snippets.md
+  s_baff4645bebecd::t_f6ba3e2b5f03e8 59
+apifn/docs/content/docs/reference/svelte.md
+  s_baff4645bebecd::t_fa8f3999ef7e1d 48
+apifn/docs/content/docs/snippets.md
+  s_baff4645bebecd::t_a5e1edb7cd753a 9,12-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "76916b2eaf26081db71eecae0db3efc145844230",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

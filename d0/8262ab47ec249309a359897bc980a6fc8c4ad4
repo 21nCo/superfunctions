@@ -1,0 +1,20 @@
+scripts/docs-site/rails/site.ts
+  s_baff4645bebecd::t_74c0036bafbd57 87-92,94,111,195-197,199-207,220-241
+  s_baff4645bebecd::t_ea385292faef89 242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d08262ab47ec249309a359897bc980a6fc8c4ad4",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
