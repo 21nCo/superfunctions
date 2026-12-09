@@ -95,7 +95,9 @@ function setup(): DOMRect {
   return document.querySelector('[data-phase11-slider]')?.getBoundingClientRect() ?? new DOMRect();
 }
 
-function setupContextFlyout(composition: 'default' | 'asChild' | 'render'): void {
+type ContextMenuComposition = 'default' | 'asChild' | 'render' | 'fragment';
+
+function setupContextFlyout(composition: ContextMenuComposition): void {
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
   document.body.append(fixture);
@@ -125,9 +127,24 @@ function setupContextFlyout(composition: 'default' | 'asChild' | 'render'): void
       <ContextMenu.Trigger style={{ inlineSize: 100 }}>Project</ContextMenu.Trigger>
       <ContextMenu.Content aria-label="Project actions" data-uifn-component="context-menu" data-uifn-part="content"
         asChild={composition === 'asChild'}
-        render={composition === 'render' ? ({ props }) => <section {...props} /> : undefined}>
+        render={composition === 'fragment' ? ({ props }) => <><section {...props} /></>
+          : composition === 'render' ? ({ props }) => <section {...props} /> : undefined}>
         {composition === 'asChild' ? <section>{content}</section> : content}
       </ContextMenu.Content>
+    </ContextMenu>,
+  );
+}
+
+function setupContextWithRawHtml(): void {
+  const fixture = document.createElement('div');
+  fixture.id = 'phase11-react-root';
+  document.body.append(fixture);
+  root = createRoot(fixture);
+  root.render(
+    <ContextMenu defaultOpen>
+      <ContextMenu.Trigger>Project</ContextMenu.Trigger>
+      <ContextMenu.Content aria-label="Project actions" data-uifn-component="context-menu" data-uifn-part="content"
+        dangerouslySetInnerHTML={{ __html: '<span>Static project actions</span>' }} />
     </ContextMenu>,
   );
 }
@@ -145,11 +162,12 @@ declare global {
   interface Window {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
-      setupContextFlyout(composition: 'default' | 'asChild' | 'render'): void;
+      setupContextFlyout(composition: ContextMenuComposition): void;
+      setupContextWithRawHtml(): void;
       state(): Phase11State;
       finish(): Phase11State;
     };
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, setupContextFlyout, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupContextFlyout, setupContextWithRawHtml, state, finish };

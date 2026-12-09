@@ -468,10 +468,17 @@ function renderComposed(
   wrapChildren?: (children: React.ReactNode) => React.ReactNode,
 ): React.ReactElement {
   const { asChild, render, children } = composition;
-  const wrapElement = (child: React.ReactElement) => wrapChildren
-    ? React.cloneElement(child, undefined, wrapChildren((child.props as { children?: React.ReactNode }).children))
-    : child;
-  if (typeof render === 'function') return wrapElement(render({ ...payload, props: { ...props, children } }));
+  const composeChildren = (content: React.ReactNode, rawHtml: unknown) =>
+    wrapChildren && rawHtml == null && content != null ? wrapChildren(content) : content;
+  const wrapElement = (child: React.ReactElement) => {
+    const childProps = child.props as { children?: React.ReactNode; dangerouslySetInnerHTML?: unknown };
+    const rawHtml = 'dangerouslySetInnerHTML' in childProps ? childProps.dangerouslySetInnerHTML : props.dangerouslySetInnerHTML;
+    const rows = composeChildren(childProps.children, rawHtml);
+    return rows === childProps.children ? child : React.cloneElement(child, undefined, rows);
+  };
+  if (typeof render === 'function') {
+    return render({ ...payload, props: { ...props, children: composeChildren(children, props.dangerouslySetInnerHTML) } });
+  }
   if (React.isValidElement(render)) {
     return (
       <Slot {...props}>
@@ -480,7 +487,7 @@ function renderComposed(
     );
   }
   if (asChild) return <Slot {...props}>{React.isValidElement(children) ? wrapElement(children) : children}</Slot>;
-  return React.createElement(element, props, wrapChildren ? wrapChildren(children) : children);
+  return React.createElement(element, props, composeChildren(children, props.dangerouslySetInnerHTML));
 }
 
 function contextMenuRows(children: React.ReactNode): React.ReactNode {

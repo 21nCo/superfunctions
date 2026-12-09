@@ -34,7 +34,7 @@ test('Phase 11 React compounds run controller and DOM services in real browsers'
   await testInfo.attach('phase-11-react-result', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
 });
 
-for (const composition of ['default', 'asChild', 'render'] as const) {
+for (const composition of ['default', 'asChild', 'render', 'fragment'] as const) {
   test(`React ContextMenu rows scroll and keep a nested flyout visible with ${composition}`, async ({ page }) => {
     await page.setViewportSize({ width: 640, height: 350 });
     await page.goto('/browser/index.html');
@@ -62,3 +62,10 @@ for (const composition of ['default', 'asChild', 'render'] as const) {
     expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
   });
 }
+
+test('React styled ContextMenu content can render raw HTML without adding children', async ({ page }) => {
+  await page.goto('/browser/index.html');
+  await page.evaluate(() => window.__UIFN_PHASE11_REACT__.setupContextWithRawHtml());
+  await expect(page.getByRole('menu', { name: 'Project actions' })).toHaveText('Static project actions');
+  expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
+});
