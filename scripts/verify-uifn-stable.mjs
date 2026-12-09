@@ -56,7 +56,9 @@ const checks = [
   const commandLine = [command, ...args].join(' ');
   const adapter = adapterByTestCommand.get(commandLine);
   // Plain output keeps the Vitest summaries parseable.
-  const env = adapter ? { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } : process.env;
+  const env = { ...process.env };
+  if (adapter) Object.assign(env, { NO_COLOR: '1', FORCE_COLOR: '0' });
+  if (args.includes('scripts/verify-uifn-package-graph.test.mjs')) env.UIFN_PACKAGE_GRAPH_STABLE_ONLY = '1';
   const result = spawnSync(command, args, { cwd: repoRoot, env, encoding: 'utf8' });
   const testCounts = adapter ? vitestTestCounts(result.stdout) : undefined;
   return {
