@@ -1,0 +1,16 @@
+reviewfn/cli/src/execution.ts
+  h_2d4740d904158b 115-121
+reviewfn/cli/test/rev37-isolated.contract.test.mjs
+  h_2d4740d904158b 71-78,119-121,123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d0749e3566cb91824506ac90ad94e1d5280e377f",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
