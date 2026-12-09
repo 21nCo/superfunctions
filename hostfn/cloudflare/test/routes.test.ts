@@ -7,7 +7,9 @@ const routePath = `/zones/${zoneId}/workers/routes`;
 const route = { pattern: 'example.test/docs/*', script: 'docs' };
 const options = { zoneId, routes: [route], token };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('syncZoneRoutes', () => {
   it.each([
@@ -57,7 +59,7 @@ describe('syncZoneRoutes', () => {
       ])
       .mockResolvedValueOnce([]);
 
-    await syncZoneRoutes({ zoneName: name.toUpperCase(), accountId, routes: [], token, cloudflare });
+    await syncZoneRoutes({ zoneName: name.toUpperCase(), accountId: ` ${accountId} `, routes: [], token, cloudflare });
     const [zoneQuery, firstToken, request] = cloudflare.mock.calls[0];
     expect(firstToken).toBe(token);
     expect(request).toEqual({ method: 'GET' });
@@ -65,6 +67,13 @@ describe('syncZoneRoutes', () => {
     expect(query.get('account.id')).toBe(accountId);
     expect(query.get('name')).toBe(name);
     expect(cloudflare).toHaveBeenNthCalledWith(2, routePath, token, { method: 'GET' });
+  });
+
+  it('rejects a blank explicit account scope before making any request', async () => {
+    const cloudflare = vi.fn();
+    await expect(syncZoneRoutes({ token, zoneName: 'example.test', accountId: ' ', routes: [], cloudflare }))
+      .rejects.toThrow('A Cloudflare account ID must not be blank');
+    expect(cloudflare).not.toHaveBeenCalled();
   });
 
   it.each([

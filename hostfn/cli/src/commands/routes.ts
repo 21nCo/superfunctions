@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { RouteSyncResult, RouteSyncSummary } from '@hostfn/cloudflare';
 import type { Command } from 'commander';
 import { z } from 'zod';
 
@@ -33,18 +34,35 @@ async function sync(options: SyncOptions): Promise<void> {
     throw new Error('Route config must contain valid JSON');
   }
 
-  const config = routeConfig.parse(parsed);
+  const result = routeConfig.safeParse(parsed);
+  if (!result.success) {
+    const errors = result.error.issues.map(issue => `  - ${issue.path.join('.') || 'config'}: ${issue.message}`).join('\n');
+    throw new Error(`Invalid route config:\n${errors}`);
+  }
+  const config = result.data;
   const zoneName = (options.zone ?? config.zone)?.trim();
   if (!zoneName) throw new Error('Set zone in the config or pass --zone');
 
   const { syncZoneRoutes } = await import('@hostfn/cloudflare');
-  const summary = await syncZoneRoutes({
-    zoneName,
-    accountId: process.env.CLOUDFLARE_ACCOUNT_ID || undefined,
-    token,
-    routes: config.routes,
-    dryRun: options.dryRun,
-  });
+  const applied: RouteSyncResult[] = [];
+  let summary: RouteSyncSummary;
+  try {
+    summary = await syncZoneRoutes({
+      zoneName,
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID || undefined,
+      token,
+      routes: config.routes,
+      dryRun: options.dryRun,
+      log: result => {
+        if (!options.dryRun && result.outcome !== 'ok') applied.push(result);
+      },
+    });
+  } catch (error) {
+    for (const { outcome, pattern, script } of applied) {
+      console.error(`${outcome} ${pattern} -> ${script} (applied before failure)`);
+    }
+    throw error;
+  }
   if (options.json) {
     console.log(JSON.stringify(summary));
     return;

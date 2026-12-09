@@ -7,6 +7,7 @@ import { registerRoutesCommand } from '../commands/routes.js';
 
 const token = 'test-cloudflare-api-token';
 const route = { pattern: 'example.test/docs/*', script: 'docs' };
+const configZone = 'config.example.test';
 let folder: string;
 let config: string;
 let exitCode: typeof process.exitCode;
@@ -25,7 +26,7 @@ beforeEach(async () => {
   folder = await mkdtemp(join(tmpdir(), 'hostfn-routes-test-'));
   config = join(folder, 'routes.json');
   exitCode = process.exitCode;
-  await writeFile(config, JSON.stringify({ zone: 'config.example.test', routes: [route] }));
+  await writeFile(config, JSON.stringify({ zone: configZone, routes: [route] }));
   vi.stubEnv('CLOUDFLARE_API_TOKEN', token);
   vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '');
 });
@@ -39,23 +40,29 @@ afterEach(async () => {
 });
 
 describe('hostfn routes sync', () => {
-  it('reports the dry-run summary as JSON using the zone and token overrides', async () => {
+  it.each([true, false])('reports a JSON summary with dryRun=%s using the overrides', async dryRun => {
     vi.stubEnv('TEST_ROUTES_TOKEN', 'test-override-api-token');
     const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
     const fetch = vi.fn()
       .mockResolvedValueOnce(apiResult([{ id: 'test-zone', name: 'example.test' }]))
-      .mockResolvedValueOnce(apiResult([]));
+      .mockResolvedValueOnce(apiResult([]))
+      .mockResolvedValueOnce(apiResult({ id: 'test-route', ...route }));
     vi.stubGlobal('fetch', fetch);
 
-    await run('--zone', 'example.test', '--token-env', 'TEST_ROUTES_TOKEN', '--dry-run', '--json');
+    await run('--zone', 'example.test', '--token-env', 'TEST_ROUTES_TOKEN', '--json', ...(dryRun ? ['--dry-run'] : []));
 
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(dryRun ? 2 : 3);
+    if (!dryRun) {
+      expect(fetch).toHaveBeenNthCalledWith(3, expect.stringContaining('/zones/test-zone/workers/routes'), expect.objectContaining({
+        method: 'POST', body: JSON.stringify(route),
+      }));
+    }
     const [url, options] = fetch.mock.calls[0];
     expect(new URL(url).searchParams.get('name')).toBe('example.test');
     expect(options.headers.authorization).toBe('Bearer test-override-api-token');
     expect(stdout).toHaveBeenCalledTimes(1);
     expect(JSON.parse(stdout.mock.calls[0][0])).toMatchObject({
-      dryRun: true, created: 1, ok: 0, updated: 0, routes: [{ ...route, outcome: 'created' }],
+      dryRun, created: 1, ok: 0, updated: 0, routes: [{ ...route, outcome: 'created' }],
     });
   });
 
@@ -72,6 +79,29 @@ describe('hostfn routes sync', () => {
     expect(process.exitCode).toBe(1);
     expect(stdout).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledWith('Cloudflare API request failed (HTTP 403): invalid [redacted]');
+  });
+
+  it('reports routes applied before a partial failure to stderr', async () => {
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const second = { ...route, pattern: 'example.test/second/*' };
+    await writeFile(config, JSON.stringify({ zone: configZone, routes: [route, second] }));
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(apiResult([{ id: 'test-zone', name: configZone }]))
+      .mockResolvedValueOnce(apiResult([]))
+      .mockResolvedValueOnce(apiResult({ id: 'test-route', ...route }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        success: false, errors: [{ message: 'second route failed' }],
+      }), { status: 400 })));
+
+    await run('--json');
+
+    expect(process.exitCode).toBe(1);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.flat()).toEqual([
+      'created example.test/docs/* -> docs (applied before failure)',
+      'Cloudflare API request failed (HTTP 400): second route failed',
+    ]);
   });
 
   it('does not fall back to the default token when the named variable is unset', async () => {

@@ -142,6 +142,7 @@ async function resolveZoneId(
   transport: CloudflareTransport,
 ): Promise<string> {
   const name = zoneName.trim().toLowerCase();
+  // The API filters by exact name and account before paging. One page can distinguish zero, one, and many matches.
   const query = new URLSearchParams({ name, per_page: '50' });
   if (accountId !== undefined) query.set('account.id', accountId);
   const result = await request(transport, `/zones?${query}`, token, { method: 'GET' });
@@ -156,9 +157,11 @@ async function resolveZoneId(
 
 /** Reconcile the specified routes. Routes outside the desired list are unaffected. */
 export async function syncZoneRoutes(options: SyncZoneRoutesOptions): Promise<RouteSyncSummary> {
-  const { zoneId, zoneName, accountId, routes, cloudflare = fetchCloudflare, dryRun = false, log } = options;
+  const { zoneId, zoneName, routes, cloudflare = fetchCloudflare, dryRun = false, log } = options;
   const token = options.token?.trim();
   if (!token) throw new TypeError('A Cloudflare API token is required');
+  const accountId = options.accountId?.trim();
+  if (accountId === '') throw new TypeError('A Cloudflare account ID must not be blank');
   if ((zoneId === undefined) === (zoneName === undefined) || !(zoneId ?? zoneName)?.trim()) {
     throw new TypeError('Specify exactly one Cloudflare zone ID or zone name');
   }

@@ -247,4 +247,4 @@ envCommand
   });
 
 // Parse CLI arguments
-program.parse(process.argv);
+await program.parseAsync(process.argv);
