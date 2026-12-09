@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import path from 'node:path';
 
 test('Phase 11 React compounds run controller and DOM services in real browsers', async ({ page }, testInfo) => {
   await page.goto('/browser/index.html');
@@ -32,3 +33,32 @@ test('Phase 11 React compounds run controller and DOM services in real browsers'
   expect(result.warnings).toEqual([]);
   await testInfo.attach('phase-11-react-result', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
 });
+
+for (const composition of ['default', 'asChild', 'render'] as const) {
+  test(`React ContextMenu rows scroll and keep a nested flyout visible with ${composition}`, async ({ page }) => {
+    await page.setViewportSize({ width: 640, height: 350 });
+    await page.goto('/browser/index.html');
+    await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+    await page.evaluate((mode) => window.__UIFN_PHASE11_REACT__.setupContextFlyout(mode), composition);
+
+    const menu = page.getByRole('menu', { name: 'Project actions' });
+    const more = menu.getByRole('menuitem', { name: 'More actions' });
+    const last = menu.getByRole('menuitem', { name: 'Action 12' });
+    const scrollport = menu.locator(':scope > [data-uifn-context-menu-rows]');
+    await expect(more).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(last).toBeFocused();
+    await expect.poll(() => scrollport.evaluate((rows) => rows.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('Home');
+    await expect(more).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const nested = page.getByRole('menuitem', { name: 'Nested action' });
+    await expect(nested).toBeFocused();
+    const menuBox = (await menu.boundingBox())!;
+    const nestedBox = (await nested.boundingBox())!;
+    expect(nestedBox.x + nestedBox.width / 2).toBeGreaterThan(menuBox.x + menuBox.width);
+    await nested.click();
+    await expect(menu).toBeHidden();
+    expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
+  });
+}

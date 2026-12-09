@@ -280,21 +280,23 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const menu = content();
-        if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
+        if (!menu) return;
+        const scrollport = menu.querySelector<HTMLElement>(':scope > [data-uifn-context-menu-rows]') ?? menu;
+        if (!scrollport.contains(target) || scrollport.scrollHeight <= scrollport.clientHeight) return;
         if (target.closest('[role="menu"]') !== menu) {
           // Inline submenus share the root scrollport. Positioned flyouts have their own geometry.
-          for (let ancestor = target.parentElement; ancestor && ancestor !== menu; ancestor = ancestor.parentElement) {
+          for (let ancestor = target.parentElement; ancestor && ancestor !== scrollport; ancestor = ancestor.parentElement) {
             const { position } = scope.window.getComputedStyle(ancestor);
             if (position === 'absolute' || position === 'fixed') return;
           }
         }
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
-        const padding = scope.window.getComputedStyle(menu);
-        const innerTop = menu.getBoundingClientRect().top + menu.clientTop;
+        const padding = scope.window.getComputedStyle(scrollport);
+        const innerTop = scrollport.getBoundingClientRect().top + scrollport.clientTop;
         const top = innerTop + Number.parseFloat(padding.paddingTop);
-        const bottom = innerTop + menu.clientHeight - Number.parseFloat(padding.paddingBottom);
-        menu.scrollTop += item.top < top ? item.top - top : Math.max(0, item.bottom - bottom);
+        const bottom = innerTop + scrollport.clientHeight - Number.parseFloat(padding.paddingBottom);
+        scrollport.scrollTop += item.top < top ? item.top - top : Math.max(0, item.bottom - bottom);
       });
     }
   };

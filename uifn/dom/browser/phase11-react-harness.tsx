@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Accordion, Dialog, RatingGroup, Slider } from '@uifn/react';
+import { Accordion, ContextMenu, Dialog, RatingGroup, Slider } from '@uifn/react';
 
 interface Phase11State {
   readonly accordionChanges: number;
@@ -95,6 +95,43 @@ function setup(): DOMRect {
   return document.querySelector('[data-phase11-slider]')?.getBoundingClientRect() ?? new DOMRect();
 }
 
+function setupContextFlyout(composition: 'default' | 'asChild' | 'render'): void {
+  const fixture = document.createElement('div');
+  fixture.id = 'phase11-react-root';
+  document.body.append(fixture);
+  root = createRoot(fixture);
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    id: `action-${index + 1}`, textValue: `Action ${index + 1}`,
+  }));
+  const content = <>
+    <ContextMenu.SubmenuTrigger value="more" data-uifn-component="context-menu" data-uifn-part="submenuTrigger">
+      More actions
+    </ContextMenu.SubmenuTrigger>
+    {rows.map(({ id, textValue }) => (
+      <ContextMenu.Item key={id} value={id} data-uifn-component="context-menu" data-uifn-part="item">
+        {textValue}
+      </ContextMenu.Item>
+    ))}
+    <ContextMenu.SubmenuContent value="more" aria-label="More actions"
+      data-uifn-component="context-menu" data-uifn-part="submenuContent"
+      style={{ position: 'absolute', insetInlineStart: '100%', insetBlockStart: 0 }}>
+      <ContextMenu.Item value="nested" data-uifn-component="context-menu" data-uifn-part="item">Nested action</ContextMenu.Item>
+    </ContextMenu.SubmenuContent>
+  </>;
+  // These are the attributes the styled package passes to the React parts.
+  root.render(
+    <ContextMenu defaultOpen items={[{ id: 'more', textValue: 'More actions' }, ...rows, { id: 'nested', parentId: 'more' }]}
+      style={{ position: 'fixed', left: 24, top: 24 }}>
+      <ContextMenu.Trigger style={{ inlineSize: 100 }}>Project</ContextMenu.Trigger>
+      <ContextMenu.Content aria-label="Project actions" data-uifn-component="context-menu" data-uifn-part="content"
+        asChild={composition === 'asChild'}
+        render={composition === 'render' ? ({ props }) => <section {...props} /> : undefined}>
+        {composition === 'asChild' ? <section>{content}</section> : content}
+      </ContextMenu.Content>
+    </ContextMenu>,
+  );
+}
+
 function finish() {
   const behavior = state();
   root?.unmount();
@@ -108,10 +145,11 @@ declare global {
   interface Window {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
+      setupContextFlyout(composition: 'default' | 'asChild' | 'render'): void;
       state(): Phase11State;
       finish(): Phase11State;
     };
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupContextFlyout, state, finish };

@@ -3,6 +3,7 @@
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled overlay update.
+- Keep styled ContextMenu flyouts outside the rows' scroll clipping, including when Content doubles as the Positioner.
 
 ## 0.0.24
 

@@ -465,18 +465,26 @@ function renderComposed(
   props: AnyRecord,
   composition: ReactPrimitiveCompositionProps,
   payload: Omit<ReactPrimitiveRenderPayload, 'props'>,
+  wrapChildren?: (children: React.ReactNode) => React.ReactNode,
 ): React.ReactElement {
   const { asChild, render, children } = composition;
-  if (typeof render === 'function') return render({ ...payload, props: { ...props, children } });
+  const wrapElement = (child: React.ReactElement) => wrapChildren
+    ? React.cloneElement(child, undefined, wrapChildren((child.props as { children?: React.ReactNode }).children))
+    : child;
+  if (typeof render === 'function') return wrapElement(render({ ...payload, props: { ...props, children } }));
   if (React.isValidElement(render)) {
     return (
       <Slot {...props}>
-        {React.cloneElement(render as React.ReactElement<AnyRecord>, children === undefined ? {} : { children })}
+        {wrapElement(React.cloneElement(render as React.ReactElement<AnyRecord>, children === undefined ? {} : { children }))}
       </Slot>
     );
   }
-  if (asChild) return <Slot {...props}>{children}</Slot>;
-  return React.createElement(element, props, children);
+  if (asChild) return <Slot {...props}>{React.isValidElement(children) ? wrapElement(children) : children}</Slot>;
+  return React.createElement(element, props, wrapChildren ? wrapChildren(children) : children);
+}
+
+function contextMenuRows(children: React.ReactNode): React.ReactNode {
+  return <div data-uifn-context-menu-rows="">{children}</div>;
 }
 
 function renderReactDefaultPartContent(content: UIFnDefaultPartContent | undefined): React.ReactNode {
@@ -588,13 +596,15 @@ export function ReactPrimitivePart({
     : undefined;
   const behaviorChildren = behavior?.use({ bridge, part, props: reactProps, defaultContent });
   const defaultChildren = children ?? behaviorChildren ?? renderReactDefaultPartContent(defaultContent);
+  const styledContextMenu = definition.name === 'ContextMenu' && part === 'content' &&
+    reactProps['data-uifn-component'] === 'context-menu' && reactProps['data-uifn-unstyled'] !== 'true';
   const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,
     actions: bridge.getActions(),
     status: bridge.getStatus(),
     counters: bridge.getLifecycleCounters(),
     bridge,
-  });
+  }, styledContextMenu ? contextMenuRows : undefined);
   // These compounds have no Portal part. React must own their popup portal so
   // delegated events continue to reach the root after the popup opens.
   if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {
