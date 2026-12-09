@@ -117,9 +117,13 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-control-size-md` (shared)
+- `--uifn-motion-duration-slow` (shared)
+- `--uifn-motion-easing-standard` (shared)
 - `--uifn-shape-control-radius` (shared)
 - `--uifn-skeleton-base` (component)
 - `--uifn-skeleton-highlight` (component)
+- `--uifn-styled-controls-size` (shared)
 
 ## Package install
 
