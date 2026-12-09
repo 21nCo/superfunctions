@@ -1,9 +1,10 @@
 import { basename } from "node:path";
-import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
+import { componentName, iconReference, iconReferences, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
-import { emitters, type PreparedIcon } from "../targets/index.js";
+import { emitters, type PreparedArtwork, type PreparedIcon } from "../targets/index.js";
+import type { ResolvedIcon } from "../resolve.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
 import { applyOutputs } from "./output.js";
@@ -29,12 +30,22 @@ export async function generate(
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
-  if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.map(iconReference), resolver.pin);
-  const resolved = config.icons.map((item) => ({
-    name: componentName(item),
-    icon: resolver.resolve(iconReference(item))!,
-  }));
-  const icons = resolved.map(({ icon }) => icon);
+  if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.flatMap(iconReferences), resolver.pin);
+  const resolved = config.icons.map((item, index) => {
+    const name = componentName(item);
+    if (typeof item !== "object" || !("variants" in item)) {
+      return { name, icon: resolver.resolve(iconReference(item))! };
+    }
+    const variants = Object.fromEntries(Object.keys(item.variants).sort().map((variant) => {
+      try {
+        return [variant, resolver.resolve(item.variants[variant])!] as const;
+      } catch (error) {
+        throw new Error(`${configPath} $/icons/${index}/variants/${variant}: ${(error as Error).message}`, { cause: error });
+      }
+    }));
+    return { name, icon: variants[item.default], family: { default: item.default, variants } };
+  });
+  const icons = resolved.flatMap(({ icon, family }) => family ? Object.values(family.variants) : [icon]);
   const violations = checkLicenses(icons, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
 
@@ -49,13 +60,20 @@ export async function generate(
     const mode = framework === "sprite" || framework === "svg" ? framework : "component";
     let preparedIcons = prepared.get(mode);
     if (!preparedIcons) {
-      preparedIcons = resolved.map(({ name, icon }) => {
+      function prepare(icon: ResolvedIcon, namespace: string): PreparedArtwork {
         const ref = `${icon.prefix}:${icon.name}`;
-        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, name, {
+        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
           namespaceMissingReferences: mode === "sprite",
           strokeTokens: mode !== "svg",
         });
-        return { name, icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
+        return { icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
+      }
+      preparedIcons = resolved.map(({ name, icon, family }) => {
+        if (!family || mode === "svg") return { name, ...prepare(icon, name) };
+        const variants = Object.fromEntries(Object.entries(family.variants).map(([variant, artwork]) => [
+          variant, prepare(artwork, variant === family.default ? name : `${name}--${variant}-`),
+        ] as const));
+        return { name, ...variants[family.default], family: { default: family.default, variants } };
       }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
       prepared.set(mode, preparedIcons);
     }

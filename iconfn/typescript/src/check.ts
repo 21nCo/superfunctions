@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -15,7 +15,7 @@ const targetSupportExports = {
   react: ["IconName"],
   svelte: ["IconName"],
   svg: ["IconName"],
-  sprite: ["IconName", "iconSizes", "spriteUrl"],
+  sprite: ["IconName", "IconVariant", "iconSizes", "spriteUrl", "resolveSymbol"],
 } satisfies Record<IconFnConfig["targets"][number]["framework"], string[]>;
 
 interface TargetExports {
@@ -91,6 +91,7 @@ export function checkIcons(configPath: string): CheckResult {
   const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
   const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
   const refs = new Set(components.values());
+  const defaultByRef = new Map(config.icons.flatMap((icon) => iconReferences(icon).map((ref) => [ref, iconReference(icon)])));
   const imports = configuredImports(config.targets);
   const sprites = spriteImports(configDir, configPath, config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
@@ -138,7 +139,7 @@ export function checkIcons(configPath: string): CheckResult {
         }
         const exports = module === undefined ? undefined : imports.get(module);
         const ref = kind === "import" ? (exports?.components ? components.get(name) : undefined)
-          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : undefined;
+          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : defaultByRef.get(name);
         if (!ref && exports?.support.has(name)) continue;
         if (ref) used.add(ref);
         else result.missing.push({ ...location, name });

@@ -10,12 +10,18 @@ export function symbolName(name: string): string {
 }
 
 export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
-  const symbols = icons.map(({ name, icon, license, tokenStroke }) => ({
-    id: symbolName(name),
-    icon,
-    license,
-    tokenStroke,
+  const families = Object.fromEntries(icons.flatMap(({ name, family }) => {
+    if (!family) return [];
+    const id = symbolName(name);
+    return [[id, Object.fromEntries(Object.keys(family.variants).map((variant) => [
+      variant, variant === family.default ? id : `${id}--${variant}`,
+    ] as const))] as const];
   }));
+  const hasFamilies = Object.keys(families).length > 0;
+  const defaults = icons.map(({ name, icon, license, tokenStroke }) => ({ id: symbolName(name), icon, license, tokenStroke }));
+  const symbols = [...defaults, ...icons.flatMap(({ name, family }) => Object.entries(family?.variants ?? {})
+    .filter(([variant]) => variant !== family?.default)
+    .map(([variant, artwork]) => ({ ...artwork, id: families[symbolName(name)][variant] })))];
   const xlink = symbols.some(({ icon }) => icon.body.includes('xlink:href=')) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : "";
   const svg = [
     `<!-- ${generatedBy}`,
@@ -33,14 +39,27 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     `// ${generatedBy}`,
     `export const spriteUrl = ${JSON.stringify(spriteUrl)};`,
     `const sizes = ${JSON.stringify(sizes, null, 2)} as const;`,
-    "export type IconName = keyof typeof sizes;",
+    hasFamilies
+      ? `export type IconName = ${defaults.map(({ id }) => JSON.stringify(id)).join(" | ")};`
+      : "export type IconName = keyof typeof sizes;",
     "export const iconSizes: Readonly<Record<string, { width: number; height: number; tokenStroke?: true } | undefined>> = sizes;",
+    ...(hasFamilies ? [
+      `const variants = ${JSON.stringify(families, null, 2)} as const;`,
+      "export type IconVariant = { [Name in IconName]: {",
+      "  name: Name;",
+      "  variant?: Name extends keyof typeof variants ? keyof (typeof variants)[Name] : never;",
+      "} }[IconName];",
+      "export function resolveSymbol(name: IconName, variant?: string): string {",
+      "  const family = (variants as Readonly<Record<string, Readonly<Record<string, string>>>>)[name];",
+      "  return family && variant && Object.prototype.hasOwnProperty.call(family, variant) ? family[variant] : name;",
+      "}",
+    ] : []),
     "",
   ].join("\n");
   return [
     { path: "sprite.svg", contents: svg },
     { path: "index.ts", contents: index },
-    { path: "Icon.tsx", contents: reactSpriteComponent },
-    { path: "Icon.svelte", contents: svelteSpriteComponent },
+    { path: "Icon.tsx", contents: reactSpriteComponent(hasFamilies) },
+    { path: "Icon.svelte", contents: svelteSpriteComponent(hasFamilies) },
   ];
 };

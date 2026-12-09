@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, readConfigSnapshot, resolveOutputDirectory, validateConfig } from "./config.js";
 import { createProjectIconResolver, loadCustomSets } from "./custom.js";
 import { prepareIconBody } from "./generate/body.js";
 import { checkLicenses } from "./license.js";
@@ -18,7 +18,7 @@ function hash(contents: Buffer): string {
 
 export async function addIcons(path: string, refs: string[], { name, report }: AddOptions): Promise<string[]> {
   const { config, configDir, file, contents } = readConfigSnapshot(path);
-  const seen = new Set(config.icons.map(iconReference));
+  const seen = new Set(config.icons.flatMap(iconReferences));
   const added: string[] = [];
   const items = [...config.icons];
   for (const ref of refs) {

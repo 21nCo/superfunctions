@@ -1,26 +1,25 @@
 import { generatedBy } from "../generate/headers.js";
 import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 
-export const reactSpriteComponent = `// ${generatedBy}
+export const reactSpriteComponent = (hasFamilies: boolean) => `// ${generatedBy}
 import * as React from "react";
-import { iconSizes, spriteUrl, type IconName } from "./index.js";
+import { iconSizes, spriteUrl, ${hasFamilies ? "resolveSymbol, type IconVariant" : "type IconName"} } from "./index.js";
 
-export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {
-  name: IconName;
+export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {${hasFamilies ? "" : "\n  name: IconName;"}
   size?: string | number;
   title?: string;
   children?: never;
   dangerouslySetInnerHTML?: never;
-};
+}${hasFamilies ? " & IconVariant" : ""};
 
 ${sizeLookup}
 ${strokeLookup}
 
 export const Icon = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(function RenderIcon(
-  { name, size = "1em", width, height, stroke, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
+  { name, ${hasFamilies ? "variant, " : ""}size = "1em", width, height, stroke, title, tabIndex, children: _children, dangerouslySetInnerHTML: _html, ...props },
   ref,
 ) {
-  const icon = iconSizes[name];
+${hasFamilies ? "  const symbol = resolveSymbol(name, variant);\n" : ""}  const icon = iconSizes[${hasFamilies ? "symbol" : "name"}];
   const viewBox = icon && "0 0 " + icon.width + " " + icon.height;
   const iconSize = resolveSize(size);
   const strokeToken = resolveStroke(stroke);
@@ -42,7 +41,7 @@ export const Icon = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(f
       tabIndex={title ? tabIndex : undefined}
     >
       {title ? <title>{title}</title> : null}
-      <use href={spriteUrl + "#" + name} width={icon?.width} height={icon?.height} />
+      <use href={spriteUrl + "#" + ${hasFamilies ? "symbol" : "name"}} width={icon?.width} height={icon?.height} />
     </svg>
   );
 });
