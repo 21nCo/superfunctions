@@ -77,6 +77,46 @@ it("counts duplicate and backward capture times without consuming history or sor
   }
 });
 
+it("keeps eviction history separate for live collectors", () => {
+  const collector = new BreadcrumbCollector(1);
+  const peer = new BreadcrumbCollector(1);
+  clock.mockReturnValue(100);
+  collector.add({ type: "custom" });
+  peer.add({ type: "custom" });
+  clock.mockReturnValue(200);
+  collector.add({ type: "custom" });
+
+  expect(collector.collectWithStats().evictions).toEqual({ count: 1, exact: true });
+  expect(peer.collectWithStats().evictions).toEqual(noEvictions);
+});
+
+it("captures and counts evictions through a wrap even if the page replaces globals", () => {
+  const collector = new BreadcrumbCollector(1);
+  const { min, max } = Math;
+  const { isNaN } = Number;
+  const TimestampArray = globalThis.Float64Array;
+  const unexpected = () => { throw new Error("called a replaced global"); };
+
+  try {
+    Math.min = Math.max = Number.isNaN = unexpected;
+    globalThis.Float64Array = new Proxy(TimestampArray, { construct: unexpected });
+    for (let timestamp = 0; timestamp <= 514; timestamp += 1) {
+      clock.mockReturnValue(timestamp);
+      collector.add({ type: "custom" });
+    }
+  } finally {
+    Math.min = min;
+    Math.max = max;
+    Number.isNaN = isNaN;
+    globalThis.Float64Array = TimestampArray;
+  }
+
+  const report = collector.collectWithStats({ since: 513, until: 514 });
+  expect(report.events).toMatchObject([{ timestamp: 514 }]);
+  expect(report.evictions).toEqual({ count: 1, exact: true });
+  expect(collector.collectWithStats({ until: 1 }).evictions).toEqual({ count: 2, exact: true });
+});
+
 it("retains only a fixed array of numeric timestamps and a scalar summary on repeated wraps", () => {
   const buffer = new RingBuffer<{ timestamp: number; message: string }>(1, { trackEvictions: true });
   buffer.push({ timestamp: 0, message: "overwritten" });
@@ -91,6 +131,9 @@ it("retains only a fixed array of numeric timestamps and a scalar summary on rep
   expect(Object.values(history).filter((value) => typeof value !== "number")).toEqual([history.recent]);
   expect(buffer.queryWithStats({ since: 1088, until: 1599 }).evictions).toEqual({ count: 512, exact: true });
   expect(buffer.queryWithStats().evictions).toEqual({ count: 1600, exact: true });
+  expect(buffer.queryWithStats({ until: -1 }).evictions).toEqual(noEvictions);
+  expect(buffer.queryWithStats({ since: 0, until: 1087 }).evictions).toEqual({ count: 1088, exact: true });
+  expect(buffer.queryWithStats({ since: 1087, until: 1088 }).evictions).toEqual({ count: 1, exact: false });
 
   // Seed the aged count near its ceiling to exercise saturation without billions of writes.
   history.olderCount = Number.MAX_SAFE_INTEGER - 1;
@@ -114,12 +157,18 @@ it("matches unordered timestamps only with both bounds omitted, even after histo
 });
 
 it("keeps eviction tracking opt-in for standalone buffers", () => {
-  const buffer = new RingBuffer(1);
+  const buffer = new RingBuffer(2);
   buffer.push({ get timestamp(): number { throw new Error("timestamp read"); } });
-  const retained = { timestamp: 2 };
-  buffer.push(retained);
-  expect(buffer.queryWithStats()).toEqual({ events: [retained], evictions: noEvictions });
+  expect(buffer.queryWithStats().evictions).toEqual(noEvictions);
+
+  const retained = [{ timestamp: 2 }, { timestamp: 3 }];
+  for (const event of retained) buffer.push(event);
+  expect(buffer.queryWithStats()).toEqual({ events: retained, evictions: { count: 0, exact: false } });
+  expect(buffer.queryWithStats({ since: 3, until: 2 }).evictions).toEqual(noEvictions);
   expect(Reflect.get(buffer, "evictionHistory")).toBeUndefined();
+
+  buffer.clear();
+  expect(buffer.queryWithStats().evictions).toEqual(noEvictions);
 });
 
 const delegates = {

@@ -43,9 +43,10 @@ function inWindow(timestamp: number, { since, until }: CollectWindow): boolean {
 
 const RECENT_EVICTIONS = 512;
 const MAX_COUNT = Number.MAX_SAFE_INTEGER;
+const TimestampArray = Float64Array;
 
 class EvictionHistory {
-  private readonly recent = new Float64Array(RECENT_EVICTIONS);
+  private readonly recent = new TimestampArray(RECENT_EVICTIONS);
   private next = 0;
   private size = 0;
   private olderCount = 0;
@@ -57,12 +58,12 @@ class EvictionHistory {
   record(timestamp: number): void {
     if (this.size === RECENT_EVICTIONS) {
       const oldest = this.recent[this.next];
-      if (Number.isNaN(oldest)) {
+      if (oldest !== oldest) {
         if (this.olderNaNCount < MAX_COUNT) this.olderNaNCount += 1;
       } else {
         if (this.olderCount < MAX_COUNT) this.olderCount += 1;
-        this.olderMin = Math.min(this.olderMin, oldest);
-        this.olderMax = Math.max(this.olderMax, oldest);
+        if (oldest < this.olderMin) this.olderMin = oldest;
+        if (oldest > this.olderMax) this.olderMax = oldest;
       }
     } else {
       this.size += 1;
@@ -73,7 +74,6 @@ class EvictionHistory {
 
   query(window: CollectWindow): EvictionStats {
     const { since, until } = window;
-    if (since !== undefined && until !== undefined && since > until) return { count: 0, exact: true };
 
     let count = 0;
     for (let index = 0; index < this.size; index += 1) {
@@ -145,10 +145,15 @@ export class RingBuffer<T extends { timestamp: number }> {
     return this.queryEvents(readWindow(window));
   }
 
-  /** Query retained events and the window's FIFO loss when tracking is enabled. */
+  /** Query retained events and FIFO loss. Without tracking, a full buffer may have lost entries. */
   queryWithStats(window: CollectWindow = {}): CollectResult<T> {
     const bounds = readWindow(window);
-    const evictions = this.evictionHistory?.query(bounds) ?? { count: 0, exact: true };
+    const { since, until } = bounds;
+    const emptyWindow = since !== undefined && until !== undefined && since > until;
+    const mayHaveUntrackedEvictions = !this.trackEvictions && this.capacity > 0 && this.count === this.capacity;
+    const evictions = emptyWindow
+      ? { count: 0, exact: true }
+      : this.evictionHistory?.query(bounds) ?? { count: 0, exact: !mayHaveUntrackedEvictions };
     return { events: this.queryEvents(bounds), evictions };
   }
 
