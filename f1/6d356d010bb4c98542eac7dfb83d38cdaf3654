@@ -1,0 +1,29 @@
+filefn/client/src/__tests__/queue-contract.test.ts
+  s_46daa9509befd3::t_1c7aa174c17ffd 49,54,58-61
+filefn/client/src/offline/queue-contract.ts
+  s_95477ac8b3eeb6::t_fab10cd42329b9 138,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f16d356d010bb4c98542eac7dfb83d38cdaf3654",
+  "prompts": {},
+  "sessions": {
+    "s_46daa9509befd3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "87ae0852-77d1-4a62-afaa-2efd4970f759",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_95477ac8b3eeb6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a5d-6d7e-76d3-9406-5f12e4cc004e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

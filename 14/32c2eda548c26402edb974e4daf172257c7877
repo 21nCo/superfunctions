@@ -1,0 +1,21 @@
+filefn/client/src/__tests__/queue-contract.test.ts
+  s_ac37bce327c647::t_4c7129be1ed642 25,42-58
+filefn/client/src/offline/queue-contract.ts
+  s_ac37bce327c647::t_cd4198b25341f5 138,140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1432c2eda548c26402edb974e4daf172257c7877",
+  "prompts": {},
+  "sessions": {
+    "s_ac37bce327c647": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25aa6-6b30-76d2-8283-090a05c1f290",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
