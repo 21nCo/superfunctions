@@ -49,6 +49,10 @@ type Modifier = typeof modifiers[number];
 const modifierNames: Readonly<Record<string, Modifier>> = {
   ctrl: 'Ctrl', alt: 'Alt', option: 'Alt', shift: 'Shift', meta: 'Meta',
 };
+const modifierOnlyKeys = new Set([
+  'Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'FnLock', 'Hyper', 'Meta', 'NumLock',
+  'OS', 'ScrollLock', 'Shift', 'Super', 'Symbol', 'SymbolLock',
+]);
 const namedKeys = new Map([
   'Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight',
   'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown',
@@ -74,6 +78,8 @@ interface RegisteredShortcut extends ShortcutRegistration {
 interface PendingChord {
   readonly candidates: readonly RegisteredShortcut[];
   readonly entered: readonly string[];
+  readonly deadline: number;
+  readonly inputPrefix: boolean;
 }
 
 function normalizeKey(key: string): string | undefined {
@@ -145,10 +151,9 @@ function isTextEntry(event: KeyboardEvent): boolean {
   return false;
 }
 
-function acceptsInput(shortcut: RegisteredShortcut, step: Step, continuation: boolean): boolean {
+function acceptsInputPrefix(step: Step): boolean {
   // Shift alone still produces text when the underlying key is printable.
-  return shortcut.allowInInput === true && (continuation || !isPrintable(step.key)
-    || modifiers.some((modifier) => modifier !== 'Shift' && step.modifiers.has(modifier)));
+  return !isPrintable(step.key) || modifiers.some((modifier) => modifier !== 'Shift' && step.modifiers.has(modifier));
 }
 
 function findConflicts(shortcuts: Iterable<RegisteredShortcut>): readonly ShortcutConflict[] {
@@ -177,7 +182,9 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     ? /Mac|iPhone|iPad|iPod/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '')
     : options.platform === 'apple';
   const chordTimeoutMs = options.chordTimeoutMs ?? 1_000;
-  if (!Number.isFinite(chordTimeoutMs) || chordTimeoutMs <= 0) throw new ShortcutError('Chord timeout must be positive.');
+  if (!Number.isFinite(chordTimeoutMs) || chordTimeoutMs <= 0 || chordTimeoutMs > 2_147_483_647) {
+    throw new ShortcutError('Chord timeout is outside the supported timer range.');
+  }
 
   const shortcuts = new Map<string, RegisteredShortcut>();
   const scopes = [{ name: 'app' }];
@@ -241,23 +248,33 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat
         || event.getModifierState?.('AltGraph')) return;
     const pressed = eventStep(event);
-    if (!pressed) return;
+    if (!pressed) {
+      if (pending && !modifierOnlyKeys.has(event.key)) {
+        clearPending();
+        publish();
+      }
+      return;
+    }
     const inInput = isTextEntry(event);
     const matching = (entries: Iterable<RegisteredShortcut>, index: number) =>
       [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed));
+    const now = performance.now();
     const previous = pending;
-    let entered = previous?.entered ?? [];
-    let candidates = previous ? matching(previous.candidates, entered.length) : [];
+    const continuing = previous && previous.deadline > now ? previous : null;
+    let entered = continuing?.entered ?? [];
+    let candidates = continuing ? matching(continuing.candidates, entered.length) : [];
+    let inputPrefix = continuing?.inputPrefix ?? acceptsInputPrefix(pressed);
     clearPending();
     if (!candidates.length) {
       entered = [];
+      inputPrefix = acceptsInputPrefix(pressed);
       const activeScopes = new Set(scopes.map(({ name }) => name));
       candidates = matching([...shortcuts.values()].filter(({ scope }) => activeScopes.has(scope)), 0);
     }
     const stepCount = entered.length + 1;
     const selected = highestScope(candidates);
     const complete = selected.filter(({ steps }) => steps.length === stepCount);
-    const eligible = (shortcut: RegisteredShortcut) => !inInput || acceptsInput(shortcut, pressed, entered.length > 0);
+    const eligible = (shortcut: RegisteredShortcut) => !inInput || (shortcut.allowInInput === true && inputPrefix);
     if (complete.length || !selected.some(eligible)) {
       const completion = previous ? makeSnapshot() : null;
       if (completion) snapshot = completion;
@@ -275,6 +292,8 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     pending = {
       candidates: candidates.filter(({ steps }) => steps.length > stepCount),
       entered: [...entered, describeStep(pressed, apple)],
+      deadline: now + chordTimeoutMs,
+      inputPrefix,
     };
     timer = setTimeout(() => { clearPending(); publish(); }, chordTimeoutMs);
     publish();
@@ -324,9 +343,10 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     getSnapshot: () => snapshot,
     subscribe(listener) {
       if (destroyed) return () => undefined;
-      listeners.add(listener);
-      notifyListener(listener, snapshot);
-      return () => { listeners.delete(listener); };
+      const subscription = (value: ShortcutSnapshot) => listener(value);
+      listeners.add(subscription);
+      notifyListener(subscription, snapshot);
+      return () => { listeners.delete(subscription); };
     },
     destroy() {
       if (destroyed) return;

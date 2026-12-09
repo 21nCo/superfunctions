@@ -111,6 +111,33 @@ describe('createShortcuts', () => {
     expect(fallback).toHaveBeenCalledOnce();
   });
 
+  it('checks the deadline even when the timer callback was delayed', () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const run = vi.fn();
+      shortcuts.register({ id: 'layers', keys: 'G then L', run });
+      press('g');
+      clock.mockReturnValue(1_001);
+      expect(press('l').defaultPrevented).toBe(false);
+      expect(run).not.toHaveBeenCalled();
+      expect(shortcuts.getSnapshot().pending).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('lets an unsupported key interrupt a chord while ignoring modifier-only keydowns', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'layers', keys: 'G then L', run });
+    press('g');
+    press('Shift', { shiftKey: true });
+    expect(shortcuts.getSnapshot().pending?.entered).toEqual(['G']);
+    press('Insert');
+    expect(shortcuts.getSnapshot().pending).toBeNull();
+    expect(press('l').defaultPrevented).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('shadows matching lower scopes and restores them when the upper layer is removed', () => {
     const app = vi.fn();
     const dialog = vi.fn();
@@ -194,6 +221,14 @@ describe('createShortcuts', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it('does not consume text after an opted-in bare chord prefix was entered outside a text field', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'layout', keys: 'G then L', allowInInput: true, run });
+    expect(press('g').defaultPrevented).toBe(true);
+    expect(press('l', {}, [{ localName: 'textarea' }]).defaultPrevented).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('leaves AltGraph text entry alone when it also sets Ctrl and Alt', () => {
     const run = vi.fn();
     shortcuts.register({ id: 'at-sign', keys: 'Ctrl+Alt+@', allowInInput: true, run });
@@ -252,6 +287,20 @@ describe('createShortcuts', () => {
     } finally {
       report.mockRestore();
     }
+  });
+
+  it('keeps independent subscriptions for the same callback', () => {
+    const listener = vi.fn();
+    const first = shortcuts.subscribe(listener);
+    const second = shortcuts.subscribe(listener);
+    expect(listener).toHaveBeenCalledTimes(2);
+    listener.mockClear();
+    first();
+    shortcuts.pushScope('dialog');
+    expect(listener).toHaveBeenCalledOnce();
+    second();
+    shortcuts.pushScope('drawer');
+    expect(listener).toHaveBeenCalledOnce();
   });
 
   it('reports same-scope duplicate and prefix conflicts and runs no ambiguous handler', () => {
