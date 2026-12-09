@@ -21,13 +21,20 @@ const styledControls = new Set([
   "avatar", "badge", "button", "field", "input", "input-group", "password-input", "skeleton", "textarea", "toggle",
 ]);
 
+const styledOverlays = new Set([
+  "alert-dialog", "context-menu", "dialog", "drawer", "hover-card",
+  "menu", "menubar", "popover", "toast", "tooltip",
+]);
+
 function visualMatrixOptions(shared, filters) {
-  const themes = filters.shapeOnly || filters.controlsOnly ? shapeThemes : shared.workbenchThemes;
+  const styledMatrix = filters.controlsOnly || filters.overlaysOnly;
+  const themes = filters.shapeOnly || styledMatrix ? shapeThemes : shared.workbenchThemes;
   return {
     themes: filters.theme ? [filters.theme] : themes,
-    viewportIds: filters.viewport ? [filters.viewport] : filters.controlsOnly ? ["desktop", "mobile"] : Object.keys(viewports),
-    shapes: filters.controlsOnly ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+    viewportIds: filters.viewport ? [filters.viewport] : styledMatrix ? ["desktop", "mobile"] : Object.keys(viewports),
+    shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
     captureSelector: filters.controlsOnly ? ".fixture-grid" : undefined,
+    openOverlay: filters.overlaysOnly,
   };
 }
 
@@ -521,6 +528,18 @@ function isOverlayRoute(route) {
   return (fixtureProfile ?? route.profile ?? route.contract?.qaProfile) === "overlay";
 }
 
+async function activateOverlayTrigger(page, slug, trigger) {
+  if (slug === "context-menu") {
+    await trigger.click({ button: "right" });
+  } else if (slug === "hover-card" || slug === "tooltip") {
+    await page.mouse.move(1, 1);
+    await trigger.hover({ force: true });
+    await page.waitForTimeout(250);
+  } else {
+    await trigger.click();
+  }
+}
+
 async function assertOverlay(page, route, selector) {
   if (!isOverlayRoute(route)) return undefined;
   const openStateRoot = page.locator(
@@ -578,17 +597,7 @@ async function assertOverlay(page, route, selector) {
       ? page.locator(contentSelector).first()
       : page.locator("[data-uifn-no-associated-overlay-content]").first();
   };
-  const openOverlay = async () => {
-    if (route.slug === "context-menu") {
-      await trigger.click({ button: "right" });
-    } else if (route.slug === "hover-card" || route.slug === "tooltip") {
-      await page.mouse.move(1, 1);
-      await trigger.hover({ force: true });
-      await page.waitForTimeout(250);
-    } else {
-      await trigger.click();
-    }
-  };
+  const openOverlay = () => activateOverlayTrigger(page, route.slug, trigger);
   let content = await locateContent();
   const triggerCount = await trigger.count();
   if (!triggerCount) return { ok: false, reason: "missing-trigger", triggerCount: 0 };
@@ -1276,7 +1285,20 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector) {
+async function openOverlayForVisual(page, route, selector) {
+  if (route.slug === "toast") {
+    await page.locator(`${selector}[data-uifn-part="root"]:visible`).first().waitFor();
+    return;
+  }
+  const content = page.locator(`${selector}[data-uifn-part="content"]:visible`).first();
+  if (!(await content.count())) {
+    const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
+    await activateOverlayTrigger(page, route.slug, trigger);
+  }
+  await content.waitFor();
+}
+
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
@@ -1293,6 +1315,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     await document.fonts?.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
+  if (openOverlay) await openOverlayForVisual(page, route, selector);
   const geometry = await assertNoMajorClipping(page, selector, {
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
@@ -1315,14 +1338,14 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector }, entries) {
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
       for (const shape of shapes) {
         const evidence = await withRouteTimeout(
-          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector),
+          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay),
           { route, framework, timeoutMs, theme, viewport: viewportId }
         );
         entries.push({
@@ -1367,14 +1390,20 @@ async function newFrameworkBrowserPage(options) {
 
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
-  if (filters.shapeOnly && filters.controlsOnly) throw new Error("Choose one of --shape-only and --controls-only");
-  if (filters.controlsOnly) {
+  const matrixFlags = [
+    filters.shapeOnly && "--shape-only",
+    filters.controlsOnly && "--controls-only",
+    filters.overlaysOnly && "--overlays-only",
+  ].filter(Boolean);
+  if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
+  if (filters.controlsOnly || filters.overlaysOnly) {
+    const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
-      if (filters[name] && filters[name] !== value) throw new Error(`--controls-only requires --${name} ${value}`);
+      if (filters[name] && filters[name] !== value) throw new Error(`${flag} requires --${name} ${value}`);
       filters[name] = value;
     }
-    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--controls-only requires a light or dark theme");
-    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--controls-only requires a desktop or mobile viewport");
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error(`${flag} requires a light or dark theme`);
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error(`${flag} requires a desktop or mobile viewport`);
   }
   if (filters.shapeOnly) {
     const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
@@ -1390,8 +1419,9 @@ export async function runBrowserQa({ command, argv }) {
   const timeoutMs = routeTimeoutMs(filters);
   let routes = shared.workbenchRoutes.filter((route) =>
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
+      && (!filters.overlaysOnly || styledOverlays.has(route.slug))
   );
-  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly) {
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;

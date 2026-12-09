@@ -1491,8 +1491,8 @@
         "alert-dialog-solid-package",
         "alert-dialog-solid-source"
       ],
-      "markdownSha256": "a42335630520e5a08cb2b0def215de69ae6468e0d3c6787e1b64eeb171976d64",
-      "htmlSha256": "4cebfb79ca36456dc3fb6644b99e3b09f608dea6f13293108904430df02128d5"
+      "markdownSha256": "b1b6a42906c18bdfeaa15722d0792789608ce2262ebc84d8fa3ad976732c8e9e",
+      "htmlSha256": "9866e6d49f66069f4f7bba566f453773c4c5314a8888915cc2cf9c0cc4723096"
     },
     {
       "primitive": "angle-slider",
@@ -10703,8 +10703,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "b0d09f01976b7936225acfd962bee780e521d33d848ac492e28d39274b5addb2",
-      "htmlSha256": "8563283cc9e59af05fcef02ec018184afd76ebf0854a114806fba7d9966afe94"
+      "markdownSha256": "676e47c3ee3893aae2fa4069d88a001b740b1d2e85a30122c302ff67ee485895",
+      "htmlSha256": "23ab171554dd620152fe4cd55c8fd2bb6c088f39f359b81d5590cdb5fc2f7aac"
     },
     {
       "primitive": "date-input",
@@ -13335,8 +13335,8 @@
         "dialog-solid-package",
         "dialog-solid-source"
       ],
-      "markdownSha256": "6850a66539c44002d17b6d61a27f13c1592d3e8a2ff564736541ebde92119b76",
-      "htmlSha256": "03b3e4bf855ee203412b4d8472da2b234989a1e7b0b0124a986e7616010c2310"
+      "markdownSha256": "6d1bef1be1a9eb08ba1251b849d11a4b2fa821e1b0a5c0c4cefc2c2550c8bbc5",
+      "htmlSha256": "33ccfece1cdcf7006ea6693f5bceb7ff45530189a23289ca0df32500c79e8d46"
     },
     {
       "primitive": "drawer",
@@ -14159,8 +14159,8 @@
         "drawer-solid-package",
         "drawer-solid-source"
       ],
-      "markdownSha256": "767edc0247687c116af6433df0a0c8f4c3749f1ca6b392682ce6b11d8e01479d",
-      "htmlSha256": "36c71f3417d1ea8dfd5dcb21fc27467f86590db890dca32b161eb1ef1207b02a"
+      "markdownSha256": "5f39f7be7fa471c89b3a96450fbb8d700d5cf39c2abf7c126db7548b0027d9a0",
+      "htmlSha256": "e4daf3d90780924460e19ee3f7096cb1a828a69026f44452bda084b93e924277"
     },
     {
       "primitive": "editable",
@@ -19519,8 +19519,8 @@
         "hover-card-solid-package",
         "hover-card-solid-source"
       ],
-      "markdownSha256": "275b12939a3f20e0193c4981c514a5d23e7b02764bebccf1c8ef2cb4fa705f2b",
-      "htmlSha256": "8e2a80b8c22652e0276e406b86382f37302868e22fdba9edd0182838c4034c8a"
+      "markdownSha256": "d33ee99ab05cd4763af7c97b53368a7daacbae567e3c8eee7a45180aeb43088e",
+      "htmlSha256": "d9a7ff73c2b08fbe1b7349a323c625e20ee6898404da5f4b5012c29f8d06afda"
     },
     {
       "primitive": "image-cropper",
@@ -23395,8 +23395,8 @@
         "menu-solid-package",
         "menu-solid-source"
       ],
-      "markdownSha256": "c6d7f02c6de71eb1b040dd16665f24fad34c533cbf37797529d3d441a70f54c7",
-      "htmlSha256": "67a7ffc3e16279dffdaa6a07415162bf9c52810ca3217b5afee4249349a540cf"
+      "markdownSha256": "aab874a48cc2298b8b4d21e3b65b21e643c2852ffeb94332932ccfdcf338532f",
+      "htmlSha256": "ea6838e0eca3ccf3b030c4121437715b76fca863e39ff9d6a1c40d167f6d66fe"
     },
     {
       "primitive": "menubar",
@@ -24183,8 +24183,8 @@
         "menubar-solid-package",
         "menubar-solid-source"
       ],
-      "markdownSha256": "cf98609cd654f9d095075069fa9e038be1e0708c3f3f8ec7f2e4c532e7e80444",
-      "htmlSha256": "cb20305c1d4bab3e6efc9cb153b3a1b367ba475bfdcd17ef1526e78634142d17"
+      "markdownSha256": "33fdc4c3c8d90423c4306250da8d8a17f9dbda8ee7737f4eae844fb9cc08789e",
+      "htmlSha256": "073d9e259dcf0fe7755cc9ab5c5aae0de52074eadac817ef1ba427a341625981"
     },
     {
       "primitive": "meter",
@@ -29835,8 +29835,8 @@
         "popover-solid-package",
         "popover-solid-source"
       ],
-      "markdownSha256": "981df71e98b449e1835efa574bf6f8f9569eb7b039be3cb6a8dffd50964594f9",
-      "htmlSha256": "ca56b561c1d00d9f45790d059b61b27d377681eb3b5975cc0f27814501bd2ef3"
+      "markdownSha256": "f9eedb8c7420e43800c406e1bfc7910e1d80fa9da829efe4d4178a72bb8e626e",
+      "htmlSha256": "5630de65b98d2a18bfefefb1d54532f962c2cd1a6c6c2f2db6ddd1bb1ffb1341"
     },
     {
       "primitive": "progress",
@@ -42999,8 +42999,8 @@
         "toast-solid-package",
         "toast-solid-source"
       ],
-      "markdownSha256": "030f1560c6416a377a2d7d83627f1c9b7de40055ae54dfd62e3fabe9cb5ef1f3",
-      "htmlSha256": "1bee85e135bf07a1de4ff323c35a3257c85c9c401f95521912822fdeb6456add"
+      "markdownSha256": "1c7f5d54e8c1e96ae0e4b05dc1da64d30ce5d43029d6ebaa3a6957aec4824c50",
+      "htmlSha256": "203f5b0c0c54fdeb4da5124144e96c2f3b53ce18eafee1e1ad2ba351db86fc93"
     },
     {
       "primitive": "toggle",
@@ -45843,8 +45843,8 @@
         "tooltip-solid-package",
         "tooltip-solid-source"
       ],
-      "markdownSha256": "853a929d06941a3837a581d32b7040092fe332e2aa0975c7194662c5bd08b742",
-      "htmlSha256": "8c9f9f9280db7a9a0690f6ebb70a511e406aa7d21f302d62cf5d111c74968050"
+      "markdownSha256": "13263327e047c37e9d2ba842e61562ecf3f76f240a7361dd34bc9117d65754ba",
+      "htmlSha256": "001775ce76ed8dcc62cfa91a03187f7602cbb89e9b3f72219e755e41d17737b3"
     },
     {
       "primitive": "tour",
