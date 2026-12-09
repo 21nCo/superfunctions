@@ -5,7 +5,8 @@
   let input: HTMLInputElement;
   let trigger: HTMLButtonElement;
   let returnFocus: HTMLElement | null = null;
-  let pressedOutside = false;
+  // Pointers (by pointerId) whose press started on the backdrop.
+  const pressedOutside = new Set<number>();
   let query = $state("");
   let results = $state<DocsSearchRuntimeResultItem[]>([]);
   let pending = $state(false);
@@ -37,12 +38,21 @@
   }
 
   function pressOnBackdrop(event: PointerEvent) {
-    pressedOutside = event.target === dialog && outside(event);
+    if (event.target === dialog && outside(event)) pressedOutside.add(event.pointerId);
+    else pressedOutside.delete(event.pointerId);
+  }
+
+  function forgetPress(event: PointerEvent) {
+    pressedOutside.delete(event.pointerId);
   }
 
   function closeOnBackdrop(event: MouseEvent) {
-    if (pressedOutside && event.target === dialog && outside(event)) dialog.close();
-    pressedOutside = false;
+    // Browsers that send click as a PointerEvent say which pointer it came from; match that one.
+    const id = "pointerId" in event && typeof event.pointerId === "number" && event.pointerId >= 0 ? event.pointerId : undefined;
+    const started = id === undefined ? pressedOutside.size > 0 : pressedOutside.has(id);
+    if (id === undefined) pressedOutside.clear();
+    else pressedOutside.delete(id);
+    if (started && event.target === dialog && outside(event)) dialog.close();
   }
 
   // Focus goes back to what had it when the search opened, or to the search button when
@@ -82,7 +92,7 @@
   Search <span aria-hidden="true">⌘/Ctrl K</span>
 </button>
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} aria-labelledby="docs-search-title" onpointerdown={pressOnBackdrop} onclick={closeOnBackdrop} onclose={restoreFocus}>
+<dialog bind:this={dialog} aria-labelledby="docs-search-title" onpointerdown={pressOnBackdrop} onpointercancel={forgetPress} onclick={closeOnBackdrop} onclose={restoreFocus}>
   <div class="search-panel">
     <div class="search-heading">
       <h2 id="docs-search-title">Search documentation</h2>
