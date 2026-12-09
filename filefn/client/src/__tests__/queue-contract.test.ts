@@ -46,16 +46,19 @@ it('carries transport results and preprocessing metadata across a generation', (
       expectTypeOf(generation).toEqualTypeOf<number>();
       expectTypeOf(operationId).toEqualTypeOf<string>();
       expectTypeOf(versionId).toEqualTypeOf<client.UploadResult['versionId']>();
-      return { verified: true };
+      return { verified: false };
     },
     publish: {
       async run({ publicationAttemptId }) {
         expectTypeOf(publicationAttemptId).toEqualTypeOf<string | undefined>();
-        return { result: publicationAttemptId };
+        return { published: true };
       },
     },
   } satisfies OfflineQueueHooks;
-  expectTypeOf(hooks.verify).returns.toEqualTypeOf<Promise<{ verified: true }>>();
+  expectTypeOf(hooks.verify).returns.toEqualTypeOf<Promise<{ verified: false }>>();
+  type PublishRun = NonNullable<OfflineQueueHooks['publish']>['run'];
+  expectTypeOf<{ published: false; result: null }>().not.toExtend<Awaited<ReturnType<PublishRun>>>();
+  expectTypeOf<{ published: false; attemptId: string }>().toExtend<OfflineQueuePublicationOutcome>();
   expectTypeOf<{ published: false }>().not.toExtend<OfflineQueuePublicationOutcome>();
 });
 

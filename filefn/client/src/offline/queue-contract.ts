@@ -135,7 +135,7 @@ export interface OfflineQueueOperationContext {
   assertPrincipal(): Promise<void>;
 }
 
-export type OfflineQueueVerification = { verified: true } | { verified: false; reason: string };
+export type OfflineQueueVerification = { verified: true } | { verified: false; reason?: string };
 
 export type OfflineQueuePublicationCheck = { published: true; result?: unknown } | { published: false };
 
@@ -169,7 +169,7 @@ export interface OfflineQueueHooks {
      * that does not survive a JSON round trip unchanged) confirms nothing and
      * leaves the publication unconfirmed, like a throw.
      */
-    run(context: OfflineQueueOperationContext): Promise<{ result?: unknown } | void>;
+    run(context: OfflineQueueOperationContext): Promise<{ published?: true; result?: unknown } | void>;
     /**
      * Reports whether an earlier, unconfirmed `run` for this operation took
      * effect. Called before any retry of `run`, never while a `run` this
