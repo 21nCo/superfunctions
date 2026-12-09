@@ -169,6 +169,9 @@
   function componentFixtureRoutes(current: WorkbenchRoute) {
     const component = current.slug ? getComponentBySlug(current.slug) : undefined;
     if (!component && current.slug !== "combobox") return [];
+    if (shape && current.slug === "button" && current.fixtureId === "themes") {
+      return [current, { ...current, fixtureId: "variant-secondary" }, { ...current, fixtureId: "icon-md" }];
+    }
     if (current.path.endsWith("/states")) {
       const states = catalogDemoFixtureIds((component?.slug ?? "combobox") as ComponentSlug, component ? component.states.slice(0, 8) : ["default", "open", "disabled", "invalid"]);
       return states.map((state) => ({ ...current, fixtureId: state }));
@@ -299,6 +302,7 @@
                   <div
                     class="qa-edge-box"
                     data-case={fixtureRoute.fixtureId ?? "default"}
+                    style:min-height={shape && route.slug === "button" && route.fixtureId === "themes" ? "0" : undefined}
                     data-catalog-preview-size={["card", "table", "command"].includes(route.slug) ? "large" : undefined}
                   >
                     {#if route.slug === "button"}

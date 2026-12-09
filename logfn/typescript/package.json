@@ -1,6 +1,6 @@
 {
   "name": "@logfn/core",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Structured logging for browser and server with redaction, sampling and bounded transports",
   "type": "module",
   "main": "./dist/index.cjs",
