@@ -131,6 +131,7 @@ jobs:
           node-version: "22"
 
       - name: Install and build the Svelte workbench dependencies
+        id: build_workbench
         run: |
           npm ci --ignore-scripts
           npm rebuild esbuild
@@ -141,6 +142,7 @@ jobs:
         run: npm run verify:uifn-browser -- --shape-only
 
       - name: Verify styled controls on desktop and mobile
+        if: ${{ !cancelled() && steps.build_workbench.outcome == 'success' }}
         run: npm run verify:uifn-browser -- --controls-only
 
       - name: Upload mismatched snapshots
