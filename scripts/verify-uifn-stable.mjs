@@ -46,6 +46,8 @@ const checks = [
   [process.execPath, ['scripts/verify-uifn-runtime-architecture.mjs', '--require-dist']],
   [process.execPath, ['scripts/verify-uifn-core-node-matrix.mjs']],
   [process.execPath, ['--test', 'scripts/verify-uifn-package-graph.test.mjs', 'scripts/verify-uifn-clean.test.mjs', 'scripts/uifn-catalog-csp.test.mjs']],
+  // Components import the recipes package's compiled component entry.
+  ['npm', ['exec', '--', 'turbo', 'run', 'build', '--filter=@uifn/recipes...', '--concurrency=1']],
   ['npm', ['--workspace', '@uifn/components', 'run', 'test']],
   ['npm', ['--workspace', '@uifn/registry', 'run', 'test:stable']],
   [process.execPath, ['scripts/verify-uifn-consumers.mjs']],
