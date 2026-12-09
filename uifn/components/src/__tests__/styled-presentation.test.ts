@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
-const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke|--[\w-]+-(?:bg|fg|border|base|highlight|shadow|color))$/;
-const paintKeyword = /^(?:var|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
+const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
 
 function declarationsFor(selector: string): string {
   return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
@@ -83,10 +83,10 @@ describe('styled presentation contract', () => {
     const declarations = declarationsFor(selector);
     expect(declarations).toContain(`var(${token}`);
     for (const [, property, value] of declarations.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)) {
-      if (!paintProperty.test(property)) continue;
+      if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
       const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
       const unexpected = terms.filter(term => !(
-        term.startsWith('--uifn-') || paintKeyword.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+        term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
       ));
       expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
     }
