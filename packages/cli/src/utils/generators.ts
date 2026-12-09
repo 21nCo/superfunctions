@@ -786,12 +786,16 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
     const oid = tracker?.oid;
     if (!oid) throw new Error(`Cannot bind PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation was not resolved.`);
     // Bind the relation the adapter read and the expected source version so a replaced tracker or stale file refuses.
+    // Recheck after locking: LOCK resolves a concurrently committed rename to the relation the UPDATE will write.
+    const identity = `IF pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid IS DISTINCT FROM ${postgresString(oid)}::pg_catalog.oid THEN
+    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation differs from the one read at generation (oid ${oid}). Restore the original tracker or regenerate the migration against this database.`)};
+  END IF;`;
     const requireUpdate = (from: number, to: number) => postgresDo(`DECLARE
   affected pg_catalog.int8;
 BEGIN
-  IF pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid IS DISTINCT FROM ${postgresString(oid)}::pg_catalog.oid THEN
-    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation differs from the one read at generation (oid ${oid}). Restore the original tracker or regenerate the migration against this database.`)};
-  END IF;
+  ${identity}
+  LOCK TABLE ${table} IN ROW EXCLUSIVE MODE;
+  ${identity}
   ${update(to).replace(/;$/, ` AND ${version} = ${from};`)}
   GET DIAGNOSTICS affected = ROW_COUNT;
   IF affected <> 1 THEN

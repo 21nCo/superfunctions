@@ -890,6 +890,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       schemaName: string;
       sibling: string;
       version: ReturnType<typeof vi.fn<(namespace: string) => Promise<number>>>;
+      versions: () => Promise<unknown[]>;
       readVersion: (relation: string) => (namespace: string) => Promise<number>;
     }) => Promise<void>, transactional = true) {
       const { Client } = await import('pg');
@@ -902,6 +903,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         `SELECT version FROM ${relation} WHERE namespace = $1`, [namespace],
       )).rows[0]?.version ?? 0;
       const version = vi.fn(readVersion(`${schema}.${trackerName}`));
+      const versions = () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name)));
       let installed = false;
       try {
         await client.query(`${transactional ? 'BEGIN;' : ''}
@@ -916,7 +918,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         installed = true;
         connectPostgres((sql, params) => client.query(sql, params), version);
         postgresAdapter!.drizzle!.schemaVersionsTable = pgSchema(schemaName).table(trackerName, { namespace: text(), version: integer() });
-        await run({ client, schema, schemaName, sibling, version, readVersion });
+        await run({ client, schema, schemaName, sibling, version, versions, readVersion });
       } finally {
         try {
           if (transactional) await client.query('ROLLBACK');
@@ -971,14 +973,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])(
       'applies a batch without a token table to its resolved targets with existing sibling = %s', (existingSibling) => withPostgresFixture(async ({
-        client, schema, schemaName, sibling, version, readVersion,
+        client, schema, schemaName, sibling, version, versions, readVersion,
       }) => {
         const apiKeys = `${authNamespace}_api_keys`;
         const authAnchor = `${authNamespace}_test_anchor`;
         const authFirst = existingSibling;
         const planningPath = `SET LOCAL search_path TO public, ${schema}, pg_catalog`;
         const reversedPath = `SET LOCAL search_path TO ${sibling}, ${schema}, pg_catalog`;
-        const versions = () => Promise.all([authNamespace, 'plugfn'].map(version));
         const refuseWithVersions = (diagnostic: RegExp, expected: unknown = [3, 1], options?: Parameters<typeof expectPostgresRefusal>[1]) =>
           expectPostgresRefusal(diagnostic, { ...options, versions: { read: versions, expected } });
         const records = async () => (await client.query(`
@@ -1427,7 +1428,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }), 240_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('verifies token mapping when AuthFn applied first = %s', (authFirst) =>
-      withPostgresFixture(async ({ client, schema, schemaName, sibling, version, readVersion }) => {
+      withPostgresFixture(async ({ client, schema, schemaName, sibling, version, versions, readVersion }) => {
         const drizzle = postgresAdapter!.drizzle!;
         drizzle.schema = { oauth_provider_tokens: authFirst ? pgSchema(schemaName).table(tokenTable, {}) : pgTable(tokenTable, {}) };
         plugFnCliTables = [];
@@ -1446,7 +1447,6 @@ describe('generate-migration AuthFn v4 preflight', () => {
         await client.query(fs.readFileSync(path.join(migrationsDir, applied), 'utf8'));
         await client.query(`SET LOCAL search_path TO ${sibling}, ${schema}`);
         await expectPostgresRefusal(/AuthFn token table.*Drizzle maps to AuthFn Fixture.*search_path targets AuthFn Sibling/);
-        const versions = () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name)));
         expect(await versions()).toEqual(authFirst ? [4, 1] : [3, 2]);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
         if (authFirst) {
@@ -1466,6 +1466,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
           await expectPostgresRefusal(/AuthFn token table.*AuthFn Fixture.*not visible on search_path for the unqualified Kysely mapping/, {
             dryRun: true, versions: { read: versions, expected: [4, 1] },
           });
+          await client.query(`SAVEPOINT test_shadow; ALTER TABLE ${schema}.${tokenTable} RENAME TO test_moved_tokens; SET LOCAL search_path TO ${sibling}, ${schema}`);
+          await expectPostgresRefusal(/AuthFn token table AuthFn Fixture.*missing and search_path resolves AuthFn Sibling/, {
+            dryRun: true, versions: { read: versions, expected: [4, 1] },
+          });
+          await client.query('ROLLBACK TO test_shadow');
           postgresAdapter = originalAdapter;
           drizzle.schema = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
           expect((await runCli({ mixed: true, args: ['--dry-run'] })).stderr).toBe('');
@@ -1538,14 +1543,13 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('anchors a fresh sibling plan to pending tables with sibling schema first = %s', (siblingFirst) =>
-      withPostgresFixture(async ({ client, schema, schemaName, sibling, version }) => {
+      withPostgresFixture(async ({ client, schema, schemaName, sibling, versions }) => {
         authFnCliTables = [];
         plugFnCliTables = [siblingSchema];
         postgresAdapter!.drizzle!.schema = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
         await client.query(`CREATE TABLE ${schema}.${tokenTable} (id text PRIMARY KEY);
           UPDATE ${schema}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}';
           SET LOCAL search_path TO ${siblingFirst ? `${sibling}, ${schema}` : `${schema}, ${sibling}`}`);
-        const versions = () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name)));
         if (siblingFirst) {
           await expectPostgresRefusal(new RegExp(`schema ${sibling.slice(1, -1)}: table ${schemaName}\\..* resolves outside`), {
             versions: { read: versions, expected: [4, 1] },
@@ -1560,23 +1564,49 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('names the tracker column for an unsupported sibling version', () =>
-      withPostgresFixture(async ({ client, schema, version }) => {
+      withPostgresFixture(async ({ client, schema, versions }) => {
         const tracker = `${schema}.${trackerName}`;
         await client.query(`ALTER TABLE ${tracker} ALTER COLUMN version TYPE text; UPDATE ${tracker} SET version = 'old' WHERE namespace = 'plugfn'`);
         await expectPostgresRefusal(/tracker version column AuthFn Fixture \d+\._superfunctions_schema_versions\.version: expected writable integer/, {
-          versions: { read: () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name))), expected: ['3', 'old'] },
+          versions: { read: versions, expected: ['3', 'old'] },
         });
       }), 60_000);
+
+    async function guardedVersionSql(client: import('pg').Client, schema: string, schemaName: string) {
+      const { rows: [{ oid }] } = await client.query('SELECT $1::pg_catalog.regclass::pg_catalog.oid::pg_catalog.text AS oid', [`${schema}.${trackerName}`]);
+      const { content } = generateKyselyMigration({
+        namespace: authNamespace, fromVersion: 3, toVersion: 4, changes: [], postgresRequireTrackerRow: true,
+        postgresTracker: { schema: schemaName, table: trackerName, namespace: 'namespace', version: 'version', timestamp: 'updated_at', oid },
+      }, [], 'postgres');
+      const [up, down] = [...content.matchAll(/await sql`([\s\S]*?)`\.execute/g)].map((match) => match[1]);
+      return { oid, up, down };
+    }
+
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('refuses a tracker replaced while the guarded write waits', () =>
+      withPostgresFixture(async ({ client, schema, schemaName, readVersion }) => {
+        const tracker = `${schema}.${trackerName}`;
+        const original = `${schema}.test_original_tracker`;
+        const { up } = await guardedVersionSql(client, schema, schemaName);
+        const { Client } = await import('pg');
+        const other = new Client({ connectionString: process.env.AUTHFN_TEST_POSTGRES_URL });
+        await other.connect();
+        try {
+          await other.query(`BEGIN; ALTER TABLE ${tracker} RENAME TO test_original_tracker;
+            CREATE TABLE ${tracker} (LIKE ${original} INCLUDING ALL); INSERT INTO ${tracker} SELECT * FROM ${original}`);
+          const apply = client.query(up);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          await other.query('COMMIT');
+          await expect(apply).rejects.toThrow(/tracker relation differs/);
+          expect(await Promise.all([tracker, original].map((relation) => readVersion(relation)(authNamespace)))).toEqual([3, 3]);
+        } finally {
+          await other.end();
+        }
+      }, false), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('binds version-only tracker writes to the read relation and source version', () =>
       withPostgresFixture(async ({ client, schema, schemaName, sibling, readVersion }) => {
         const tracker = `${schema}.${trackerName}`;
-        const { rows: [{ oid }] } = await client.query('SELECT $1::pg_catalog.regclass::pg_catalog.oid::pg_catalog.text AS oid', [tracker]);
-        const { content } = generateKyselyMigration({
-          namespace: authNamespace, fromVersion: 3, toVersion: 4, changes: [], postgresRequireTrackerRow: true,
-          postgresTracker: { schema: schemaName, table: trackerName, namespace: 'namespace', version: 'version', timestamp: 'updated_at', oid },
-        }, [], 'postgres');
-        const [up, down] = [...content.matchAll(/await sql`([\s\S]*?)`\.execute/g)].map((match) => match[1]);
+        const { oid, up, down } = await guardedVersionSql(client, schema, schemaName);
         const original = `${schema}.test_original_tracker`;
         const versions = () => Promise.all([tracker, `${sibling}.${trackerName}`].map((relation) => readVersion(relation)(authNamespace)));
         for (const [setup, sql, diagnostic, expected] of [

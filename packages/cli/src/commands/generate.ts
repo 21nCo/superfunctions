@@ -564,8 +564,8 @@ export async function generateMigrations(
           ([name, table]) => ({ name, model: table.modelName, namespace: lib.namespace }));
         if (version >= lib.version) {
           if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-            const name = resolvePhysicalTableName(lib.namespace, OAUTH_TOKEN_MODEL);
-            tables.push({ name, model: OAUTH_TOKEN_MODEL, namespace: lib.namespace, token: true });
+            const { name, required } = oauthTokenTable(lib);
+            tables.push({ name, model: OAUTH_TOKEN_MODEL, namespace: lib.namespace, token: true, declared: Boolean(required) });
           }
           appliedTables.push(...tables);
           continue;

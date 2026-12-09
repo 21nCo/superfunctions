@@ -521,6 +521,8 @@ export interface PostgresMigrationTable {
   model: string;
   namespace: string;
   token?: boolean;
+  /** The AuthFn configuration declares the OAuth token model. */
+  declared?: boolean;
 }
 
 export async function resolvePostgresMigrationTarget(
@@ -582,7 +584,7 @@ export async function introspectPostgresMigrationTables(
 ): Promise<DatabaseTable[]> {
   let mappedSchema = false;
   for (const target of [...appliedTables, ...targets]) {
-    const token = target.token ? { required: false, visibleSchema: resolution.visibleSchemas.get(target.name),
+    const token = target.token ? { required: false, declared: target.declared, visibleSchema: resolution.visibleSchemas.get(target.name),
       missing: !resolution.existingTables.has(target.name) } : undefined;
     const mapped = await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
     mappedSchema ||= mapped;
@@ -633,7 +635,7 @@ async function drizzlePostgresModel(
 
 async function assertPostgresModelTarget(
   adapter: AdapterConfig, target: PostgresMigrationTable, schema: string,
-  token?: { required: boolean; visibleSchema?: string; missing?: boolean },
+  token?: { required: boolean; declared?: boolean; visibleSchema?: string; missing?: boolean },
   candidates?: string[],
 ) {
   const { model, name, namespace } = target;
@@ -659,9 +661,12 @@ async function assertPostgresModelTarget(
     if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
   }
   // Without a qualified mapping the runtime resolves the existing token table through search_path.
-  if (token?.missing === false && !mapping?.schema && token.visibleSchema !== schema) {
+  if (token?.missing !== undefined && !mapping?.schema && (token.missing ? token.declared || token.visibleSchema : token.visibleSchema !== schema)) {
     const kind = adapter.type[0].toUpperCase() + adapter.type.slice(1);
-    throw new Error(`Cannot verify PostgreSQL AuthFn token table ${schema}.${name}: the table is not visible on search_path for the unqualified ${kind} mapping. Qualify the mapping or restore table visibility before retrying.`);
+    const problem = token.missing
+      ? `the table is missing${token.visibleSchema ? ` and search_path resolves ${token.visibleSchema}.${name}` : ''}`
+      : 'the table is not visible on search_path';
+    throw new Error(`Cannot verify PostgreSQL AuthFn token table ${schema}.${name}: ${problem} for the unqualified ${kind} mapping. Qualify the mapping or restore table visibility before retrying.`);
   }
   if (candidates && !mapping?.schema) {
     throw new Error(`Cannot verify the PostgreSQL application schema for ${namespace}.${model}: ` +
