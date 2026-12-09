@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -7,20 +7,21 @@ import { generate } from "../src/generate/core.js";
 import { fixtureSet } from "./fixtures/icon-set.js";
 
 it("generates ordered native button states while keeping the single-symbol path", async () => {
-  const project = mkdtempSync(join(tmpdir(), "iconfn-interaction-"));
+  const project = mkdtempSync(join(realpathSync(tmpdir()), "iconfn-interaction-"));
   try {
     const base = { body: "<path/>", width: 16, height: 16 };
     fixtureSet(project, "fixture", "MIT", { icons: {
       outline: base, fill: { body: "<circle/>" }, bold: { body: "<rect/>", width: 24, height: 24 },
     } }, "1.0.0");
     const config = join(project, "iconfn.config.json");
-    writeFileSync(config, JSON.stringify({
+    const settings = {
       icons: [{ name: "Bookmark", default: "regular", variants: {
         regular: "fixture:outline", fill: "fixture:fill", bold: "fixture:bold",
       } }, "fixture:outline"],
       spriteUrl: "/assets/sprite.svg",
       targets: ["react", "svelte", "sprite"].map((framework) => ({ framework, outDir: framework })),
-    }));
+    };
+    writeFileSync(config, JSON.stringify(settings));
     await generate(config);
     const read = (path: string) => readFileSync(join(project, path), "utf8");
     const moduleSource = read("sprite/iconfn-interaction.ts");
@@ -36,13 +37,14 @@ it("generates ordered native button states while keeping the single-symbol path"
         { flags: string; layers: Array<{ symbol: string; viewBox: string }> } | undefined;
       renderInlineStates: (variants: Record<string, { viewBox: string; parts: string[] }>,
         selected: { viewBox: string; parts: string[] }, hover: string, active: string,
-        namespace: string, viewBox?: string) => { markup: string } | undefined;
+        namespace: string, viewBox?: string, preserveAspectRatio?: string) => { markup: string } | undefined;
     };
     const sizes = { bookmark: base, "bookmark--fill": base, "bookmark--bold": { width: 24, height: 24 } };
     expect(spriteStates(sizes, "bookmark")).toBeUndefined();
     const sprite = spriteStates(sizes, "bookmark", "bookmark--fill", "bookmark--bold")!;
     expect(sprite.flags).toBe("hover active");
     const css = read("sprite/iconfn-interaction.css");
+    expect(css).toContain('svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}');
     expect(css.indexOf('button:focus-visible > svg[data-iconfn-interaction~="hover"]')).toBeGreaterThan(0);
     expect(css.indexOf("button:hover > svg")).toBeGreaterThan(0);
     expect(css.indexOf('button:is(:active,[aria-pressed="true"])')).toBeGreaterThan(css.indexOf("button:hover > svg"));
@@ -50,8 +52,9 @@ it("generates ordered native button states while keeping the single-symbol path"
       ["bookmark", "0 0 16 16"], ["bookmark--fill", "0 0 16 16"], ["bookmark--bold", "0 0 24 24"],
     ]);
     const part = { viewBox: "0 0 16 16", parts: ['<path id="', 'a"/>'] };
-    const { markup } = renderInlineStates({ fill: part, bold: part }, part, "fill", "bold", "test-", "0 0 25 25")!;
-    expect([...markup.matchAll(/viewBox="([^"]+)"/g)].map(([, viewBox]) => viewBox)).toEqual(Array(3).fill("0 0 25 25"));
+    const { markup } = renderInlineStates({ fill: part, bold: part }, part, "fill", "bold", "test-", "10 10 25 25", "none")!;
+    expect([...markup.matchAll(/viewBox="([^"]+)" preserveAspectRatio="none"/g)].map(([, viewBox]) => viewBox))
+      .toEqual(Array(3).fill("10 10 25 25"));
     expect([...markup.matchAll(/<path id="([^"]+)"/g)].map(([, id]) => id)).toEqual([
       "test-base-a", "test-hover-a", "test-active-a",
     ]);
@@ -66,6 +69,13 @@ it("generates ordered native button states while keeping the single-symbol path"
     expect(read("svelte/FixtureOutline.svelte")).not.toContain("activeVariant");
     expect(read("sprite/Icon.tsx")).not.toContain("dangerouslySetInnerHTML={{");
     expect(read("sprite/sprite.svg").match(/id="bookmark--(?:bold|fill)"/g)).toHaveLength(2);
+    const authoredCss = ".icon { color: red; }\n";
+    writeFileSync(join(project, "sprite/app.css"), authoredCss);
+    writeFileSync(config, JSON.stringify({ ...settings, icons: ["fixture:outline"] }));
+    await expect(generate(config, { check: true })).resolves.toContain(join(project, "sprite/iconfn-interaction.css"));
+    await generate(config);
+    expect(existsSync(join(project, "sprite/iconfn-interaction.css"))).toBe(false);
+    expect(read("sprite/app.css")).toBe(authoredCss);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

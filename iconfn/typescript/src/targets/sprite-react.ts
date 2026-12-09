@@ -29,7 +29,7 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
       {...props}
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
-      viewBox={props.viewBox ?? ${hasFamilies ? "(interaction ? undefined : viewBox)" : "viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}" : ""}
+      viewBox={${hasFamilies ? "interaction ? undefined : props.viewBox ?? viewBox" : "props.viewBox ?? viewBox"}}${hasFamilies ? "\n      data-iconfn-interaction={interaction?.flags}\n      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}" : ""}
       width={width === undefined ? iconSize : width}
       height={height === undefined ? iconSize : height}
       stroke={strokeToken ? undefined : stroke}
@@ -43,7 +43,7 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
       {title ? <title>{title}</title> : null}
 ${hasFamilies ? `      {interaction ? interaction.layers.map((layer) => (
         <svg key={layer.state} aria-hidden="true" focusable="false" data-iconfn-state={layer.state}
-          viewBox={layer.viewBox} display={layer.state === "base" ? undefined : "none"}
+          viewBox={layer.viewBox} preserveAspectRatio={props.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
           strokeWidth={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
           <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />
         </svg>

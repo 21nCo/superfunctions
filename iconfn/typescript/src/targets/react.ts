@@ -51,7 +51,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
     ...(styles ? [
-      `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox);`,
+      `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
     ] : []),
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
@@ -61,8 +61,11 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "      ref={ref}",
     '      xmlns="http://www.w3.org/2000/svg"',
     ...((styles?.hasXlink ?? icon.body.includes("xlink:href=")) ? ['      xmlnsXlink="http://www.w3.org/1999/xlink"'] : []),
-    `      viewBox={props.viewBox ?? ${styles ? "(interaction ? undefined : selected.viewBox)" : `"0 0 ${icon.width} ${icon.height}"`}}`,
-    ...(styles ? ["      data-iconfn-interaction={interaction?.flags}"] : []),
+    `      viewBox={${styles ? "interaction ? undefined : props.viewBox ?? selected.viewBox" : `props.viewBox ?? "0 0 ${icon.width} ${icon.height}"`}}`,
+    ...(styles ? [
+      "      data-iconfn-interaction={interaction?.flags}",
+      "      preserveAspectRatio={interaction ? undefined : props.preserveAspectRatio}",
+    ] : []),
     "      width={width === undefined ? iconSize : width}",
     "      height={height === undefined ? iconSize : height}",
     "      stroke={strokeToken ? undefined : stroke}",

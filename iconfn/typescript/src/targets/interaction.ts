@@ -9,6 +9,7 @@ function stateRules(host: string, state: "hover" | "active") {
 }
 
 const css = [
+  'svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}',
   stateRules("button:focus-visible", "hover"),
   "@media (hover:hover){" + stateRules("button:hover", "hover") + "}",
   stateRules('button:is(:active,[aria-pressed="true"])', "active"),
@@ -42,15 +43,16 @@ export function findVariant<T>(variants: Readonly<Record<string, T>>, name?: str
 
 export function renderInlineStates(
   variants: Readonly<Record<string, Artwork>>, selected: Artwork, hover: string | undefined,
-  active: string | undefined, namespace: string, viewBox?: string | null,
+  active: string | undefined, namespace: string, viewBox?: string | null, preserveAspectRatio?: string | null,
 ) {
   const states = iconStates(selected, findVariant(variants, hover), findVariant(variants, active));
   if (!states) return;
   const markup = states.layers.map(({ state, artwork }) => {
     const display = state === "base" ? "" : ' display="none"';
     const width = artwork.tokenStroke && !artwork.scopedStroke ? ' stroke-width="var(${strokeProperty}, inherit)"' : "";
+    const aspect = preserveAspectRatio == null ? "" : ' preserveAspectRatio="' + escapeXml(preserveAspectRatio) + '"';
     return '<svg aria-hidden="true" focusable="false" data-iconfn-state="' + state + '" viewBox="'
-      + escapeXml(viewBox ?? artwork.viewBox) + '"' + display + width + '>'
+      + escapeXml(viewBox ?? artwork.viewBox) + '"' + aspect + display + width + '>'
       + artwork.parts.join(namespace + state + "-") + '</svg>';
   }).join("");
   return { flags: states.flags, markup, tokenStroke: states.layers.some(({ artwork }) => artwork.tokenStroke) };

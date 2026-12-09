@@ -40,7 +40,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
       `  const body = $derived(${styles ? "selected.parts" : JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
     ] : [styles ? "  const body = $derived(selected.parts[0]);" : `  const body = ${JSON.stringify(icon.body)};`]),
     ...(styles ? [
-      `  const interaction = $derived(renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${hasIds ? `"iconfn-${name}-" + namespace + instance + "-"` : '""'}, rest.viewBox));`,
+      `  const interaction = $derived(renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${hasIds ? `"iconfn-${name}-" + namespace + instance + "-"` : '""'}, rest.viewBox, rest.preserveAspectRatio));`,
       ...(hasTokenStroke ? ["  const tokenWidth = $derived((interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined);"] : []),
     ] : []),
     "</script>",
@@ -50,8 +50,11 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     '  xmlns="http://www.w3.org/2000/svg"',
     ...((styles?.hasXlink ?? icon.body.includes("xlink:href=")) ? ['  xmlns:xlink="http://www.w3.org/1999/xlink"'] : []),
     "  class={classValue ?? className}",
-    `  viewBox={rest.viewBox ?? ${styles ? "(interaction ? undefined : selected.viewBox)" : `"0 0 ${icon.width} ${icon.height}"`}}`,
-    ...(styles ? ["  data-iconfn-interaction={interaction?.flags}"] : []),
+    `  viewBox={${styles ? "interaction ? undefined : rest.viewBox ?? selected.viewBox" : `rest.viewBox ?? "0 0 ${icon.width} ${icon.height}"`}}`,
+    ...(styles ? [
+      "  data-iconfn-interaction={interaction?.flags}",
+      "  preserveAspectRatio={interaction ? undefined : rest.preserveAspectRatio}",
+    ] : []),
     "  width={width ?? iconSize}",
     "  height={height ?? iconSize}",
     "  stroke={strokeToken ? undefined : stroke}",
