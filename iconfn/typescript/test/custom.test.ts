@@ -263,6 +263,8 @@ describe("local SVG sets", () => {
       '<circle class="a" style="fill:url(#paint)red" cx="8" cy="8" r="1"/>',
       '<circle class="a" style="fill:r&#101;d" cx="9" cy="8" r="1"/>',
       "<circle class='a' style='fill:orange' cx='10' cy='8' r='1'/>",
+      '<circle class="a" style="fill:&#9;red;opacity:.5;fill:&#9;purple" cx="11" cy="8" r="1"/>',
+      '<circle class="a" style="fill:url( &quot;#paint&quot; ) red" cx="12" cy="8" r="1"/>',
     ].join(""));
     config({ targets: [
       { framework: "svg", outDir: "svg" },
@@ -290,6 +292,8 @@ describe("local SVG sets", () => {
       expect(output).toMatch(/fill="url\(#[^)]*\)red"/);
       expect(output).toMatch(/<circle\b(?=[^>]*\bcx="9")(?=[^>]*\bfill="red")/);
       expect(output).toMatch(/<circle\b(?=[^>]*\bcx="10")(?=[^>]*\bfill="orange")/);
+      expect(output).toMatch(/<circle\b(?=[^>]*\bcx="11")(?=[^>]*\bfill="purple")(?=[^>]*\bopacity="\.5")/);
+      expect(output).toMatch(/<circle\b(?=[^>]*\bcx="12")(?=[^>]*\bfill="url\([^)]*#)/);
       expect(output).not.toContain('<style');
     }
   });

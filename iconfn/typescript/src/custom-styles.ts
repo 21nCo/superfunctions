@@ -155,8 +155,12 @@ export function inlineSourceStyles(
     const authored = attributes.get("style");
     if (authored !== undefined) {
       const inline = readInlineStyle(authored, tag.local);
+      const remaining: string[] = [];
       for (const { property, original } of inline) {
-        if (!winners.has(property)) continue;
+        if (!winners.has(property)) {
+          remaining.push(original);
+          continue;
+        }
         const declaration = original.replace(/^(?:[ \t\r\n\f]+|\/\*[\s\S]*?\*\/)+/, "").split(";", 1)[0];
         if (declaration.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
         const colon = declaration.indexOf(":");
@@ -165,8 +169,11 @@ export function inlineSourceStyles(
         }
         const rawPaint = declaration.slice(colon + 1).replace(cssTrim, "");
         if (!supportedInlinePaint(rawPaint)) unsupported("overlapping inline paint uses an unsupported value");
+        attributes.set(property, rawPaint);
       }
       for (const { property } of inline) winners.delete(property);
+      if (remaining.length) attributes.set("style", remaining.join(""));
+      else attributes.delete("style");
     }
     for (const [property, { value }] of winners) {
       try {
