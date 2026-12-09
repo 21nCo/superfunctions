@@ -67,6 +67,7 @@ const printableCharacter = /^[^\p{C}\p{Z}]$/u;
 
 interface Step {
   readonly key: string;
+  readonly sourceKey: string;
   readonly modifiers: ReadonlySet<Modifier>;
 }
 
@@ -90,7 +91,8 @@ function normalizeKey(key: string): string | undefined {
 function parseStep(source: string, apple: boolean): Step {
   const tokens = source.trim().split(/\s*\+\s*/);
   if (tokens.at(-1) === '' && tokens.at(-2) === '') tokens.splice(-2, 2, '+');
-  const key = normalizeKey(tokens.pop() ?? '');
+  const sourceKey = tokens.pop() ?? '';
+  const key = normalizeKey(sourceKey);
   const stepModifiers = new Set<Modifier>();
   if (!key) throw new ShortcutError(`Invalid shortcut key in "${source}".`);
   for (const token of tokens) {
@@ -101,7 +103,7 @@ function parseStep(source: string, apple: boolean): Step {
     }
     stepModifiers.add(modifier);
   }
-  return { key, modifiers: stepModifiers };
+  return { key, sourceKey, modifiers: stepModifiers };
 }
 
 function eventStep(event: KeyboardEvent): Step | undefined {
@@ -112,7 +114,7 @@ function eventStep(event: KeyboardEvent): Step | undefined {
   if (event.altKey) pressed.add('Alt');
   if (event.shiftKey) pressed.add('Shift');
   if (event.metaKey) pressed.add('Meta');
-  return { key, modifiers: pressed };
+  return { key, sourceKey: event.key, modifiers: pressed };
 }
 
 function isPrintable(key: string): boolean {
@@ -134,8 +136,12 @@ function matchesStep(binding: Step, pressed: Step): boolean {
 function describeStep(step: Step, apple: boolean): string {
   const symbols: Record<Modifier, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
   const labels = modifiers.filter((modifier) => step.modifiers.has(modifier));
-  const upper = step.key.toUpperCase();
-  const key = step.key === ' ' ? 'Space' : printableCharacter.test(step.key) && normalizeKey(upper) === step.key ? upper : step.key;
+  let key = step.key === ' ' ? 'Space' : step.key;
+  if (printableCharacter.test(step.sourceKey)) {
+    if (!printableCharacter.test(key)) key = step.sourceKey;
+    const upper = key.toUpperCase();
+    if (normalizeKey(upper) === step.key) key = upper;
+  }
   return apple ? labels.map((modifier) => symbols[modifier]).join('') + key : [...labels, key].join('+');
 }
 
@@ -263,16 +269,17 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     const continuing = previous && previous.deadline > now && (!inInput || previous.inputPrefix) ? previous : null;
     let entered = continuing?.entered ?? [];
     let candidates = continuing ? matching(continuing.candidates, entered.length) : [];
+    let selected = highestScope(candidates);
     let inputPrefix = continuing?.inputPrefix ?? acceptsInputPrefix(pressed);
     clearPending();
-    if (!candidates.length) {
+    if (!selected.length || (inInput && !selected.some(({ allowInInput }) => allowInInput === true))) {
       entered = [];
       inputPrefix = acceptsInputPrefix(pressed);
       const activeScopes = new Set(scopes.map(({ name }) => name));
       candidates = matching([...shortcuts.values()].filter(({ scope }) => activeScopes.has(scope)), 0);
+      selected = highestScope(candidates);
     }
     const stepCount = entered.length + 1;
-    const selected = highestScope(candidates);
     const complete = selected.filter(({ steps }) => steps.length === stepCount);
     const eligible = (shortcut: RegisteredShortcut) => !inInput || (shortcut.allowInInput === true && inputPrefix);
     if (complete.length || !selected.some(eligible)) {

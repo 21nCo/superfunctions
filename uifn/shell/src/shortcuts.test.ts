@@ -50,6 +50,7 @@ describe('createShortcuts', () => {
     { keys: '?', key: '?', flags: { shiftKey: true }, label: '?' },
     { keys: 'Ctrl++', key: '+', flags: { ctrlKey: true, shiftKey: true }, label: 'Ctrl++' },
     { keys: 'é', key: 'é', flags: {}, label: 'É' },
+    { keys: 'İ', key: 'İ', flags: {}, label: 'İ' },
     { keys: '🙂', key: '🙂', flags: {}, label: '🙂' },
   ])('matches $keys by KeyboardEvent.key and describes it as $label', ({ keys, key, flags, label }) => {
     const run = vi.fn();
@@ -241,12 +242,15 @@ describe('createShortcuts', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('matches a fresh shortcut when entering a text field invalidates the pending chord', () => {
+  it.each([
+    { prefix: 'G', key: 'g', flags: {}, allowInInput: true },
+    { prefix: 'Ctrl+G', key: 'g', flags: { ctrlKey: true }, allowInInput: false },
+  ])('matches a fresh shortcut when the pending $prefix chord cannot continue in a text field', ({ prefix, key, flags, allowInInput }) => {
     const chord = vi.fn();
     const standalone = vi.fn();
-    shortcuts.register({ id: 'chord', keys: 'G then Ctrl+K', allowInInput: true, run: chord });
+    shortcuts.register({ id: 'chord', keys: `${prefix} then Ctrl+K`, allowInInput, run: chord });
     shortcuts.register({ id: 'standalone', keys: 'Ctrl+K', allowInInput: true, run: standalone });
-    press('g');
+    press(key, flags);
     press('k', { ctrlKey: true }, [{ localName: 'textarea' }]);
     expect(chord).not.toHaveBeenCalled();
     expect(standalone).toHaveBeenCalledOnce();
