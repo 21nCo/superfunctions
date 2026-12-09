@@ -583,6 +583,8 @@
       calc(100vw - var(--uifn-control-block-size)),
       var(--uifn-position-available-width, 100vw)
     );
+    max-block-size: var(--uifn-position-available-height, 100dvh);
+    overflow-y: auto;
     overflow-wrap: anywhere;
   }
 

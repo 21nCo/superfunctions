@@ -258,7 +258,16 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     if (state.open && state.activeItem) {
       scope.requestAnimationFrame(() => {
         const target = itemElement(state.activeItem as string);
-        if (target && scope.getActiveElement() !== target) target.focus({ preventScroll: true });
+        if (!target || scope.getActiveElement() === target) return;
+        target.focus({ preventScroll: true });
+
+        const menu = state.primitive === 'ContextMenu' ? content() : null;
+        if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
+        // Reveal the active row without moving the page behind the menu.
+        const item = target.getBoundingClientRect();
+        const top = menu.getBoundingClientRect().top + menu.clientTop;
+        const bottom = top + menu.clientHeight;
+        menu.scrollTop += item.top < top ? item.top - top : Math.max(0, item.bottom - bottom);
       });
     }
   };

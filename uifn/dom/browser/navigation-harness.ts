@@ -117,17 +117,44 @@ async function exerciseMenu(
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
 
-async function exerciseContextMenu(touch: string[], resources: number[]): Promise<void> {
+async function exerciseContextMenu(touch: string[], resources: number[], styled = false): Promise<void> {
   const root = fixture('ContextMenu'); const platform = createUIFnDomPlatform({ root: document });
-  const controller = createContextMenuController({ items: [{ id: 'copy' }] });
-  const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div'); const copy = button('Copy');
-  content.append(copy); positioner.append(content); root.append(trigger, positioner);
-  const releaseParts = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()], [positioner, controller.parts.positioner.getProps()], [content, controller.parts.content.getProps()], [copy, controller.parts.item.getProps('copy')]]);
+  const items = Array.from({ length: 8 }, (_, index) => ({ id: `action-${index + 1}`, textValue: `Action ${index + 1}` }));
+  const controller = createContextMenuController({ items });
+  const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div');
+  if (!styled) content.style.cssText = 'max-block-size:96px;overflow-y:auto;';
+  const actions = items.map(({ textValue }) => {
+    const action = button(textValue);
+    if (!styled) action.style.cssText = 'display:block;min-block-size:40px;';
+    return action;
+  });
+  content.append(...actions); positioner.append(content); root.append(trigger, positioner);
+  const releaseParts = reactiveParts(controller, () => [
+    [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
+    [positioner, controller.parts.positioner.getProps()], [content, controller.parts.content.getProps()],
+    ...actions.map((action, index): [HTMLElement, ReturnType<typeof controller.parts.item.getProps>] => [
+      action, controller.parts.item.getProps(items[index]!.id),
+    ]),
+  ]);
   const binding = createUIFnMenuDomBinding({ platform, controller, trigger, content, positioner, longPressDelay: 30 });
   trigger.dispatchEvent(pointer('pointerdown', { pointerType: 'touch', clientX: 80, clientY: 90 }));
   invariant(await waitUntil(() => controller.state.open && controller.state.contextPoint?.x === 80), 'ContextMenu long press did not open at touch point');
   touch.push('long-press-open');
   trigger.dispatchEvent(pointer('pointerup', { pointerType: 'touch', clientX: 80, clientY: 90 }));
+  invariant(await waitUntil(() => content.scrollHeight > content.clientHeight && content.clientHeight > 0), 'ContextMenu fixture did not overflow');
+  if (styled) {
+    invariant(await waitUntil(() => content.getBoundingClientRect().bottom <= innerHeight + 1), 'ContextMenu escaped the short viewport');
+  }
+  content.dispatchEvent(keyboard('End'));
+  const lastAction = actions.at(-1)!;
+  invariant(await waitUntil(() => document.activeElement === lastAction && content.scrollTop > 0), 'ContextMenu End did not reveal the last action');
+  invariant(lastAction.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1, 'ContextMenu last action was still clipped');
+  if (styled) {
+    const row = lastAction.getBoundingClientRect();
+    invariant(lastAction.contains(document.elementFromPoint((row.left + row.right) / 2, (row.top + row.bottom) / 2)), 'ContextMenu last action did not receive pointer input');
+  }
+  content.dispatchEvent(keyboard('Home'));
+  invariant(await waitUntil(() => document.activeElement === actions[0] && content.scrollTop === 0), 'ContextMenu Home did not reveal the first action');
   controller.actions.close();
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
@@ -235,5 +262,15 @@ export async function runNavigationVectors(): Promise<NavigationBrowserResult> {
   return result;
 }
 
-declare global { interface Window { __UIFN_NAVIGATION_HARNESS__: { run(): Promise<NavigationBrowserResult> }; } }
-window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({ run: runNavigationVectors });
+declare global {
+  interface Window {
+    __UIFN_NAVIGATION_HARNESS__: {
+      run(): Promise<NavigationBrowserResult>;
+      runShortContextMenu(): Promise<void>;
+    };
+  }
+}
+window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({
+  run: runNavigationVectors,
+  runShortContextMenu: () => exerciseContextMenu([], [], true),
+});

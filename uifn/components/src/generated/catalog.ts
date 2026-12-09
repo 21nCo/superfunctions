@@ -3273,6 +3273,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-position-available-height",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-position-available-width",
         "scope": "shared"
       },
