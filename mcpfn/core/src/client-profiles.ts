@@ -198,46 +198,58 @@ export interface McpFnClientProfileExposure<TContext> {
 }
 
 /**
- * Compile ownership over the full set of tools each profile can expose.
- * The registry supplies canonical names independently of projected aliases.
+ * Compile every eligible profile's declarations before checking exposures.
+ * The registry supplies canonical names independently of projected aliases,
+ * and schema resources in their original registration order.
  * A request-dependent projection must still be validated when its schema
  * becomes available. Registration runs none of the profile's request hooks.
  */
 export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
   canonicalTools: readonly McpFnListedTool[];
+  profiles: readonly McpFnClientProfile<TContext>[];
   exposures: readonly McpFnClientProfileExposure<TContext>[];
-  schemaResources?: readonly object[];
+  schemaResources: readonly object[];
 }): ReadonlyMap<string, readonly string[]> {
-  const profiles = new Set(input.exposures.map(({ profile }) => profile));
-  assertClientProfileDefinitions(profiles);
+  assertClientProfileDefinitions(input.profiles);
+  const profiles = new Set(input.profiles);
   const canonical = new Map(input.canonicalTools.map(tool => [tool.name, tool]));
+  const owners = new Map<string, Set<string>>();
   for (const profile of profiles) {
-    for (const name of Object.keys(profile.serverOwnedArguments ?? {})) {
+    for (const [name, declared] of Object.entries(profile.serverOwnedArguments ?? {})) {
       if (!canonical.has(name)) throw unknownOwnershipTool(profile.id, name);
+      if (!declared.length) continue;
+      const owned = owners.get(name) ?? new Set<string>();
+      for (const property of declared) owned.add(property);
+      owners.set(name, owned);
     }
   }
-  const owners = new Map<string, Set<string>>();
-  for (const { canonicalName, profile } of input.exposures) {
-    if (!canonical.has(canonicalName)) throw unknownOwnershipTool(profile.id, canonicalName);
-    const declared = ownedArguments(profile, canonicalName);
-    if (!declared.length) continue;
-    const names = owners.get(canonicalName) ?? new Set<string>();
-    for (const name of declared) names.add(name);
-    owners.set(canonicalName, names);
-  }
-  if (!owners.size) return new Map();
 
-  const resources = input.schemaResources ?? toolSchemaResources(input.canonicalTools);
+  const resources = input.schemaResources;
   const shapes = new Map<string, ReturnType<typeof rootShape>>();
   for (const [name, owned] of owners) {
     const { inputSchema } = canonical.get(name)!;
     const shape = rootShape(inputSchema, owned, resources, anonymousBefore(resources, inputSchema));
     for (const property of owned) assertCanonicalOwnedProperty(name, property, shape);
-    assertOwnershipCompatibleConstraints(shape);
+    assertOwnershipCompatibleConstraints(shape, { tool: name });
     shapes.set(name, shape);
   }
 
   for (const { canonicalName, profile, projectedTool } of input.exposures) {
+    if (!profiles.has(profile)) {
+      throw new McpFnClientProfileError(
+        "MCPFN_EXPOSURE_PROFILE_UNKNOWN",
+        `Exposure for ${canonicalName} must reference an eligible client profile`,
+        { tool: canonicalName },
+      );
+    }
+    const canonicalTool = canonical.get(canonicalName);
+    if (!canonicalTool) {
+      throw new McpFnClientProfileError(
+        "MCPFN_EXPOSURE_TOOL_UNKNOWN",
+        `Client profile ${profile.id} exposes unknown tool ${canonicalName}`,
+        { profile: profile.id, tool: canonicalName },
+      );
+    }
     const owned = owners.get(canonicalName);
     if (!owned) continue;
     const binding = new Set(ownedArguments(profile, canonicalName));
@@ -250,13 +262,10 @@ export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
         );
       }
     }
-    const canonicalInput = canonical.get(canonicalName)!.inputSchema;
     if (projectedTool !== undefined) {
       assertProfileTool(projectedTool);
-      const projectedResources = withoutSchema(resources, canonicalInput);
-      assertValidProfileSchema(projectedTool.inputSchema, projectedResources);
-      const visibleShape = rootShape(projectedTool.inputSchema, owned, projectedResources, anonymousBefore(resources, canonicalInput));
-      assertOwnershipCompatibleConstraints(visibleShape);
+      const visibleShape = projectedRootShape(canonicalTool, projectedTool, owned, resources);
+      assertOwnershipCompatibleConstraints(visibleShape, { tool: canonicalName, profile: profile.id });
       for (const property of owned) assertOwnedPropertyHidden(canonicalName, property, visibleShape, profile.id);
     } else if (typeof profile.projectCatalog !== "function") {
       for (const property of owned) assertOwnedPropertyHidden(canonicalName, property, shapes.get(canonicalName)!, profile.id);
@@ -354,9 +363,16 @@ function assertOwnedPropertyHidden(
   }
 }
 
-function assertOwnershipCompatibleConstraints(shape: ReturnType<typeof rootShape>): void {
+function assertOwnershipCompatibleConstraints(
+  shape: ReturnType<typeof rootShape>,
+  details?: { tool: string; profile?: string },
+): void {
   if (shape.ownershipSensitive) {
-    throw new McpFnClientProfileError("MCPFN_PROFILE_ASYMMETRIC", "Server-owned fields cannot be hidden under conditional or whole-object constraints");
+    throw new McpFnClientProfileError(
+      "MCPFN_PROFILE_ASYMMETRIC",
+      "Server-owned fields cannot be hidden under conditional or whole-object constraints",
+      details,
+    );
   }
 }
 
@@ -367,6 +383,18 @@ function toolSchemaResources(tools: readonly McpFnListedTool[]): object[] {
 function withoutSchema(resources: readonly object[], schema: object): object[] {
   const json = canonicalJson(schema);
   return resources.filter(resource => canonicalJson(resource) !== json);
+}
+
+function projectedRootShape(
+  canonical: McpFnListedTool,
+  projected: McpFnListedTool,
+  owned: Set<string>,
+  resources: readonly object[],
+  validateSchema = true,
+): ReturnType<typeof rootShape> {
+  const projectedResources = withoutSchema(resources, canonical.inputSchema);
+  if (validateSchema) assertValidProfileSchema(projected.inputSchema, projectedResources);
+  return rootShape(projected.inputSchema, owned, projectedResources, anonymousBefore(resources, canonical.inputSchema));
 }
 
 function assertProjectedCatalog(
@@ -411,7 +439,8 @@ function assertProjectedCatalog(
     const ownedFields = new Set(ownedArguments(profile, visibleTool.name));
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, ownedFields, schemaResources, previous);
-    const visibleShape = rootShape(visibleTool.inputSchema, ownedFields, withoutSchema(schemaResources, canonicalTool.inputSchema), previous);
+    // Preserve the ownership checks before general projected schema validation.
+    const visibleShape = projectedRootShape(canonicalTool, visibleTool, ownedFields, schemaResources, false);
     for (const name of ownedNames) {
       assertCanonicalOwnedProperty(toolName, name, canonicalShape);
       assertOwnedPropertyHidden(toolName, name, visibleShape);
@@ -420,17 +449,12 @@ function assertProjectedCatalog(
 
   for (const visibleTool of projectedTools) {
     const canonicalTool = canonical.get(visibleTool.name)!;
-    const projectedResources = withoutSchema(schemaResources, canonicalTool.inputSchema);
-    assertValidProfileSchema(visibleTool.inputSchema, projectedResources);
-    const ownedFields = new Set(ownedArguments(profile, visibleTool.name));
+    const owned = new Set(ownedArguments(profile, visibleTool.name));
+    const visibleShape = projectedRootShape(canonicalTool, visibleTool, owned, schemaResources);
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
-    const canonicalShape = rootShape(canonicalTool.inputSchema, ownedFields, schemaResources, previous);
-    const visibleShape = rootShape(visibleTool.inputSchema, ownedFields, projectedResources, previous);
+    const canonicalShape = rootShape(canonicalTool.inputSchema, owned, schemaResources, previous);
     const visibleRequired = visibleShape.required;
     const visibleProperties = visibleShape.properties;
-    const owned = new Set(
-      ownedArguments(profile, visibleTool.name),
-    );
     if (owned.size) {
       assertOwnershipCompatibleConstraints(canonicalShape);
       assertOwnershipCompatibleConstraints(visibleShape);
