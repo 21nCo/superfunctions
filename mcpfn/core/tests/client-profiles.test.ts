@@ -357,13 +357,34 @@ describe("McpFn client profiles", () => {
     }
   });
 
-  it.each([true, false])(
-    "requires an aliased exposure to bind ownership (declaring profile also exposes the tool: %s)",
-    (ownerExposesTool) => {
+  it.each<{ exposure: string; prepare?: (registration: ReturnType<typeof ownershipRegistration>) => void }>([
+    { exposure: "a known alias" },
+    {
+      exposure: "a known alias when the declaring profile has no exposure row",
+      prepare: ({ exposures }) => { exposures.shift(); },
+    },
+    {
+      exposure: "a request-dependent projection",
+      prepare: ({ exposures }) => { exposures[1]!.projectedTool = undefined; },
+    },
+    {
+      exposure: "a projector without an exposure row",
+      prepare: ({ exposures }) => { exposures.pop(); },
+    },
+    {
+      exposure: "an identity projector without an exposure row",
+      prepare: ({ exposures, projectCatalog }) => {
+        exposures.pop();
+        projectCatalog.mockImplementation(({ tools }) => tools);
+      },
+    },
+  ])(
+    "requires a trusted binding for $exposure before accepting registration",
+    ({ prepare }) => {
       const registration = ownershipRegistration();
       const original = registration.second.serverOwnedArguments;
       registration.second.serverOwnedArguments = undefined;
-      if (!ownerExposesTool) registration.exposures.shift();
+      prepare?.(registration);
 
       expect(() => compileMcpFnServerOwnedArgumentPolicy(registration)).toThrow(
         expect.objectContaining({
@@ -374,6 +395,9 @@ describe("McpFn client profiles", () => {
       );
       registration.second.serverOwnedArguments = original;
       expect(compileMcpFnServerOwnedArgumentPolicy(registration).get("lookup")).toEqual(["tenantId"]);
+      for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
+        expect(hook).not.toHaveBeenCalled();
+      }
     },
   );
 
@@ -427,10 +451,7 @@ describe("McpFn client profiles", () => {
     const registration = ownershipRegistration();
     const exposure = registration.exposures[1]!;
     if (source === "declaration") registration.second.serverOwnedArguments = { missing: ["tenantId"] };
-    if (source === "exposure") {
-      exposure.canonicalName = "missing";
-      registration.second.serverOwnedArguments = undefined;
-    }
+    if (source === "exposure") exposure.canonicalName = "missing";
     if (source === "ineligible profile") registration.profiles.pop();
 
     expectCompileError(registration, code, details);
@@ -488,22 +509,6 @@ describe("McpFn client profiles", () => {
       expect(readOwnership).not.toHaveBeenCalled();
     },
   );
-
-  it("requires a binding before deferring a request-dependent projection", () => {
-    const registration = ownershipRegistration();
-    const original = registration.second.serverOwnedArguments;
-    registration.exposures[1]!.projectedTool = undefined;
-    registration.second.serverOwnedArguments = undefined;
-
-    expectCompileError(registration, "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED", {
-      profile: "consumer/other", tool: "lookup", property: "tenantId",
-    });
-    registration.second.serverOwnedArguments = original;
-    expect(compileMcpFnServerOwnedArgumentPolicy(registration).get("lookup")).toEqual(["tenantId"]);
-    expect(registration.matches).not.toHaveBeenCalled();
-    expect(registration.projectCatalog).not.toHaveBeenCalled();
-    expect(registration.enrichArguments).not.toHaveBeenCalled();
-  });
 
   it("resolves canonical ownership in registry schema order even when tools sort differently", () => {
     const registration = ownershipRegistration();

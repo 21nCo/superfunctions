@@ -239,10 +239,11 @@ function assertServerOwnedArgumentBindings<TContext>(
 }
 
 /**
- * Compile every eligible profile's declarations before checking exposures.
- * The registry supplies one exposure per eligible profile and canonical tool
- * that the profile can expose, keyed independently of projected aliases.
+ * Require every eligible profile to bind the union of server-owned arguments
+ * for each canonical tool, including profiles with no supplied exposure.
  * Profiles without a projector implicitly expose all canonical tools.
+ * Exposure rows supply additional schema checks for known projections,
+ * keyed by the canonical tool name independently of any alias.
  * Schema resources must be supplied in their original registration order.
  * A request-dependent projection must still be validated when its schema
  * becomes available. Registration runs none of the profile's request hooks.
@@ -268,14 +269,14 @@ export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
   }
 
   const resources = input.schemaResources;
-  const canonicalProfiles = input.profiles.filter((profile) => typeof profile.projectCatalog !== "function");
   for (const [name, owned] of owners) {
     const { inputSchema } = canonical.get(name)!;
     const shape = rootShape(inputSchema, owned, resources, anonymousBefore(resources, inputSchema));
     for (const property of owned) assertCanonicalOwnedProperty(name, property, shape);
     assertOwnershipCompatibleConstraints(shape, { tool: name });
-    for (const profile of canonicalProfiles) {
+    for (const profile of profiles) {
       assertServerOwnedArgumentBindings(profile, name, owned);
+      if (typeof profile.projectCatalog === "function") continue;
       for (const property of owned) assertOwnedPropertyHidden(name, property, shape, profile.id);
     }
   }
@@ -298,7 +299,6 @@ export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
     }
     const owned = owners.get(canonicalName);
     if (!owned) continue;
-    assertServerOwnedArgumentBindings(profile, canonicalName, owned);
     if (projectedTool !== undefined) {
       assertProfileTool(projectedTool);
       const visibleShape = projectedRootShape(canonicalTool, projectedTool, owned, resources);
