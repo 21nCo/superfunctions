@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createShortcuts, type ShortcutRegistry } from './shortcuts';
+
+describe('createShortcuts', () => {
+  let target: EventTarget;
+  let shortcuts: ShortcutRegistry;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    target = new EventTarget();
+    shortcuts = createShortcuts(target, { platform: 'other' });
+  });
+
+  afterEach(() => {
+    shortcuts.destroy();
+    vi.useRealTimers();
+  });
+
+  function press(key: string, flags: Partial<KeyboardEvent> = {}, path: unknown[] = []): Event {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), {
+      key,
+      ...flags,
+      composedPath: () => path,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  const namedKeys = [
+    'Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown',
+    'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown',
+    ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
+  ];
+
+  it.each(namedKeys)('accepts the named key %s', (key) => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'named-key', keys: key, run });
+    expect(press(key === 'Space' ? ' ' : key).defaultPrevented).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { keys: 'Mod+K', key: 'k', flags: { ctrlKey: true }, label: 'Ctrl+K' },
+    { keys: 'Ctrl+K', key: 'k', flags: { ctrlKey: true }, label: 'Ctrl+K' },
+    { keys: 'Alt+K', key: 'k', flags: { altKey: true }, label: 'Alt+K' },
+    { keys: 'Option+K', key: 'k', flags: { altKey: true }, label: 'Alt+K' },
+    { keys: 'Shift+K', key: 'K', flags: { shiftKey: true }, label: 'Shift+K' },
+    { keys: 'Meta+K', key: 'k', flags: { metaKey: true }, label: 'Meta+K' },
+    { keys: 'Ctrl+Shift+K', key: 'K', flags: { ctrlKey: true, shiftKey: true }, label: 'Ctrl+Shift+K' },
+    { keys: '?', key: '?', flags: { shiftKey: true }, label: '?' },
+    { keys: 'Ctrl++', key: '+', flags: { ctrlKey: true, shiftKey: true }, label: 'Ctrl++' },
+    { keys: 'é', key: 'é', flags: {}, label: 'É' },
+    { keys: '🙂', key: '🙂', flags: {}, label: '🙂' },
+  ])('matches $keys by KeyboardEvent.key and describes it as $label', ({ keys, key, flags, label }) => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'match', keys, run });
+    const event = press(key, flags);
+    expect(run).toHaveBeenCalledWith(event);
+    expect(shortcuts.describeShortcut('match')).toBe(label);
+  });
+
+  it('uses Meta for Mod and labels it on Apple platforms', () => {
+    shortcuts.destroy();
+    shortcuts = createShortcuts(target, { platform: 'apple' });
+    const run = vi.fn();
+    shortcuts.register({ id: 'palette', keys: 'Mod+K', run });
+    expect(press('k', { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(press('k', { metaKey: true }).defaultPrevented).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(shortcuts.describeShortcut('palette')).toBe('⌘K');
+  });
+
+  it.each(['', 'Mod', 'F13', 'Esc', 'Unknown+K', 'Ctrl+Ctrl+K', 'Mod+Ctrl+K', 'Ctrl+', 'G then', 'G then L then P then Q'])(
+    'rejects the unsupported shortcut %j',
+    (keys) => {
+      expect(() => shortcuts.register({ id: 'invalid', keys, run: vi.fn() }))
+        .toThrow(expect.objectContaining({ code: 'UIFN_SHORTCUT_INVALID' }));
+    },
+  );
+
+  it('reports partial three-step chords and starts a new timeout for each step', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'layers', keys: 'G then L then P', run });
+    expect(press('g').defaultPrevented).toBe(true);
+    expect(shortcuts.getSnapshot().pending).toEqual({ entered: ['G'], next: ['L'] });
+    vi.advanceTimersByTime(900);
+    press('l');
+    vi.advanceTimersByTime(900);
+    expect(shortcuts.getSnapshot().pending).toEqual({ entered: ['G', 'L'], next: ['P'] });
+    press('p');
+    expect(run).toHaveBeenCalledOnce();
+    expect(shortcuts.getSnapshot().pending).toBeNull();
+  });
+
+  it('expires a partial chord and lets a mismatched key start another shortcut', () => {
+    shortcuts.destroy();
+    shortcuts = createShortcuts(target, { chordTimeoutMs: 200 });
+    const run = vi.fn();
+    const fallback = vi.fn();
+    shortcuts.register({ id: 'layers', keys: 'G then L', run });
+    shortcuts.register({ id: 'panel', keys: 'P', run: fallback });
+    const changes = vi.fn();
+    shortcuts.subscribe(changes);
+    press('g');
+    vi.advanceTimersByTime(200);
+    expect(changes).toHaveBeenLastCalledWith(expect.objectContaining({ pending: null }));
+    expect(press('l').defaultPrevented).toBe(false);
+    press('g');
+    press('p');
+    expect(run).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it('shadows matching lower scopes and restores them when the upper layer is removed', () => {
+    const app = vi.fn();
+    const dialog = vi.fn();
+    const fallback = vi.fn();
+    shortcuts.register({ id: 'app-palette', keys: 'Mod+K', run: app });
+    shortcuts.register({ id: 'dialog-palette', keys: 'Mod+K', scope: 'dialog', run: dialog });
+    shortcuts.register({ id: 'app-help', keys: '?', run: fallback });
+    const pop = shortcuts.pushScope('dialog');
+    press('k', { ctrlKey: true });
+    press('?');
+    expect(dialog).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(app).not.toHaveBeenCalled();
+    expect(shortcuts.getSnapshot().conflicts).toEqual([]);
+    pop();
+    press('k', { ctrlKey: true });
+    expect(app).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { localName: 'input', type: 'search' },
+    { localName: 'textarea' },
+    { localName: 'span', isContentEditable: true },
+    { localName: 'div', getAttribute: () => 'textbox' },
+  ])('protects text input on $localName while allowing an opted-in modified key', (element) => {
+    const optedOut = vi.fn();
+    const optedIn = vi.fn();
+    const printed = vi.fn();
+    shortcuts.register({ id: 'panel', keys: 'Mod+P', run: optedOut });
+    shortcuts.register({ id: 'help', keys: 'Mod+K', allowInInput: true, run: optedIn });
+    shortcuts.register({ id: 'printable', keys: '?', allowInInput: true, run: printed });
+    expect(press('p', { ctrlKey: true }, [element]).defaultPrevented).toBe(false);
+    expect(press('?', { shiftKey: true }, [element]).defaultPrevented).toBe(false);
+    expect(press('k', { ctrlKey: true }, [element]).defaultPrevented).toBe(true);
+    expect(optedOut).not.toHaveBeenCalled();
+    expect(printed).not.toHaveBeenCalled();
+    expect(optedIn).toHaveBeenCalledOnce();
+  });
+
+  it('can complete an opted-in chord in a text field', () => {
+    const run = vi.fn();
+    const input = { localName: 'input', type: 'text' };
+    shortcuts.register({ id: 'layout', keys: 'Mod+K then L', allowInInput: true, run });
+    press('k', { ctrlKey: true }, [input]);
+    expect(press('l', {}, [input]).defaultPrevented).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('leaves AltGraph text entry alone when it also sets Ctrl and Alt', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'at-sign', keys: 'Ctrl+Alt+@', allowInInput: true, run });
+    expect(press('@', {
+      ctrlKey: true,
+      altKey: true,
+      getModifierState: (modifier) => modifier === 'AltGraph',
+    }, [{ localName: 'textarea' }]).defaultPrevented).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('does not take keys from a pending chord during composition or a repeated keydown', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'layers', keys: 'G then G', run });
+    press('g');
+    expect(press('g', { isComposing: true }).defaultPrevented).toBe(false);
+    expect(press('g', { repeat: true }).defaultPrevented).toBe(false);
+    expect(shortcuts.getSnapshot().pending?.entered).toEqual(['G']);
+    press('g');
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('reports same-scope duplicate and prefix conflicts and runs no ambiguous handler', () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const chord = vi.fn();
+    const remove = shortcuts.register({ id: 'first', keys: 'G', run: first });
+    shortcuts.register({ id: 'second', keys: 'G', run: second });
+    shortcuts.register({ id: 'chord', keys: 'G then L', run: chord });
+    expect(shortcuts.getSnapshot().conflicts).toEqual([
+      { scope: 'app', ids: ['first', 'second'], kind: 'duplicate' },
+      { scope: 'app', ids: ['first', 'chord'], kind: 'prefix' },
+      { scope: 'app', ids: ['second', 'chord'], kind: 'prefix' },
+    ]);
+    expect(press('g').defaultPrevented).toBe(false);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    remove();
+    press('g');
+    expect(second).toHaveBeenCalledOnce();
+    expect(chord).not.toHaveBeenCalled();
+  });
+
+  it('clears pending chords on scope changes and destroys its listener', () => {
+    const run = vi.fn();
+    const dispose = shortcuts.register({ id: 'layers', keys: 'G then L', run });
+    press('g');
+    shortcuts.pushScope('dialog');
+    expect(shortcuts.getSnapshot().pending).toBeNull();
+    dispose();
+    shortcuts.register({ id: 'layers', keys: 'L', run });
+    dispose();
+    press('l');
+    expect(run).toHaveBeenCalledOnce();
+    shortcuts.destroy();
+    press('l');
+    expect(run).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
