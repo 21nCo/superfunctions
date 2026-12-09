@@ -1,0 +1,23 @@
+package-lock.json
+  s_2bae930c36a545::t_e723fb0b982ff9 69592
+uifn/storybook/CHANGELOG.md
+  s_2bae930c36a545::t_4bbf0763baa12d 5
+uifn/storybook/package.json
+  s_2bae930c36a545::t_9457338ff37ef4 65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b39b644567631bde4b8ce879b38471ab26d49a7c",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

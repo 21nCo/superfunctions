@@ -1,0 +1,23 @@
+packages/db/src/testing/transaction-conformance.ts
+  s_763c93c893a435::t_ab73ec48e09f02 100-102
+packages/db/src/adapter/errors.ts
+  s_763c93c893a435::t_ab73ec48e09f02 54,61-67
+packages/db/src/adapter/__tests__/errors.test.ts
+  s_763c93c893a435::t_ab73ec48e09f02 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7889ab17ab8dd7c7f15513f19a1e0d8f88390870",
+  "prompts": {},
+  "sessions": {
+    "s_763c93c893a435": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a68-0c9e-74e2-851b-46f71b1de0c0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

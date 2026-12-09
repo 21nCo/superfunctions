@@ -1,0 +1,47 @@
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_bc8e1b6c4a5d13::t_c9b75d7ed1e2ea 87,414-415,422-423,949-954
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_8ecb86cd75e9ab::t_768181589438c2 24-25,73-78,81,107-111,113-114,144-148,676-679,713,729,732,734,750,756
+authfn/core/src/plugin-types.ts
+  s_8ecb86cd75e9ab::t_b1b51db49eb72a 289-296
+authfn/oauth-provider/README.md
+  s_8ecb86cd75e9ab::t_bed227172ee208 137
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_bc8e1b6c4a5d13::t_f28d8fa8f4e0f6 94,788,795,797-800,846-854,866-875
+authfn/oauth-provider/src/store.ts
+  s_96ce0d4c9d311d::t_e214e99c6fb434 10,129-131,384-388,419,429,444,462,524-528,530-532,537-539,544,553,555,599-602,612-613,830,832,862-863
+authfn/oauth-provider/src/types.ts
+  s_96ce0d4c9d311d::t_2f4c9d87dd48b4 229-230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24e366774902666e7d8c3dcfc40bb75bca8ab4e8",
+  "prompts": {},
+  "sessions": {
+    "s_8ecb86cd75e9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23917-2597-7d53-9555-3afa97d49487",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_96ce0d4c9d311d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "67e40c1e-8c91-486c-aa40-7cc64fd16fce",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_bc8e1b6c4a5d13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23881-fb6d-7da2-b8ea-f17076f94562",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

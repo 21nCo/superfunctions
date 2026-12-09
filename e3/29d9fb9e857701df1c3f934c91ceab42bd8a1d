@@ -1,0 +1,65 @@
+authfn/docs/content/docs/plugins/social-oauth/index.md
+  s_98b489d118e80b::t_7178a179d68ed8 55,83-85,87,107,117-120,124,128-134,182
+authfn/docs/package.json
+  s_e64493804522e0::t_01ffa8f704fdc2 31
+authfn/core/src/__tests__/security-hardening.test.ts
+  s_24b200a953f1ee::t_8d60e042e9399a 4,454,503,507,610,632-633
+authfn/docs/content/docs/sdk/client.md
+  s_98b489d118e80b::t_6e001c99df0309 183
+authfn/social-oauth/src/types.ts
+  s_e64493804522e0::t_a08d0d4c2e4e11 50-52,56-57,59,67
+authfn/client/src/__tests__/browser-handoff-server.test.ts
+  s_24b200a953f1ee::t_5d61cd40ab327c 176-177
+authfn/core/src/__tests__/social-google.test.ts
+  s_24b200a953f1ee::t_0c591183980968 4,20,38-45,146,182,218,230,233,246,273,296,322,361,367,382,387-390,423,470,478,488-489,493,501-502
+authfn/core/src/__tests__/social-apple.test.ts
+  s_24b200a953f1ee::t_61c66cf57e2b52 4,123,132,208,267,292,570-571,579,583,654,749
+authfn/social-oauth/src/index.ts
+  s_e64493804522e0::t_fb9ed5e1134041 181,186-190,194,631-632,634,642,693-694,700,702-706,708-710,2090,2669-2670,2679,2685-2689,2702,2923
+authfn/core/src/__tests__/social-web-return.test.ts
+  s_24b200a953f1ee::t_6fd60201d20fbe 1-264
+authfn/client/package.json
+  s_e64493804522e0::t_9c8ad677e754ef 42
+authfn/docs/static/llms-full.txt
+  s_24b200a953f1ee::t_789dc4e4ceea14 7068,7096-7098,7100,7120,7130-7133,7137,7141-7147,7195,11073
+package-lock.json
+  s_98b489d118e80b::t_ecf221044be562 1402,1530,4088
+authfn/core/src/__tests__/social-test-fixtures.ts
+  s_24b200a953f1ee::t_0a413040c955e7 1-104
+authfn/social-oauth/package.json
+  s_e64493804522e0::t_7541328a1b7ae8 3
+authfn/core/src/__tests__/social-github.test.ts
+  s_98b489d118e80b::t_4b77362001bb39 3,10,42-43,53,57-58,67-68,120,165,209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e329d9fb9e857701df1c3f934c91ceab42bd8a1d",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_98b489d118e80b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c53-5a5d-75b2-97ec-aedbdbe0c519",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e64493804522e0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c4a-0da0-72c2-a97f-3a9e3874a90f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

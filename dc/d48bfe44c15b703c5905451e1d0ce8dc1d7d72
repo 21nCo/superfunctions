@@ -1,0 +1,27 @@
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_cee79e6a6d978c::t_fbacbf46bb11a9 472,476-480,489,533-538
+authfn/oauth-provider/README.md
+  s_cee79e6a6d978c::t_c68ccc1614ffc1 137
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_cee79e6a6d978c::t_30d75ffad8514b 710-711,713-719,728,732-738
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_cee79e6a6d978c::t_44165ba8ff01fe 192-193,212-215,217-218,223-248,251-253,259,261-263,583-584,586
+authfn/oauth-provider/src/store.ts
+  s_cee79e6a6d978c::t_d9e382d0d542ea 9,12,337,364,369-377,379-382,385-386,389-400,405-406,413,418,779-782
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcd48bfe44c15b703c5905451e1d0ce8dc1d7d72",
+  "prompts": {},
+  "sessions": {
+    "s_cee79e6a6d978c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66c7c7d5-18fe-477c-852a-959c56db8459",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,51 @@
+authfn/api-keys/src/index.ts
+  s_aaa3b75e5b7d10::t_121cd476e2ddcf 25,192,202-215
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_aaa3b75e5b7d10::t_cb11b914285627 7-8,18,20-21,55-62,64,75,77-79,84,120,193,195,209,237-238,247-248,250,273,275,281,290,292-297,324-434
+authfn/core/src/core/account-claim.ts
+  s_aaa3b75e5b7d10::t_8928be4013b1fa 2,62-64,79-80
+authfn/core/src/core/account.ts
+  s_aaa3b75e5b7d10::t_9161a3045ab022 12,136-139
+authfn/core/src/core/api-keys.ts
+  s_aaa3b75e5b7d10::t_8afc756609e7b4 11,68-71,116,130,177-180,190-194
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_aaa3b75e5b7d10::t_b06f612a27760d 121-137,141-142,146-167,169-238,258,273,285-288,298,303-304,317-318,326-329,338-349
+authfn/core/src/core/credential-placement.ts
+  s_aaa3b75e5b7d10::t_9afe415748c14f 241
+authfn/docs/content/docs/plugins/api-keys.md
+  s_aaa3b75e5b7d10::t_4525460b780ac5 184-187,197
+authfn/docs/static/llms-full.txt
+  s_aaa3b75e5b7d10::t_49b06683a80f08 5348-5351,5361
+authfn/oauth-provider/README.md
+  s_aaa3b75e5b7d10::t_ccfd588faf6b7b 134-135
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_aaa3b75e5b7d10::t_4347b12ced1cfa 12,40-45,47,55-59,66,104-111,194,207,210,237-280
+authfn/oauth-provider/src/device/index.ts
+  s_aaa3b75e5b7d10::t_d39a61773f59cd 28,30,436,479,484
+authfn/oauth-provider/src/http.ts
+  s_aaa3b75e5b7d10::t_293ed8abbd4a1c 2,62-69
+authfn/oauth-provider/src/store.ts
+  s_aaa3b75e5b7d10::t_ecbee41d7de272 11,17,40-42,45-54,337-350,356,368-369,372,376,381-404,477-480
+authfn/oauth-provider/src/token/code.ts
+  s_aaa3b75e5b7d10::t_0cfeba4a1bb90a 8-9,51,72,79
+authfn/oauth-provider/src/token/index.ts
+  s_aaa3b75e5b7d10::t_d48ce9f3821c10 40-42
+authfn/oauth-provider/src/token/refresh.ts
+  s_aaa3b75e5b7d10::t_84b243cb8250d1 8-9,36,57,62,66-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "91681e3ea31b06ff9aa4d618baa8db7b7fb48605",
+  "prompts": {},
+  "sessions": {
+    "s_aaa3b75e5b7d10": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_aaa3b75e5b7d10",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

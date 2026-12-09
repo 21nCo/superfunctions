@@ -1,0 +1,25 @@
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_39a868e1585a27::t_6388f04694adef 214-219,2959,2961-2969,2973-2974,2977,2986-2993,3000-3002,3147,3155-3156,3186-3188,3207,3212-3213,3223-3225,3268,3369-3577
+billfn/core/src/service.ts
+  s_39a868e1585a27::t_20665e0214926c 865-868,910,997-998,1035-1036,2019-2021,2117-2118,2166-2169,2185-2187,2189-2192,5460,5475,5600-5603,5607-5609,5621-5625,5627,5632-5637,5640-5643,5645,5647,5650-5652,5668-5678,5680-5681,5687-5688,5735-5738,5768-5776,5786
+billfn/core/src/types.ts
+  s_39a868e1585a27::t_9de4b07cf46c5b 408-410
+billfn/docs/content/docs/server/setup.mdx
+  s_39a868e1585a27::t_82f98ac12224a7 365-368,384-391,394-397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af12f0b07e7c3fa6812ce03959353cc70c52dbb2",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_480a762cf37b0c::t_bdc2eba54c7099 42
+datafn/server/__tests__/commit-events.test.ts
+  s_480a762cf37b0c::t_d271498597320e 331-400
+datafn/server/src/execution/commit-events.ts
+  s_480a762cf37b0c::t_f2a7e8cfe64f7d 573,648-655,672-684
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "978563b5680690289bc173f461d96af42360fca3",
+  "prompts": {},
+  "sessions": {
+    "s_480a762cf37b0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b061ce75-105c-4385-ac8a-939d33189754",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+authfn/oauth-provider/src/store.ts
+  s_688be8fd4048d5::t_870d3e88c7ed22 460-466
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "649054be2fc2ae57cd11f6f62c3f84ad40de9cfa",
+  "prompts": {},
+  "sessions": {
+    "s_688be8fd4048d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_688be8fd4048d5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

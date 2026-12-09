@@ -1,0 +1,47 @@
+mcpfn/docs/static/llms-full.txt
+  s_2ec57b4d4f1ca3::t_79ec7cbabf44bf 505-542,545-553,558-562
+mcpfn/auth/README.md
+  s_2ec57b4d4f1ca3::t_0f2953a8890142 156-193,196-204,209-213
+mcpfn/auth/src/oauth-client.ts
+  s_2ec57b4d4f1ca3::t_e6da7b9ecb7ad9 5,22-23,39,41,69-75,101,104-128,139,144,149-157,170-177,186-191,194,216-243,282-285,294-300,305-308,310-320,322-328,330-331,341,387-388,399,401-405,453-454,501-555,557-558,560-630,635-637,643-652,654-657,672-676,678,684-685,700-702,705,759-842
+mcpfn/auth/src/oauth-session-store.ts
+  s_2ec57b4d4f1ca3::t_8ac8fb198dda4b 27-33,42-58,62-65,78-81,99-100,106-113,128-129,144,148-152,161-176,180-183,201-204,206,216,221,232,235-249,266-271,277-279,341-351,376-399,406-410,413,416,423,427-432,440-444,447-451,456-474,507-508,517
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_2ec57b4d4f1ca3::t_3d01dc5ee0aec5 2,7,24-29,31,33-37,42,48,51,60,71,76,130,136,244,258-260,314-523,530,532-533,535,537-559,562,564,568-577,579-593,596,598-644,646-650,652,656,658-672,680,688-708,737-751
+mcpfn/cli/package.json
+  s_2ec57b4d4f1ca3::t_fd77d362adad48 27
+mcpfn/client/CHANGELOG.md
+  s_2ec57b4d4f1ca3::t_a8414df25634c2 3-11
+mcpfn/client/package.json
+  s_2ec57b4d4f1ca3::t_da72252ecca5da 3
+mcpfn/client/src/targets.ts
+  s_2ec57b4d4f1ca3::t_393f5e246ed13d 6,28-29,112-118
+mcpfn/client/tests/transports.test.ts
+  s_2ec57b4d4f1ca3::t_4546ab9558d55b 134-168
+mcpfn/docs/content/docs/reference/auth.md
+  s_2ec57b4d4f1ca3::t_db5e3f3478d2cd 70-107,110-118,123-127
+mcpfn/inspector/package.json
+  s_2ec57b4d4f1ca3::t_083e80ae5b2b43 24
+mcpfn/testing/package.json
+  s_2ec57b4d4f1ca3::t_26d5d44c3f645b 34
+mcpfn/testing/tests/oauth-session-workers.test.ts
+  s_2ec57b4d4f1ca3::t_54ce5cec0fc9f6 21-23,29,54-57,64-66,77-78,109-110,112-113,277-278,280-289,291,293-294,316
+package-lock.json
+  s_2ec57b4d4f1ca3::t_7d26ee207cde76 17336,17792,19201,19668
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fcc1429be25dfccb64d67bf0ad2f646fa97ad03f",
+  "prompts": {},
+  "sessions": {
+    "s_2ec57b4d4f1ca3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0d898a1b-405c-4913-ad00-78be1df05d18",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

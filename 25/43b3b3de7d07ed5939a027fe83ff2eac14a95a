@@ -1,0 +1,21 @@
+langfn/admin/src/__tests__/admin.test.ts
+  s_e88b99fded0d77::t_04a40dd05729ba 392-404
+langfn/admin/src/operator-service.ts
+  s_e88b99fded0d77::t_467ce6c36492a8 82-85,523-525,530-533
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2543b3b3de7d07ed5939a027fe83ff2eac14a95a",
+  "prompts": {},
+  "sessions": {
+    "s_e88b99fded0d77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "277efe5e-7b88-45d7-921d-ccfe51886ece",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

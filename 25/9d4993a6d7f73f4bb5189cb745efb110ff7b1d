@@ -1,0 +1,23 @@
+billfn/docs/content/docs/server/setup.mdx
+  s_9f2a405f2fa91e::t_1289c2946022d3 331-332
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_9f2a405f2fa91e::t_6c1bdd22181ec5 166-167
+billfn/provider-apple/src/index.ts
+  s_9f2a405f2fa91e::t_aaf2c120128ede 1153-1155,1159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "259d4993a6d7f73f4bb5189cb745efb110ff7b1d",
+  "prompts": {},
+  "sessions": {
+    "s_9f2a405f2fa91e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "97bebcbb-27f1-4d6d-a30c-3c7e4ce73471",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

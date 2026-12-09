@@ -1,0 +1,29 @@
+filefn/client/src/__tests__/file-ids.test.ts
+  s_78e940bc9c5243::t_2dfb040e14618a 465-472,475-483,485,488-489
+filefn/client/src/offline/opfs-store.ts
+  s_79605df14f98bb::t_4ad7efbbc02719 403-406,409-415,421-424,426-427,434-436
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e19dbcc4287bc913f3c33a34d6628a20d9b92d84",
+  "prompts": {},
+  "sessions": {
+    "s_78e940bc9c5243": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a65-3b96-7bf0-9df1-0f20e8b583a5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_79605df14f98bb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a91-c24f-79a1-8e62-8faddb83b98e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

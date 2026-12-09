@@ -1,0 +1,41 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_db50180d67654c::t_6d81f34e41df50 44
+datafn/docs/public/llms-full.txt
+  s_32f438d7de5e55::t_065b2e3604dffb 15661
+datafn/server/__tests__/commit-events.test.ts
+  s_32f438d7de5e55::t_15395b1fe3d99b 19,1048,1051,1054,1076-1176
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_32f438d7de5e55::t_0356e7dc8fc796 271-278,290
+datafn/server/src/execution/commit-events.ts
+  s_32f438d7de5e55::t_9a62cf227e2d68 125-130,132-136,141-143,147-151,209-212,217,220
+datafn/server/src/execution/mutation/execute.ts
+  s_32f438d7de5e55::t_50342379f08e3b 54,1629,1754
+datafn/server/src/execution/sync/push.ts
+  s_32f438d7de5e55::t_a60f000b09bd5b 62,1558
+datafn/server/src/execution/transact.ts
+  s_32f438d7de5e55::t_5e46146c43270a 21,375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "723ce23d65a9e79af8b5942e75dfa29701b6be0c",
+  "prompts": {},
+  "sessions": {
+    "s_32f438d7de5e55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b4d3fe1b-eea6-48ed-b9cb-6e1feb496463",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_db50180d67654c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ae7-c2f4-7173-b1f5-fdfd73ec770a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

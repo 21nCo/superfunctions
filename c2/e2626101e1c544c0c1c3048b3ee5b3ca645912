@@ -1,0 +1,19 @@
+apifn/core/src/redact-scan.ts
+  s_d9eb13673e2604::t_3df43198317204 3-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2e2626101e1c544c0c1c3048b3ee5b3ca645912",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

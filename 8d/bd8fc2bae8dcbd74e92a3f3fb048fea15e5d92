@@ -1,0 +1,29 @@
+datafn/docs/content/docs/reference/core/search-provider.mdx
+  s_ce4127d4dc8076::t_79990ff08dd4aa 90-93
+datafn/docs/public/llms-full.txt
+  s_ce4127d4dc8076::t_26d0eee05878a8 26610-26613
+datafn/server/README.md
+  s_ce4127d4dc8076::t_0104e9f44c4f0c 809-812
+datafn/server/src/execution/mutation/__tests__/search-wiring.test.ts
+  s_ce4127d4dc8076::t_e57d1850a10008 34-35,402-406,426-436,442-448,468-469,481-491
+datafn/server/src/execution/mutation/execute.ts
+  s_ce4127d4dc8076::t_68be05574447e6 109,123-125,130-137,1241
+datafn/server/src/execution/revisions.ts
+  s_ce4127d4dc8076::t_642f9c7631e069 396
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8dbd8fc2bae8dcbd74e92a3f3fb048fea15e5d92",
+  "prompts": {},
+  "sessions": {
+    "s_ce4127d4dc8076": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2457f-031f-7773-a532-95ad866e49ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

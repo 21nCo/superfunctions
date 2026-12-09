@@ -1,0 +1,41 @@
+plugfn/CHANGELOG.md
+  s_e61a56c4dbf4d2::t_1378b6d7683091 6
+plugfn/core/README.md
+  s_e61a56c4dbf4d2::t_c1efa34d960434 237-239
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_7dc3c2c1f91379::t_bb2915ccddb106 56,719-724,815-819,905-911
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_8e7f7cd0f9b3eb::t_7f6d345bdd4b1a 153-166,693-710,956-976
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a952c910ebf19d11a0f734b98ab2c81ede95eb17",
+  "prompts": {},
+  "sessions": {
+    "s_7dc3c2c1f91379": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22918-030f-7013-9a09-ae88bd2efa9b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_8e7f7cd0f9b3eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b16eda92-40c8-4d35-bab9-a99dba43ce7b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e61a56c4dbf4d2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22914-b94e-7030-b239-a837da2a00b4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

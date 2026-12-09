@@ -1,0 +1,47 @@
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_8ef47a28147521::t_fc0734012dd61a 14-16,84,98
+reviewfn/core/test/panel.test.ts
+  s_9fcb5ea0fab7b6::t_81b43125683134 10,56-57,637,648,650,998
+reviewfn/docs/content/docs/reference/configuration.md
+  s_8ef47a28147521::t_ebe98bd6be3c8d 12-13
+reviewfn/core/src/panel/gate-policy.ts
+  s_8ef47a28147521::t_3724ed747ad8b6 1,39-40,42,87-97
+reviewfn/docs/static/llms-full.txt
+  s_8ef47a28147521::t_60fd80029d513f 115-116,232-234,302,316
+reviewfn/docs/configuration.md
+  s_8ef47a28147521::t_56e3a2559392e8 9-10
+reviewfn/docs/panel-report-schema.md
+  s_8ef47a28147521::t_e9f836904a18e8 11-13,81,95
+reviewfn/core/src/panel/validate.ts
+  s_8ef47a28147521::t_b5de450a0653e0 8,171,353,359
+reviewfn/core/test/rev37-policy.contract.test.mjs
+  s_8ef47a28147521::t_06cd340fcf7e21 5,12-18,20
+reviewfn/core/src/panel/policy.ts
+  s_8ef47a28147521::t_0b8b53daf68d74 17
+reviewfn/cli/test/panel.test.ts
+  s_9fcb5ea0fab7b6::t_f0163060b8b754 496,506
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c8d3468759776f0a770a35e6585e87aef2c3d02",
+  "prompts": {},
+  "sessions": {
+    "s_8ef47a28147521": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a245ec-ab96-7a71-be96-c2907d9ab991",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9fcb5ea0fab7b6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a245fc-87ec-7d32-a155-3799c496ad8f",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

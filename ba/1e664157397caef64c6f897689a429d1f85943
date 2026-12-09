@@ -1,0 +1,31 @@
+authfn/core/src/__tests__/social-web-return.test.ts
+  s_45a8a472adde57::t_ce00de80fd695f 105,147-150,152
+authfn/docs/content/docs/plugins/social-oauth/index.md
+  s_45a8a472adde57::t_d08ba065135401 15
+authfn/docs/static/llms-full.txt
+  s_71f231976da35a::t_7914b660c28704 7028
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ba1e664157397caef64c6f897689a429d1f85943",
+  "prompts": {},
+  "sessions": {
+    "s_45a8a472adde57": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c80-3c6a-7b31-a68e-10049d44f52a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_71f231976da35a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c87-744d-7641-8f81-98077360d987",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

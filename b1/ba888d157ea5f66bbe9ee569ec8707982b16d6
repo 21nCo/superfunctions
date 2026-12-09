@@ -1,0 +1,23 @@
+.jscpd.json
+  s_2bae930c36a545::t_c8bb2191c556fb 13-17
+AGENTS.md
+  s_2bae930c36a545::t_5e0ae401cc84d9 84
+superfunctions.owners.json
+  s_2bae930c36a545::t_b06d3ea130e37d 42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b1ba888d157ea5f66bbe9ee569ec8707982b16d6",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

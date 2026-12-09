@@ -1,0 +1,23 @@
+packages/middleware/README.md
+  s_f4e813b550c264::t_a2dea18c01667d 30-35
+packages/middleware/src/rate-limit.test.ts
+  s_f4e813b550c264::t_a2dea18c01667d 430-431,486-505,533
+packages/middleware/src/rate-limit.ts
+  s_f4e813b550c264::t_a2dea18c01667d 166-170,239-240,489,497,509
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c6dcf62a433eacc3e4672ec237effb2ce68745b",
+  "prompts": {},
+  "sessions": {
+    "s_f4e813b550c264": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d42-5141-77f2-b7a1-b8c943014f32",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

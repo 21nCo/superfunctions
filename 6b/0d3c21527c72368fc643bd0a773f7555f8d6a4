@@ -1,0 +1,59 @@
+billfn/core/src/__tests__/billfn.test.ts
+  s_236719a1d15860::t_4ef0972528b009 1136
+billfn/core/src/__tests__/grants.test.ts
+  s_236719a1d15860::t_62ad6827e9f81d 284
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_9b8c0bdbc33bdb::t_bbae053412a9c4 71,104,119,122-123,136-137,142-143,152-157,159-166,206,211,225,227-230,573-577,585-586,588,591-592,594-605,614-618,620-623,626-630,632,634,637-644,649-651,655-656,660-663,665-667,669-676,685
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_236719a1d15860::t_d76e4550115478 2811
+billfn/core/src/grants.ts
+  s_ddccaa4f67c50f::t_0ac7c889079c7c 12,255,488-491,497,520-573,576-595
+billfn/core/src/service.ts
+  s_e76b1ccd18f990::t_ccc27b07843c55 8,10,445-451,453-454,456,458-459,464-466,702,762,786,1357,1427,1451,1684,2522,3486,3517,3667-3668,4015,4018,4118-4119,4121,4125-4126,4134-4142,4326,4378-4382,4385-4400,4402-4403,4410-4412,4415,4423,4428-4430,4432,4437,4442,4452-4463,4465-4474,4476,4479-4482,4484-4486,4494-4499,4501-4502,4515-4518,8097-8109
+billfn/core/src/types.ts
+  s_ddccaa4f67c50f::t_88252b621e7c44 183-185,908-909,917
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_ddccaa4f67c50f::t_2a7425745f491c 48-51
+billfn/docs/content/docs/server/lifecycle-events.mdx
+  s_ddccaa4f67c50f::t_008c14253a92be 34,38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b0d3c21527c72368fc643bd0a773f7555f8d6a4",
+  "prompts": {},
+  "sessions": {
+    "s_236719a1d15860": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f1e-6f18-7220-9cfa-edf5771ab07c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9b8c0bdbc33bdb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f18-9eb1-7701-bda9-d2964fcf861e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_ddccaa4f67c50f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f23-4bfd-7f83-9112-6f3b220c0d78",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e76b1ccd18f990": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f24-b476-7441-9358-944b9845c866",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

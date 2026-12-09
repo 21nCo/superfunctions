@@ -1,0 +1,24 @@
+authfn/core/src/__tests__/rate-limit.test.ts
+  s_45aca8d732c821::t_2977e7a83c6bc3 8,401,422-424
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_45aca8d732c821::t_00d1e2db959086 29
+  s_45aca8d732c821::t_2ac9e7e49494e0 8
+authfn/docs/static/llms-full.txt
+  s_45aca8d732c821::t_ca7d1cc1096054 3127,3148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87ae2421a0fffdc8875e653012d89e7edeb7848b",
+  "prompts": {},
+  "sessions": {
+    "s_45aca8d732c821": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2372f-5742-7162-965b-8d0ae38fd406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

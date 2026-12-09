@@ -1,0 +1,27 @@
+plugfn/core/README.md
+  s_39a868e1585a27::t_4e30cdca650edc 196,199
+plugfn/providers/src/github-app/minter.ts
+  s_39a868e1585a27::t_c1500fda654931 136,138-141,145-157,605-606,631-632,657-660,767,771-788,812-814,816-818,820-834,840-842,844,847,900-919,924-929,931,940-942,964,968,977,1024-1029,1031,1053,1056-1058,1064,1066,1068,1075,1082,1094-1095,1112,1122-1124,1126-1127,1161-1165,1168-1179,1190-1193,1198-1202,1207-1214,1216-1239,1241-1320,1358,1367,1372-1373,1376-1378,1384-1387,1390-1398,1406-1424
+plugfn/providers/tests/github-app/minter.test.ts
+  s_39a868e1585a27::t_e7c63d677ebac1 1490-1492,1883-2060
+plugfn/providers/tests/workerd/github-app.test.ts
+  s_39a868e1585a27::t_f80f4544d91abd 88-105
+plugfn/providers/tests/workerd/shared-minter-worker.ts
+  s_39a868e1585a27::t_033e8e1c25c00a 4-5,12-13,28,30-31,41-49,62-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "710044c77180bb7fcb22f9d98dfa6a41c6348b7e",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

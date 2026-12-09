@@ -1,0 +1,27 @@
+clifn/core/tests/openapi.test.ts
+  s_8844a259d588e3::t_46aff07a2d75d7 3177,3190-3196
+  s_8844a259d588e3::t_a9e16165b0d107 3197-3198
+  s_8844a259d588e3::t_55f84d7242b236 3199-3219
+clifn/core/src/openapi/params.ts
+  s_8844a259d588e3::t_55f84d7242b236 162,219,223-225,227-229,236,238-240,242-243,250
+clifn/core/src/openapi/generate.ts
+  s_8844a259d588e3::t_46aff07a2d75d7 233,349-350,386,395-403,1682-1684
+clifn/core/src/openapi/body.ts
+  s_8844a259d588e3::t_55f84d7242b236 36,39,43,55-57,60-62,65,94-96,110-111,114,120-121,125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60d68615dd6e21884563f25777eca3bfe71a8694",
+  "prompts": {},
+  "sessions": {
+    "s_8844a259d588e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24019-be70-74b3-b367-a614edea8d0e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    }
+  }
+}

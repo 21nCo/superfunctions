@@ -1,0 +1,31 @@
+devfn/core/src/orchestrator.ts
+  s_656067a3cd8cd2::t_15e477aff09510 513-514,516,546-550
+devfn/core/test/lock-windows.test.ts
+  s_656067a3cd8cd2::t_39be31855108f9 86-88
+devfn/core/test/named-runtimes.test.ts
+  s_656067a3cd8cd2::t_af6be69a371610 1402,1410,1412,1414,1417,1421
+devfn/core/test/oauth-relay-recovery.test.ts
+  s_656067a3cd8cd2::t_b9e6cc47a37b04 94,96
+devfn/ports/src/lock.ts
+  s_656067a3cd8cd2::t_962bac88bbf281 1,71-72,74-79,84-86,104-110,112,162
+devfn/ports/test/lock-recovery.test.ts
+  s_656067a3cd8cd2::t_40f4a818538565 62-63,66,68
+devfn/proxy/src/oauth-relay/service.ts
+  s_656067a3cd8cd2::t_f06af6b64bf74c 406-407,410,413
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "63c9764d002eae1dbfd278e27a839f2a92d2419e",
+  "prompts": {},
+  "sessions": {
+    "s_656067a3cd8cd2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ab2-c013-7f41-8ecb-92bd5c469952",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

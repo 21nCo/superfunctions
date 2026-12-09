@@ -1,0 +1,36 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_39a868e1585a27::t_81abf9cfb261e6 555-556,558,561-567,612-665,674-675,679,682,686-687
+  s_39a868e1585a27::t_b07c0f3c48e2ff 666-668,671-673
+  s_39a868e1585a27::t_2443de91ff0a4e 676-678
+  s_39a868e1585a27::t_b08bf40fbcc617 680-681
+  s_39a868e1585a27::t_9f24ae7a671c8d 683-685
+  s_39a868e1585a27::t_95431474f50628 688-690
+  s_39a868e1585a27::t_d11520f07d8c09 669-670,691-694,825-832
+packages/oauth-core/src/redaction.ts
+  s_39a868e1585a27::t_65fa36c252e383 40-44,47,50-57,86-88,332-334,378-379,381-383,551-556,568-587,738-743,763,796,984,995
+  s_39a868e1585a27::t_2c24d0c011a356 744-746,760-762
+  s_39a868e1585a27::t_d117c8dee66da7 764-766
+  s_39a868e1585a27::t_87a9ab853a9556 793-795
+  s_39a868e1585a27::t_22de4cbc112e71 797-798
+  s_39a868e1585a27::t_063b47220b703f 983
+  s_39a868e1585a27::t_16b2c38fb99d13 985
+  s_39a868e1585a27::t_b787d77c5e8810 992-994
+  s_39a868e1585a27::t_3c3d70562ede21 996
+  s_39a868e1585a27::t_e240d65f56da57 747-759,767-783,786-792,800-801,803-811,989-991,999
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a50205e1a579576eefa8ea102384ac9e40f683b4",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

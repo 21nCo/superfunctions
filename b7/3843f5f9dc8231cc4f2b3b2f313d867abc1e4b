@@ -1,0 +1,40 @@
+langfn/docs/content/docs/operations-and-limits.md
+  s_8e7f7cd0f9b3eb::t_049feec94b4e88 6
+langfn/docs/static/llms-full.txt
+  s_8e7f7cd0f9b3eb::t_472f1892b4ca18 290
+  s_a4864a80b7629e::t_5bd70f42a41d32 169
+langfn/docs/content/docs/index.md
+  s_b398108571a0f7::t_1a3b10f7786e94 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b73843f5f9dc8231cc4f2b3b2f313d867abc1e4b",
+  "prompts": {},
+  "sessions": {
+    "s_8e7f7cd0f9b3eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b16eda92-40c8-4d35-bab9-a99dba43ce7b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a4864a80b7629e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9ef5c505-8c5b-44f1-b5dd-d3dcb7650871",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b398108571a0f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "95c12d21-dd43-4aec-b5e4-6d2b664e8745",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

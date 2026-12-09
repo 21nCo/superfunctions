@@ -1,0 +1,25 @@
+datafn/server/__tests__/relation-refusals.test.ts
+  s_66bcf020c8b827::t_1c8f34d4a1d6f1 12,323-408
+datafn/server/src/execution/mutation/execute.ts
+  s_66bcf020c8b827::t_de736da91ed760 22,513-520
+datafn/server/src/execution/mutation/relations.ts
+  s_66bcf020c8b827::t_17bd86de058c47 23,686,691-727
+datafn/server/src/execution/sync/push.ts
+  s_66bcf020c8b827::t_ca04e5a6a2c477 30,807-814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a54975633ab291e15e8cfc2caf88c4d8ce99bc6c",
+  "prompts": {},
+  "sessions": {
+    "s_66bcf020c8b827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a25b78b-ccc7-4e93-b022-2ff9a46e4c83",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

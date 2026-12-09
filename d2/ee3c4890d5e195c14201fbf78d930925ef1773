@@ -1,0 +1,55 @@
+langfn/COMPATIBILITY.md
+  s_39a868e1585a27::t_7ef385290a0bc2 3,19,21
+langfn/RELEASE_GATE.md
+  s_39a868e1585a27::t_04208f75c24a4e 1,4
+langfn/docs/content/docs/getting-started.md
+  s_39a868e1585a27::t_36aaa2892c08f2 6
+langfn/docs/content/docs/http.md
+  s_39a868e1585a27::t_33a7dd920739d2 14
+langfn/docs/content/docs/index.md
+  s_39a868e1585a27::t_dd70727ef0552d 8
+langfn/docs/content/docs/models-and-providers.md
+  s_39a868e1585a27::t_f578bb2d9c09b4 10
+langfn/docs/content/docs/operations-and-limits.md
+  s_39a868e1585a27::t_005c7bffed9da2 6
+langfn/docs/content/docs/reference/compatibility.md
+  s_39a868e1585a27::t_2aaa628c95c7cd 6,22,24
+langfn/docs/content/docs/reference/index.md
+  s_39a868e1585a27::t_cc8b468f873626 11
+langfn/docs/content/docs/reference/package-exports.md
+  s_39a868e1585a27::t_0d4eb60e277162 26
+langfn/docs/content/docs/reference/release-gate.md
+  s_39a868e1585a27::t_b176f7339bd44a 7
+langfn/docs/content/docs/reference/typescript.md
+  s_39a868e1585a27::t_f4580987472f0d 13,16,18
+langfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_de36558e27ca6d 16,50,169,211,290,318,334,336,351,381,392,419,422,424
+mcpfn/core/tests/openapi-forms.test.ts
+  s_39a868e1585a27::t_88451b6f7782fd 12,1167,1170-1177,1179-1184,1186-1196,1200-1206,1219
+mcpfn/core/tests/openapi-http-executor.test.ts
+  s_39a868e1585a27::t_ebcf4657b14edd 10,3407-3416,3418
+mcpfn/core/tests/openapi-timing.ts
+  s_39a868e1585a27::t_190a8fd2d8f6f4 1-26
+mcpfn/core/turbo.json
+  s_39a868e1585a27::t_3492b5195d1ef6 1-10
+plugfn/core/tests/scopes/scope-performance.test.ts
+  s_39a868e1585a27::t_44ec0ca009b124 11-17,26-35,88,94-104,110,116-125,128,134,137,143,146,153
+plugfn/core/turbo.json
+  s_39a868e1585a27::t_9c5dc438d3508e 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d2ee3c4890d5e195c14201fbf78d930925ef1773",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

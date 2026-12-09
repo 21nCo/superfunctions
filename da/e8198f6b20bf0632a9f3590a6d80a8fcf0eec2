@@ -1,0 +1,33 @@
+catchfn/typescript/test/errors.test.ts
+  s_233d11e8c99fe5::t_2ca12290aee706 154-158
+catchfn/typescript/src/utils/redaction.ts
+  s_233d11e8c99fe5::t_942c459fc48479 93-95,97
+catchfn/typescript/test/redaction.test.ts
+  s_233d11e8c99fe5::t_2ca12290aee706 1,55-64
+catchfn/typescript/README.md
+  s_233d11e8c99fe5::t_2ca12290aee706 278
+catchfn/typescript/src/events.ts
+  s_233d11e8c99fe5::t_942c459fc48479 16
+catchfn/typescript/src/utils/stack.ts
+  s_233d11e8c99fe5::t_942c459fc48479 70-72
+catchfn/typescript/test/console.test.ts
+  s_233d11e8c99fe5::t_2ca12290aee706 59
+catchfn/typescript/src/utils/serialization.ts
+  s_233d11e8c99fe5::t_942c459fc48479 163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dae8198f6b20bf0632a9f3590a6d80a8fcf0eec2",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

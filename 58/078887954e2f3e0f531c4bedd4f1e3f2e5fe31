@@ -1,0 +1,29 @@
+reviewfn/core/src/panel/workspace.ts
+  s_7707234d314962::t_7e7d94f9e3f0cb 148-151,153,159,161-163
+reviewfn/core/test/panel-orchestrator.test.ts
+  s_9e22a1bb3d08f8::t_eceaad8aed1ec2 381-388,390,392,395,399,401-402
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "58078887954e2f3e0f531c4bedd4f1e3f2e5fe31",
+  "prompts": {},
+  "sessions": {
+    "s_7707234d314962": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8b1a0fec-81d2-4ea6-a985-2cbd95964386",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_9e22a1bb3d08f8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f079e68-f389-4658-b0e5-23e41d7f91b5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

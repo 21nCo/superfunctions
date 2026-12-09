@@ -1,0 +1,29 @@
+datafn/server/README.md
+  s_39a868e1585a27::t_c62216f0ba5946 794-795,799-801,805-820,823-824,826-833
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_39a868e1585a27::t_984fd664a82666 1-272
+datafn/server/__tests__/namespace-erase.test.ts
+  s_39a868e1585a27::t_41b0ac2cdf3f1b 3-7,14,23-24,73,90,160-172,216-221,224-241,244-250,262-263,269-270,272-275,280-284,289-293,299-300,311-347,370-480,520-538,540,555-561,565,582,588-589,598-654
+datafn/server/src/events.ts
+  s_39a868e1585a27::t_0adaedefc079d5 54-57
+datafn/server/src/namespace-erase.ts
+  s_39a868e1585a27::t_d218e076e05512 10-16,28-29,39-41,43,53-59,68-75,98-104,112-113,116,121-123,137,145,172-217,220-222,240-242,244,246,248-257,263-264,267-275,277-284,288-308,310,315,317-320,323,328-329,333-337,339-345,347-350,353-359,362-389,392-439
+datafn/server/src/server.ts
+  s_39a868e1585a27::t_2c1762e6e4dd38 456-457,462-467,1164,1180,2641,2648-2659,2671-2677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6cfda922fe68e19ecbd402f10840363fad71d2c9",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

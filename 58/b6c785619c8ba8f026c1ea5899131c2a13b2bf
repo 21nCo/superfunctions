@@ -1,0 +1,18 @@
+apifn/core/src/redact.ts
+  h_a39f9495f9ec1d 465-476,487,491-498,648-649,700-703,737,745-749,1032-1033,1049-1050,1097-1098,1101-1107,1145,1158-1159,1161-1176
+apifn/core/src/redact-keys.ts
+  h_a39f9495f9ec1d 288-289,295
+apifn/core/src/redact-scan.ts
+  h_a39f9495f9ec1d 365-367
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "58b6c785619c8ba8f026c1ea5899131c2a13b2bf",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

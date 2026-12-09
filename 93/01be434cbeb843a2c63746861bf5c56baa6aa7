@@ -1,0 +1,23 @@
+uifn/solid/CHANGELOG.md
+  s_c1cf41a2cfdb79::t_6679643c7deae0 5
+uifn/solid/src/__tests__/phase-14-public-parity.test.tsx
+  s_c1cf41a2cfdb79::t_1bc7926d7e19b7 1
+uifn/solid/tsconfig.json
+  s_c1cf41a2cfdb79::t_0acd34674be8c4 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9301be434cbeb843a2c63746861bf5c56baa6aa7",
+  "prompts": {},
+  "sessions": {
+    "s_c1cf41a2cfdb79": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70f75898-6c3e-4564-8380-14fd41f1bde3",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

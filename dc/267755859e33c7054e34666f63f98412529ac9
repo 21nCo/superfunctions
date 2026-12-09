@@ -1,0 +1,27 @@
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_b69d370b926168::t_2a5382eab7bea6 10,615-629,631,664-681,683-705,707-715,717-723,730-733,737-749,755,783,804,838,842,861,873,892,898,960,990,1017,1039,1078
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_b69d370b926168::t_5cb77d2e02841c 2811-2851
+billfn/core/src/service.ts
+  s_b69d370b926168::t_672c1ebe290159 64,133,4035,4387-4388,4391-4394,4396-4398,4411,4417-4418,4520-4524,4530,4555-4560,4562,8267
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_b69d370b926168::t_48bcb7da2d5a43 36
+billfn/docs/content/docs/server/lifecycle-events.mdx
+  s_b69d370b926168::t_2601daccd5d7d9 34-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dc267755859e33c7054e34666f63f98412529ac9",
+  "prompts": {},
+  "sessions": {
+    "s_b69d370b926168": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ec8-d159-76b0-8499-d2e7bef8ebd9",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

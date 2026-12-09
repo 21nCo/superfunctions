@@ -1,0 +1,23 @@
+packages/cli/CHANGELOG.md
+  s_aec7f408475d3d::t_879543fb420850 5-6
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_aec7f408475d3d::t_b599c632b47454 2109,2124-2215
+packages/cli/src/utils/generators.ts
+  s_aec7f408475d3d::t_f4a751b92f82a3 297,300,302,307-338,354,378,417-425,429,440,445-446,450-451,478-484,488-498,642,648,658
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7bfb692bea926431310e664bbf1f37bc91da0d02",
+  "prompts": {},
+  "sessions": {
+    "s_aec7f408475d3d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a31c4bbf-9091-43d6-9f14-f999ab9b95b9",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

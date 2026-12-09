@@ -1,0 +1,20 @@
+scripts/architecture/public-api.mjs
+  s_7bccdc008abed6::t_ff4fe903efd4e8 6,106-108,110-116,254-256
+  s_7bccdc008abed6::t_32d4f9425509dd 3,109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b9f6288d0ec00bd5964f7f21f74dd2d577792af",
+  "prompts": {},
+  "sessions": {
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

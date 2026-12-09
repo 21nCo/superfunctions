@@ -1,0 +1,19 @@
+datafn/docs/public/llms-full.txt
+  s_8e7f7cd0f9b3eb::t_78a5dbda637ddf 15659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a6b35c88d21f5f762b0714f76cb3af12ec83d363",
+  "prompts": {},
+  "sessions": {
+    "s_8e7f7cd0f9b3eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b16eda92-40c8-4d35-bab9-a99dba43ce7b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+plugfn/core/tests/scopes/scope-performance.test.ts
+  s_6426df1343cbb0::t_fedc3a99af7544 11-15,24-26,80,99,105,108,114,117,123,126,133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a89aeefaa13244b11acc89ec1a1f6c18ee324b47",
+  "prompts": {},
+  "sessions": {
+    "s_6426df1343cbb0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a229bd-a5d6-71d3-a5ff-f313f0f34507",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

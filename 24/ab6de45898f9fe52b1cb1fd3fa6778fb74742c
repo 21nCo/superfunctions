@@ -1,0 +1,53 @@
+filefn/bare/README.md
+  s_b7546bb15c0313::t_787f82f4a655a0 65
+filefn/docs/content/docs/index.md
+  s_b7546bb15c0313::t_4ee27af6d2d403 36
+filefn/docs/static/llms-full.txt
+  s_b7546bb15c0313::t_51f7fdc18fcb05 46
+filefn/server/README.md
+  s_b7546bb15c0313::t_1e939567d9e3e4 63
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_9db621d0762d44 22,24-27,31-33
+memoryfn/bare/README.template.md
+  s_b7546bb15c0313::t_8575d794ed8335 18
+memoryfn/typescript/README.md
+  s_b7546bb15c0313::t_6c9852f897d57f 5-23
+packages/cli/README.md
+  s_b7546bb15c0313::t_733ed523416c7c 34,503-504
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_3a0b994eac4406 20-21,41,211-212
+packages/superfunctions/README.template.md
+  s_b7546bb15c0313::t_0d2fa70d1dc009 18-19
+plugfn/CHANGELOG.md
+  s_b7546bb15c0313::t_01816afb5c0468 5
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_e9a1d3d83cfbcb 69-70
+plugfn/bare/README.template.md
+  s_b7546bb15c0313::t_526971950004cc 22
+plugfn/core/README.md
+  s_b7546bb15c0313::t_210dea9d157d00 13,40,67-68
+reviewfn/bare/README.md
+  s_b7546bb15c0313::t_630a49b17479ad 12
+reviewfn/bare/README.template.md
+  s_b7546bb15c0313::t_3282315dbe566e 8
+scripts/bare-readme.mjs
+  s_b7546bb15c0313::t_75be688c3c7623 21-22,107-114,171,245,247
+scripts/bare-readme.test.mjs
+  s_b7546bb15c0313::t_a785e7f64f51a8 52-54,131-134,237-238,246-250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24ab6de45898f9fe52b1cb1fd3fa6778fb74742c",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

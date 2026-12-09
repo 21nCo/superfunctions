@@ -1,0 +1,19 @@
+sendfn/docs/scripts/sync-references.mjs
+  s_43118ad22c3362::t_2f6ab3062e0d19 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1b0cf13baa93dbfc86dd16f0f77afee1de5cb676",
+  "prompts": {},
+  "sessions": {
+    "s_43118ad22c3362": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_43118ad22c3362",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

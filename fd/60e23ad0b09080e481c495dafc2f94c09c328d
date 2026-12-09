@@ -1,0 +1,22 @@
+billfn/core/src/service.ts
+  s_fd24769d0aae4e::t_3433a99a07a265 963-965,2327-2331
+  s_fd24769d0aae4e::t_417ab922c37f63 867,894-906,917-918,926-927,938
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_fd24769d0aae4e::t_417ab922c37f63 1663,1668,1670,1694-1698,1705
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd60e23ad0b09080e481c495dafc2f94c09c328d",
+  "prompts": {},
+  "sessions": {
+    "s_fd24769d0aae4e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-493b-7941-bb10-fa6f33d40d7c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+apifn/core/src/header-map.ts
+  h_a39f9495f9ec1d 34-57,59-62,65-66,70,74-78,87
+apifn/core/src/redact-syntax.ts
+  h_a39f9495f9ec1d 5,294,296,631,633-634,641-642,644-645,649-650,653,657-658
+apifn/core/src/redact.ts
+  h_a39f9495f9ec1d 34,961,983-984,1011
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e9046b41fb6d68fd507d8dd94548f2e5823b9d69",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+filefn/python/filefn/server/processing/service.py
+  s_de454b1985c5e3::t_0c1c29e339508f 417-420,422-424,428,435-436,484,497-498,510-512,524-525
+filefn/python/tests/test_processing_limits.py
+  s_de454b1985c5e3::t_40c1e389536c21 4781-4791
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fee78d5be1da0ebdcf12581f22f9939bfe1c1ad3",
+  "prompts": {},
+  "sessions": {
+    "s_de454b1985c5e3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_de454b1985c5e3",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

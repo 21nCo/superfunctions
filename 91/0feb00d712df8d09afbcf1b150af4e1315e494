@@ -1,0 +1,23 @@
+.github/workflows/ci.yml
+  s_d5a293352a5ea5::t_532f6434ff812a 15-21,188-194,303-306,309-310,313,317-334,371-398
+scripts/ci-vitest-junit.mjs
+  s_d5a293352a5ea5::t_999b53f46c0fb7 1-70
+scripts/ci-vitest-junit.test.mjs
+  s_d5a293352a5ea5::t_a5124b4853a9a8 1-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "910feb00d712df8d09afbcf1b150af4e1315e494",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

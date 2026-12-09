@@ -1,0 +1,37 @@
+clifn/core/tests/openapi.test.ts
+  s_a3fd849c157a57::t_74e4f70d66bf02 1045-1139
+clifn/docs/static/llms-full.txt
+  s_a3fd849c157a57::t_0ac1bfbbd0e5ac 681
+clifn/core/CHANGELOG.md
+  s_d9eb13673e2604::t_acbf76326854fe 5
+clifn/core/README.md
+  s_d9eb13673e2604::t_d7168fbec5e303 347
+clifn/core/src/openapi/generate.ts
+  s_d9eb13673e2604::t_dc3b1ec6c8713d 762-763,783-791,806-818,827,847-852,952-958,961-965,995,1013-1020,1091-1114,1125-1132,1140-1153,1176-1182,1194,1213
+clifn/docs/content/docs/reference/core-readme.md
+  s_d9eb13673e2604::t_a3c384ec8fafe6 350
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95f5cfe0210671aa8888d223453d1b202b73f9b6",
+  "prompts": {},
+  "sessions": {
+    "s_a3fd849c157a57": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c01-fbf8-7110-8f4f-9ad8d01cace2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

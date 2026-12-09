@@ -1,0 +1,16 @@
+devfn/ports/src/lock.ts
+  h_bdc5b81c173ee9 80-82,88
+devfn/ports/test/lock-recovery.test.ts
+  h_bdc5b81c173ee9 70-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8923c15caec3dba1491436f1a24d1533e38aa9e9",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

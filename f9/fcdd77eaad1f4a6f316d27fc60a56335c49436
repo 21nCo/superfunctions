@@ -1,0 +1,41 @@
+filefn/python/filefn/processing/limits.py
+  s_27a1acce848924::t_a8cd4583ad51ac 529,551-553
+filefn/python/filefn/server/processing/service.py
+  s_27a1acce848924::t_0265370637ae45 399,401-402,404-410,417-434,461,718-726,753,774,779-782,805-808
+filefn/python/tests/test_processing_limits.py
+  s_52cd718873f8f3::t_dbca390e46d7cd 4216-4219,4226,4254,4434-4570
+filefn/python/README.md
+  s_39a868e1585a27::t_c2f69837e72370 244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f9fcdd77eaad1f4a6f316d27fc60a56335c49436",
+  "prompts": {},
+  "sessions": {
+    "s_27a1acce848924": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23695-3291-7341-92d1-b8ab78cb13cd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_52cd718873f8f3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23697-435d-7d52-98da-4321dad60c93",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

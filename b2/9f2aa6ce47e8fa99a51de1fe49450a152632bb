@@ -1,0 +1,25 @@
+apifn/core/src/redact-syntax.ts
+  s_2bae930c36a545::t_9a81f717325684 294,296-298,632,635,647,650,654-656
+  h_a39f9495f9ec1d 645
+apifn/core/__tests__/redact-families.test.ts
+  s_2bae930c36a545::t_4ef4a346a20d6b 3289,3726-3752,3781,3847,3855-3865,3867
+apifn/core/src/header-map.ts
+  h_a39f9495f9ec1d 34
+  s_2bae930c36a545::t_145ac428acf9d7 48-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b29f2aa6ce47e8fa99a51de1fe49450a152632bb",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

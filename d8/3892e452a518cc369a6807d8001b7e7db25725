@@ -1,0 +1,19 @@
+scripts/turbo-cache-config.test.mjs
+  s_03c9b898d29106::t_1d69c6edfbb9ce 94-95,98-99,130-131,135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d83892e452a518cc369a6807d8001b7e7db25725",
+  "prompts": {},
+  "sessions": {
+    "s_03c9b898d29106": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22da4-c106-7c31-ad81-1d76315d1aac",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

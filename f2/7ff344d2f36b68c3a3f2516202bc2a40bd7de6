@@ -1,0 +1,19 @@
+package-lock.json
+  s_79605df14f98bb::t_7e1f32622a8deb 4169-4174,4604-4609,12521-12526,17476-17481,60604-60608
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f27ff344d2f36b68c3a3f2516202bc2a40bd7de6",
+  "prompts": {},
+  "sessions": {
+    "s_79605df14f98bb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a91-c24f-79a1-8e62-8faddb83b98e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

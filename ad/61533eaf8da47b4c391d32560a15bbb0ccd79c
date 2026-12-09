@@ -1,0 +1,35 @@
+langfn/COMPATIBILITY.md
+  s_bf0544926f22ca::t_372a5616a00d5d 19,21
+langfn/RELEASE_GATE.md
+  s_bf0544926f22ca::t_402efe732b7ad6 1,4
+langfn/docs/content/docs/models-and-providers.md
+  s_bf0544926f22ca::t_49018cc7ce8750 10
+langfn/docs/content/docs/reference/compatibility.md
+  s_bf0544926f22ca::t_65e037ae9eea0d 22,24
+langfn/docs/content/docs/reference/index.md
+  s_bf0544926f22ca::t_15e8396988a3a8 11
+langfn/docs/content/docs/reference/package-exports.md
+  s_bf0544926f22ca::t_f90fc3b33a0844 26
+langfn/docs/content/docs/reference/release-gate.md
+  s_bf0544926f22ca::t_0ec1dd4fc9e9d1 7
+langfn/docs/content/docs/reference/typescript.md
+  s_bf0544926f22ca::t_949e659c0b2f39 18
+langfn/docs/static/llms-full.txt
+  s_bf0544926f22ca::t_e0401340fba720 211,334,336,351,381,392,424
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad61533eaf8da47b4c391d32560a15bbb0ccd79c",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+datafn/docs/content/docs/documentation/server/meta.json
+  h_bdc5b81c173ee9 3
+datafn/docs/content/docs/reference/changelog.mdx
+  h_bdc5b81c173ee9 18,23
+datafn/docs/content/docs/reference/core/namespace-storage.mdx
+  h_bdc5b81c173ee9 25,27
+datafn/docs/public/llms-full.txt
+  h_bdc5b81c173ee9 24059,24064,26155,26157
+datafn/server/__tests__/commit-events-mysql.test.ts
+  h_bdc5b81c173ee9 5-11,16-19,32-33,63-64,82-101,118,122,257-263,270-273,281,283,293,320-321,386,392,396-403,406,408-412,414-419,421-423,426-431,435,459-461,464,470-471,473,476,479,484-485,505,530
+datafn/server/__tests__/commit-events-postgres.test.ts
+  h_bdc5b81c173ee9 2-3,8,64,226,232,236-243
+datafn/server/__tests__/commit-events.test.ts
+  h_bdc5b81c173ee9 2-4,65,94-98,102-108,120-130,134,345-348,350,352-356,358-373,375-382,385,390-391,393-401,1308-1338,1414,1544-1547,1551,1589,1683,1855,1858-1870
+datafn/server/__tests__/drizzle-sqlite/suite.ts
+  h_bdc5b81c173ee9 13-14
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  h_bdc5b81c173ee9 3-6,9,11
+datafn/server/src/execution/commit-events.ts
+  h_bdc5b81c173ee9 2,4-17,34-40,241-258,361,477,479,557-558,578-579,631,682-685,785-790,792
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b093e9b952fcdf179f5aacb2d930e3fa5d3987dd",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

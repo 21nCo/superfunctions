@@ -1,0 +1,25 @@
+uifn/storybook/CHANGELOG.md
+  s_d9eb13673e2604::t_930b41b0e3c2db 3-6
+uifn/storybook/package.json
+  s_d9eb13673e2604::t_346e57306ef5c9 3
+uifn/storybook/src/panel/compatibility.ts
+  s_d9eb13673e2604::t_d8859a36359689 1
+package-lock.json
+  s_d9eb13673e2604::t_b14fb8921d362d 69578
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "db2406f801f711620933b2e4d305c7778bf4ba1e",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

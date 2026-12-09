@@ -1,0 +1,41 @@
+apifn/cli/README.md
+  s_b1eef171f203fc::t_0caabe3c37e00c 328-329
+apifn/cli/__tests__/mcp-command.test.ts
+  s_b1eef171f203fc::t_9170fbe190b6dd 12,18,20,582-593,621,649-681,799,803,811-924
+apifn/cli/src/bin.ts
+  s_9bdc18f3e3bb7a::t_b4baaa802cea6c 8-11
+apifn/cli/src/commands/mcp-loader.ts
+  s_b1eef171f203fc::t_eb7d3df9f4f5ee 18,52,58-71,93
+apifn/cli/src/commands/mcp-plain-data.ts
+  s_9bdc18f3e3bb7a::t_d79b0c18a13e27 1-63
+apifn/cli/src/signals.ts
+  s_9bdc18f3e3bb7a::t_8f8c7901084ed2 9,12,14-18,22-28,32,39,47-52,54
+apifn/cli/src/index.ts
+  s_9bdc18f3e3bb7a::t_0861c2951fdf24 36-41,608-623
+apifn/cli/src/commands/mcp.ts
+  s_b1eef171f203fc::t_3cac98b3240b76 52-54,133-135,158,168-183,314-316,389-394,397,399-408,414-417,421-434,454-457,467-469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4de5a269cce3eb61a61d0dcecdfffc69336bf130",
+  "prompts": {},
+  "sessions": {
+    "s_9bdc18f3e3bb7a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "486e6542-e91c-40ae-8f6a-0f7da25d9b0a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b1eef171f203fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "477deda7-2939-4669-8bf2-85528861cbfb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

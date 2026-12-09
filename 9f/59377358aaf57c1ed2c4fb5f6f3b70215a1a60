@@ -1,0 +1,23 @@
+scripts/verify-uifn-phase-17.mjs
+  s_1ad90167cd4c0d::t_8e23204052abe4 25-26
+scripts/verify-uifn-phase-18.mjs
+  s_1ad90167cd4c0d::t_a37936081d0995 110-111
+scripts/verify-uifn-stories.mjs
+  s_1ad90167cd4c0d::t_b0b94d1b3324e6 93-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f59377358aaf57c1ed2c4fb5f6f3b70215a1a60",
+  "prompts": {},
+  "sessions": {
+    "s_1ad90167cd4c0d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a3ddaef-1bb2-4ad8-985d-8a992c33e2c5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

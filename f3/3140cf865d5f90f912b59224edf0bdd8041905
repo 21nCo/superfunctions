@@ -1,0 +1,23 @@
+secfn/server/package.json
+  s_24b200a953f1ee::t_55d6709b060937 45
+secfn/server/README.md
+  s_24b200a953f1ee::t_55d6709b060937 5
+package-lock.json
+  s_24b200a953f1ee::t_f19543824790d1 63731
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f33140cf865d5f90f912b59224edf0bdd8041905",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

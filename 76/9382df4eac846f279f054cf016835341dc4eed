@@ -1,0 +1,51 @@
+langfn/README.md
+  s_59469fa8305d98::t_d693e298d82bdd 7,14
+langfn/RELEASE_GATE.md
+  s_59469fa8305d98::t_df23713f366f25 3
+langfn/docs/content/docs/getting-started.md
+  s_59469fa8305d98::t_d8321d26633d79 6
+langfn/docs/content/docs/index.md
+  s_59469fa8305d98::t_bbc6576d0ace30 8
+langfn/docs/content/docs/reference/release-gate.md
+  s_59469fa8305d98::t_e984329e46d3c8 6
+langfn/docs/content/docs/reference/typescript.md
+  s_59469fa8305d98::t_8237e9b67fc4fb 8
+langfn/docs/static/llms-full.txt
+  s_59469fa8305d98::t_f19ad1b9c92471 16,169,391,414
+langfn/typescript/README.md
+  s_59469fa8305d98::t_115ddfb5c7cf4d 9,14
+langfn/typescript/front-door.template.md
+  s_59469fa8305d98::t_4a9f2d72e3a704 7,12
+langfn/typescript/package.json
+  s_59469fa8305d98::t_47937065af4d8a 3
+langfn/typescript/src/http/routes.ts
+  s_59469fa8305d98::t_5c51e622613744 43
+langfn/typescript/src/mcp/client.ts
+  s_59469fa8305d98::t_6445bed0ead27e 9
+langfn/typescript/src/mcp/server.ts
+  s_59469fa8305d98::t_3a82ca1ed0726c 134
+langfn/typescript/tests/http-routes.test.ts
+  s_59469fa8305d98::t_43ce77065207a8 17
+langfn/typescript/tests/package-contract.test.ts
+  s_59469fa8305d98::t_dba678fd40504c 19,48-49,62-63
+langfn/typescript/tests/release-gate.test.ts
+  s_59469fa8305d98::t_867ecc3c076c9a 205
+package-lock.json
+  s_59469fa8305d98::t_28c3358ea1f4aa 15019
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "769382df4eac846f279f054cf016835341dc4eed",
+  "prompts": {},
+  "sessions": {
+    "s_59469fa8305d98": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a8658564-8084-40fe-bb2d-001a0623c407",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

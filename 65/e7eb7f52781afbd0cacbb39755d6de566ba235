@@ -1,0 +1,21 @@
+packages/db/README.md
+  s_629e99c638f250::t_dad7453ed4b139 98-100,376-379
+packages/db/src/adapters/drizzle/index.ts
+  s_629e99c638f250::t_e83506036a3c7a 72-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "65e7eb7f52781afbd0cacbb39755d6de566ba235",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

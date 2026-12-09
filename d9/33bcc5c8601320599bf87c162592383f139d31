@@ -1,0 +1,25 @@
+reviewfn/core/src/panel/coordinator.ts
+  s_480a762cf37b0c::t_7dee2b7491688a 1030-1032,1038-1045
+reviewfn/core/src/panel/markdown.ts
+  s_480a762cf37b0c::t_98d5129ef08838 21-24
+reviewfn/core/test/panel-render.test.ts
+  s_480a762cf37b0c::t_4cbaf8f523b14e 4,159-167
+reviewfn/testing/test/panel-gates.test.ts
+  s_480a762cf37b0c::t_194f75363fb393 318-364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d933bcc5c8601320599bf87c162592383f139d31",
+  "prompts": {},
+  "sessions": {
+    "s_480a762cf37b0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b061ce75-105c-4385-ac8a-939d33189754",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

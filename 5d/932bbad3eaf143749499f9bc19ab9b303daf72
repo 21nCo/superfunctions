@@ -1,0 +1,29 @@
+datafn/server/README.md
+  s_2484c2cf40155a::t_0a1fb513dc2b2b 822-832,869-871
+datafn/server/__tests__/namespace-erase-clients.test.ts
+  s_2484c2cf40155a::t_2853bfc2fa3623 118-119,203,209,215,222,439-635
+datafn/server/__tests__/namespace-erase.test.ts
+  s_2484c2cf40155a::t_693004fa9467f5 226-229,235,238-248,563-585
+datafn/server/src/execution/auth/principal-resolver.ts
+  s_2484c2cf40155a::t_bb01968cb335fe 1,52-92
+datafn/server/src/execution/sync/pull.ts
+  s_2484c2cf40155a::t_72621d003416ba 21,30-36,42,234,512-542
+datafn/server/src/namespace-erase.ts
+  s_2484c2cf40155a::t_b89dc62aa19ee2 15-18,37,39-44,55,61-62,72-76,85-86,547,554-564,601-603,605,709-716,718-722,724,727-759,761-790,792,795-803,807-811,813-826,831-848,850-851,853-866,868-918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d932bbad3eaf143749499f9bc19ab9b303daf72",
+  "prompts": {},
+  "sessions": {
+    "s_2484c2cf40155a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ea212eca-3429-47dc-8780-6fbb72645939",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

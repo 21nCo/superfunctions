@@ -1,0 +1,31 @@
+sendfn/docs/content/docs/reference/typescript.md
+  s_d32d25bc986127::t_e9d39a117bf846 6,215-218,232-267
+sendfn/docs/scripts/sync-references.mjs
+  s_d32d25bc986127::t_56d8c61399644f 13-14
+sendfn/docs/static/llms-full.txt
+  s_d5a293352a5ea5::t_0efda5ae52f6e8 454,663-666,680-715
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c13fface3b8bb2b7c0edcbc5fd92549ec250854f",
+  "prompts": {},
+  "sessions": {
+    "s_d32d25bc986127": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22799-c2ed-7872-945c-430490233d66",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

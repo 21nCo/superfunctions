@@ -1,0 +1,23 @@
+clifn/core/src/completion.ts
+  s_3a641d4f176467::t_0e12d25f7d26c5 1361-1362,1410-1423,1427
+clifn/core/tests/completion.test.ts
+  s_3a641d4f176467::t_befc4a576d9994 952,957-970
+clifn/core/tests/fixtures/completion/demo.fish.golden
+  s_3a641d4f176467::t_0a629740356721 59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8d01d1011fb4d384b7ea067f39a773e8fcffd78",
+  "prompts": {},
+  "sessions": {
+    "s_3a641d4f176467": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "04f0a7a9-d2a6-4099-a64d-6be65ac7fd58",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

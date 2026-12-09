@@ -1,0 +1,19 @@
+mcpfn/core/turbo.json
+  s_dc72eb7ab1684b::t_6c7feda1453c41 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "903a7d51ed3a25f198722bc4d5e5003ab5be5393",
+  "prompts": {},
+  "sessions": {
+    "s_dc72eb7ab1684b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a229d3-833c-7d41-8875-349c35903637",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

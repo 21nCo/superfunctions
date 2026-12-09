@@ -1,0 +1,19 @@
+docsfn/core/src/markdown.ts
+  s_204d7147c9ce96::t_0c95a3ae8956e3 8,110,117,121,718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bdb6e91f4a47addc6ab0d1111c9226449c9694c1",
+  "prompts": {},
+  "sessions": {
+    "s_204d7147c9ce96": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a98-bd10-7bf2-adbf-dba38264b7ab",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

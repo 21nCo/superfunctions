@@ -1,0 +1,22 @@
+billfn/provider-dodo/src/index.ts
+  s_fd24769d0aae4e::t_76511bef288a24 73,102-104,567
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_fd24769d0aae4e::t_c10b22b048e80c 933
+  s_fd24769d0aae4e::t_76511bef288a24 929-932,934-940
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "13d0c3a70c0accd54e9b7ad8efffd57e5389fd82",
+  "prompts": {},
+  "sessions": {
+    "s_fd24769d0aae4e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-493b-7941-bb10-fa6f33d40d7c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

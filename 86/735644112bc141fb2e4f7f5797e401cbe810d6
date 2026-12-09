@@ -1,0 +1,23 @@
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_4a92b5aa75be1f::t_8a1ed790d26726 265-309
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_4a92b5aa75be1f::t_b44e4960c2fa5e 89,99-101
+datafn/server/src/execution/commit-events.ts
+  s_4a92b5aa75be1f::t_557f9dcbfb4fab 533,538,627-633
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86735644112bc141fb2e4f7f5797e401cbe810d6",
+  "prompts": {},
+  "sessions": {
+    "s_4a92b5aa75be1f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18cd9dae-e9bc-4640-a662-b3150b8b69f4",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

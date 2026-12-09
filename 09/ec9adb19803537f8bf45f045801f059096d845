@@ -1,0 +1,47 @@
+datafn/server/__tests__/commit-events.test.ts
+  s_0785937b2c4f0a::t_3dac1b02d46fab 18,24-25,31,33,65,68-71,91-92,110-112,155-156,184,203,215,316,498,508,515-534,536-608,622,636,690,762-764,766,773-872
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_d3b3672c483a2b::t_56d4c8fe962388 5-25,49,53-62,73-75,77,83-92,94-107,117-119,129,132,135-150,154-155,157-179,181,183-212,216-219,221,225-227,229-231,241,276,281
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_39a868e1585a27::t_ee5ef375daa9b5 30,33,48-50,57,61,63-68,70-72,76-78,84-88,94,98,102,112,117,121,124,126-128,132,134,153,162,166,169
+datafn/docs/content/docs/reference/changelog.mdx
+  s_39a868e1585a27::t_b6f47eba5a6e95 18
+datafn/docs/public/llms-full.txt
+  s_39a868e1585a27::t_7fa7dd2a4212b9 15647,15650,15665-15667,15674,15678,15680-15685,15687-15689,15693-15695,15701-15705,15711,15715,15719,15729,15734,15738,15741,15743-15745,15749,15751,15770,15779,15783,15786,24233
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_39a868e1585a27::t_001a32df2c1b6f 82,122,127,140,290-292,305,307
+datafn/server/src/execution/commit-events.ts
+  s_39a868e1585a27::t_801643e1c5ff0f 220,222-224,233-248,452-455,494-497,502-514,530-535,539-543,670-671,681,684-685,692,701-703,707-723,728-730,740,744,749,752,765,768,778-779,781
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09ec9adb19803537f8bf45f045801f059096d845",
+  "prompts": {},
+  "sessions": {
+    "s_0785937b2c4f0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22286-8cf4-7651-83b3-579e826863d9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d3b3672c483a2b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22280-818f-7ad3-8bd7-dfe7c7b876b8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

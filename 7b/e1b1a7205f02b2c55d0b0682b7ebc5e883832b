@@ -1,0 +1,21 @@
+filefn/client/src/__tests__/replay-transport.test.ts
+  s_182c8f38fd8173::t_5cd5980ed79384 912-913
+filefn/client/src/offline/opfs-store.ts
+  s_182c8f38fd8173::t_1ca52b9d6bb066 144,149,367-378
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7be1b1a7205f02b2c55d0b0682b7ebc5e883832b",
+  "prompts": {},
+  "sessions": {
+    "s_182c8f38fd8173": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_182c8f38fd8173",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

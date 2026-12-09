@@ -1,0 +1,31 @@
+billfn/core/src/service.ts
+  s_fd24769d0aae4e::t_a7bc4547fee72d 1633
+billfn/core/src/types.ts
+  s_fd24769d0aae4e::t_54150d7aba6513 495-498,650-654
+billfn/docs/content/docs/providers/dodo.mdx
+  s_fd24769d0aae4e::t_1abc65735eaf38 50
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_fd24769d0aae4e::t_48f303bb7aec8d 836,856-865
+billfn/provider-dodo/src/__tests__/provider.test.ts
+  s_fd24769d0aae4e::t_0ca43d45d3639e 338
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  s_fd24769d0aae4e::t_b1cbe4fe3e75c8 352,493-497
+billfn/provider-dodo/src/index.ts
+  s_fd24769d0aae4e::t_b9743452857cde 617,620
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5b4c3befcceb7a511a61548dcf2440e6ad3bab8c",
+  "prompts": {},
+  "sessions": {
+    "s_fd24769d0aae4e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a238a7-493b-7941-bb10-fa6f33d40d7c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

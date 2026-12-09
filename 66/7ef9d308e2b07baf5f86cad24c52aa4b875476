@@ -1,0 +1,23 @@
+package-lock.json
+  s_bf0544926f22ca::t_b694b4b8a0b28d 66836-66837
+uifn/components-svelte/CHANGELOG.md
+  s_bf0544926f22ca::t_ce2a421803cda3 5
+uifn/components-svelte/package.json
+  s_bf0544926f22ca::t_6ed66515285e76 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "667ef9d308e2b07baf5f86cad24c52aa4b875476",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

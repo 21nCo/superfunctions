@@ -1,0 +1,46 @@
+packages/db/src/adapters/kysely/index.ts
+  s_629e99c638f250::t_0c628fabaccee8 29,375-383,451-456
+.github/workflows/datafn-postgres.yml
+  s_629e99c638f250::t_6422c6b29a1cf4 109-118
+packages/db/src/adapters/drizzle/index.ts
+  s_629e99c638f250::t_0c628fabaccee8 33,376,388-389,453
+packages/db/src/testing/index.ts
+  s_629e99c638f250::t_0c628fabaccee8 16-19
+packages/db/CHANGELOG.md
+  s_629e99c638f250::t_6422c6b29a1cf4 8-13
+packages/db/src/testing/transaction-conformance.test.ts
+  s_629e99c638f250::t_6422c6b29a1cf4 1-51
+packages/db/src/adapters/postgres-transaction.ts
+  s_629e99c638f250::t_0c628fabaccee8 1-38
+packages/db/src/testing/transaction-conformance.ts
+  s_629e99c638f250::t_6422c6b29a1cf4 1-154
+packages/db/src/index.ts
+  s_629e99c638f250::t_0c628fabaccee8 105
+packages/db/src/adapter/errors.ts
+  s_629e99c638f250::t_0c628fabaccee8 115,117,167,177-182
+  s_629e99c638f250::t_06707b1b378173 183-185
+packages/db/package.json
+  s_629e99c638f250::t_6422c6b29a1cf4 99,103
+packages/db/src/adapters/memory/index.ts
+  s_629e99c638f250::t_0c628fabaccee8 7,349-352
+package-lock.json
+  s_629e99c638f250::t_589ff2b8116ee2 58771,58775
+packages/db/README.md
+  s_629e99c638f250::t_e8210db604e885 91-98,371-377
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8d03ef0669acfe1a5a7cb05caea15e8efb6b3f48",
+  "prompts": {},
+  "sessions": {
+    "s_629e99c638f250": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a14-5fcb-73b2-9ff0-f201012be9dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

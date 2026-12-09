@@ -1,0 +1,25 @@
+authfn/core/src/__tests__/gateway-resource-routing.test.ts
+  s_9abaffff09a9fb::t_e9885b3779a153 1118-1175
+authfn/core/src/__tests__/gateway-routing.test.ts
+  s_9abaffff09a9fb::t_1b22e8b3bc9cf3 243-244
+authfn/core/src/core/gateway-routing.ts
+  s_9abaffff09a9fb::t_1c798c81417501 982-984
+authfn/core/src/http/router.ts
+  s_9abaffff09a9fb::t_da023f17e38d51 394-395,415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "192deb2331d8af77a342cbdf88897f0517ea2736",
+  "prompts": {},
+  "sessions": {
+    "s_9abaffff09a9fb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b32be742-4c03-4053-b490-06e6e0148c3d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

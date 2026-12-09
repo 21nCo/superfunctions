@@ -1,0 +1,29 @@
+billfn/docs/content/docs/server/reconciliation.mdx
+  s_24b200a953f1ee::t_11edb7da730fc3 120-121
+billfn/core/README.md
+  s_24b200a953f1ee::t_11edb7da730fc3 13,15-17
+billfn/bare/front-door.template.md
+  s_24b200a953f1ee::t_11edb7da730fc3 12,15-16
+  s_24b200a953f1ee::t_326c2c7167484b 17
+billfn/docs/content/docs/getting-started.mdx
+  s_24b200a953f1ee::t_11edb7da730fc3 15,18-19
+  s_24b200a953f1ee::t_ce368db3c00dff 20
+billfn/bare/README.md
+  s_24b200a953f1ee::t_3dc09427f84cac 18,21-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a9d1dd62ff4953966a7ae2c43dcb7d629992575",
+  "prompts": {},
+  "sessions": {
+    "s_24b200a953f1ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b0f-b73f-7650-902a-c377d55f9543",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

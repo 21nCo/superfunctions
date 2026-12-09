@@ -1,0 +1,19 @@
+cubic.yaml
+  s_1ad90167cd4c0d::t_0bd7f518d60cd1 21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd2ea04b770f202ea015572934e4bbb2ac5c38ac",
+  "prompts": {},
+  "sessions": {
+    "s_1ad90167cd4c0d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a3ddaef-1bb2-4ad8-985d-8a992c33e2c5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

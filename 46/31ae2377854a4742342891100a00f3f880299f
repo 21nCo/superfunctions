@@ -1,0 +1,16 @@
+scripts/verify-package-lockfiles.mjs
+  h_bdc5b81c173ee9 10-11,16
+scripts/verify-package-lockfiles.test.mjs
+  h_bdc5b81c173ee9 55,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4631ae2377854a4742342891100a00f3f880299f",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

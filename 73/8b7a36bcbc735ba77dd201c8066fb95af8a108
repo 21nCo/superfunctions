@@ -1,0 +1,83 @@
+.github/datafn-mysql-test-driver/.npmrc
+  s_91f188703c4fb4::t_036f1723bd4f86 1
+.github/datafn-mysql-test-driver/package-lock.json
+  s_f421cdd7d4f18e::t_fe90f50e9726c0 1-144
+.github/datafn-mysql-test-driver/package.json
+  s_91f188703c4fb4::t_96c2d811d684ac 1-8
+.github/workflows/datafn-postgres.yml
+  s_91f188703c4fb4::t_b402aaddb2e598 5-6,16,25,141-144,146-147,158,160
+.gitignore
+  s_91f188703c4fb4::t_36a18a798693b8 104
+datafn/docs/content/docs/documentation/server/meta.json
+  s_db50180d67654c::t_18efbacce054ce 3
+datafn/docs/content/docs/reference/changelog.mdx
+  s_f421cdd7d4f18e::t_5bef5b588c8b1b 18,23
+datafn/docs/content/docs/reference/core/namespace-storage.mdx
+  s_f421cdd7d4f18e::t_9c8ffef905defe 25,27
+datafn/docs/public/llms-full.txt
+  s_f421cdd7d4f18e::t_4272df7d116eb6 24059,24064,26155,26157
+datafn/server/__tests__/commit-events-mysql.test.ts
+  s_91f188703c4fb4::t_8e2813ebd54399 5-11,16-19,32-33,63-64,82-101,118,122,257-263,270-273,281,283,293,320-321,386,392,396-403,406,408-412,414-419,421-423,426-431,435,459-461,464,470-471,473,476,479,484-485,505,530
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_91f188703c4fb4::t_3286c7d76f862d 2-3,8,64,226,232,236-243
+datafn/server/__tests__/commit-events.test.ts
+  s_39a868e1585a27::t_ac62480c4d486b 2-4,65,94-98,102-108,120-130,134,345-348,350,352-356,358-373,375-382,385,390-391,393-401,1308-1338,1414,1544-1547,1551,1589,1683,1855,1858-1870
+datafn/server/__tests__/drizzle-sqlite/suite.ts
+  s_dce26bfae2855a::t_a839d8ad4c7a34 13-14
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_91f188703c4fb4::t_fe738c3b6b872d 3-6,9,11
+datafn/server/src/execution/commit-events.ts
+  s_f421cdd7d4f18e::t_e7b9e53e75d843 2,4-17,34-40,241-258,361,477,479,557-558,578-579,631,682-685,785-790,792
+scripts/verify-package-lockfiles.mjs
+  s_91f188703c4fb4::t_9c760effe76902 10-11,16
+scripts/verify-package-lockfiles.test.mjs
+  s_91f188703c4fb4::t_1488ba78cd612a 55,59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "738b7a36bcbc735ba77dd201c8066fb95af8a108",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_91f188703c4fb4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6b8462d6-ff32-4f38-91a0-f7c2d309e3d8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_db50180d67654c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ae7-c2f4-7173-b1f5-fdfd73ec770a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_dce26bfae2855a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5f9859d-0db3-4da7-af32-990afc406d5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f421cdd7d4f18e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c7181a9-1f66-4811-8f66-fb91b935351d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

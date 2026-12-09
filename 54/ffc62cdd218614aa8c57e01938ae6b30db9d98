@@ -1,0 +1,21 @@
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_6388e0d354a2ee::t_a5c3bba6b72e0e 18,59-61
+packages/cli/test/authfn-marker-schema-contract.test.mjs
+  s_6388e0d354a2ee::t_6459e84cb7f9d6 30-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54ffc62cdd218614aa8c57e01938ae6b30db9d98",
+  "prompts": {},
+  "sessions": {
+    "s_6388e0d354a2ee": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23e21-73d5-71e0-844b-1663fe73b582",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

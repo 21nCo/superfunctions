@@ -1,0 +1,53 @@
+authfn/api-keys/src/index.ts
+  s_39a868e1585a27::t_2d64945a092230 12-18,61-62,108-109,142-143,193-194
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_39a868e1585a27::t_dbf5dbdad47844 1-360
+authfn/core/src/core/api-keys.ts
+  s_39a868e1585a27::t_2ca623de2aa8de 8-15,62-71,113-130,170-179,186-188,190-191,193-197,292-334
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_39a868e1585a27::t_8cd472cb84f24a 1-236
+authfn/core/src/plugin-types.ts
+  s_39a868e1585a27::t_c4238a6062122d 4,273-290,305-306
+authfn/core/src/types.ts
+  s_39a868e1585a27::t_4a71e63788ed0a 8,550-551
+authfn/multi-region/src/__tests__/index.test.ts
+  s_39a868e1585a27::t_2a94e2dfd73348 7,10-12,589-613
+authfn/multi-region/src/index.ts
+  s_39a868e1585a27::t_9e6e2231705d30 35,39,112-124,140-141
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_39a868e1585a27::t_63bcdbc2f373c0 1-323
+authfn/oauth-provider/src/__tests__/harness.ts
+  s_39a868e1585a27::t_9edb0747c70ba7 2-4,69-76,238-241,244,255-257,285
+authfn/oauth-provider/src/device/index.ts
+  s_39a868e1585a27::t_3edaf6e17152f3 28,476,482-483
+authfn/oauth-provider/src/index.ts
+  s_39a868e1585a27::t_cfecb0bf5b05e9 18,40-46,89-94
+authfn/oauth-provider/src/revocation/index.ts
+  s_39a868e1585a27::t_de62a4ac412426 30
+authfn/oauth-provider/src/runtime.ts
+  s_39a868e1585a27::t_49e421ff689d05 5-8,23-28,47-51
+authfn/oauth-provider/src/store.ts
+  s_39a868e1585a27::t_6f2fe972e2e8b5 8-15,35-41,318-354,364-370,380-384,392,425-433,448-449,452,456,493,500-550,637-639
+authfn/oauth-provider/src/token/code.ts
+  s_39a868e1585a27::t_621355242ca163 8,70,78-79
+authfn/oauth-provider/src/token/index.ts
+  s_39a868e1585a27::t_c8a300659754b3 3,13-32,42-50
+authfn/oauth-provider/src/token/refresh.ts
+  s_39a868e1585a27::t_dfcb917d3c17a5 8,55,62,65-68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f9d5c7251d8359873f52509a714a7852297f775",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

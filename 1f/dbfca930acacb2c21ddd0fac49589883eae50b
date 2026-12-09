@@ -1,0 +1,39 @@
+filefn/client/src/__tests__/offline.test.ts
+  s_39a868e1585a27::t_a46883f30465f1 880-970
+filefn/client/src/offline/queue.ts
+  s_39a868e1585a27::t_fd67f173e7595f 120,2674-2676,2681-2687,2696,2699,2707-2734,2807,2816-2817
+filefn/docs/content/docs/reference/changelog.md
+  s_39a868e1585a27::t_bed7a8b65fef7d 12,14
+filefn/docs/content/docs/reference/schema.md
+  s_39a868e1585a27::t_9fac925b51b0be 30,42-54,57-72,75-76,79-81
+filefn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_34ca9fdbf21e7f 8395,8397,9088,9100-9112,9115-9130,9133-9134,9137-9139
+package-lock.json
+  s_39a868e1585a27::t_138fab6aab6272 58530,59619,59622
+packages/cli/CHANGELOG.md
+  s_39a868e1585a27::t_ea5c1b30e171b7 3-6
+packages/cli/package.json
+  s_39a868e1585a27::t_7528a74d2d30ec 3
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_39a868e1585a27::t_6eb8b5dbef477b 2047-2095
+packages/cli/src/utils/generators.ts
+  s_39a868e1585a27::t_bbd3a7f3ce9817 296-306,322,346,398,408,581
+packages/superfunctions/package.json
+  s_39a868e1585a27::t_c3c1669ded9c4d 3,22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1fdbfca930acacb2c21ddd0fac49589883eae50b",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

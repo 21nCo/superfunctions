@@ -1,0 +1,25 @@
+filefn/python/filefn/server/upload_sessions/service.py
+  s_67a2bcec78bd9a::t_adef9fa79bb27b 1156
+filefn/python/tests/test_downloads.py
+  s_67a2bcec78bd9a::t_e3f2f9ca677642 32-36,38-39
+filefn/python/tests/test_processing.py
+  s_67a2bcec78bd9a::t_d389c19311cfc5 72-76,78-79
+filefn/python/tests/test_upload_flow.py
+  s_67a2bcec78bd9a::t_5db618c9837e87 34-38,40-41,1671,1711,1716,1764,1792
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32e22d08f852dcaa609d940c579a0c36fb8a6bec",
+  "prompts": {},
+  "sessions": {
+    "s_67a2bcec78bd9a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a0a5f9f9-9af7-4d92-aaad-49a94c9f2172",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

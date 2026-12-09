@@ -1,0 +1,28 @@
+authfn/docs/static/llms-full.txt
+  s_45aca8d732c821::t_36f94aab51e3ed 6480
+authfn/password/src/index.ts
+  s_45aca8d732c821::t_809d73dc03519c 19,255
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_45aca8d732c821::t_36f94aab51e3ed 533,538-541,550,557,561-605
+  s_45aca8d732c821::t_78e2021b4ab8e7 606
+authfn/docs/content/docs/plugins/password.md
+  s_45aca8d732c821::t_36f94aab51e3ed 76
+authfn/core/src/core/passwords.ts
+  s_45aca8d732c821::t_809d73dc03519c 307,315-317,331-344,346,481-487,495,506-507,514,692-694,701-702,706
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8272e78dd45c0475d8c5cbb08d45c8095eb239c7",
+  "prompts": {},
+  "sessions": {
+    "s_45aca8d732c821": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2372f-5742-7162-965b-8d0ae38fd406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

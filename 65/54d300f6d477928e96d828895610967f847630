@@ -1,0 +1,21 @@
+apifn/core/src/redact-text.ts
+  s_dc578836a2f911::t_8dc45af6801566 186-189,214-215,220,305-326,330-339
+apifn/core/src/redact.ts
+  s_dc578836a2f911::t_3867445cce04c6 589-596,637-661,707-715,717
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6554d300f6d477928e96d828895610967f847630",
+  "prompts": {},
+  "sessions": {
+    "s_dc578836a2f911": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c8ed95bc-8453-4a1d-8aa9-962275a818bd",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

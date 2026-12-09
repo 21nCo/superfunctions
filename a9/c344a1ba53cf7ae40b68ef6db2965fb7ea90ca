@@ -1,0 +1,37 @@
+filefn/bare/package.json
+  s_9abaffff09a9fb::t_e95ac1fdcc7b57 3,23
+filefn/docs/package.json
+  s_9abaffff09a9fb::t_ce54e7316f7cd8 3,47
+filefn/processing/container/package.json
+  s_9abaffff09a9fb::t_5f29b03581f5a5 3,18
+filefn/python/README.md
+  s_9abaffff09a9fb::t_23c541ded39740 138,148,150,155-159
+filefn/python/filefn/server/__init__.py
+  s_9abaffff09a9fb::t_c1f07c7ca87433 1,78-79
+filefn/python/tests/fixtures/download_headers_parity.json
+  s_9abaffff09a9fb::t_a26bde051f9658 3
+filefn/python/tests/test_download_responses.py
+  s_9abaffff09a9fb::t_9dd895a3e91331 32,35,158-161,165,171,355-373
+filefn/server/package.json
+  s_9abaffff09a9fb::t_3ebb6fba115f9e 3
+filefn/server/src/__tests__/download-headers-python-parity.test.ts
+  s_9abaffff09a9fb::t_7986233514d194 1-84
+package-lock.json
+  s_9abaffff09a9fb::t_8de14dc36bdd10 11873,11876,11901,11920,12582,12586,12644
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a9c344a1ba53cf7ae40b68ef6db2965fb7ea90ca",
+  "prompts": {},
+  "sessions": {
+    "s_9abaffff09a9fb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b32be742-4c03-4053-b490-06e6e0148c3d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+filefn/server/src/files/file-commit-lock.ts
+  s_39a868e1585a27::t_8b252ee1e8dace 72-73
+filefn/server/src/schema.ts
+  s_39a868e1585a27::t_9c7dd334ba4ef6 69-71
+filefn/server/src/upload-sessions/service.ts
+  s_39a868e1585a27::t_4c33dccd70b583 228-231,1640,1645-1650,1884-1887,1889,1891-1892,1896-1918,1935-1936,1955-1963,1965-1966,2845-2849
+filefn/client/src/__tests__/offline-queue.test.ts
+  s_39a868e1585a27::t_82dc973ca96c07 13,138-142,153-155,1624-1676
+filefn/client/src/offline/queue.ts
+  s_39a868e1585a27::t_9625b2f50b5d62 609-610,613-622,843-852,1835-1836,1840,1847-1871,1874,2279-2282,2372,2780,2783,2815-2817,2859-2861,3008-3009,3012-3014,3028-3037,3039,3042-3044,3046-3070,3219-3220,3222-3225,3230-3236,3286,3412-3416
+filefn/client/src/upload-manager.ts
+  s_39a868e1585a27::t_977634bd4a04bc 247-252,258-262
+filefn/docs/content/docs/reference/changelog.md
+  s_39a868e1585a27::t_69a98c0c3d23a0 12-13
+filefn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_ce55d7890c70e2 8395-8396
+filefn/server/src/__tests__/client-file-ids.test.ts
+  s_39a868e1585a27::t_794f30f33d65d2 10,356-358,360-361,3664-3667,3685-3686,3694,3700-3708,3721-3736,3740-3807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42015e773efcdde8142cb454c2ecea5a6911b717",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

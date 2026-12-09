@@ -1,0 +1,31 @@
+plugfn/core/README.md
+  s_1eb217f2cbe12c::t_a9b9d92b4edb1b 188
+plugfn/core/tests/credentials/credential-minter.test.ts
+  s_1eb217f2cbe12c::t_21e0ab7c20afae 8
+plugfn/providers/src/github-app/grammar.ts
+  s_1eb217f2cbe12c::t_781e98e3bf2eaf 1-2
+plugfn/providers/src/github-app/minter.ts
+  s_1eb217f2cbe12c::t_fe5ee1e2b32ddb 1-2
+plugfn/providers/tests/github-app/grammar.test.ts
+  s_1eb217f2cbe12c::t_0c46d936b88169 2
+plugfn/providers/tests/github-app/minter.test.ts
+  s_1eb217f2cbe12c::t_4ee12d585306be 4
+plugfn/providers/tests/workerd/github-app.test.ts
+  s_1eb217f2cbe12c::t_c7888be8b38c2a 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9dadff84fd361db371bd71d912200172417b7b04",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,67 @@
+AGENTS.md
+  s_b7546bb15c0313::t_890521efe7735b 63
+README.md
+  s_b7546bb15c0313::t_54f1e499df7c7a 257-268
+billfn/README.md
+  s_b7546bb15c0313::t_c3cf9980e230e7 20,26
+billfn/bare/README.md
+  s_b7546bb15c0313::t_97ccbec5f44741 3-5,7-117
+billfn/core/README.md
+  s_b7546bb15c0313::t_3977c4a907e0e7 1-84
+filefn/bare/README.md
+  s_b7546bb15c0313::t_ccf4fd88df2d51 3-97
+filefn/docs/content/docs/index.md
+  s_b7546bb15c0313::t_8e3ba7eb9986c7 14,35-36
+filefn/docs/static/llms-full.txt
+  s_b7546bb15c0313::t_43874f4fb3f4a0 24,45-46
+filefn/server/README.md
+  s_b7546bb15c0313::t_2af9b6914f7f5e 1-69
+mailfn/README.md
+  s_b7546bb15c0313::t_4d9038f460880d 3,5,22,37,39-43,47,58,62,72
+mailfn/cli/README.md
+  s_b7546bb15c0313::t_5387e6cc235e24 3,5,19,21,28
+mailfn/facade/README.md
+  s_b7546bb15c0313::t_9c5e4f7784ca45 1,3-14,17-76,79-112
+memoryfn/README.md
+  s_b7546bb15c0313::t_2efa8e2e170cde 3-5,17
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_48183a256d2286 3-4,6-83
+memoryfn/typescript/README.md
+  s_b7546bb15c0313::t_ecf7c272113a97 3-22,26-27,43,47,51,63,68-69
+packages/cli/README.md
+  s_b7546bb15c0313::t_b01ae859b7dd17 3-4,23,26-28,31-32,34,38-39,42,44-47,72,128,131-132,134,136-137,139-140,142-144,146-149,151-153,315-316,319-327,330-343,418,466,482,488,495,505,508-510,519
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_2706b39aba945b 3-11,14-55,58-62,64-132,135,138-226,230-255
+plugfn/README.md
+  s_b7546bb15c0313::t_a6f9bd18909ad2 3,11,68,72,76,86
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_a50db2a6b6a4ea 3-176
+plugfn/cli/README.md
+  s_b7546bb15c0313::t_053482b7889270 3,8,13-15,18-29,32-44
+plugfn/core/README.md
+  s_b7546bb15c0313::t_2d74e0740db510 13,40,56-57,63-64,67-69,76-77,80,83-86,91-92,95,97
+reviewfn/README.md
+  s_b7546bb15c0313::t_24bf132495a57d 3,7,25-29,37-41,44,48-49,57-58,62,70
+reviewfn/bare/README.md
+  s_b7546bb15c0313::t_fe4851ec598b79 3-136
+reviewfn/cli/README.md
+  s_b7546bb15c0313::t_72804c6f362e45 3-39
+reviewfn/core/README.md
+  s_b7546bb15c0313::t_6bd2719116b957 3-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2616e004b8f19b807f6a887518288109a3fb3ece",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

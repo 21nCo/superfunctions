@@ -1,0 +1,69 @@
+authfn/adapters/lookup-cloudflare-do/package.json
+  s_9bdc18f3e3bb7a::t_fd13553ba8e48b 34
+authfn/adapters/lookup-dynamodb/package.json
+  s_9bdc18f3e3bb7a::t_6fe0a90258272a 36
+authfn/admin/package.json
+  s_9bdc18f3e3bb7a::t_ac616cecc9e8ba 43
+authfn/api-keys/package.json
+  s_9bdc18f3e3bb7a::t_da793df8898a9d 29
+authfn/client/package.json
+  s_9bdc18f3e3bb7a::t_b1190d2a9a6e90 34
+authfn/core/package.json
+  s_9bdc18f3e3bb7a::t_e48659d787ff24 3
+authfn/docs/package.json
+  s_9bdc18f3e3bb7a::t_995ffdcf597960 44
+authfn/email-otp/package.json
+  s_9bdc18f3e3bb7a::t_5eddfb7a138102 29
+authfn/multi-region/package.json
+  s_9bdc18f3e3bb7a::t_10917cb425af2a 29
+authfn/native-handoff/package.json
+  s_9bdc18f3e3bb7a::t_bc629ca082137c 29
+authfn/oauth-provider/package.json
+  s_9bdc18f3e3bb7a::t_2a8f4a196d6e79 30
+authfn/password/package.json
+  s_9bdc18f3e3bb7a::t_5a999783f8d942 29
+authfn/schema-plugin/package.json
+  s_9bdc18f3e3bb7a::t_1a19432e9b6c56 29
+authfn/social-oauth/package.json
+  s_9bdc18f3e3bb7a::t_637d28eb670032 33
+authfn/two-factor/package.json
+  s_9bdc18f3e3bb7a::t_e4a72414df0a74 29
+billfn/docs/package.json
+  s_9bdc18f3e3bb7a::t_4cbd8ea5d0d619 42
+filefn/docs/package.json
+  s_9bdc18f3e3bb7a::t_b1405296a166c7 50
+hostfn/cli/README.md
+  s_9bdc18f3e3bb7a::t_73ab8cbd34c02e 1171
+hostfn/cli/README.template.md
+  s_9bdc18f3e3bb7a::t_30770ef6760b6f 1171
+langfn/typescript/README.md
+  s_9bdc18f3e3bb7a::t_7968978ed25bf9 95
+langfn/typescript/README.template.md
+  s_9bdc18f3e3bb7a::t_8dc097e3a75f85 90
+mcpfn/auth/package.json
+  s_9bdc18f3e3bb7a::t_477c6fd70e3e28 42
+package-lock.json
+  s_9bdc18f3e3bb7a::t_4cc28c0ff73b05 1276,1302,1328,1362,1395,1433,1543,1853,3900,3933,3966,4036,4068,4098,4187,4376,11890,16805,63556
+scripts/bare-readme.mjs
+  s_9bdc18f3e3bb7a::t_3729d3c64ac0e6 430-440,448,469-470,475-477
+scripts/bare-readme.test.mjs
+  s_9bdc18f3e3bb7a::t_641a67f9d75c1c 10,308-314
+sendfn/admin/package.json
+  s_9bdc18f3e3bb7a::t_43259b28879b47 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7df1522940c62ba76b6b3a6689708cc87a5298fb",
+  "prompts": {},
+  "sessions": {
+    "s_9bdc18f3e3bb7a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "486e6542-e91c-40ae-8f6a-0f7da25d9b0a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

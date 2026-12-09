@@ -1,0 +1,16 @@
+filefn/docs/content/docs/core-concepts/visibility.md
+  h_bdc5b81c173ee9 12,14-40,60-61,68,70-72,74,81
+filefn/docs/static/llms-full.txt
+  h_bdc5b81c173ee9 3114,3116-3142,3162-3163,3170,3172-3174,3176,3183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20516d4aa870e6dddf8c3e350e41952d8aa89bc4",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

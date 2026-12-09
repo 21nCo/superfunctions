@@ -1,0 +1,23 @@
+filefn/client/src/__tests__/replay-transport.test.ts
+  s_c936131bad1c55::t_6c91aba42bcd6b 706-708,774-784,816,832-833,849-862,864-865
+filefn/client/src/offline/opfs-store.ts
+  s_c936131bad1c55::t_e7d9938131149d 231-235,427
+filefn/client/src/upload-manager.ts
+  s_c936131bad1c55::t_341b7d2a8d352c 1,448-449,510-511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86057271427e0a5dd41a9fe157cef6fb9ce083ed",
+  "prompts": {},
+  "sessions": {
+    "s_c936131bad1c55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "52d605eb-ca0b-40bb-ae2a-2e31b46a7b9d",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

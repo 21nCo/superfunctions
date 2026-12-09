@@ -1,0 +1,55 @@
+apifn/cli/README.md
+  s_2ba5804fd365e6::t_1994ea8010b23a 29,294-325,346
+apifn/cli/__tests__/__snapshots__/mcp-command.test.ts.snap
+  s_2ba5804fd365e6::t_8270451eb9b350 1-11
+apifn/cli/package.json
+  s_2ba5804fd365e6::t_d727562ebea7e0 3,32,39
+apifn/cli/src/index.ts
+  s_2ba5804fd365e6::t_33c2a1b2877280 17-18,555-595,618-628,644
+package-lock.json
+  s_2ba5804fd365e6::t_9d2a0f12e8076c 111,120,130
+apifn/cli/src/commands/mcp-args.ts
+  s_66357875a9f763::t_726acf6fd8118c 1-179
+apifn/cli/src/config.ts
+  s_66357875a9f763::t_d261876bebc1c4 24-44,71-120,136,199
+apifn/cli/__tests__/config.test.ts
+  s_2ba5804fd365e6::t_f8d124fc5a0d4f 63-86
+apifn/cli/__tests__/fixtures/mcp/apifn.config.ts
+  s_2ba5804fd365e6::t_3d4ddb3c3ce2d1 1-4
+apifn/cli/__tests__/fixtures/mcp/one-server.yml
+  s_2ba5804fd365e6::t_f21414a485c482 1-16
+apifn/cli/__tests__/fixtures/mcp/router.ts
+  s_2ba5804fd365e6::t_19144253833d41 1-59
+apifn/cli/__tests__/fixtures/mcp/two-servers.yml
+  s_2ba5804fd365e6::t_83d96337c94c8c 1-14
+apifn/cli/__tests__/mcp-command.test.ts
+  s_2ba5804fd365e6::t_0e5c58df44ef6e 1-319
+apifn/cli/src/commands/mcp.ts
+  s_2ba5804fd365e6::t_8f07c7b2df62e5 1-314
+apifn/cli/tsconfig.json
+  s_2ba5804fd365e6::t_501cd8c2231600 13-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3c8147045f6e1f21cb28e819f38899b022ef7e87",
+  "prompts": {},
+  "sessions": {
+    "s_2ba5804fd365e6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "49198399-92ba-4e86-bfef-a174479a566d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_66357875a9f763": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22674-e5d7-7cd1-bdde-49cb0b5c30e7",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

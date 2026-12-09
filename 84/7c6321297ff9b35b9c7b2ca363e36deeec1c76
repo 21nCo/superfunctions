@@ -1,0 +1,55 @@
+billfn/bare/README.md
+  s_b7546bb15c0313::t_c6f550b0cd11d3 1-8
+billfn/bare/index.d.ts
+  s_b7546bb15c0313::t_24f68355062d12 1
+billfn/bare/index.js
+  s_b7546bb15c0313::t_ebaa2a7b9f3741 1
+billfn/bare/package.json
+  s_b7546bb15c0313::t_218e750314e586 1-38
+billfn/bare/test/front-door.test.mjs
+  s_b7546bb15c0313::t_448c404471fa92 1-35
+filefn/bare/README.md
+  s_b7546bb15c0313::t_95945480917071 1-8
+filefn/bare/index.d.ts
+  s_b7546bb15c0313::t_3c16c8a58b2124 1
+filefn/bare/index.js
+  s_b7546bb15c0313::t_4eadb6f74d9281 1
+filefn/bare/package.json
+  s_b7546bb15c0313::t_b4c8dfb7e3ad92 1-38
+filefn/bare/test/front-door.test.mjs
+  s_b7546bb15c0313::t_0d023fb5982723 1-35
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_f8a145b1138f8f 1-8
+memoryfn/bare/index.d.ts
+  s_b7546bb15c0313::t_9a31ba50ccadcb 1
+memoryfn/bare/index.js
+  s_b7546bb15c0313::t_cbb2da44472ae6 1
+memoryfn/bare/package.json
+  s_b7546bb15c0313::t_0fa03a5fcf2c00 1-38
+memoryfn/bare/test/front-door.test.mjs
+  s_b7546bb15c0313::t_7e346106579efc 1-35
+package-lock.json
+  s_b7546bb15c0313::t_3ed15d42903b43 58,4231-4238,11831-11838,23961-23968,39012-39015,43044-43047,46838-46841
+package.json
+  s_b7546bb15c0313::t_c6149dde98c287 53
+release-packages.json
+  s_b7546bb15c0313::t_7b538588518caa 43,180,199
+superfunctions.owners.json
+  s_b7546bb15c0313::t_e3ebc1fbb52ad9 85,117,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "847c6321297ff9b35b9c7b2ca363e36deeec1c76",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

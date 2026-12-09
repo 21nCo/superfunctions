@@ -1,0 +1,41 @@
+datafn/server/__tests__/relation-refusals.test.ts
+  s_00c43f3bf01e92::t_938a1000d88989 439-443,500-508
+datafn/server/src/routes/sync.ts
+  s_00c43f3bf01e92::t_7ee522507fac5a 412,417-419
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_b9243e97a89c50::t_4ec96df0ca85c1 223-224,235,263
+datafn/docs/public/llms-full.txt
+  s_b9243e97a89c50::t_732b458d15eef8 22563-22564,22575,22603
+datafn/server/__tests__/timing.test.ts
+  s_b9243e97a89c50::t_a7d3eb42c5e6b5 122-157
+datafn/server/src/logger.ts
+  s_b9243e97a89c50::t_419dca4da0df13 44-52,68
+datafn/server/src/middleware/timing.ts
+  s_b9243e97a89c50::t_9172197fe3c7bc 6,88-92,95-98,100
+datafn/server/src/routes/rest.ts
+  s_b9243e97a89c50::t_4f612062ca2d48 11,350
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b1f313db029f121700f436590388c30e5b74b4fe",
+  "prompts": {},
+  "sessions": {
+    "s_00c43f3bf01e92": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4ecfcb5e-8e56-4799-a6f4-5230537e6efe",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b9243e97a89c50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fe1f3e01-4b9e-4eab-88d8-9bfb80cfa70a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+authfn/docs/content/docs/plugins/password.md
+  s_45aca8d732c821::t_831d41587016c6 47,76-82
+authfn/core/src/plugin-types.ts
+  s_45aca8d732c821::t_e8a9d1c892b12c 8,21-25
+authfn/core/src/types.ts
+  s_45aca8d732c821::t_e8a9d1c892b12c 208-209
+authfn/core/src/core/passwords.ts
+  s_45aca8d732c821::t_7721a187536a3d 297,502
+  s_45aca8d732c821::t_5cb460fc47c911 58,279-280,307
+  s_45aca8d732c821::t_9580d0c5ab3ed1 691
+  s_45aca8d732c821::t_e8a9d1c892b12c 9,31,45-46,49,54,91,149,261,284-296,298-301,305-306,308-313,315-317,321,328-349,420,462-466,468-472,474-484,489,491,498-501,503-514,641-642,646,655,692-695,697-700,702-703
+authfn/core/src/__tests__/sqlite/suite.ts
+  s_45aca8d732c821::t_831d41587016c6 16,80-83,88,90,93,125-133,177-196
+authfn/password/src/index.ts
+  s_45aca8d732c821::t_e8a9d1c892b12c 10,16-21,47-48,65,107-108,143-144,217-218,248
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_45aca8d732c821::t_bb34bb50132299 314,321,327-329,336,349-351,354-355,481-510,512-515,517-526,537,540,551,602,659-662
+  s_45aca8d732c821::t_7721a187536a3d 7,15-21,23,26,28-29,45-46,50,61,163,309
+  s_45aca8d732c821::t_5cb460fc47c911 1,605-613
+  s_45aca8d732c821::t_5bdd9d5bf9adc8 527-536,538-539,541-550,552-554,603-604,619-620,657-658
+authfn/docs/static/llms-full.txt
+  s_45aca8d732c821::t_a4987fc877f068 6451,6480-6486
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d1963c7780f9e14c7ad66f1305524df5c515583b",
+  "prompts": {},
+  "sessions": {
+    "s_45aca8d732c821": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2372f-5742-7162-965b-8d0ae38fd406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

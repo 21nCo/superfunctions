@@ -1,0 +1,150 @@
+plugfn/bare/README.template.md
+  s_b7546bb15c0313::t_101123f7b7872d 1-60
+  s_b7546bb15c0313::t_fdfcfdbdd46994 61-64
+scripts/bare-readme.mjs
+  s_b7546bb15c0313::t_c4160b294f3eb8 1-257
+  s_b7546bb15c0313::t_ce89f387e327ae 258
+packages/superfunctions/README.template.md
+  s_b7546bb15c0313::t_6336625630c2f8 1-67
+  s_b7546bb15c0313::t_cacfb9613e8696 68-70
+billfn/core/README.md
+  s_b7546bb15c0313::t_1f1148ceed8391 1-85
+scripts/bare-readme.test.mjs
+  s_b7546bb15c0313::t_1e04b09f71a8bf 1-238
+plugfn/cli/README.md
+  s_b7546bb15c0313::t_6ab5e74acc17d0 3,8,13-15,18-29,32-44
+.github/workflows/ci.yml
+  s_b7546bb15c0313::t_83d36a03dcf117 535-538
+AGENTS.md
+  s_b7546bb15c0313::t_44ad9dab454383 63
+README.md
+  s_b7546bb15c0313::t_48f69fdf577a8d 257-272
+billfn/README.md
+  s_b7546bb15c0313::t_0991f8a08c104d 20,26
+billfn/admin/package.json
+  s_b7546bb15c0313::t_517556f0917abb 43
+billfn/bare/README.md
+  s_b7546bb15c0313::t_76e25df7205723 1-2,5-117,119-120
+billfn/bare/README.template.md
+  s_b7546bb15c0313::t_ed7346f792c357 1-56
+billfn/bare/package.json
+  s_b7546bb15c0313::t_68958d636b01cd 3,23
+billfn/core/package.json
+  s_b7546bb15c0313::t_73f4847097f92a 3
+billfn/docs/package.json
+  s_b7546bb15c0313::t_71076fd0b49532 31
+filefn/bare/README.md
+  s_b7546bb15c0313::t_9fe342023a8148 1-2,5-95,97-98
+filefn/bare/README.template.md
+  s_b7546bb15c0313::t_c46a0172bfbf86 1-49
+filefn/bare/package.json
+  s_b7546bb15c0313::t_10ececb1c0a860 3,23
+filefn/docs/package.json
+  s_b7546bb15c0313::t_77d55e30b4f208 47
+filefn/processing/container/package.json
+  s_b7546bb15c0313::t_4484133b698faa 18
+filefn/server/README.md
+  s_b7546bb15c0313::t_40169ada37fb1c 1-68
+filefn/server/package.json
+  s_b7546bb15c0313::t_8e92b61a4e53e8 3
+mailfn/README.md
+  s_b7546bb15c0313::t_09129465ffc1ca 3,5,22,54,58,68
+mailfn/cli/README.md
+  s_b7546bb15c0313::t_6cf88cc26eb720 3,5,26
+mailfn/facade/README.md
+  s_b7546bb15c0313::t_a42c876864b4c1 1,3-16,19-45,48-107
+mailfn/facade/README.template.md
+  s_b7546bb15c0313::t_c25f415f51739b 1-48
+mailfn/facade/package.json
+  s_b7546bb15c0313::t_0cf581ce9e47cc 3
+memoryfn/README.md
+  s_b7546bb15c0313::t_211f478fa93ac3 3-5,7,17,19
+memoryfn/admin/package.json
+  s_b7546bb15c0313::t_39424afb9b201b 36
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_b3e448b2bbff44 1-2,5-77,79-80
+memoryfn/bare/README.template.md
+  s_b7546bb15c0313::t_0b7032f3866cdb 1-49
+memoryfn/bare/package.json
+  s_b7546bb15c0313::t_c48f5b46e278c3 3,23
+memoryfn/typescript/README.md
+  s_b7546bb15c0313::t_62ef3344895faf 3,7,24,28,32,44,50
+memoryfn/typescript/package.json
+  s_b7546bb15c0313::t_263647e2aceb6b 3
+package-lock.json
+  s_b7546bb15c0313::t_f392ffe4e4abdf 4219,4233,4236,4265,4365,11833,11836,11880,12540,12598,16679,23953,23963,23966,24343,58530,59619,59622,59669,59727,59730,59736,59741,59786,59795,60789,60805,60808,60814,60822,60825-60829,60835-60836,60857,60860,60883,61303,61306,61329,61332,61335,61356,61359,61362,61382,61385,61408,61411
+package.json
+  s_b7546bb15c0313::t_6aa5afac37d055 66
+packages/cli/README.md
+  s_b7546bb15c0313::t_5e150dd10c8862 3-4,23,149,188-189,192-194,355-356,359-367,370-378,380,395,534,540,575
+packages/cli/package.json
+  s_b7546bb15c0313::t_43f6c465686cf2 3
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_193ef86cd3db25 1-2,5-13,16-76,79-83,85-153,156-159,161-170,172-282,286-311
+packages/superfunctions/package.json
+  s_b7546bb15c0313::t_332f2cb39131fb 3,22
+plugfn/CHANGELOG.md
+  s_b7546bb15c0313::t_ba7c09b11016a2 3-8
+plugfn/README.md
+  s_b7546bb15c0313::t_33c959a602e2d4 3,11,68,72,76,86
+plugfn/admin/package.json
+  s_b7546bb15c0313::t_f86de8a1ac8b8e 43
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_db1e43ad1d873f 1-2,5-162,164-171,173,175
+plugfn/bare/package.json
+  s_b7546bb15c0313::t_291a095c555149 3,30,33
+plugfn/cli/package.json
+  s_b7546bb15c0313::t_dc33aacc35159c 3
+plugfn/client/package.json
+  s_b7546bb15c0313::t_ff79e5c9a744a9 31
+plugfn/core/README.md
+  s_b7546bb15c0313::t_1e213a5a67aa4a 13,40,56,97
+plugfn/core/package.json
+  s_b7546bb15c0313::t_42ca8e3c809a4c 3
+plugfn/providers/package.json
+  s_b7546bb15c0313::t_d76a98cdb81984 87
+reviewfn/README.md
+  s_b7546bb15c0313::t_2250cec63fe1f5 3,7,25,34-37,41,45,55,59,67
+reviewfn/bare/README.md
+  s_b7546bb15c0313::t_c5fada8ca194d7 1-2,5-121,123,125-133
+reviewfn/bare/README.template.md
+  s_b7546bb15c0313::t_ade26719f0fb57 1-56
+reviewfn/bare/package.json
+  s_b7546bb15c0313::t_d2aa03ca02953a 3,31,34
+reviewfn/cli/README.md
+  s_b7546bb15c0313::t_c1ee3b0b395c33 3-38
+reviewfn/cli/package.json
+  s_b7546bb15c0313::t_cd8d60dea7c2b9 3,19-23,25
+reviewfn/context-composio/package.json
+  s_b7546bb15c0313::t_502c40b01e903d 3,17
+reviewfn/core/README.md
+  s_b7546bb15c0313::t_675a30b46c7a7e 3-28
+reviewfn/core/package.json
+  s_b7546bb15c0313::t_a39c2d31753406 3
+reviewfn/github/package.json
+  s_b7546bb15c0313::t_0a30f8eeb2fc3e 3,17
+reviewfn/harness-claude-code/package.json
+  s_b7546bb15c0313::t_cd70f5e06d104b 3,27,30
+reviewfn/harness-cli/package.json
+  s_b7546bb15c0313::t_ff37d005a095ba 3,27,30
+reviewfn/harness-codex/package.json
+  s_b7546bb15c0313::t_2cd6bfb43b17ef 3,28
+reviewfn/testing/package.json
+  s_b7546bb15c0313::t_b2932174c7ee66 3,17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fb155dc7673bde7d8be60c184fa4f85e40dd94e",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

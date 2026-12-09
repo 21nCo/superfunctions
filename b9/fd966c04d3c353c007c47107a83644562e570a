@@ -1,0 +1,35 @@
+filefn/client/src/client.ts
+  s_1eb217f2cbe12c::t_e6127ddeeb162c 205
+filefn/client/src/index.ts
+  s_1eb217f2cbe12c::t_ef3d61e481acd2 551,554-556,565-571
+filefn/client/src/upload-manager.ts
+  s_1eb217f2cbe12c::t_063baedbb6deac 113,131
+filefn/docs/content/docs/reference/changelog.md
+  s_1eb217f2cbe12c::t_35f5f8a7b9812b 12
+filefn/docs/content/docs/reference/schema.md
+  s_1eb217f2cbe12c::t_0290b7276c17b7 42,50-54
+filefn/docs/static/llms-full.txt
+  s_1eb217f2cbe12c::t_5dcc7eec4ada3a 8395,9100,9108-9112
+filefn/server/src/__tests__/client-file-ids.test.ts
+  s_1eb217f2cbe12c::t_4949c5a8c2550f 4069-4070
+filefn/server/src/upload-sessions/routes.ts
+  s_1eb217f2cbe12c::t_5e3643283a4da1 52
+filefn/server/src/upload-sessions/service.ts
+  s_1eb217f2cbe12c::t_6e39850ac4864d 2005-2006,2012-2021,2023,2066-2068,2074
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b9fd966c04d3c353c007c47107a83644562e570a",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

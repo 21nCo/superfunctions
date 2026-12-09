@@ -1,0 +1,63 @@
+AGENTS.md
+  s_b7546bb15c0313::t_d74bc26839ddc6 63
+README.md
+  s_b7546bb15c0313::t_648887cbcde510 258-260,271-273
+billfn/bare/README.md
+  s_b7546bb15c0313::t_c4cf69f7ace816 29,55
+billfn/core/README.md
+  s_b7546bb15c0313::t_7d6f4b4a50676b 23,49
+filefn/bare/README.md
+  s_b7546bb15c0313::t_6d0414f416191e 7-8,64-67
+filefn/bare/README.template.md
+  s_b7546bb15c0313::t_ad11ce8927ab38 5-6
+filefn/docs/content/docs/index.md
+  s_b7546bb15c0313::t_05ecb40290a1e1 14,35-36
+filefn/docs/static/llms-full.txt
+  s_b7546bb15c0313::t_721c1828f2b5cf 24,45-46
+filefn/server/README.md
+  s_b7546bb15c0313::t_5d430c127bb270 62-65
+mailfn/facade/README.md
+  s_b7546bb15c0313::t_94a25325f59c13 52-54
+mailfn/facade/README.template.md
+  s_b7546bb15c0313::t_c84f69e7eacc8f 20-22
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_98f3017d9b41b9 32,61
+memoryfn/typescript/README.md
+  s_b7546bb15c0313::t_e5552487fe6e91 8,49
+packages/cli/README.md
+  s_b7546bb15c0313::t_b0c50493df800f 26-28,31-32,34,38-39,42,44-47,72,131-132,317,334-336,489,499,502-503,506-507
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_e35632b86b0b0c 33-35,38-39,41,45-46,49,51-54,79,138-139,168,185-187,197,207,210-211,214-215
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_304ecf7bc02f1c 59,65-66,69,76-77,80,87-88,91
+plugfn/core/README.md
+  s_b7546bb15c0313::t_fa650a35d647cb 57,63-64,67,74-75,78,85-86,89
+reviewfn/README.md
+  s_b7546bb15c0313::t_f345131120236c 26-29,41,49,57
+reviewfn/bare/README.md
+  s_b7546bb15c0313::t_10761f8ad46406 22-25,37,68-70,74,82,135
+reviewfn/bare/README.template.md
+  s_b7546bb15c0313::t_6f98b15eb4f87f 54
+reviewfn/cli/README.md
+  s_b7546bb15c0313::t_8a5e401974047c 34-36
+scripts/bare-readme.mjs
+  s_b7546bb15c0313::t_a1d8b821c0b104 21-22,88-90,97,99,104-107,109-112,149,169,212-213,217,233,235,242-246
+scripts/bare-readme.test.mjs
+  s_b7546bb15c0313::t_e08608e429a538 123-127,230-231,238-240
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5999e8d7b1f11b7a3913fee7a621e05ca136d298",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
