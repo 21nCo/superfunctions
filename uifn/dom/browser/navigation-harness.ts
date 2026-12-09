@@ -269,13 +269,21 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
   try {
     invariant(await waitUntil(() => content.dataset.uifnPositioned === 'true'), 'ContextMenu fallback content was not positioned');
     controller.actions.openSubmenu('more');
-    invariant(await waitUntil(() => submenu.dataset.uifnPositioned === 'true'), 'ContextMenu fallback submenu was not positioned');
-    const row = child.getBoundingClientRect();
-    const x = (row.left + row.right) / 2;
-    const y = (row.top + row.bottom) / 2;
-    const rootEdge = content.getBoundingClientRect().right;
-    invariant(x > rootEdge, `ContextMenu fallback submenu did not open beside the root (child x=${x}, root edge=${rootEdge}, submenu x=${submenu.getBoundingClientRect().left}, strategy=${submenu.style.position}, side=${submenu.dataset.side})`);
-    invariant(child.contains(document.elementFromPoint(x, y)), 'ContextMenu fallback submenu was clipped by the root');
+    function flyoutGeometry() {
+      const row = child.getBoundingClientRect();
+      const x = (row.left + row.right) / 2;
+      const y = (row.top + row.bottom) / 2;
+      return { x, rootEdge: content.getBoundingClientRect().right, hit: child.contains(document.elementFromPoint(x, y)) };
+    }
+    // The first position can precede the observer update for the root anchor.
+    const visible = await waitUntil(() => {
+      const { x, rootEdge, hit } = flyoutGeometry();
+      return submenu.dataset.uifnPositioned === 'true' && x > rootEdge && hit;
+    });
+    invariant(visible, `ContextMenu fallback submenu did not open beside the root: ${JSON.stringify({
+      ...flyoutGeometry(), submenuX: submenu.getBoundingClientRect().left, anchorX: more.getBoundingClientRect().right,
+      strategy: submenu.style.position, side: submenu.dataset.side,
+    })}`);
   } finally {
     binding.destroy();
     release();
