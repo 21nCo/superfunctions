@@ -1,0 +1,21 @@
+uifn/examples/shared/src/component-demo.ts
+  s_b86144c2f225a2::t_95f094eae66482 819-822
+uifn/examples/shared/src/__tests__/component-demo.test.ts
+  s_b86144c2f225a2::t_95f094eae66482 83-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcb66713efa68ebab79f6c8aa14bacd1a11f6351",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
