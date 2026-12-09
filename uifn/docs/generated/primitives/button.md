@@ -111,7 +111,6 @@ Stable data attributes:
 
 CSS variables:
 
-- `--uifn-action-active-bg` (shared)
 - `--uifn-action-bg` (shared)
 - `--uifn-action-border` (shared)
 - `--uifn-action-fg` (shared)
@@ -119,8 +118,10 @@ CSS variables:
 - `--uifn-action-hover-shadow` (shared)
 - `--uifn-border-width-strong` (shared)
 - `--uifn-color-accent-border` (shared)
+- `--uifn-color-accent-solid` (shared)
 - `--uifn-color-accent-subtle` (shared)
-- `--uifn-color-danger-subtle` (shared)
+- `--uifn-color-accent-text` (shared)
+- `--uifn-color-focus-ring` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
 - `--uifn-component-bg` (shared)

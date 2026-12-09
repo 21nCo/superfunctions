@@ -27,6 +27,7 @@ function visualMatrixOptions(shared, filters) {
     themes: filters.theme ? [filters.theme] : themes,
     viewportIds: filters.viewport ? [filters.viewport] : filters.controlsOnly ? ["desktop", "mobile"] : Object.keys(viewports),
     shapes: filters.controlsOnly ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+    captureSelector: filters.controlsOnly ? ".fixture-grid" : undefined,
   };
 }
 
@@ -250,7 +251,7 @@ function summarizeChecks(checks, failures) {
   };
 }
 
-function coverageFor(shared, frameworks, routes, filters, shard) {
+function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   const routeProfiles = new Set(routes.flatMap((route) => [
     route.profile,
     route.contract?.qaProfile,
@@ -280,8 +281,11 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      executedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
+      plannedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
         shapes.length,
+      executedCells: filters.scope === "visual"
+        ? checks.reduce((count, check) => count + (check.evidence.visualMatrix?.length ?? 0), 0)
+        : checks.length,
     },
     shard,
   };
@@ -1272,7 +1276,7 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape) {
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
@@ -1292,7 +1296,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   const geometry = await assertNoMajorClipping(page, selector, {
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
-  const a11y = await assertA11y(page, selector, {
+  const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
+  const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
   });
   const visual = await assertVisual(page, {
@@ -1304,12 +1309,13 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     theme,
     viewport: page.viewportSize(),
     shape,
+    captureSelector,
     requireBaseline: true,
   });
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes }) {
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector }) {
   const entries = [];
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
@@ -1317,7 +1323,7 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
     for (const viewportId of viewportIds) {
       for (const shape of shapes) {
         const evidence = await withRouteTimeout(
-          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape),
+          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector),
           { route, framework, timeoutMs, theme, viewport: viewportId }
         );
         entries.push({
@@ -1633,7 +1639,7 @@ export async function runBrowserQa({ command, argv }) {
   }
 
   const summary = summarizeChecks(checks, failures);
-  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard);
+  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard, checks);
   return finalizeBrowserResult(shared, {
     ok: failures.length === 0,
     command,

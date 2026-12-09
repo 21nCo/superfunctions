@@ -136,6 +136,7 @@ CSS variables:
 - `--uifn-control-padding-inline` (shared)
 - `--uifn-control-size-md` (shared)
 - `--uifn-control-size-sm` (shared)
+- `--uifn-disabled-control-bg` (shared)
 - `--uifn-shape-control-radius` (shared)
 - `--uifn-shape-panel-radius` (shared)
 - `--uifn-space-1` (shared)

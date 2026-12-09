@@ -895,7 +895,6 @@
     --uifn-action-fg: var(--uifn-component-accent-contrast);
     --uifn-action-border: transparent;
     --uifn-action-hover-bg: var(--uifn-action-bg);
-    --uifn-action-active-bg: var(--uifn-action-hover-bg);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -927,7 +926,7 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:active):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-    background: var(--uifn-action-active-bg);
+    background: var(--uifn-action-hover-bg);
     box-shadow: inset 0 0 0 var(--uifn-component-border-width) var(--uifn-action-fg);
   }
 
@@ -943,7 +942,7 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
     --uifn-action-border: var(--uifn-component-danger);
-    --uifn-action-hover-bg: var(--uifn-color-danger-subtle, var(--uifn-component-bg-muted));
+    --uifn-action-fg: var(--uifn-component-danger);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
@@ -958,10 +957,17 @@
     [data-uifn-component="toggle"][data-uifn-part="root"]:is([aria-pressed="true"], [data-state="checked"], [data-state="on"])
   ) {
     --uifn-action-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
-    --uifn-action-fg: var(--uifn-component-fg);
+    --uifn-action-fg: var(--uifn-color-accent-text, var(--uifn-component-fg));
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
-    --uifn-action-hover-bg: color-mix(in srgb, var(--uifn-action-bg), var(--uifn-action-fg) 8%);
-    --uifn-action-active-bg: color-mix(in srgb, var(--uifn-action-bg), var(--uifn-action-fg) 14%);
+    --uifn-action-hover-bg: var(--uifn-action-bg);
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:focus-visible) {
+    outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, var(--uifn-component-accent)));
+    outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
   :where([data-uifn-component="toggle"][data-uifn-part="root"][aria-pressed="true"]) {
@@ -970,7 +976,7 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
     --uifn-action-bg: transparent;
-    --uifn-action-fg: var(--uifn-component-fg);
+    --uifn-action-fg: var(--uifn-component-accent);
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);
@@ -2830,7 +2836,11 @@
     );
   }
 
-  :where([data-uifn-component="input-group"][data-uifn-part="root"]:has(:is(input, textarea):focus-visible)) {
+  :where(
+    [data-uifn-component="input-group"][data-uifn-part="root"]:has(
+      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):focus-visible:not([data-uifn-unstyled="true"])
+    )
+  ) {
     outline: var(--uifn-border-width-strong, 2px) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
@@ -2868,6 +2878,7 @@
     [data-uifn-component="input-group"][data-uifn-part="input"],
     [data-uifn-component="input-group"][data-uifn-part="textarea"]
   ) {
+    --uifn-disabled-control-bg: transparent;
     inline-size: 100%;
     border: 0;
     border-radius: 0;
@@ -2988,7 +2999,7 @@
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]),
     [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
-  )::placeholder {
+  ):where(:not([data-uifn-unstyled="true"]))::placeholder {
     color: var(--uifn-component-fg-muted);
     opacity: 1;
   }
@@ -3021,9 +3032,17 @@
     [data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"],
     [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
   ):where(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) {
-    background: var(--uifn-component-bg-muted);
+    background: var(--uifn-disabled-control-bg, var(--uifn-component-bg-muted));
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
     cursor: not-allowed;
+  }
+
+  :where(
+    [data-uifn-component="input-group"][data-uifn-part="root"]:has(
+      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is(:disabled, [aria-disabled="true"]):not([data-uifn-unstyled="true"])
+    )
+  ) {
+    background: var(--uifn-component-bg-muted);
   }
 
   :where(
@@ -3122,7 +3141,29 @@
     --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
   }
 
+  :where([data-uifn-component="password-input"][data-uifn-size="sm"]:not([data-uifn-unstyled="true"])) {
+    --uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-sm, .375rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-1, .25rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-2, .5rem);
+  }
+
+  :where([data-uifn-component="password-input"][data-uifn-size="md"]:not([data-uifn-unstyled="true"])) {
+    --uifn-styled-controls-size: var(--uifn-control-size-md, 2.5rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-md, .5rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-2, .5rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-3, .75rem);
+  }
+
+  :where([data-uifn-component="password-input"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])) {
+    --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
+  }
+
   :where([data-uifn-density]:is([data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"])),
+  :where([data-uifn-component="password-input"]:is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"]):not([data-uifn-unstyled="true"])),
   :where(
     [data-uifn-component]:is(
       [data-uifn-component="button"], [data-uifn-component="toggle"], [data-uifn-component="input"],

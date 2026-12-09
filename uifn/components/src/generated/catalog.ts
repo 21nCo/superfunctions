@@ -1174,10 +1174,6 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-action-active-bg",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-action-bg",
         "scope": "shared"
       },
@@ -1206,11 +1202,19 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-danger-subtle",
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
         "scope": "shared"
       },
       {
@@ -4879,6 +4883,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-motion-duration-fast",
         "scope": "shared"
       },
@@ -6405,6 +6413,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
         "scope": "shared"
       },
       {
@@ -8632,7 +8644,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-control-gap-lg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-sm",
         "scope": "shared"
       },
       {
@@ -8644,7 +8664,19 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-control-size-lg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
         "scope": "shared"
       },
       {
@@ -8660,6 +8692,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-space-2",
         "scope": "shared"
       },
@@ -8669,6 +8705,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-5",
         "scope": "shared"
       },
       {
@@ -13173,10 +13213,6 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-action-active-bg",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-action-bg",
         "scope": "shared"
       },
@@ -13197,11 +13233,27 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-border",
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
         "scope": "shared"
       },
       {
@@ -15474,6 +15526,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },
@@ -15988,6 +16044,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
         "scope": "shared"
       },
       {

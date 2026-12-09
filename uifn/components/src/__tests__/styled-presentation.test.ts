@@ -82,6 +82,13 @@ describe('styled presentation contract', () => {
     expect(declarations).not.toMatch(/#[\da-f]{3,8}\b|\brgba?\(|(?<![\w-])(?:Canvas|CanvasText|LinkText|white|black)(?![\w-])/i);
   });
 
+  it('keeps the validated accent text and subtle surface together on hover', () => {
+    const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
+    expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
+    expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
+    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
+  });
+
   it('positions every public Drawer side from the core data-side contract', () => {
     for (const side of ['left', 'top', 'right', 'bottom']) {
       expect(sourceStyles).toContain(`data-side="${side}"`);

@@ -91,7 +91,7 @@ function readShapeReference(key, actual, expectedHash) {
   const buffer = readFileSync(imagePath);
   if (createHash("sha256").update(buffer).digest("hex") !== expectedHash) return;
   const expected = PNG.sync.read(buffer);
-  if (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height) return;
+  if (!key.captureSelector && (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height)) return;
   if (actual.width !== expected.width || actual.height !== expected.height) return;
   return expected;
 }
@@ -374,7 +374,8 @@ async function inspectVisualDom(page) {
 }
 
 export async function assertVisual(page, key = {}) {
-  const buffer = await page.screenshot({ animations: "disabled" });
+  const target = key.captureSelector ? page.locator(key.captureSelector) : page;
+  const buffer = await target.screenshot({ animations: "disabled" });
   const dom = await inspectVisualDom(page);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
@@ -399,7 +400,7 @@ export async function assertVisual(page, key = {}) {
     },
     screenshotBytes: buffer.length,
     screenshotHash: hash,
-    dimensions: key.viewport ? { width: key.viewport.width, height: key.viewport.height } : undefined,
+    dimensions: { width: screenshot.width, height: screenshot.height },
     nonblank: buffer.length > 1200,
     clipping: dom.clipping,
     textOverlap: dom.textOverlap,
