@@ -20,8 +20,22 @@ afterEach(() => vi.unstubAllGlobals());
 
 const noEvictions: EvictionStats = { count: 0, exact: true };
 
-function expectStats(buffer: RingBuffer<{ timestamp: number }>, window: CollectWindow, expected: EvictionStats) {
-  expect(buffer.queryWithStats(window).evictions).toEqual(expected);
+type StatsQuery = (window?: CollectWindow) => { evictions: EvictionStats };
+
+function expectStats(
+  source: { queryWithStats: StatsQuery } | { collectWithStats: StatsQuery },
+  window: CollectWindow | undefined,
+  expected: EvictionStats,
+) {
+  const result = "queryWithStats" in source ? source.queryWithStats(window) : source.collectWithStats(window);
+  expect(result.evictions).toEqual(expected);
+}
+
+function addBreadcrumbsAt(collector: BreadcrumbCollector, ...timestamps: number[]) {
+  for (const timestamp of timestamps) {
+    clock.mockReturnValue(timestamp);
+    collector.add({ type: "custom" });
+  }
 }
 
 it.each([
@@ -51,10 +65,7 @@ it.each([
 
 it("counts duplicate and backward capture times without consuming history or sorting retained events", () => {
   const collector = new BreadcrumbCollector(3);
-  for (const timestamp of [300, 100, 100, 500, 250, 450]) {
-    clock.mockReturnValue(timestamp);
-    collector.add({ type: "custom" });
-  }
+  addBreadcrumbsAt(collector, 300, 100, 100, 500, 250, 450);
 
   const windows: [CollectWindow, number[], number][] = [
     [{ since: 100, until: 100 }, [], 2],
@@ -84,14 +95,12 @@ it("counts duplicate and backward capture times without consuming history or sor
 it("keeps eviction history separate for live collectors", () => {
   const collector = new BreadcrumbCollector(1);
   const peer = new BreadcrumbCollector(1);
-  clock.mockReturnValue(100);
-  collector.add({ type: "custom" });
-  peer.add({ type: "custom" });
-  clock.mockReturnValue(200);
-  collector.add({ type: "custom" });
+  addBreadcrumbsAt(collector, 100);
+  addBreadcrumbsAt(peer, 100);
+  addBreadcrumbsAt(collector, 200);
 
-  expect(collector.collectWithStats().evictions).toEqual({ count: 1, exact: true });
-  expect(peer.collectWithStats().evictions).toEqual(noEvictions);
+  expectStats(collector, undefined, { count: 1, exact: true });
+  expectStats(peer, undefined, noEvictions);
 });
 
 it("captures and counts evictions through a wrap even if the page replaces globals", () => {
@@ -100,14 +109,12 @@ it("captures and counts evictions through a wrap even if the page replaces globa
   const { isNaN } = Number;
   const TimestampArray = globalThis.Float64Array;
   const unexpected = () => { throw new Error("called a replaced global"); };
+  const timestamps = Array.from({ length: 515 }, (_, timestamp) => timestamp);
 
   try {
     Math.min = Math.max = Number.isNaN = unexpected;
     globalThis.Float64Array = new Proxy(TimestampArray, { construct: unexpected });
-    for (let timestamp = 0; timestamp <= 514; timestamp += 1) {
-      clock.mockReturnValue(timestamp);
-      collector.add({ type: "custom" });
-    }
+    addBreadcrumbsAt(collector, ...timestamps);
   } finally {
     Math.min = min;
     Math.max = max;
@@ -118,29 +125,24 @@ it("captures and counts evictions through a wrap even if the page replaces globa
   const report = collector.collectWithStats({ since: 513, until: 514 });
   expect(report.events).toMatchObject([{ timestamp: 514 }]);
   expect(report.evictions).toEqual({ count: 1, exact: true });
-  expect(collector.collectWithStats({ until: 1 }).evictions).toEqual({ count: 2, exact: true });
+  expectStats(collector, { until: 1 }, { count: 2, exact: true });
 });
 
 it("keeps capture and known counts when a malformed timestamp reaches an overwrite after a wrap", () => {
   const collector = new BreadcrumbCollector(1);
-  for (let timestamp = 0; timestamp <= 511; timestamp += 1) {
-    clock.mockReturnValue(timestamp);
-    collector.add({ type: "custom" });
-  }
+  addBreadcrumbsAt(collector, ...Array.from({ length: 512 }, (_, timestamp) => timestamp));
 
   const valueOf = vi.fn(() => { throw new Error("timestamp coerced"); });
-  clock.mockReturnValue({ valueOf } as unknown as number);
-  collector.add({ type: "custom" });
-  for (const timestamp of [600, 601]) {
-    clock.mockReturnValue(timestamp);
-    collector.add({ type: "custom" });
-  }
+  addBreadcrumbsAt(collector, { valueOf } as unknown as number, 600, 601);
 
   expect(valueOf).not.toHaveBeenCalled();
   expect(collector.collect()).toMatchObject([{ timestamp: 601 }]);
-  expect(collector.collectWithStats({ until: 1 }).evictions).toEqual({ count: 2, exact: false });
-  expect(collector.collectWithStats({ since: 600 }).evictions).toEqual({ count: 1, exact: false });
-  expect(collector.collectWithStats({ since: 601, until: 600 }).evictions).toEqual(noEvictions);
+  const windows: [CollectWindow, EvictionStats][] = [
+    [{ until: 1 }, { count: 2, exact: false }],
+    [{ since: 600 }, { count: 1, exact: false }],
+    [{ since: 601, until: 600 }, noEvictions],
+  ];
+  for (const [window, expected] of windows) expectStats(collector, window, expected);
 });
 
 it.each(["read", "push", "clear", "throw"] as const)("keeps the FIFO consistent when an evicted timestamp getter can %s", (operation) => {
@@ -224,23 +226,26 @@ it("matches unordered timestamps only with both bounds omitted, even after histo
   const buffer = new RingBuffer(1, { trackEvictions: true });
   buffer.push({ timestamp: NaN });
   for (let timestamp = 0; timestamp <= 513; timestamp += 1) buffer.push({ timestamp });
-  expect(buffer.queryWithStats().evictions).toEqual({ count: 514, exact: true });
-  expect(buffer.queryWithStats({ since: -Infinity }).evictions).toEqual({ count: 513, exact: true });
+  const windows: [CollectWindow | undefined, EvictionStats][] = [
+    [undefined, { count: 514, exact: true }],
+    [{ since: -Infinity }, { count: 513, exact: true }],
+  ];
+  for (const [window, expected] of windows) expectStats(buffer, window, expected);
 });
 
 it("keeps eviction tracking opt-in for standalone buffers", () => {
   const buffer = new RingBuffer(2);
   buffer.push({ get timestamp(): number { throw new Error("timestamp read"); } });
-  expect(buffer.queryWithStats().evictions).toEqual(noEvictions);
+  expectStats(buffer, undefined, noEvictions);
 
   const retained = [{ timestamp: 2 }, { timestamp: 3 }];
   for (const event of retained) buffer.push(event);
   expect(buffer.queryWithStats()).toEqual({ events: retained, evictions: { count: 0, exact: false } });
-  expect(buffer.queryWithStats({ since: 3, until: 2 }).evictions).toEqual(noEvictions);
+  expectStats(buffer, { since: 3, until: 2 }, noEvictions);
   expect(Reflect.get(buffer, "evictionHistory")).toBeUndefined();
 
   buffer.clear();
-  expect(buffer.queryWithStats().evictions).toEqual(noEvictions);
+  expectStats(buffer, undefined, noEvictions);
 });
 
 const delegates = {
@@ -296,14 +301,14 @@ it("keeps network history across stop/start and counts only observations admitte
     fetchStub.mockReturnValueOnce(response);
     const pending = fetch("/pending");
     await fetch("/ignore");
-    expect(collector.collectWithStats().evictions).toEqual(noEvictions);
+    expectStats(collector, undefined, noEvictions);
 
     clock.mockReturnValue(300);
     await fetch("/second");
     const report = collector.collectWithStats({ since: 100, until: 300 });
     expect(report).toEqual({ events: collector.collect(), evictions: { count: 1, exact: true } });
     expect(report.events).toMatchObject([{ kind: "network", timestamp: 300, url: "/second" }]);
-    expect(collector.collectWithStats({ until: 100 }).evictions).toEqual({ count: 1, exact: true });
+    expectStats(collector, { until: 100 }, { count: 1, exact: true });
     collector.stop();
     await fetch("/while-stopped");
     collector.start();
