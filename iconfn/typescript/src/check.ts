@@ -61,8 +61,7 @@ export interface CheckResult {
   unknown: Location[];
 }
 
-function projectFiles(configDir: string, config: IconFnConfig, configPath: string): string[] {
-  const include = config.check?.include ?? defaultIncludes;
+function projectFiles(configDir: string, configPath: string, include = defaultIncludes): string[] {
   for (const entry of include) {
     const pattern = entry.replace(/^!/, "");
     if (!pattern || /^(?:[A-Za-z]:|\/)|[\\\u0000]|(?:^|[\/{,])\.\.(?:$|[\/,}])/.test(pattern)) {
@@ -109,7 +108,7 @@ export function checkIcons(configPath: string): CheckResult {
   const used = new Set<string>();
   const require = createRequire(join(configDir, "iconfn.config.json"));
   let svelte: typeof import("svelte/compiler") | undefined;
-  for (const file of projectFiles(configDir, config, configPath)) {
+  for (const file of projectFiles(configDir, configPath, config.check?.include)) {
     const extension = extname(file).toLowerCase();
     if (!supported.has(extension)) continue;
     const path = realpathSync.native(join(configDir, file));
