@@ -513,6 +513,8 @@ ${source}
     ["export enum Flags { A }", false],
     ["export const enum Flags { A };", false],
     ["export const enum Flags { A } export declare const runtime: string;", false],
+    ["export const enum Flags { A } declare const runtime: string;", false],
+    ["export const enum Flags { A } export declare namespace Types { export interface Marker {} }", true],
   ])("accounts for optional TypeScript namespace emission with %s", async (declaration, ambiguous) => {
     const path = "src/namespace-const-enum.tsx";
     file(path, [
@@ -555,13 +557,23 @@ ${source}
       "}",
       "(require('$lib/' + 'icons') as any).Missing;",
       "require(('$lib/' + 'icons') as string).TestHouse;",
+      "(require as typeof require)('$lib/' + 'icons').AlsoMissing;",
     ].join("\n"));
     expect(await run("--json")).toBe(1);
     expect(output()).toEqual({
-      missing: [{ file: path, line: 5, kind: "import", name: "Missing" }],
+      missing: [
+        { file: path, line: 5, kind: "import", name: "Missing" },
+        { file: path, line: 7, kind: "import", name: "AlsoMissing" },
+      ],
       unused: [],
       unknown: [{ file: path, line: 3, kind: "import" }],
     });
+  });
+
+  it("keeps unused results when a cast discards a destructured assignment", async () => {
+    file("src/discarded.ts", "let TestHouse; (({ TestHouse } = require('$lib/' + 'icons')) as unknown);");
+    expect(await run("--json")).toBe(0);
+    expect(output()).toEqual({ missing: [], unknown: [], unused: ["test:arrow", "test:star", "test:unused"] });
   });
 
   it("checks optional calls inside Svelte without treating reactive require as global", async () => {

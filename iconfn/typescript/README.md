@@ -173,7 +173,8 @@ ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
 supported usages are ignored. A dynamic import of a configured specifier is
 unknown, including a specifier formed from string literals. A TypeScript
-`import icons = require(...)` is also unknown for a configured specifier.
+`import icons = require(...)` is unknown for a configured specifier in executable TypeScript.
+Imports in ambient declarations are ignored.
 A spread can
 be unknown when another tag using the same component binding in the same file
 explicitly supplies one of the configured icon props.

@@ -46,6 +46,12 @@ const transparentExpressions = new Set([
   "TSNonNullExpression", "TSTypeAssertion", "TSInstantiationExpression",
 ]);
 
+function unwrapExpression(value: unknown): unknown {
+  let node = syntax(value);
+  while (node && transparentExpressions.has(node.type)) node = syntax(node.expression);
+  return node;
+}
+
 function staticSpecifier(value: unknown, budget = { remaining: 128 }): string | undefined {
   if (budget.remaining-- <= 0) return;
   const literal = stringLiteral(value);
@@ -203,29 +209,33 @@ const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", 
 
 const erasedDeclarations = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration", "TSDeclareFunction", "EmptyStatement"]);
 
-function isRuntimeDeclaration(node: SyntaxNode, includeConstEnums = true): boolean {
-  if (node.declare || node.importKind === "type" || node.exportKind === "type" || erasedDeclarations.has(node.type)) return false;
+function namespaceEmits(node: SyntaxNode, includeConstEnums: boolean): boolean {
+  if (node.type === "ExportNamedDeclaration" && node.declaration) {
+    const child = syntax(node.declaration);
+    return child !== undefined && namespaceEmits(child, includeConstEnums);
+  }
+  if (node.type === "TSInterfaceDeclaration" || node.type === "TSTypeAliasDeclaration" ||
+    node.importKind === "type" || node.exportKind === "type" || node.type === "ImportDeclaration") return false;
   if (node.type === "TSEnumDeclaration" && node.const === true) return includeConstEnums;
+  if (node.type === "TSImportEqualsDeclaration") return node.isExport === true;
   if (node.type === "TSModuleDeclaration") {
     const body = syntax(node.body);
-    return body !== undefined && isRuntimeDeclaration(body, includeConstEnums);
+    return body === undefined || namespaceEmits(body, includeConstEnums);
   }
   if (node.type === "TSModuleBlock") {
     return items(node.body).some((item) => {
-      const declaration = syntax(item);
-      if (!includeConstEnums && declaration && (declaration.type === "EmptyStatement" ||
-        (declaration.type === "ExportNamedDeclaration" && !!syntax(declaration.declaration)?.declare))) return true;
-      // A private alias can be erased along with a type-only namespace.
-      // Any statement that uses it at runtime still gives the namespace a value.
-      return declaration !== undefined && (declaration.type !== "TSImportEqualsDeclaration" || declaration.isExport === true) &&
-        isRuntimeDeclaration(declaration, includeConstEnums);
+      const child = syntax(item);
+      return child !== undefined && namespaceEmits(child, includeConstEnums);
     });
   }
-  if (node.type === "ExportNamedDeclaration" && node.declaration) {
-    const declaration = syntax(node.declaration);
-    return declaration !== undefined && isRuntimeDeclaration(declaration, includeConstEnums);
-  }
+  // Even erased statements such as a trailing semicolon or an ambient value
+  // declaration can make TypeScript instantiate the enclosing namespace.
   return true;
+}
+
+function isRuntimeDeclaration(node: SyntaxNode, includeConstEnums = true): boolean {
+  return !node.declare && node.importKind !== "type" && !erasedDeclarations.has(node.type) &&
+    (node.type === "TSImportEqualsDeclaration" || namespaceEmits(node, includeConstEnums));
 }
 
 function bindingNames(declaration: SyntaxNode, owner: Bindings): Set<string> {
@@ -436,7 +446,7 @@ export function scanIconSource(
     if (!ambient && moduleReferences.has(node.type)) {
       scanImport(node, settings.imports, emit);
     }
-    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(node.callee) === "require") {
+    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(unwrapExpression(node.callee)) === "require") {
       const args = items(node.arguments);
       const source = args.length === 1 ? staticSpecifier(args[0]) : undefined;
       if (source !== undefined && settings.imports.has(source)) {
@@ -463,7 +473,7 @@ export function scanIconSource(
       } else {
         const wrapper = key === "expression" && transparentExpressions.has(node.type)
           ? state.wrapper ?? { expression: node, parent: state.parent, container: state.container } : undefined;
-        pending.push({ value, scope: nested, parent: node, container: state.parent, ambient, wrapper });
+        pending.push({ value, scope: nested, parent: node, container: state.wrapper?.parent ?? state.parent, ambient, wrapper });
       }
     }
   }
