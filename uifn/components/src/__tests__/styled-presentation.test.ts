@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
-const paintProperty = /^(?:color|background(?:-color|-image)?|(?:border|outline)(?:-[\w-]+)?|(?:box|text)-shadow|fill|stroke|--[\w-]+-(?:bg|fg|border|base|highlight|shadow|color))$/;
+const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke|--[\w-]+-(?:bg|fg|border|base|highlight|shadow|color))$/;
 const paintKeyword = /^(?:var|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
 
 function declarationsFor(selector: string): string {
