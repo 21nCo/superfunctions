@@ -68,6 +68,14 @@ for (const [exitCode, childRecord] of [[124, "reviewfn:signal:SIGKILL\n"], [127,
   });
 }
 
+test("retains output at the exact byte budget with a supervisor terminal record", async () => {
+  const fixture = isolatedFixture({ maxOutputBytes: 59, execution: {
+    stdout: "x".repeat(59), stderr: "reviewfn:exec:1\nreviewfn:exit:0\n",
+  } });
+  await assertCompleted(fixture, 0);
+});
+
+const overBudgetCapture = { stdout: "x".repeat(60), stderr: "reviewfn:exec:1\n" };
 const failureCases = [
   ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
@@ -108,7 +116,11 @@ const failureCases = [
   ["stdout overflow before the launch record arrives", { execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
   ["stderr-only overflow with no launch record", { execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
   ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
+  ["command overflow followed by timeout", { execution: { ...overBudgetCapture, timedOut: true } }, { status: "output-limited" }],
+  ["command overflow with no terminal record", { execution: { ...overBudgetCapture, exitCode: 137 } }, { status: "output-limited" }],
+  ["command overflow with incomplete capture", { execution: { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
+  ["cancellation after command overflow", { execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
 ];
 async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm", cleanup) {
   const { request, host, store, cleaned, owned, calls } = fixture;

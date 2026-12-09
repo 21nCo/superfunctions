@@ -110,14 +110,15 @@ function classifyGateCapture(result: ProcessResult, budget: number, signal?: Abo
   // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
   if (result.outputLimited && (launched || result.stdoutBytes > 0)) return { status: "output-limited" };
   if (!launched) return { status: "not-run", reason: "setup" };
-  if (interrupted) return interrupted;
 
   const stderr = result.stderr.slice(STARTED.length);
-  const record = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
-  if (!record || record.index + record[0].length !== stderr.length || record[0].length > MAX_TERMINAL_RECORD_BYTES) {
-    return { status: "crashed", reason: "interrupted-capture" };
-  }
-  if (result.outputBytes - STARTED.length - record[0].length > budget) return { status: "output-limited" };
+  const match = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
+  const record = match && match.index + match[0].length === stderr.length && match[0].length <= MAX_TERMINAL_RECORD_BYTES ? match : undefined;
+  // The capture limit reserves protocol bytes even when the supervisor never writes a terminal record.
+  const commandBytes = result.outputBytes - STARTED.length - (record?.[0].length ?? 0);
+  if (commandBytes > budget) return { status: "output-limited" };
+  if (interrupted) return interrupted;
+  if (!record) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
   const exitCode = result.exitCode!;
