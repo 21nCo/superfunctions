@@ -1,0 +1,47 @@
+uifn/docs/generated/primitives/date-picker.md
+  s_0b69746b0c6e0a::t_7201fb8a85e831 150
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_0b69746b0c6e0a::t_3b74849596cdde 115-123,125
+uifn/components/src/styles.css
+  s_0b69746b0c6e0a::t_3b74849596cdde 1302,2166
+uifn/docs/generated/primitives/tour.md
+  s_0b69746b0c6e0a::t_7201fb8a85e831 141
+uifn/docs/generated/site/primitives/navigation-menu.html
+  s_0b69746b0c6e0a::t_7201fb8a85e831 78
+uifn/docs/generated/site/primitives/date-picker.html
+  s_0b69746b0c6e0a::t_7201fb8a85e831 88,95
+uifn/components/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_7201fb8a85e831 2406,2410,3691,3695,5487,13662
+uifn/docs/generated/site/primitives/color-picker.html
+  s_0b69746b0c6e0a::t_7201fb8a85e831 80,87
+uifn/docs/generated/primitives/floating-panel.md
+  s_0b69746b0c6e0a::t_7201fb8a85e831 137
+uifn/docs/generated/site/primitives/floating-panel.html
+  s_0b69746b0c6e0a::t_7201fb8a85e831 75,81
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_7201fb8a85e831 3388-3389,3393-3394
+uifn/components/styles.css
+  s_0b69746b0c6e0a::t_3b74849596cdde 1302,2166
+uifn/docs/generated/site/primitives/tour.html
+  s_0b69746b0c6e0a::t_7201fb8a85e831 79,85
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_7201fb8a85e831 8914-8915,12558-12559,18150-18151,25678-25679,46726-46727
+uifn/docs/generated/primitives/color-picker.md
+  s_0b69746b0c6e0a::t_7201fb8a85e831 142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b40b387ddc500b5649be3d86b793ea88ea395256",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

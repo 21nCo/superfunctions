@@ -1,0 +1,37 @@
+devfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_546da381e08d57 24,26,51,63,79,81,95,116,132,146,348,382-386,535
+filefn/docs/src/routes/blog/[slug]/+page.svelte
+  s_baff4645bebecd::t_b8758c91895931 19
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_b8758c91895931 96
+turbo.json
+  s_baff4645bebecd::t_b8758c91895931 34
+authfn/docs/src/routes/blog/[slug]/+page.svelte
+  s_baff4645bebecd::t_b8758c91895931 19
+scripts/docs-site/rails/site.ts
+  s_baff4645bebecd::t_b8758c91895931 174,178-183,191-195
+filefn/docs/src/routes/blog/+page.svelte
+  s_baff4645bebecd::t_b8758c91895931 15
+.gitignore
+  s_baff4645bebecd::t_b8758c91895931 125-128
+authfn/docs/src/routes/blog/+page.svelte
+  s_baff4645bebecd::t_b8758c91895931 15
+devfn/docs/static/llms.txt
+  s_baff4645bebecd::t_546da381e08d57 7-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7dcfbd57e025b1f6bc0ad4c08d334b40a7d2333d",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+mcpfn/auth/README.md
+  s_e2e79f5c1706a4::t_cea94f1e4f4df5 241-242,370-373
+mcpfn/auth/src/oauth-client.ts
+  s_e2e79f5c1706a4::t_b278d950794332 381,388-389,1681-1686,1688,1692-1693,1699,1773-1779,1782-1784,2010,2013-2017
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_e2e79f5c1706a4::t_292199b454c142 1620-1637,2497-2500,2517-2524,2626-2637,3831-3832,3853,4062,4066-4068,4071,4081,4097-4111
+mcpfn/docs/content/docs/reference/auth.md
+  s_e2e79f5c1706a4::t_8012fb79730c01 155-156
+mcpfn/docs/static/llms-full.txt
+  s_e2e79f5c1706a4::t_0c8e29b921e115 590-591
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa80ef546abd650ae12b77cf3e60fc0b320fc70d",
+  "prompts": {},
+  "sessions": {
+    "s_e2e79f5c1706a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a30b476-4aa5-4cbd-b4c1-02c174d2445f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

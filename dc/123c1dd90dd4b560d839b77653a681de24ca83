@@ -1,0 +1,28 @@
+datafn/admin/package.json
+  h_2d4740d904158b 3,41
+datafn/server/package.json
+  h_2d4740d904158b 3
+datafn/server/src/execution/search/__tests__/search-policy.test.ts
+  h_2d4740d904158b 1-194
+datafn/server/src/execution/search/search-policy.ts
+  h_2d4740d904158b 1-188
+datafn/server/src/index.ts
+  h_2d4740d904158b 164-170
+datafn/server/src/search-provider.ts
+  h_2d4740d904158b 2-36,45-53
+datafn/server/vitest.workerd.config.ts
+  h_2d4740d904158b 15-18
+package-lock.json
+  h_2d4740d904158b 9416,9419,11234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dc123c1dd90dd4b560d839b77653a681de24ca83",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

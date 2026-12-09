@@ -1,0 +1,80 @@
+uifn/docs/generated/primitives/hover-card.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 129
+uifn/components/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_6841b1eb373b90 846,850,2747,2751,3068,3072,5806,6865,6869,8865,10401,10405,13422
+uifn/docs/generated/primitives/menu.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 137
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 3122-3123,9878-9879,10706-10707,19522-19523,23398-23399,24186-24187,29838-29839,35230-35231,45834-45835
+uifn/examples/shared/src/catalog-presentation.ts
+  s_0b69746b0c6e0a::t_def5afe92aa2fa 1599,1815-1825,1827
+uifn/examples/svelte-workbench/src/App.svelte
+  s_0b69746b0c6e0a::t_def5afe92aa2fa 42,79,100,113-114
+uifn/docs/generated/site/primitives/menu.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 75,82
+uifn/docs/generated/primitives/context-menu.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 135
+uifn/docs/generated/site/primitives/combobox.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 82,89
+uifn/docs/generated/site/primitives/menubar.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 77
+.github/workflows/uifn-browser.yml
+  s_0b69746b0c6e0a::t_b47b30b40d27b7 143-151
+uifn/docs/generated/primitives/combobox.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 144
+uifn/docs/generated/site/primitives/popover.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 70,76
+uifn/docs/generated/site/primitives/context-menu.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 73,80
+uifn/components/styles.css
+  s_0b69746b0c6e0a::t_def5afe92aa2fa 483
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_6841b1eb373b90 3388-3389,3393-3394
+uifn/docs/generated/primitives/autocomplete.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 136
+uifn/components/src/styles.css
+  s_0b69746b0c6e0a::t_def5afe92aa2fa 483
+uifn/docs/generated/primitives/select.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 144
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_0b69746b0c6e0a::t_b47b30b40d27b7 376-381
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_0b69746b0c6e0a::t_def5afe92aa2fa 115-117
+  s_fcf91837f9cdf5::t_66a1adccadf3dd 118-119
+uifn/docs/generated/primitives/popover.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 132
+uifn/docs/generated/site/primitives/autocomplete.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 74,81
+uifn/docs/generated/site/primitives/hover-card.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 67,73
+uifn/docs/generated/primitives/tooltip.md
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 132
+uifn/docs/generated/site/primitives/select.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 82,89
+uifn/docs/generated/site/primitives/tooltip.html
+  s_0b69746b0c6e0a::t_1be4cfebbe11f0 70,76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55bdb94b9b24cec03b3a5014852541e2541d3d5c",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_fcf91837f9cdf5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255bf-2734-75c2-95f3-8a324a8d5c32",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

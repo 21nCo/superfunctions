@@ -1,0 +1,77 @@
+catchfn/docs/content/docs/install.md
+  s_baff4645bebecd::t_6b324a4c4b6a66 10
+catchfn/docs/content/docs/patching-and-stop.md
+  s_baff4645bebecd::t_e1a2f80d212d84 35,38,47-48,215
+catchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_734fad9d7d5bcf 3,7
+catchfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_191abfc2e66748 3,6,8,13-17
+catchfn/docs/content/docs/serialization.md
+  s_baff4645bebecd::t_8dde4d0de78e3b 3
+catchfn/docs/content/docs/time-window-queries.md
+  s_baff4645bebecd::t_ba1ead7a138509 3
+catchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_1fd3c13047001b 19-22
+iconfn/docs/content/docs/check-icon-usage-in-source-files.md
+  s_baff4645bebecd::t_44a68f444ce1bf 27
+iconfn/docs/content/docs/cli.md
+  s_baff4645bebecd::t_2bae07dabe0a2a 6-7,10
+iconfn/docs/content/docs/configuration-and-generation.md
+  s_baff4645bebecd::t_88372d369838b9 16
+iconfn/docs/content/docs/local-svg-sets.md
+  s_baff4645bebecd::t_9a7dc23a4c86e4 6-7
+iconfn/docs/content/docs/pick-icons-from-installed-sets.md
+  s_baff4645bebecd::t_81ce02382b359e 15-16,27-31
+iconfn/docs/content/docs/pin-and-compare-installed-sets.md
+  s_baff4645bebecd::t_dfa2bf4282eb4a 22-24
+iconfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_9526511538e489 19-22
+logfn/docs/content/docs/development.md
+  s_baff4645bebecd::t_36aba7e047623e 3
+logfn/docs/content/docs/entry-points.md
+  s_baff4645bebecd::t_86e414268eb6b5 13-14
+logfn/docs/content/docs/logger.md
+  s_baff4645bebecd::t_26808f9d67ce50 14-16
+logfn/docs/content/docs/other-stages.md
+  s_baff4645bebecd::t_2a5cd15d2c7b2a 6-7,10-12
+logfn/docs/content/docs/redaction.md
+  s_baff4645bebecd::t_9fee82feaf1907 54-55,71
+logfn/docs/content/docs/sinks.md
+  s_baff4645bebecd::t_c52a20ac19c2d8 38-41
+logfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_39e66c87a6d86b 19-22
+logfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_247dcd2f71fe80 6
+uifn/docs/content/docs/index.md
+  s_baff4645bebecd::t_f2342cc0ca77aa 10-11,14-23
+uifn/docs/content/docs/stable-package-graph.md
+  s_baff4645bebecd::t_9af67493f08a25 3,8-23
+uifn/docs/content/docs/verification.md
+  s_baff4645bebecd::t_d4bcf8c4c94ac3 3
+uifn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_62afe9f6ff2d8d 19-22
+watchfn/docs/content/docs/behaviour.md
+  s_baff4645bebecd::t_f590075a45f2c7 3,9-10
+watchfn/docs/content/docs/quick-start.md
+  s_baff4645bebecd::t_b1bbdc16a3ef7f 3,29-31
+watchfn/docs/scripts/generate-llms.mjs
+  s_baff4645bebecd::t_b8e41944136de5 19-22
+watchfn/docs/src/lib/rails-site.ts
+  s_baff4645bebecd::t_6a8575da9c1a6d 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b32cec1a83ab4a783abb6f13f479b8cd601d7f7",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

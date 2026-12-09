@@ -1,0 +1,24 @@
+scripts/fumadocs-static-seo.test.mjs
+  s_baff4645bebecd::t_c158dff4c01109 129-131
+  s_baff4645bebecd::t_a3dcd3502ba5e8 63-65
+scripts/fumadocs-static-seo.mjs
+  s_baff4645bebecd::t_d9703ef7e799c6 180
+  s_baff4645bebecd::t_f6f2604c182392 52-64
+  s_baff4645bebecd::t_b970a145791b7a 160-162,164,166,169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ca208e435205f796b237ad4d46448d540cced5a",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

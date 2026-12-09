@@ -1,0 +1,23 @@
+uifn/shell/src/shortcuts.ts
+  s_b86144c2f225a2::t_a49ba32b4242e1 67-68,96,112-113,120,128-129,158-159
+uifn/shell/src/shortcuts.test.ts
+  s_b86144c2f225a2::t_a49ba32b4242e1 53-54,76-87,217
+uifn/shell/README.md
+  s_b86144c2f225a2::t_a49ba32b4242e1 57,59,61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "149c942afaff416c4945d36f1b879476cead1227",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

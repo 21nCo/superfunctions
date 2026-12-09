@@ -1,0 +1,31 @@
+uifn/bare/README.md
+  s_0b69746b0c6e0a::t_118433c4c529dd 74
+uifn/registry/src/npm-dependencies.ts
+  s_0b69746b0c6e0a::t_466840a190c468 1-99
+uifn/registry/src/plan.ts
+  s_0b69746b0c6e0a::t_466840a190c468 4,298-299
+uifn/registry/src/preset/project.ts
+  s_0b69746b0c6e0a::t_ae7a4b917d2eeb 6,310-316,318
+uifn/registry/src/__tests__/registry-cli.test.ts
+  s_0b69746b0c6e0a::t_8cf0418b697527 239,271-275
+uifn/registry/src/npm-workspaces.ts
+  s_0b69746b0c6e0a::t_6800c97323d322 10-19,27,32,35-37,41-51,53,57,60,62-68,70
+uifn/registry/README.md
+  s_0b69746b0c6e0a::t_af8ffbbdd6f3a1 117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9b47797df3b85e65e76a1f017efe32efab9efc9",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

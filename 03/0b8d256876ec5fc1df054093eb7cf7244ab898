@@ -1,0 +1,19 @@
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_d85a73bd827522::t_f2d60c066efa9c 13-17,82,109-110,151,154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "030b8d256876ec5fc1df054093eb7cf7244ab898",
+  "prompts": {},
+  "sessions": {
+    "s_d85a73bd827522": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25505-99d2-7e93-bbe8-90d1b52c7e05",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

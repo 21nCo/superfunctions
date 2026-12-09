@@ -1,0 +1,42 @@
+iconfn/typescript/src/config.ts
+  s_9083e7dd5824c3::t_97567450c2e676 7,12-18,27-32,61-67,72,82-108,110,192-193,195,198,211,220,224
+  s_9083e7dd5824c3::t_3bfd5066c7093a 173
+  s_9083e7dd5824c3::t_a0153b2145d1dc 109,111
+iconfn/typescript/src/generate/core.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 22,33-34
+iconfn/typescript/src/add.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 20-21,23,31,34-36,39
+iconfn/typescript/test/generic-icon-names.test.ts
+  s_9083e7dd5824c3::t_2e119ed0d5f80a 1-85,87,89-90,92-128
+  s_9083e7dd5824c3::t_7c1abc36df4051 86
+  s_9083e7dd5824c3::t_df7ceaade0f543 88,91
+iconfn/typescript/src/index.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 1
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_7776129116a6a9 33-34,218-244
+  s_9083e7dd5824c3::t_3b3f9114be0d32 245
+iconfn/typescript/src/check.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 6,90,93
+iconfn/typescript/src/diff.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 7,17
+iconfn/typescript/schema/iconfn.config.schema.json
+  s_9083e7dd5824c3::t_a7bda6acea1d4c 20,28,30,32-37,42-57,112-113,115-138
+iconfn/typescript/src/catalog.ts
+  s_9083e7dd5824c3::t_3bfd5066c7093a 4,20,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "165901960f1f441724fe628b9ad7b797ee128a28",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

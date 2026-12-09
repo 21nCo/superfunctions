@@ -1,0 +1,107 @@
+uifn/registry/generated/delivery-manifest.json
+  s_0b69746b0c6e0a::t_8c7662d5cafb53 3388-3389,3393-3394
+uifn/components/src/generated/catalog.ts
+  s_0b69746b0c6e0a::t_8c7662d5cafb53 128,1412-1415,2155,4894-4897,6013,6017,7585-7588,9143-9146,9820,10747,11283,12420,12678,13136,13140,13931,14334,14338,14342,14676,15173
+.github/workflows/uifn-browser.yml
+  s_0b69746b0c6e0a::t_01393e7b899cd4 117
+uifn/components/README.md
+  s_0b69746b0c6e0a::t_971e543fe1bff3 15-16
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_0b69746b0c6e0a::t_ab8ccdb3699586 79,103-105,108-115
+uifn/components/src/styles.css
+  s_0b69746b0c6e0a::t_15b6a5eed54c19 56,58,76,188,882,1552,1570,1651,1670,1756,1842,1866,1882,2019,2111,2203,2221,2309,2348,2391,2583,2653,2856
+uifn/components/styles.css
+  s_0b69746b0c6e0a::t_d71d7eafc71dbd 56,58,76,188,882,1552,1570,1651,1670,1756,1842,1866,1882,2019,2111,2203,2221,2309,2348,2391,2583,2653,2856
+uifn/docs/generated/docs-coverage.json
+  s_0b69746b0c6e0a::t_3fa2ca86bb5e20 694-695,1494-1495,5130-5131,7990-7991,13338-13339,14162-14163,16386-16387,20358-20359,25678-25679,31086-31087,33462-33463,36546-36547,38198-38199,42106-42107,42990-42991,45070-45071,47610-47611,49270-49271,50294-50295,52102-52103
+uifn/docs/generated/primitives/accordion.md
+  s_0b69746b0c6e0a::t_428785953ced5b 125
+uifn/docs/generated/primitives/card.md
+  s_0b69746b0c6e0a::t_bbb697c8ddca32 120
+uifn/docs/generated/primitives/carousel.md
+  s_0b69746b0c6e0a::t_f6fd99f3082e4d 135
+uifn/docs/generated/primitives/collapsible.md
+  s_0b69746b0c6e0a::t_c68faa0e94287c 123
+uifn/docs/generated/primitives/command.md
+  s_0b69746b0c6e0a::t_c3d50e1b3bb6c0 151
+uifn/docs/generated/primitives/fieldset.md
+  s_0b69746b0c6e0a::t_266c53ceb02a7a 122
+uifn/docs/generated/primitives/image-cropper.md
+  s_0b69746b0c6e0a::t_f00027536fe30e 139
+uifn/docs/generated/primitives/navigation-menu.md
+  s_0b69746b0c6e0a::t_712b8ddaf55d6e 133
+uifn/docs/generated/primitives/qr-code.md
+  s_0b69746b0c6e0a::t_0aed6745b381a2 120
+uifn/docs/generated/primitives/scroll-area.md
+  s_0b69746b0c6e0a::t_32d0f0a2ea59b2 129
+uifn/docs/generated/primitives/signature-pad.md
+  s_0b69746b0c6e0a::t_b523c9c766fe61 134
+uifn/docs/generated/primitives/splitter.md
+  s_0b69746b0c6e0a::t_b3abeea3e944e0 132
+uifn/docs/generated/primitives/table.md
+  s_0b69746b0c6e0a::t_96324daba7248b 121
+uifn/docs/generated/primitives/timer.md
+  s_0b69746b0c6e0a::t_258c9f4347705f 131
+uifn/docs/generated/primitives/toast.md
+  s_0b69746b0c6e0a::t_d119e3d33a5770 142
+uifn/docs/generated/primitives/toolbar.md
+  s_0b69746b0c6e0a::t_675902de5846ca 126
+uifn/docs/generated/primitives/tree-view.md
+  s_0b69746b0c6e0a::t_95b9c13491d0b3 137
+uifn/docs/generated/site/primitives/accordion.html
+  s_0b69746b0c6e0a::t_e832877242295f 63,69
+uifn/docs/generated/site/primitives/card.html
+  s_0b69746b0c6e0a::t_fdf54e2d6f61ab 58
+uifn/docs/generated/site/primitives/carousel.html
+  s_0b69746b0c6e0a::t_01f37337647aa6 73
+uifn/docs/generated/site/primitives/collapsible.html
+  s_0b69746b0c6e0a::t_5573bb6fe6e7cf 61,67
+uifn/docs/generated/site/primitives/command.html
+  s_0b69746b0c6e0a::t_826d1754e5689e 89,96
+uifn/docs/generated/site/primitives/fieldset.html
+  s_0b69746b0c6e0a::t_dbc75e9fa134b9 60,70
+uifn/docs/generated/site/primitives/image-cropper.html
+  s_0b69746b0c6e0a::t_a3b8418437b449 77,84
+uifn/docs/generated/site/primitives/navigation-menu.html
+  s_0b69746b0c6e0a::t_e251f5a4b2ad68 71
+uifn/docs/generated/site/primitives/qr-code.html
+  s_0b69746b0c6e0a::t_2e25532e4dbdb3 58
+uifn/docs/generated/site/primitives/scroll-area.html
+  s_0b69746b0c6e0a::t_f55c371bfff9a0 67,73
+uifn/docs/generated/site/primitives/signature-pad.html
+  s_0b69746b0c6e0a::t_76527aa2f2bf03 72,78
+uifn/docs/generated/site/primitives/splitter.html
+  s_0b69746b0c6e0a::t_8bd8121f858f84 70,76
+uifn/docs/generated/site/primitives/table.html
+  s_0b69746b0c6e0a::t_fcde24b7724ec4 59,65
+uifn/docs/generated/site/primitives/timer.html
+  s_0b69746b0c6e0a::t_5cf61c6c302b67 69,75
+uifn/docs/generated/site/primitives/toast.html
+  s_0b69746b0c6e0a::t_d6dc40a1908c46 80,86
+uifn/docs/generated/site/primitives/toolbar.html
+  s_0b69746b0c6e0a::t_54d1026ac45018 64,71
+uifn/docs/generated/site/primitives/tree-view.html
+  s_0b69746b0c6e0a::t_aad241821c614d 75,81
+uifn/examples/README.md
+  s_0b69746b0c6e0a::t_be674af7d16da9 51
+uifn/examples/browser-qa/src/runner.mjs
+  s_0b69746b0c6e0a::t_83b4eb6dd6aa51 272-273
+uifn/examples/svelte-workbench/src/App.svelte
+  s_0b69746b0c6e0a::t_bdf9af547fe02b 76,80-82,89-92,94,97-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "917b869eba891f4a7fe02c5bddcca5aefa23cfa8",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

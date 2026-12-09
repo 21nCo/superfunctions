@@ -1,0 +1,16 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  h_2d4740d904158b 615,617,684-685
+packages/cli/src/commands/generate.ts
+  h_2d4740d904158b 497,507,516,518,522,524-526,528-529,534-543
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "766d9652dc36d429f3d8f4bef87629e1f29d8903",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

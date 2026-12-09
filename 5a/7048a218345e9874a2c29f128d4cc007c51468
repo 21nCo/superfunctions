@@ -1,0 +1,43 @@
+uifn/adapter-kit/package.json
+  s_ef3c759844a07a::t_1aea587326c577 24
+uifn/bare/CHANGELOG.md
+  s_ef3c759844a07a::t_0ef30c2bb5d357 3-6
+uifn/bare/package.json
+  s_ef3c759844a07a::t_8c230960bb41db 3,30,33
+uifn/components-svelte/package.json
+  s_ef3c759844a07a::t_b0d2a263533209 21
+uifn/core/package.json
+  s_ef3c759844a07a::t_81b97b132fc6f3 3
+uifn/create/package.json
+  s_ef3c759844a07a::t_d06b06505d4d76 26
+uifn/dom/package.json
+  s_ef3c759844a07a::t_1932ba42932f1c 28
+uifn/react/package.json
+  s_ef3c759844a07a::t_ec6e8c7001da04 45
+uifn/registry/CHANGELOG.md
+  s_ef3c759844a07a::t_5cd83e4fb2e327 3-6
+uifn/registry/package.json
+  s_ef3c759844a07a::t_8785e10906dc84 3
+uifn/solid/package.json
+  s_ef3c759844a07a::t_48202d835c6d6f 50
+uifn/storybook/package.json
+  s_ef3c759844a07a::t_16f29cfea03ec2 45
+uifn/svelte/package.json
+  s_ef3c759844a07a::t_ad5cd7ce199aef 3,58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a7048a218345e9874a2c29f128d4cc007c51468",
+  "prompts": {},
+  "sessions": {
+    "s_ef3c759844a07a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2542f-f16f-7b30-97aa-0079fc907e80",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

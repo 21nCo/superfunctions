@@ -1,0 +1,21 @@
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_baff4645bebecd::t_2313cbec372e20 28
+authfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_29edb959505180 9604
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "73b0121f11fafa69d3f59080dfb51d925ee51f38",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

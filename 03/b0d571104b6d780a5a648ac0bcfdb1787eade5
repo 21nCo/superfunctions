@@ -1,0 +1,29 @@
+datafn/admin/package.json
+  s_7188a6642f5364::t_55c6eda3296687 3,41
+datafn/server/__tests__/relation-authorization.test.ts
+  s_7188a6642f5364::t_73a701a8b02580 1-172
+datafn/server/package.json
+  s_7188a6642f5364::t_814cbcd70f9eb4 3
+datafn/server/src/execution/mutation/relation-authorization.ts
+  s_7188a6642f5364::t_36733a70b5a5c4 1-108
+datafn/server/src/execution/mutation/share.ts
+  s_7188a6642f5364::t_2baa509dc5a3ab 8,438-462,468,473,523-524,539-559,647-648
+package-lock.json
+  s_7188a6642f5364::t_1d1d7193350bca 9415,9418,11233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "03b0d571104b6d780a5a648ac0bcfdb1787eade5",
+  "prompts": {},
+  "sessions": {
+    "s_7188a6642f5364": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25008-a0f1-7c51-9bba-fff2a46c9edb",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

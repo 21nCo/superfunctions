@@ -1,0 +1,19 @@
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_b86144c2f225a2::t_ae1c1c88afd8ef 2826-2829,2833,2842-2857,19797-19800,19803-19806,19809-19812,19815-19818,19839-19842,19893-19896,19899-19902,19905-19908,19911-19914,19917-19920,19923-19926,19929-19932,19935-19938,19941-19944,19947-19950,19953-19956,19959-19962,19965-19968,19971-19974,19977-19980,19983-19986
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8b785b922314d048893f77d5ecb8558766ed55d4",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
