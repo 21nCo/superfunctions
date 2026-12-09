@@ -96,16 +96,14 @@ describe("nested content tab groups", () => {
     document.body.innerHTML = "";
   });
 
-  it("lets the outer group claim a label slug before a nested group", async () => {
+  it("anchors only tab groups outside other tab groups", async () => {
     const { addTabAnchors } = await import("./rails/tab-anchors");
-    const inner = { type: "tabs", tabs: [{ label: "Python", nodes: [] }, { label: "Ruby", nodes: [] }] };
+    const inner = { type: "tabs", tabs: [{ label: "Ruby", nodes: [] }] };
     const outer = { type: "tabs", tabs: [{ label: "Python", nodes: [inner] }] };
     const result = addTabAnchors({ blocks: [outer] });
-    expect(result.blocks[0]).toEqual({ type: "list", html: '<span id="python" class="rails-tab-anchor" data-rails-tab-anchor></span>' });
-    const nested = (result.blocks[1] as typeof outer).tabs[0].nodes as Array<{ type: string; html?: string }>;
-    expect(nested.map((block) => block.html ?? block.type)).toEqual([
-      '<span id="ruby" class="rails-tab-anchor" data-rails-tab-anchor></span>',
-      "tabs",
+    expect(result.blocks).toEqual([
+      { type: "list", html: '<span id="python" class="rails-tab-anchor" data-rails-tab-anchor></span>' },
+      outer,
     ]);
   });
 });

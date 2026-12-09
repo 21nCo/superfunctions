@@ -2,7 +2,8 @@
 // became a "Python" tab), so saved links such as #python lost their target. This puts an empty
 // anchor with each tab's label slug just before its tab group, so the browser and SvelteKit
 // scroll to the group (on load, links and history) exactly as they would to a heading, and
-// tab-keys.ts only has to select the tab. A slug a heading on the page already uses is skipped.
+// tab-keys.ts only has to select the tab. A slug a heading on the page already uses is skipped,
+// and only groups outside other tab groups get anchors.
 import { tabSlug } from "./tab-keys";
 
 interface Block {
@@ -38,7 +39,6 @@ function walk(blocks: Block[], taken: Set<string>): { blocks: Block[]; changed: 
       if (inner.changed) { next = { ...next, children: inner.blocks }; changed = true; }
     }
     if (block.type === "tabs" && Array.isArray(block.tabs)) {
-      // The group claims its own label slugs before any group nested in its panels.
       for (const label of labels(block)) {
         const slug = tabSlug(label);
         if (!slug || taken.has(slug)) continue;
@@ -46,14 +46,8 @@ function walk(blocks: Block[], taken: Set<string>): { blocks: Block[]; changed: 
         out.push({ type: "list", html: `<span id="${slug}" class="rails-tab-anchor" data-rails-tab-anchor></span>` });
         changed = true;
       }
-      let tabsChanged = false;
-      const tabs = block.tabs.map((tab) => {
-        if (!Array.isArray(tab.nodes)) return tab;
-        const inner = walk(tab.nodes, taken);
-        tabsChanged ||= inner.changed;
-        return inner.changed ? { ...tab, nodes: inner.blocks } : tab;
-      });
-      if (tabsChanged) { next = { ...next, tabs }; changed = true; }
+      // Groups nested in a tab panel get no anchors: DocsFn renders only the active panel, so
+      // their tabs may not exist when the page opens.
     }
     out.push(next);
   }
