@@ -114,5 +114,7 @@ jobs:
           CLOUDFLARE_ZONE_ID_UIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_UIFN_DEV }}
           CLOUDFLARE_ZONE_ID_WATCHFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_WATCHFN_COM }}
           CLOUDFLARE_ZONE_ID_APIFN_DEV: ${{ vars.CLOUDFLARE_ZONE_ID_APIFN_DEV }}
+          CLOUDFLARE_ZONE_ID_BILLFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_BILLFN_COM }}
+          CLOUDFLARE_ZONE_ID_HOSTFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_HOSTFN_COM }}
           DOCS_PRODUCTS: ${{ github.event.inputs.product }}
         run: node scripts/cloudflare-docs/sync-routes.mjs live --products="$DOCS_PRODUCTS"

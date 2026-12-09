@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,8 +248,6 @@ export const docsProducts = {
       live: "authfn.com",
     },
   },
-  // BillFn and HostFn docs run on Cloudflare in dev only. Their production docs stay
-  // where they are until moving them is approved, so they have no live host.
   billfn: {
     packageName: "@billfn/docs",
     docsDir: "billfn/docs",
@@ -256,6 +255,7 @@ export const docsProducts = {
     zoneName: "billfn.com",
     hosts: {
       dev: "billfn.21n.site",
+      live: "billfn.com",
     },
   },
   hostfn: {
@@ -265,6 +265,7 @@ export const docsProducts = {
     zoneName: "hostfn.com",
     hosts: {
       dev: "hostfn.21n.site",
+      live: "hostfn.com",
     },
   },
 };
@@ -280,7 +281,7 @@ export function productIds() {
   return Object.keys(docsProducts);
 }
 
-/** With an environment, only products that have a host there (billfn and hostfn have no live host yet). */
+/** With an environment, only products that have a host there. */
 export function existingProductIds(environment) {
   return productIds().filter((productId) => hasDocsPackage(productId) && (!environment || hasHost(productId, environment)));
 }
@@ -317,6 +318,15 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
 
 export function hasDocsPackage(productId) {
   return fs.existsSync(path.join(repoRoot, docsProducts[productId].docsDir, "package.json"));
+}
+
+/**
+ * The IndexNow key for a docs host. IndexNow keys are public (the key file is served at
+ * https://<host>/docs/<key>.txt), so deriving one from the host keeps it stable across
+ * deploys without committing a key-like literal.
+ */
+export function indexNowKey(host) {
+  return createHash("sha256").update(`superfunctions-indexnow-${host}`).digest("hex").slice(0, 32);
 }
 
 export function workerName(productId, environment) {
