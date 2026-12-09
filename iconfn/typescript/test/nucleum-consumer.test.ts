@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -21,10 +21,12 @@ function checkConsumerTypes(project: string) {
     'void <Icon name="heart" hoverVariant="micro" />;',
   ].join("\n"));
   const require = createRequire(import.meta.url);
-  execFileSync(process.execPath, [
+  const result = spawnSync(process.execPath, [
     require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck", "--target", "es2022",
     "--module", "node16", "--jsx", "react-jsx", "App.tsx", variants,
-  ], { cwd: project, stdio: "pipe", timeout: 10_000 });
+  ], { cwd: project, encoding: "utf8", timeout: 10_000 });
+  if (result.error) throw result.error;
+  expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 
 it("combines logical names, set selection, interaction and secondary paint in a local consumer", async () => {
