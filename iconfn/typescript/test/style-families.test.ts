@@ -106,7 +106,7 @@ it("types per-icon React variants and renders omitted, explicit and legacy varia
     'void <Icon name="heart" variant="outline" />;',
   ].join("\n"));
   execFileSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "--strict", "--noUncheckedIndexedAccess", "--skipLibCheck", "--target", "es2022",
+    require.resolve("typescript/bin/tsc"), "--strict", "--noImplicitReturns", "--noUncheckedIndexedAccess", "--skipLibCheck", "--target", "es2022",
     "--module", "node16", "--jsx", "react-jsx", "--outDir", "compiled", "App.tsx",
   ], childOptions());
   const output = execFileSync(process.execPath, ["-e", [
@@ -137,7 +137,7 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
   const app = join(project, "App.svelte");
   writeFileSync(app, [...imports, ...markup].join("\n"));
   writeFileSync(join(project, "tsconfig.json"), JSON.stringify({
-    compilerOptions: { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true },
+    compilerOptions: { strict: true, noImplicitReturns: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true },
     include: ["**/*"], exclude: ["react", "sprite/Icon.tsx"],
   }));
   const checker = join(dirname(require.resolve("svelte-check/package.json")), "bin", "svelte-check");

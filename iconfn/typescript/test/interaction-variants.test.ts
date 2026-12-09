@@ -49,8 +49,9 @@ it("generates ordered native button states while keeping the single-symbol path"
     expect(css).toContain('svg[data-iconfn-interaction] > svg[data-iconfn-state]{width:100%;height:100%}');
     expect(css).toContain('svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}');
     expect(css.indexOf('button:focus-visible > svg[data-iconfn-interaction~="hover"]')).toBeGreaterThan(0);
-    expect(css.indexOf("button:hover > svg")).toBeGreaterThan(0);
-    expect(css.indexOf('button:is(:active,[aria-pressed="true"])')).toBeGreaterThan(css.indexOf("button:hover > svg"));
+    const hover = css.indexOf("button:hover:where(:enabled) > svg");
+    expect(hover).toBeGreaterThan(0);
+    expect(css.indexOf('button:is(:active,[aria-pressed="true"])')).toBeGreaterThan(hover);
     expect(sprite.layers.map(({ symbol, viewBox }) => [symbol, viewBox])).toEqual([
       ["bookmark", "0 0 16 16"], ["bookmark--fill", "0 0 16 16"], ["bookmark--bold", "0 0 24 24"],
     ]);

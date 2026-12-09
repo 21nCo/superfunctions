@@ -13,7 +13,7 @@ const statesCss = [
   'svg[data-iconfn-interaction] > svg[data-iconfn-state]{width:100%;height:100%}',
   'svg[data-iconfn-interaction] > [data-iconfn-state]:where(:not([data-iconfn-state="base"])){display:none}',
   stateRules("button:focus-visible", "hover"),
-  "@media (hover:hover){" + stateRules("button:hover", "hover") + "}",
+  "@media (hover:hover){" + stateRules("button:hover:where(:enabled)", "hover") + "}",
   stateRules('button:is(:active,[aria-pressed="true"])', "active"),
 ].join("\n");
 
@@ -45,7 +45,7 @@ function escapeXml(value: string): string {
 }
 
 function iconStates<T>(selected: T, hover?: T, active?: T) {
-  if (hover === undefined && active === undefined) return;
+  if (hover === undefined && active === undefined) return undefined;
   const layers: Array<{ state: State; artwork: T }> = [{ state: "base", artwork: selected }];
   if (hover !== undefined) layers.push({ state: "hover", artwork: hover });
   if (active !== undefined) layers.push({ state: "active", artwork: active });
@@ -54,10 +54,10 @@ function iconStates<T>(selected: T, hover?: T, active?: T) {
 
 function aspectRatio(viewBox: string): number | undefined {
   const parts = viewBox.trim().split(/[\\s,]+/).map(Number);
-  if (parts.length !== 4) return;
+  if (parts.length !== 4) return undefined;
   const [, , width = 0, height = 0] = parts;
   const ratio = width / height;
-  if (width > 0 && height > 0 && Number.isFinite(ratio)) return ratio;
+  return width > 0 && height > 0 && Number.isFinite(ratio) ? ratio : undefined;
 }
 
 type Size = string | number | null | undefined;
@@ -75,7 +75,7 @@ export function renderInlineStates(
   active: string | undefined, namespace: string, viewBox?: string | null, preserveAspectRatio?: string | null,
 ) {
   const states = iconStates(selected, findVariant(variants, hover), findVariant(variants, active));
-  if (!states) return;
+  if (!states) return undefined;
   const markup = states.layers.map(({ state, artwork }) => {
     const display = state === "base" ? "" : ' display="none"';
     const width = artwork.tokenStroke ? ' stroke-width="var(${strokeProperty}, inherit)"' : "";
@@ -96,7 +96,7 @@ export function spriteStates(sizes: Readonly<Record<string, Dimensions | undefin
   selected: string, hover: string | undefined, active: string | undefined, viewBox?: string | null,
 ) {
   const states = iconStates(selected, hover, active);
-  if (!states) return;
+  if (!states) return undefined;
   const layers = states.layers.map(({ state, artwork: symbol }) => {
     const { width, height, tokenStroke } = sizes[symbol] ?? { width: 0, height: 0 };
     return { state, symbol, width, height, tokenStroke, viewBox: viewBox == null ? "0 0 " + width + " " + height : undefined };
