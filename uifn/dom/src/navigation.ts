@@ -186,6 +186,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
   const rootContent = content();
   if (!rootContent) throw new TypeError('Menu DOM binding requires a content element.');
+  const contextMenu = controller.getState().primitive === 'ContextMenu';
   rootPresence = createUIFnPresence(scope, { element: content, present: controller.getState().open, initialAnimation: false });
   const portalNode = options.portalNode ?? positioner();
   if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, disabled: options.portalDisabled });
@@ -209,6 +210,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       reference,
       floating,
       placement: controller.getState().dir === 'rtl' ? 'left-start' : 'right-start',
+      // When the content doubles as the positioner, a fixed flyout escapes its scrollport.
+      strategy: contextMenu && positioner() === rootContent ? 'fixed' : undefined,
       autoUpdate: true,
       collisionPadding: 8,
     }));
@@ -264,7 +267,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const activeItem = state.activeItem;
     if (state.open && activeItem) {
       const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
-      const revealOnOpen = opening && state.primitive === 'ContextMenu';
+      const revealOnOpen = opening && contextMenu;
       scope.requestAnimationFrame(() => {
         const current = controller.getState();
         if (destroyed || !current.open || current.activeItem !== activeItem) return;
@@ -274,7 +277,14 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const menu = content();
-        if (!menu || target.closest('[role="menu"]') !== menu || menu.scrollHeight <= menu.clientHeight) return;
+        if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
+        if (target.closest('[role="menu"]') !== menu) {
+          // Inline submenus share the root scrollport. Positioned flyouts have their own geometry.
+          for (let ancestor = target.parentElement; ancestor && ancestor !== menu; ancestor = ancestor.parentElement) {
+            const { position } = scope.window.getComputedStyle(ancestor);
+            if (position === 'absolute' || position === 'fixed') return;
+          }
+        }
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
         const padding = scope.window.getComputedStyle(menu);
@@ -286,7 +296,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     }
   };
 
-  const releaseKeyDown = controller.getState().primitive === 'ContextMenu'
+  const releaseKeyDown = contextMenu
     ? scope.on('keydown', (event) => {
         // Capture the dispatch before the content handler changes the active item.
         if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;

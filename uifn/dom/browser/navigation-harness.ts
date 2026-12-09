@@ -230,11 +230,58 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
     submenu.dispatchEvent(keyboard('End'));
     invariant(await waitUntil(() => document.activeElement === children[1]), 'ContextMenu submenu End did not focus its last action');
     invariant(content.scrollTop === 0, 'ContextMenu submenu keyboard movement scrolled the root menu');
+
+    submenu.removeAttribute('style');
+    submenu.dispatchEvent(keyboard('Home'));
+    invariant(await waitUntil(() => document.activeElement === children[0] && content.scrollTop > 0), 'ContextMenu inline submenu focus stayed outside the root scrollport');
+    invariant(children[0]!.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1, 'ContextMenu inline submenu action is clipped');
     releaseSubmenu();
     submenu.remove();
   }
   controller.actions.close();
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
+}
+
+async function exerciseContextMenuWithoutPositioner(): Promise<void> {
+  const root = fixture('ContextMenu without a Positioner');
+  const platform = createUIFnDomPlatform({ root: document });
+  const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] });
+  const trigger = button('Context target');
+  const content = document.createElement('div');
+  const more = button('More actions');
+  const submenu = document.createElement('div');
+  const child = button('Nested action');
+  content.style.cssText = 'overflow-y:auto;inline-size:160px;max-block-size:96px;';
+  more.style.blockSize = '40px';
+  submenu.style.inlineSize = '140px';
+  submenu.append(child);
+  content.append(more, submenu);
+  root.append(trigger, content);
+  const release = reactiveParts(controller, () => [
+    [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
+    [content, controller.parts.content.getProps()], [more, controller.parts.submenuTrigger.getProps('more')],
+    [submenu, controller.parts.submenuContent.getProps('more')], [child, controller.parts.item.getProps('child')],
+  ]);
+  const binding = createUIFnMenuDomBinding({
+    platform, controller, trigger, content,
+    submenus: [{ id: 'more', trigger: more, content: submenu }],
+  });
+  try {
+    invariant(await waitUntil(() => content.dataset.uifnPositioned === 'true'), 'ContextMenu fallback content was not positioned');
+    controller.actions.openSubmenu('more');
+    invariant(await waitUntil(() => submenu.dataset.uifnPositioned === 'true'), 'ContextMenu fallback submenu was not positioned');
+    const row = child.getBoundingClientRect();
+    const x = (row.left + row.right) / 2;
+    const y = (row.top + row.bottom) / 2;
+    invariant(x > content.getBoundingClientRect().right, 'ContextMenu fallback submenu did not open beside the root');
+    invariant(child.contains(document.elementFromPoint(x, y)), 'ContextMenu fallback submenu was clipped by the root');
+  } finally {
+    binding.destroy();
+    release();
+    controller.destroy();
+    root.remove();
+    platform.destroy();
+  }
 }
 
 async function exerciseMenubar(keyboardState: Record<string, unknown>, focus: Record<string, string>, dynamic: Record<string, string>, resources: number[]): Promise<void> {
@@ -350,5 +397,8 @@ declare global {
 }
 window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({
   run: runNavigationVectors,
-  runShortContextMenu: () => exerciseContextMenu([], [], true),
+  async runShortContextMenu() {
+    await exerciseContextMenu([], [], true);
+    await exerciseContextMenuWithoutPositioner();
+  },
 });
