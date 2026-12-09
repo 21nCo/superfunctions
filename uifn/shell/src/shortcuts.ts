@@ -135,7 +135,7 @@ function describeStep(step: Step, apple: boolean): string {
   const symbols: Record<Modifier, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
   const labels = modifiers.filter((modifier) => step.modifiers.has(modifier));
   const upper = step.key.toUpperCase();
-  const key = step.key === ' ' ? 'Space' : printableCharacter.test(step.key) && printableCharacter.test(upper) ? upper : step.key;
+  const key = step.key === ' ' ? 'Space' : printableCharacter.test(step.key) && normalizeKey(upper) === step.key ? upper : step.key;
   return apple ? labels.map((modifier) => symbols[modifier]).join('') + key : [...labels, key].join('+');
 }
 
@@ -260,7 +260,7 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
       [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed));
     const now = performance.now();
     const previous = pending;
-    const continuing = previous && previous.deadline > now ? previous : null;
+    const continuing = previous && previous.deadline > now && (!inInput || previous.inputPrefix) ? previous : null;
     let entered = continuing?.entered ?? [];
     let candidates = continuing ? matching(continuing.candidates, entered.length) : [];
     let inputPrefix = continuing?.inputPrefix ?? acceptsInputPrefix(pressed);

@@ -70,6 +70,18 @@ describe('createShortcuts', () => {
     expect(shortcuts.describeShortcut('palette')).toBe('⌘K');
   });
 
+  it('preserves a printable label whose uppercase would match a different key', () => {
+    const ordinary = vi.fn();
+    const final = vi.fn();
+    shortcuts.register({ id: 'ordinary-sigma', keys: 'σ', run: ordinary });
+    shortcuts.register({ id: 'final-sigma', keys: 'ς', run: final });
+    expect(shortcuts.describeShortcut('ordinary-sigma')).toBe('Σ');
+    expect(shortcuts.describeShortcut('final-sigma')).toBe('ς');
+    press('ς');
+    expect(final).toHaveBeenCalledOnce();
+    expect(ordinary).not.toHaveBeenCalled();
+  });
+
   it.each(['', 'Mod', 'F13', 'Esc', 'Unknown+K', 'Ctrl+Ctrl+K', 'Mod+Ctrl+K', 'Ctrl+', 'G then', 'G then L then P then Q'])(
     'rejects the unsupported shortcut %j',
     (keys) => {
@@ -227,6 +239,17 @@ describe('createShortcuts', () => {
     expect(press('g').defaultPrevented).toBe(true);
     expect(press('l', {}, [{ localName: 'textarea' }]).defaultPrevented).toBe(false);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('matches a fresh shortcut when entering a text field invalidates the pending chord', () => {
+    const chord = vi.fn();
+    const standalone = vi.fn();
+    shortcuts.register({ id: 'chord', keys: 'G then Ctrl+K', allowInInput: true, run: chord });
+    shortcuts.register({ id: 'standalone', keys: 'Ctrl+K', allowInInput: true, run: standalone });
+    press('g');
+    press('k', { ctrlKey: true }, [{ localName: 'textarea' }]);
+    expect(chord).not.toHaveBeenCalled();
+    expect(standalone).toHaveBeenCalledOnce();
   });
 
   it('leaves AltGraph text entry alone when it also sets Ctrl and Alt', () => {
