@@ -145,9 +145,9 @@ function isTextEntry(event: KeyboardEvent): boolean {
   return false;
 }
 
-function acceptsInput(shortcut: RegisteredShortcut, step: Step): boolean {
+function acceptsInput(shortcut: RegisteredShortcut, step: Step, continuation: boolean): boolean {
   // Shift alone still produces text when the underlying key is printable.
-  return shortcut.allowInInput === true && (shortcut.steps.length > 1 || !isPrintable(step.key)
+  return shortcut.allowInInput === true && (continuation || !isPrintable(step.key)
     || modifiers.some((modifier) => modifier !== 'Shift' && step.modifiers.has(modifier)));
 }
 
@@ -200,9 +200,24 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
   }
   let snapshot = makeSnapshot();
 
+  function notifyListener(listener: (value: ShortcutSnapshot) => void, value: ShortcutSnapshot): void {
+    try {
+      listener(value);
+    } catch (error) {
+      console.error('UIfn shortcut subscriber failed.', error);
+    }
+  }
+
+  function notify(value: ShortcutSnapshot): void {
+    for (const listener of [...listeners]) {
+      if (snapshot !== value) break;
+      if (listeners.has(listener)) notifyListener(listener, value);
+    }
+  }
+
   function publish(): void {
     snapshot = makeSnapshot();
-    for (const listener of [...listeners]) listener(snapshot);
+    notify(snapshot);
   }
 
   function clearPending(): void {
@@ -211,37 +226,56 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     pending = null;
   }
 
+  function highestScope(candidates: readonly RegisteredShortcut[]): RegisteredShortcut[] {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const { name } = scopes[index];
+      const scoped = candidates.filter(({ scope }) => scope === name);
+      if (scoped.length) return scoped;
+    }
+    return [];
+  }
+
   function handleKeyDown(raw: Event): void {
     const event = raw as KeyboardEvent;
-    if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState?.('AltGraph')) return;
+    // Some IMEs still identify the commit key using the legacy key code.
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat
+        || event.getModifierState?.('AltGraph')) return;
     const pressed = eventStep(event);
     if (!pressed) return;
     const inInput = isTextEntry(event);
     const matching = (entries: Iterable<RegisteredShortcut>, index: number) =>
-      [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed) && (!inInput || acceptsInput(shortcut, pressed)));
+      [...entries].filter((shortcut) => matchesStep(shortcut.steps[index], pressed));
     const previous = pending;
     let entered = previous?.entered ?? [];
     let candidates = previous ? matching(previous.candidates, entered.length) : [];
     clearPending();
     if (!candidates.length) {
       entered = [];
-      for (let index = scopes.length - 1; index >= 0 && !candidates.length; index--) {
-        const { name } = scopes[index];
-        candidates = matching([...shortcuts.values()].filter(({ scope }) => scope === name), 0);
-      }
+      const activeScopes = new Set(scopes.map(({ name }) => name));
+      candidates = matching([...shortcuts.values()].filter(({ scope }) => activeScopes.has(scope)), 0);
     }
     const stepCount = entered.length + 1;
-    const complete = candidates.filter(({ steps }) => steps.length === stepCount);
-    if (complete.length || !candidates.length) {
-      if (previous) publish();
-      if (complete.length === 1) {
-        event.preventDefault();
-        complete[0].run(event);
+    const selected = highestScope(candidates);
+    const complete = selected.filter(({ steps }) => steps.length === stepCount);
+    const eligible = (shortcut: RegisteredShortcut) => !inInput || acceptsInput(shortcut, pressed, entered.length > 0);
+    if (complete.length || !selected.some(eligible)) {
+      const completion = previous ? makeSnapshot() : null;
+      if (completion) snapshot = completion;
+      try {
+        if (complete.length === 1 && eligible(complete[0])) {
+          event.preventDefault();
+          complete[0].run(event);
+        }
+      } finally {
+        if (completion) notify(completion);
       }
       return;
     }
     event.preventDefault();
-    pending = { candidates, entered: [...entered, describeStep(pressed, apple)] };
+    pending = {
+      candidates: candidates.filter(({ steps }) => steps.length > stepCount),
+      entered: [...entered, describeStep(pressed, apple)],
+    };
     timer = setTimeout(() => { clearPending(); publish(); }, chordTimeoutMs);
     publish();
   }
@@ -291,7 +325,7 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
     subscribe(listener) {
       if (destroyed) return () => undefined;
       listeners.add(listener);
-      listener(snapshot);
+      notifyListener(listener, snapshot);
       return () => { listeners.delete(listener); };
     },
     destroy() {

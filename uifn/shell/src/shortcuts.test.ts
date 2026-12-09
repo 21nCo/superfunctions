@@ -130,6 +130,31 @@ describe('createShortcuts', () => {
     expect(app).toHaveBeenCalledOnce();
   });
 
+  it('keeps a lower-layer chord when a shared prefix has an unassigned continuation', () => {
+    const layout = vi.fn();
+    const panel = vi.fn();
+    shortcuts.register({ id: 'layout', keys: 'G then L', scope: 'dialog', run: layout });
+    shortcuts.register({ id: 'panel', keys: 'G then P', run: panel });
+    shortcuts.pushScope('dialog');
+    press('g');
+    expect(shortcuts.getSnapshot().pending?.next).toEqual(expect.arrayContaining(['L', 'P']));
+    press('p');
+    expect(panel).toHaveBeenCalledOnce();
+    expect(layout).not.toHaveBeenCalled();
+  });
+
+  it.each(['app', 'dialog'])('protects text input when a duplicate or the %s scope claims the key', (scope) => {
+    const blocked = vi.fn();
+    const optedIn = vi.fn();
+    shortcuts.register({ id: 'app', keys: 'Mod+K', allowInInput: true, run: optedIn });
+    shortcuts.register({ id: 'claimed', keys: 'Mod+K', scope, run: blocked });
+    if (scope === 'dialog') shortcuts.pushScope(scope);
+    const result = press('k', { ctrlKey: true }, [{ localName: 'textarea' }]);
+    expect(result.defaultPrevented).toBe(false);
+    expect(blocked).not.toHaveBeenCalled();
+    expect(optedIn).not.toHaveBeenCalled();
+  });
+
   it.each([
     { localName: 'input', type: 'search' },
     { localName: 'textarea' },
@@ -159,6 +184,16 @@ describe('createShortcuts', () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it('leaves plain typing alone even when the letters begin an opted-in chord', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'layout', keys: 'G then L', allowInInput: true, run });
+    const input = [{ localName: 'textarea' }];
+    expect(press('g', {}, input).defaultPrevented).toBe(false);
+    expect(press('l', {}, input).defaultPrevented).toBe(false);
+    expect(shortcuts.getSnapshot().pending).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('leaves AltGraph text entry alone when it also sets Ctrl and Alt', () => {
     const run = vi.fn();
     shortcuts.register({ id: 'at-sign', keys: 'Ctrl+Alt+@', allowInInput: true, run });
@@ -179,6 +214,44 @@ describe('createShortcuts', () => {
     expect(shortcuts.getSnapshot().pending?.entered).toEqual(['G']);
     press('g');
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('ignores an IME commit even after isComposing is false', () => {
+    const run = vi.fn();
+    shortcuts.register({ id: 'commit', keys: 'Enter', allowInInput: true, run });
+    expect(press('Enter', { keyCode: 229, isComposing: false }, [{ localName: 'textarea' }]).defaultPrevented).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('runs a completed chord before notifying subscribers that may destroy the registry', () => {
+    const events: string[] = [];
+    shortcuts.register({ id: 'layout', keys: 'G then L', run: () => events.push('run') });
+    press('g');
+    shortcuts.subscribe(({ pending }) => {
+      if (pending) return;
+      events.push('complete');
+      shortcuts.destroy();
+    });
+    press('l');
+    expect(events).toEqual(['run', 'complete']);
+  });
+
+  it('returns a usable disposer if a subscriber throws during registration', () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const run = vi.fn();
+      shortcuts.register({ id: 'first', keys: 'G', run });
+      shortcuts.subscribe(({ conflicts }) => {
+        if (conflicts.length) throw new Error('test-subscriber-failed');
+      });
+      const dispose = shortcuts.register({ id: 'second', keys: 'G', run: vi.fn() });
+      expect(report).toHaveBeenCalledOnce();
+      dispose();
+      expect(press('g').defaultPrevented).toBe(true);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      report.mockRestore();
+    }
   });
 
   it('reports same-scope duplicate and prefix conflicts and runs no ambiguous handler', () => {
