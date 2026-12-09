@@ -15,7 +15,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     `<!-- ${generatedBy}\n${details}\n-->`,
     '<script lang="ts">',
     '  import type { SVGAttributes } from "svelte/elements";',
-    ...(styles ? ['  import { renderInlineStates } from "./iconfn-interaction.js";'] : []),
+    ...(styles ? ['  import { layoutStyleText, renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
     '  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "children"> & {',
     "    size?: string | number;",
@@ -41,6 +41,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     ] : [styles ? "  const body = $derived(selected.parts[0]);" : `  const body = ${JSON.stringify(icon.body)};`]),
     ...(styles ? [
       `  const interaction = $derived(renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${hasIds ? `"iconfn-${name}-" + namespace + instance + "-"` : '""'}, rest.viewBox, rest.preserveAspectRatio));`,
+      "  const componentStyle = $derived(layoutStyleText(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize, rest.style));",
       ...(hasTokenStroke ? ["  const tokenWidth = $derived((interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined);"] : []),
     ] : []),
     "</script>",
@@ -60,8 +61,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, family }: 
     "  stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       `  stroke-width={${styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth} ?? rest["stroke-width"]}`,
-      `  ${svelteStrokeStyle(tokenWidth)}`,
-    ] : []),
+      `  ${svelteStrokeStyle(tokenWidth, styles ? "componentStyle" : "rest.style")}`,
+    ] : styles ? ["  style={componentStyle}"] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',
     '  focusable={title ? rest.focusable : "false"}',

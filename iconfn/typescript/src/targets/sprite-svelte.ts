@@ -5,7 +5,7 @@ export const svelteSpriteComponent = (hasFamilies: boolean) => `<!-- ${generated
 -->
 <script lang="ts">
   import type { SVGAttributes } from "svelte/elements";
-  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { findSymbol, type IconVariant } from "./variants.js";\n  import { spriteStates } from "./iconfn-interaction.js";' : ""}
+  import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\n  import { findSymbol, type IconVariant } from "./variants.js";\n  import { layoutStyleText, spriteStates } from "./iconfn-interaction.js";' : ""}
 
   type IconProps = Omit<SVGAttributes<SVGSVGElement>, "name" | "children"> & {${hasFamilies ? "" : "\n    name: IconName;"}
     size?: string | number;
@@ -21,7 +21,7 @@ ${hasFamilies ? "  const symbol = $derived(findSymbol(name, variant) ?? name);\n
   const viewBox = $derived(icon && "0 0 " + icon.width + " " + icon.height);
   const iconSize = $derived(resolveSize(size));
   const strokeToken = $derived(resolveStroke(stroke));
-${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), rest.viewBox));\n" : ""}  const tokenWidth = $derived(${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined);
+${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), rest.viewBox));\n  const componentStyle = $derived(layoutStyleText(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize, rest.style));\n" : ""}  const tokenWidth = $derived(${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined);
 </script>
 
 <svg
@@ -33,7 +33,7 @@ ${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, 
   height={height ?? iconSize}
   stroke={strokeToken ? undefined : stroke}
   stroke-width={${hasFamilies ? "(interaction ? undefined : tokenWidth)" : "tokenWidth"} ?? rest["stroke-width"]}
-  ${svelteStrokeStyle("tokenWidth")}
+  ${svelteStrokeStyle("tokenWidth", hasFamilies ? "componentStyle" : "rest.style")}
   role={title ? "img" : rest.role}
   aria-hidden={title ? rest["aria-hidden"] : true}
   focusable={title ? rest.focusable : "false"}
@@ -41,7 +41,7 @@ ${hasFamilies ? "  const interaction = $derived(spriteStates(iconSizes, symbol, 
   {#if title}<title>{title}</title>{/if}
 ${hasFamilies ? `  {#if interaction}
     {#each interaction.layers as layer (layer.state)}
-      <svg aria-hidden="true" focusable="false" data-iconfn-state={layer.state}
+      <svg aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state={layer.state}
         viewBox={layer.viewBox} preserveAspectRatio={rest.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
         stroke-width={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
         <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />

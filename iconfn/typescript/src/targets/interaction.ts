@@ -37,6 +37,31 @@ function iconStates<T>(selected: T, hover?: T, active?: T) {
   return { flags: layers.slice(1).map(({ state }) => state).join(" "), layers };
 }
 
+function aspectRatio(viewBox: string): string | undefined {
+  const parts = viewBox.trim().split(/[\\s,]+/).map(Number);
+  if (parts.length !== 4) return;
+  const [, , width = 0, height = 0] = parts;
+  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) return width + " / " + height;
+}
+
+type Size = string | number | null | undefined;
+
+export function layoutStyle(ratio: string | undefined, width: Size, height: Size) {
+  if (!ratio) return;
+  return {
+    aspectRatio: ratio,
+    ...(width === "auto" ? { width: "auto" } : {}),
+    ...(height === "auto" ? { height: "auto" } : {}),
+  };
+}
+
+export function layoutStyleText(ratio: string | undefined, width: Size, height: Size, style: string | null | undefined) {
+  const layout = layoutStyle(ratio, width, height);
+  if (!layout) return style;
+  return "aspect-ratio: " + layout.aspectRatio + "; "
+    + (layout.width ? "width: auto; " : "") + (layout.height ? "height: auto; " : "") + (style ?? "");
+}
+
 export function findVariant<T>(variants: Readonly<Record<string, T>>, name?: string): T | undefined {
   return name !== undefined && Object.prototype.hasOwnProperty.call(variants, name) ? variants[name] : undefined;
 }
@@ -51,11 +76,14 @@ export function renderInlineStates(
     const display = state === "base" ? "" : ' display="none"';
     const width = artwork.tokenStroke && !artwork.scopedStroke ? ' stroke-width="var(${strokeProperty}, inherit)"' : "";
     const aspect = preserveAspectRatio == null ? "" : ' preserveAspectRatio="' + escapeXml(preserveAspectRatio) + '"';
-    return '<svg aria-hidden="true" focusable="false" data-iconfn-state="' + state + '" viewBox="'
+    return '<svg aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state="' + state + '" viewBox="'
       + escapeXml(viewBox ?? artwork.viewBox) + '"' + aspect + display + width + '>'
       + artwork.parts.join(namespace + state + "-") + '</svg>';
   }).join("");
-  return { flags: states.flags, markup, tokenStroke: states.layers.some(({ artwork }) => artwork.tokenStroke) };
+  return {
+    flags: states.flags, markup, aspectRatio: aspectRatio(viewBox ?? selected.viewBox),
+    tokenStroke: states.layers.some(({ artwork }) => artwork.tokenStroke),
+  };
 }
 
 export function spriteStates(sizes: Readonly<Record<string, Dimensions | undefined>>,
@@ -67,7 +95,10 @@ export function spriteStates(sizes: Readonly<Record<string, Dimensions | undefin
     const { width, height, tokenStroke } = sizes[symbol] ?? { width: 0, height: 0 };
     return { state, symbol, width, height, tokenStroke, viewBox: viewBox ?? "0 0 " + width + " " + height };
   });
-  return { flags: states.flags, layers, tokenStroke: layers.some(({ tokenStroke }) => tokenStroke) };
+  return {
+    flags: states.flags, layers, aspectRatio: aspectRatio(layers[0]?.viewBox ?? ""),
+    tokenStroke: layers.some(({ tokenStroke }) => tokenStroke),
+  };
 }
 `,
 }];

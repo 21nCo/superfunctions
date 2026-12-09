@@ -3,7 +3,7 @@ import { sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js
 
 export const reactSpriteComponent = (hasFamilies: boolean) => `// ${generatedBy}
 import * as React from "react";
-import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { findSymbol, type IconVariant } from "./variants.js";\nimport { spriteStates } from "./iconfn-interaction.js";' : ""}
+import { iconSizes, spriteUrl${hasFamilies ? "" : ", type IconName"} } from "./index.js";${hasFamilies ? '\nimport { findSymbol, type IconVariant } from "./variants.js";\nimport { layoutStyle, spriteStates } from "./iconfn-interaction.js";' : ""}
 
 export type IconProps = Omit<React.SVGProps<SVGSVGElement>, "name" | "children" | "dangerouslySetInnerHTML" | "ref"> & {${hasFamilies ? "" : "\n  name: IconName;"}
   size?: string | number;
@@ -23,7 +23,7 @@ ${hasFamilies ? "  const symbol = findSymbol(name, variant) ?? name;\n" : ""}  c
   const viewBox = icon && "0 0 " + icon.width + " " + icon.height;
   const iconSize = resolveSize(size);
   const strokeToken = resolveStroke(stroke);
-${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), props.viewBox);\n" : ""}  const tokenWidth = ${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined;
+${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbol(name, hoverVariant), findSymbol(name, activeVariant), props.viewBox);\n  const layout = layoutStyle(interaction?.aspectRatio, width ?? iconSize, height ?? iconSize);\n  const componentStyle = layout ? { ...layout, ...props.style } : props.style;\n" : ""}  const tokenWidth = ${hasFamilies ? "(interaction?.tokenStroke ?? icon?.tokenStroke)" : "icon?.tokenStroke"} ? strokeToken : undefined;
   return (
     <svg
       {...props}
@@ -34,7 +34,7 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
       height={height === undefined ? iconSize : height}
       stroke={strokeToken ? undefined : stroke}
       strokeWidth={${hasFamilies ? "(interaction ? undefined : tokenWidth)" : "tokenWidth"} ?? props.strokeWidth}
-      style={tokenWidth ? { ...props.style, "${strokeProperty}": tokenWidth } as React.CSSProperties : props.style}
+      style={tokenWidth ? { ...${hasFamilies ? "componentStyle" : "props.style"}, "${strokeProperty}": tokenWidth } as React.CSSProperties : ${hasFamilies ? "componentStyle" : "props.style"}}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}
       focusable={title ? props.focusable : "false"}
@@ -42,7 +42,7 @@ ${hasFamilies ? "  const interaction = spriteStates(iconSizes, symbol, findSymbo
     >
       {title ? <title>{title}</title> : null}
 ${hasFamilies ? `      {interaction ? interaction.layers.map((layer) => (
-        <svg key={layer.state} aria-hidden="true" focusable="false" data-iconfn-state={layer.state}
+        <svg key={layer.state} aria-hidden="true" focusable="false" overflow="visible" data-iconfn-state={layer.state}
           viewBox={layer.viewBox} preserveAspectRatio={props.preserveAspectRatio} display={layer.state === "base" ? undefined : "none"}
           strokeWidth={layer.tokenStroke ? "var(${strokeProperty}, inherit)" : undefined}>
           <use href={spriteUrl + "#" + layer.symbol} width={layer.width} height={layer.height} />
