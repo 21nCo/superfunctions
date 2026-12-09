@@ -120,6 +120,7 @@
     "verify:uifn-hooks": "node scripts/verify-uifn-hooks.mjs",
     "verify:uifn-patterns": "node scripts/verify-uifn-patterns.mjs",
     "verify:uifn-sf": "node scripts/verify-uifn-sf.mjs",
+    "verify:uifn-shell": "turbo run typecheck test --filter=@uifn/shell --concurrency=1",
     "verify:uifn-docs": "node scripts/verify-uifn-phase-17-docs.mjs",
     "verify:uifn-provenance": "node scripts/verify-uifn-provenance.mjs",
     "verify:uifn-secrets": "node scripts/verify-uifn-secrets.mjs",
