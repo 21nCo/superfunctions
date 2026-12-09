@@ -520,7 +520,15 @@ export async function generateMigrations(
       if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
 
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-        const version = postgresSchemaVersion(await connection.adapter.getSchemaVersion(lib.namespace), lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        const rawVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        let version: number;
+        try {
+          version = postgresSchemaVersion(rawVersion, lib.namespace);
+        } catch (error) {
+          // Prefer the physical column diagnostic for unsupported storage types.
+          await resolvePostgresVersionTracker(getRawConnection(connection), config.adapter);
+          throw error;
+        }
         preflightVersions.set(lib, version);
         if (version < 4 && lib.unresolvedPlugins?.length) {
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
@@ -568,6 +576,15 @@ export async function generateMigrations(
         ? await resolvePostgresVersionTracker(db, config.adapter)
         : await resolvePostgresVersionTracker(db, config.adapter, false);
       batch = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
+      if (selectedTracker && (batch || pendingCount > 0)) {
+        for (const lib of plannableLibraries) {
+          const requireRow = batch?.members.some(({ namespace }) => namespace === lib.namespace);
+          const version = await readPostgresTrackedVersion(db, selectedTracker, lib.namespace, requireRow); // NOSONAR S9382: Read versions in planning order.
+          if (preflightVersions.get(lib) !== version) {
+            throw new Error(`Cannot verify PostgreSQL schema version tracker ${selectedTracker.schema}.${selectedTracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
+          }
+        }
+      }
       if (batch) verifyPostgresBatch(batch, preflightVersions);
       if (pendingCount > 0) {
         tracker = selectedTracker;
@@ -598,21 +615,12 @@ export async function generateMigrations(
     } else if (connection.dialect === 'postgres') {
       const selectedTracker = await resolvePostgresVersionTracker(db, config.adapter, false);
       const active = selectedTracker && await readPostgresMigrationBatch(db, selectedTracker);
-      if (active) {
+      if (selectedTracker && active) {
         const selection = libraryFilter ? `with library filter ${libraryFilter}` : 'without the original libraries';
-        throw new Error(`Cannot resume PostgreSQL migration batch ${active.id} in ${active.schema} ${selection}. Use the original libraries or migration files.`);
+        throw new Error(`Cannot resume PostgreSQL migration batch ${active.id} in ${active.schema} ${selection}. Check tracker ${selectedTracker.schema}.${selectedTracker.table} and use the original libraries or migration files.`);
       }
     }
     const postgresSchema = postgresTarget?.schema;
-    if (tracker) {
-      for (const lib of plannableLibraries) {
-        const version = await readPostgresTrackedVersion(db, tracker, lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
-        if (preflightVersions.has(lib) && preflightVersions.get(lib) !== version) {
-          throw new Error(`Cannot verify PostgreSQL schema version tracker ${tracker.schema}.${tracker.table} for ${lib.namespace}: the adapter read a different version. Check the tracker configuration and retry.`);
-        }
-        preflightVersions.set(lib, version);
-      }
-    }
     const currentTables = postgresTarget
       ? await introspectPostgresMigrationTables(db, postgresTarget.schema, plannedTables, config.adapter, appliedTables, postgresTarget)
       : await introspectCurrentTables(connection);

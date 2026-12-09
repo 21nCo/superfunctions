@@ -89,8 +89,9 @@ export interface PostgresMigrationBatch {
   members: Array<{ namespace: string; fromVersion: number; toVersion: number; schemaDigest: string }>;
 }
 
+const postgresBatchCommentPrefix = 'superfunctions-authfn-v4-batch:';
 export function postgresBatchComment({ schema, table }: Pick<PostgresVersionTracker, 'schema' | 'table'>) {
-  return `superfunctions-authfn-v4-batch:${JSON.stringify([schema, table])}:`;
+  return `${postgresBatchCommentPrefix}${JSON.stringify([schema, table])}:`;
 }
 export const postgresHistoryReceiptComment = 'superfunctions-authfn-v4-kysely-history:v2';
 export const postgresHistoryReceiptColumns = ['namespace', 'operation', 'tracker_row'];
@@ -204,10 +205,14 @@ export function postgresSchemaVersion(value: unknown, namespace: string): number
   return version;
 }
 
-export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string): Promise<number> {
+export async function readPostgresTrackedVersion(db: any, tracker: PostgresVersionTracker, namespace: string, requireRow = false): Promise<number> {
   const [schema, table, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
-  const { rows: [row] } = await postgresQuery(db, `SELECT ${version} AS version FROM ${schema}.${table} WHERE ${key} = $1`, [namespace]);
-  return row ? postgresSchemaVersion(row.version, namespace) : 0;
+  const { rows } = await postgresQuery(db, `SELECT ${version} AS version FROM ${schema}.${table} WHERE ${key} = $1 LIMIT 2`, [namespace]);
+  if ((requireRow && rows.length === 0) || rows.length > 1) {
+    const problem = rows.length ? 'multiple rows for' : 'missing';
+    throw new Error(`Cannot verify PostgreSQL tracker ${schema}.${table}: ${problem} namespace ${namespace}. Check the original tracker rows before retrying.`);
+  }
+  return rows.length ? postgresSchemaVersion(rows[0].version, namespace) : 0;
 }
 
 function prismaPostgresDatasourceSchema(client: any): string | undefined {
@@ -309,16 +314,26 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
           AND shadow.oid IS DISTINCT FROM c.oid AND shadow.relkind IN ('r', 'p') AND shadow.relpersistence IN ('p', 'u')
           AND ($3::pg_catalog.bool OR EXISTS (SELECT FROM pg_catalog.pg_class batch WHERE batch.relname = $4
             AND batch.relnamespace IN (c.relnamespace, shadow.relnamespace)))
-      ) AS other_schemas
+      ) AS other_schemas,
+      ARRAY(SELECT bn.nspname::pg_catalog.text
+        FROM pg_catalog.pg_class batch JOIN pg_catalog.pg_namespace bn ON bn.oid = batch.relnamespace
+        WHERE $1::pg_catalog.text IS NULL AND bn.nspname = ANY (pg_catalog.current_schemas(false))
+          AND batch.relnamespace IS DISTINCT FROM c.relnamespace AND batch.relname = $4
+          AND pg_catalog.starts_with(pg_catalog.obj_description(batch.oid, 'pg_class'), $6)
+      ) AS displaced_batch_schemas
     FROM (SELECT pg_catalog.to_regclass(CASE WHEN $1::pg_catalog.text IS NULL
       THEN pg_catalog.quote_ident($2) ELSE pg_catalog.format('%I.%I', $1, $2) END) AS oid) visible
     LEFT JOIN pg_catalog.pg_class c ON c.oid = visible.oid
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  `, [schema ?? null, table, required, postgresBatchTable({ table }), version]);
+  `, [schema ?? null, table, required, postgresBatchTable({ table }), version, postgresBatchCommentPrefix]);
   if (resolved?.other_schemas?.length) {
     const visible = resolved.schema ? `${resolved.kind} ${resolved.schema}.${table}` : 'no visible relation';
     const other = resolved.other_schemas.map((name: string) => `${name}.${table}`).join(', ');
     throw new Error(`${unresolved} Found ${visible}; other tracker candidates: ${other}.`);
+  }
+  if (resolved?.displaced_batch_schemas?.length) {
+    const recorded = resolved.displaced_batch_schemas.map((name: string) => `${name}.${table}`).join(', ');
+    throw new Error(`${unresolved} A migration batch still references tracker ${recorded}. Restore the original tracker before retrying.`);
   }
   if (!resolved?.schema || !resolved.persistent_tracker || ![namespace, version].every((name) => resolved.tracker_columns.includes(name))) {
     if (!required) {

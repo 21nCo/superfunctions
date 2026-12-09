@@ -363,18 +363,23 @@ describe('generate-migration AuthFn v4 preflight', () => {
     };
 
     async function expectPostgresRefusal(diagnostic: RegExp, {
-      dryRun = false, omittedValue, ...options
-    }: Omit<Parameters<typeof runCli>[0], 'mixed' | 'args'> & { dryRun?: boolean; omittedValue?: string } = {}) {
+      dryRun = false, omittedValue, args = [], versions, ...options
+    }: Omit<Parameters<typeof runCli>[0], 'mixed'> & {
+      dryRun?: boolean;
+      omittedValue?: string;
+      versions?: { read: () => Promise<unknown>; expected: unknown };
+    } = {}) {
       const previous = authVersion;
       const outputFiles = () => fs.existsSync(migrationsDir) ? fs.readdirSync(migrationsDir).sort() : undefined;
       const before = outputFiles();
-      const { stdout, stderr } = await runCli({ mixed: true, args: dryRun ? ['--dry-run'] : [], ...options });
+      const { stdout, stderr } = await runCli({ mixed: true, args: dryRun ? [...args, '--dry-run'] : args, ...options });
       expect(stderr).toMatch(diagnostic);
       if (omittedValue) expect(stderr).not.toContain(omittedValue);
       expect(process.exitCode).toBe(1);
       expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration/);
       expect(outputFiles()).toEqual(before);
       expect(authVersion).toBe(previous);
+      if (versions) expect(await versions.read()).toEqual(versions.expected);
       process.exitCode = undefined;
     }
 
@@ -1173,8 +1178,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
         version.mockImplementation(readVersion(tracker));
         authFnCliTables = [authFnApiKeyTable];
         plugFnCliTables = [{ ...siblingSchema, modelName: newPlugTable }];
+        const trackedVersions = async () => (await trackerSnapshot()).map(({ version }) => version);
+        const refuseUnchanged = (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) =>
+          expectPostgresRefusal(diagnostic, { ...options, versions: { read: trackedVersions, expected: before } });
         if (!authFirst) {
-          await client.query(`ALTER TABLE ${tracker} ALTER COLUMN version TYPE bigint;
+          await client.query(`ALTER TABLE ${tracker} ALTER COLUMN version TYPE text`);
+          await expectPostgresRefusal(/tracker version column AuthFn Sibling.*_superfunctions_schema_versions\.version/, {
+            versions: { read: () => Promise.all([version(authNamespace), version('plugfn')]), expected: ['3', '1'] },
+          });
+          await client.query(`ALTER TABLE ${tracker} ALTER COLUMN version TYPE bigint USING version::pg_catalog.int8;
             UPDATE ${tracker} SET version = 9007199254740993 WHERE namespace = '${authNamespace}'`);
           await expectPostgresRefusal(/tracker version for tenant_auth.*safe integer/);
           expect(await version(authNamespace)).toBe('9007199254740993');
@@ -1187,10 +1199,6 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(await version(authNamespace)).toBe('3.01');
           await client.query(`UPDATE ${tracker} SET version = 3 WHERE namespace = '${authNamespace}'`);
         }
-        const refuseUnchanged = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
-          await expectPostgresRefusal(diagnostic, options);
-          expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
-        };
         for (const schemas of [`public, ${schema}`, `${schema}, public`]) {
           await client.query(`SET search_path TO ${schemas}, pg_catalog`);
           await refuseUnchanged(/Cannot verify the PostgreSQL application schema.*(?:public.*AuthFn Fixture|AuthFn Fixture.*public).*possible creation schemas/);
@@ -1248,15 +1256,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
             ['operation text', `CREATE UNIQUE INDEX test_single_receipt ON ${receipts} ((true))`, 'index test_single_receipt'],
             ['operation text', `CREATE INDEX test_receipt_expr ON ${receipts} ((1 / (length(operation) - length(operation))))`, 'index test_receipt_expr'],
             ['operation text', `ALTER TABLE ${receipts} ENABLE ROW LEVEL SECURITY`, 'row-level security'],
+            ['operation text', `CREATE TABLE ${sibling}.test_receipt_child () INHERITS (${receipts})`, 'inheritance child .*test_receipt_child'],
           ]) {
             await client.query(`CREATE TABLE ${receipts} (namespace text NOT NULL, ${column} NOT NULL, tracker_row text NOT NULL);
               COMMENT ON TABLE ${receipts} IS '${postgresHistoryReceiptComment}'; ${alteration}`);
             const diagnostic = new RegExp(`migration history receipts at .*_superfunctions_history_.*incompatible .*${problem}`);
-            await expectPostgresRefusal(diagnostic, { dryRun: authFirst });
+            await refuseUnchanged(diagnostic, { dryRun: authFirst });
             expect((await migrator.migrateUp()).error).toMatchObject({ message: expect.stringMatching(diagnostic) });
             expect((await trackerSnapshot()).map(({ version }) => version)).toEqual(before);
             expect(await relations()).toEqual([null, null]);
-            await client.query(`DROP TABLE ${receipts}`);
+            await client.query(`DROP TABLE IF EXISTS ${sibling}.test_receipt_child; DROP TABLE ${receipts}`);
           }
           await client.query(`SET search_path TO ${sibling}, ${schema}, pg_catalog`);
           const rejectReplacements = async (step: () => ReturnType<Migrator['migrateUp']>, active: boolean) => {
@@ -1393,7 +1402,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }), 240_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('verifies token mapping when AuthFn applied first = %s', (authFirst) =>
-      withPostgresFixture(async ({ client, schema, schemaName, sibling, version }) => {
+      withPostgresFixture(async ({ client, schema, schemaName, sibling, version, readVersion }) => {
         const drizzle = postgresAdapter!.drizzle!;
         drizzle.schema = { oauth_provider_tokens: authFirst ? pgSchema(schemaName).table(tokenTable, {}) : pgTable(tokenTable, {}) };
         plugFnCliTables = [];
@@ -1415,6 +1424,26 @@ describe('generate-migration AuthFn v4 preflight', () => {
         const versions = () => Promise.all([authNamespace, 'plugfn'].map((name) => version(name)));
         expect(await versions()).toEqual(authFirst ? [4, 1] : [3, 2]);
         await client.query(`SET LOCAL search_path TO ${schema}, ${sibling}`);
+        if (authFirst) {
+          const tracker = `${schema}.${trackerName}`;
+          await client.query(`SAVEPOINT test_tracker; DELETE FROM ${tracker} WHERE namespace = 'plugfn'`);
+          await expectPostgresRefusal(/tracker "AuthFn Fixture.*_superfunctions_schema_versions.*missing.*plugfn/, {
+            versions: { read: versions, expected: [4, 0] },
+          });
+          await client.query('ROLLBACK TO test_tracker');
+          const originalAdapter = postgresAdapter!;
+          useAdapter('kysely', trackerName);
+          for (const ddl of [`ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`, `DROP TABLE ${tracker}`]) {
+            await client.query(ddl);
+            const shadowVersion = readVersion(`${sibling}.${trackerName}`);
+            await expectPostgresRefusal(/tracker .*AuthFn Fixture.*_superfunctions_schema_versions/, {
+              args: ['plugfn'], versions: { read: () => Promise.all([shadowVersion(authNamespace), shadowVersion('plugfn')]), expected: [3, 1] },
+            });
+            await client.query('ROLLBACK TO test_tracker');
+          }
+          postgresAdapter = originalAdapter;
+          await client.query('RELEASE test_tracker');
+        }
         const pending = files.find((file) => file !== applied)!;
         fs.renameSync(path.join(migrationsDir, pending), path.join(testDir, pending));
         const replay = await runCli({ mixed: true });
@@ -1433,10 +1462,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
       'applies a corrected v3 fixture for %s and generates no migration on retry', (adapterType) => withPostgresFixture(async ({
         client, schemaName, schema, sibling, version,
       }) => {
-        const refuseAtVersionThree = async (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) => {
-          await expectPostgresRefusal(diagnostic, options);
-          expect(await version(authNamespace)).toBe(3);
-        };
+        const refuseAtVersionThree = (diagnostic: RegExp, options?: Parameters<typeof expectPostgresRefusal>[1]) =>
+          expectPostgresRefusal(diagnostic, { ...options, versions: { read: () => version(authNamespace), expected: 3 } });
         const otherAuthTable = 'tenant_auth_marker_fixture_sibling';
         await client.query(`
           CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text,
