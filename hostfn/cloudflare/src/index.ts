@@ -141,13 +141,14 @@ async function resolveZoneId(
   token: string,
   transport: CloudflareTransport,
 ): Promise<string> {
-  const query = new URLSearchParams({ name: zoneName, per_page: '50' });
+  const name = zoneName.trim().toLowerCase();
+  const query = new URLSearchParams({ name, per_page: '50' });
   if (accountId !== undefined) query.set('account.id', accountId);
   const result = await request(transport, `/zones?${query}`, token, { method: 'GET' });
   if (!Array.isArray(result) || !result.every(isZone)) {
     throw new CloudflareApiError('Cloudflare returned an invalid zone list');
   }
-  const zones = result.filter(zone => zone.name === zoneName && (accountId === undefined || zone.account?.id === accountId));
+  const zones = result.filter(zone => zone.name.toLowerCase() === name && (accountId === undefined || zone.account?.id === accountId));
   if (zones.length === 0) throw new CloudflareApiError(`Cloudflare zone not found: ${redact(zoneName, token)}`);
   if (zones.length > 1) throw new CloudflareApiError(`Cloudflare zone name is ambiguous: ${redact(zoneName, token)}`);
   return zones[0].id;
@@ -162,8 +163,8 @@ export async function syncZoneRoutes(options: SyncZoneRoutesOptions): Promise<Ro
     throw new TypeError('Specify exactly one Cloudflare zone ID or zone name');
   }
   if (zoneId !== undefined && !cloudflareId.test(zoneId)) throw new TypeError('Invalid Cloudflare zone ID');
-  if (new Set(routes.map(route => foldHostname(route.pattern))).size !== routes.length) {
-    throw new TypeError('Route patterns must be unique regardless of hostname case');
+  if (new Set(routes.map(route => route.pattern)).size !== routes.length) {
+    throw new TypeError('Route patterns must be unique');
   }
 
   const id = zoneId ?? await resolveZoneId(zoneName!, accountId, token, cloudflare);
@@ -174,13 +175,16 @@ export async function syncZoneRoutes(options: SyncZoneRoutesOptions): Promise<Ro
   }
   const byPattern = new Map(existing.map(route => [route.pattern, route]));
   // The list API has no creation date, and older routes match hostnames case-sensitively.
-  const existingWithFoldedHostname = new Set(existing.map(route => foldHostname(route.pattern)));
+  const reservedPatterns = new Set(existing.map(route => foldHostname(route.pattern)));
   for (const { pattern } of routes) {
-    if (!byPattern.has(pattern) && existingWithFoldedHostname.has(foldHostname(pattern))) {
+    if (byPattern.has(pattern)) continue;
+    const folded = foldHostname(pattern);
+    if (reservedPatterns.has(folded)) {
       throw new CloudflareApiError(
-        `Route differs from an existing pattern only in hostname case: ${redact(pattern, token)}. Use the existing spelling.`,
+        `Route differs from another pattern only in hostname case: ${redact(pattern, token)}. Use one spelling for new routes and preserve existing spellings.`,
       );
     }
+    reservedPatterns.add(folded);
   }
   const summary: RouteSyncSummary = { zoneId: id, dryRun, created: 0, ok: 0, updated: 0, routes: [] };
 

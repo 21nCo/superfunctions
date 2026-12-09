@@ -47,7 +47,7 @@ describe('syncZoneRoutes', () => {
     expect(log.mock.calls.flat()).toEqual(result.routes);
   });
 
-  it('scopes zone lookup to the requested account', async () => {
+  it('normalizes the zone name and scopes lookup to the requested account', async () => {
     const accountId = 'test-account';
     const name = 'example.test';
     const cloudflare = vi.fn()
@@ -57,11 +57,13 @@ describe('syncZoneRoutes', () => {
       ])
       .mockResolvedValueOnce([]);
 
-    await syncZoneRoutes({ zoneName: name, accountId, routes: [], token, cloudflare });
+    await syncZoneRoutes({ zoneName: name.toUpperCase(), accountId, routes: [], token, cloudflare });
     const [zoneQuery, firstToken, request] = cloudflare.mock.calls[0];
     expect(firstToken).toBe(token);
     expect(request).toEqual({ method: 'GET' });
-    expect(new URLSearchParams(zoneQuery.split('?')[1]).get('account.id')).toBe(accountId);
+    const query = new URLSearchParams(zoneQuery.split('?')[1]);
+    expect(query.get('account.id')).toBe(accountId);
+    expect(query.get('name')).toBe(name);
     expect(cloudflare).toHaveBeenNthCalledWith(2, routePath, token, { method: 'GET' });
   });
 
@@ -79,6 +81,22 @@ describe('syncZoneRoutes', () => {
     const cloudflare = vi.fn().mockResolvedValue([{ ...changed, id: 'existing', script: null }]);
     const result = await syncZoneRoutes({ ...options, routes: [route, changed], dryRun: true, cloudflare });
     expect(result).toMatchObject({ created: 1, updated: 1, ok: 0, dryRun: true });
+    expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
+  });
+
+  it('keeps distinct legacy routes when both spellings match exactly', async () => {
+    const routes = [route, { pattern: 'Example.test/docs/*', script: 'legacy-docs' }];
+    const cloudflare = vi.fn().mockResolvedValue(routes.map(item => ({ ...item, id: item.script })));
+    await expect(syncZoneRoutes({ ...options, routes, cloudflare })).resolves.toMatchObject({
+      ok: 2, created: 0, updated: 0,
+    });
+    expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
+  });
+
+  it('rejects multiple spellings for a new pattern before writing', async () => {
+    const routes = [route, { ...route, pattern: 'Example.test/docs/*' }];
+    const cloudflare = vi.fn().mockResolvedValue([]);
+    await expect(syncZoneRoutes({ ...options, routes, cloudflare })).rejects.toThrow('only in hostname case');
     expect(cloudflare.mock.calls).toEqual([[routePath, token, { method: 'GET' }]]);
   });
 
