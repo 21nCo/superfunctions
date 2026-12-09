@@ -967,7 +967,9 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:focus-visible) {
-    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, var(--uifn-component-accent)));
+    outline-width: max(2px, var(--uifn-border-width-strong, 2px));
+    outline-style: solid;
+    outline-color: var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, var(--uifn-component-accent)));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2225,7 +2227,9 @@
   }
 
   :where([data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea, select):focus-visible) {
-    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
+    outline-width: max(2px, var(--uifn-border-width-strong, 2px));
+    outline-style: solid;
+    outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2839,10 +2843,14 @@
 
   :where(
     [data-uifn-component="input-group"][data-uifn-part="root"]:has(
-      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):focus-visible:not([data-uifn-unstyled="true"])
+      > [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):focus-visible:not([data-uifn-unstyled="true"]),
+      > [data-uifn-component="input-group"][data-uifn-part="control"] >
+        [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):focus-visible:not([data-uifn-unstyled="true"])
     )
   ) {
-    outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
+    outline-width: max(2px, var(--uifn-border-width-strong, 2px));
+    outline-style: solid;
+    outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: var(--uifn-border-width-strong, 2px);
   }
 
@@ -2885,8 +2893,17 @@
     border-radius: 0;
     background: transparent;
     color: var(--uifn-component-fg);
-    outline: 0;
     padding: var(--uifn-control-padding-block) var(--uifn-control-padding-inline);
+  }
+
+  :where(
+    [data-uifn-component="input-group"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]) >
+      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]),
+    [data-uifn-component="input-group"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]) >
+      [data-uifn-component="input-group"][data-uifn-part="control"] >
+      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"])
+  ) {
+    outline: 0;
   }
 
   :where([data-uifn-component="input-group"][data-uifn-part="button"]) {
@@ -3027,7 +3044,9 @@
   :where([data-uifn-component="input-group"][data-uifn-part="root"]:is([aria-invalid="true"], [data-invalid="true"])),
   :where(
     [data-uifn-component="input-group"][data-uifn-part="root"]:has(
-      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"])
+      > [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"]):not([data-uifn-unstyled="true"]),
+      > [data-uifn-component="input-group"][data-uifn-part="control"] >
+        [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"]):not([data-uifn-unstyled="true"])
     )
   ) {
     border-color: var(--uifn-component-danger);
@@ -3048,7 +3067,9 @@
 
   :where(
     [data-uifn-component="input-group"][data-uifn-part="root"]:has(
-      [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is(:disabled, [aria-disabled="true"]):not([data-uifn-unstyled="true"])
+      > [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is(:disabled, [aria-disabled="true"]):not([data-uifn-unstyled="true"]),
+      > [data-uifn-component="input-group"][data-uifn-part="control"] >
+        [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is(:disabled, [aria-disabled="true"]):not([data-uifn-unstyled="true"])
     )
   ) {
     background: var(--uifn-component-bg-muted);
