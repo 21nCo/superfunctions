@@ -783,17 +783,22 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const timestampColumn = timestamp ? `, ${timestamp}` : '';
   const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
   if (plan.postgresRequireTrackerRow) {
-    const error = postgresString(`Cannot update PostgreSQL tracker ${table}: expected one row for namespace ${plan.namespace}. Restore the tracker row before retrying.`);
-    const requireUpdate = (value: number) => postgresDo(`DECLARE
+    const oid = tracker?.oid;
+    if (!oid) throw new Error(`Cannot bind PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation was not resolved.`);
+    // Bind the relation the adapter read and the expected source version so a replaced tracker or stale file refuses.
+    const requireUpdate = (from: number, to: number) => postgresDo(`DECLARE
   affected pg_catalog.int8;
 BEGIN
-  ${update(value)}
+  IF pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid IS DISTINCT FROM ${postgresString(oid)}::pg_catalog.oid THEN
+    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation differs from the one read at generation (oid ${oid}). Restore the original tracker or regenerate the migration against this database.`)};
+  END IF;
+  ${update(to).replace(/;$/, ` AND ${version} = ${from};`)}
   GET DIAGNOSTICS affected = ROW_COUNT;
   IF affected <> 1 THEN
-    RAISE EXCEPTION USING MESSAGE = ${error};
+    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table}: expected one row for namespace ${plan.namespace} at version ${from}. Restore the tracker row before retrying.`)};
   END IF;
 END;`);
-    return { up: [requireUpdate(plan.toVersion)], down: requireUpdate(plan.fromVersion) };
+    return { up: [requireUpdate(plan.fromVersion, plan.toVersion)], down: requireUpdate(plan.toVersion, plan.fromVersion) };
   }
   return {
     up: [update(plan.toVersion),

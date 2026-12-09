@@ -512,6 +512,16 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
+    const readPostgresVersion = async (namespace: string) => {
+      const rawVersion = await connection.adapter.getSchemaVersion(namespace);
+      try {
+        return postgresSchemaVersion(rawVersion, namespace);
+      } catch (error) {
+        // Prefer the physical column diagnostic for unsupported storage types, then name the column for other values.
+        const { schema, table, version } = await resolvePostgresVersionTracker(getRawConnection(connection), config.adapter);
+        throw new Error(`${(error as Error).message} Check tracker column ${schema}.${table}.${version}.`);
+      }
+    };
     for (const lib of librarySchemas) {
       const currentVersion = await preflightAuthFnV4MySqlUpgrade( // NOSONAR S9382: Stop at the first refusal before reading later namespaces.
         connection.dialect,
@@ -521,15 +531,7 @@ export async function generateMigrations(
       if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
 
       if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-        const rawVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
-        let version: number;
-        try {
-          version = postgresSchemaVersion(rawVersion, lib.namespace);
-        } catch (error) {
-          // Prefer the physical column diagnostic for unsupported storage types.
-          await resolvePostgresVersionTracker(getRawConnection(connection), config.adapter);
-          throw error;
-        }
+        const version = await readPostgresVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         preflightVersions.set(lib, version);
         if (version < 4 && lib.unresolvedPlugins?.length) {
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
@@ -556,9 +558,7 @@ export async function generateMigrations(
     if (plannableLibraries.some((lib) => needsPostgresAuthFnMarker(connection.dialect, lib, 0))) {
       const tokenTargets = [];
       for (const lib of plannableLibraries) {
-        const version = preflightVersions.get(lib) ?? postgresSchemaVersion(
-          await connection.adapter.getSchemaVersion(lib.namespace), lib.namespace, // NOSONAR S9382: Read the adapter's versions in order.
-        );
+        const version = preflightVersions.get(lib) ?? await readPostgresVersion(lib.namespace); // NOSONAR S9382: Read the adapter's versions in order.
         preflightVersions.set(lib, version);
         const tables: PostgresMigrationTable[] = Array.from(indexPhysicalTables(lib.namespace, lib.tables, version < lib.version),
           ([name, table]) => ({ name, model: table.modelName, namespace: lib.namespace }));
@@ -601,8 +601,10 @@ export async function generateMigrations(
         if (batch) appliedTables = appliedTables.filter((table) => batch?.members.some(({ namespace }) => namespace === table.namespace));
         else if (freshMixedUpgrade) appliedTables = [];
         for (const { name, token } of appliedTables) if (token) markerTables.add(name);
-        postgresTarget = await resolvePostgresMigrationTarget(db, [...tokenTargets.map(({ name }) => name),
-          ...[...appliedTables, ...plannedTables].map(({ name }) => name)], batch?.schema, markerUpgrade, freshMixedUpgrade);
+        // Only pending members anchor a fresh batch; current tables are checked but never choose its schema.
+        const anchors = [...tokenTargets, ...plannedTables].map(({ name }) => name);
+        postgresTarget = await resolvePostgresMigrationTarget(db, [...anchors, ...appliedTables.map(({ name }) => name)],
+          batch?.schema, markerUpgrade, freshMixedUpgrade, anchors);
         const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
