@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
 import { LocalIsolatedExecutionAdapter } from "../src/execution.js";
+import { isolatedFixture } from "./fixtures/rev37-isolated.mjs";
 const exec = promisify(execFile);
 const roots: string[] = [];
 async function fixture() {
@@ -25,6 +26,20 @@ it("initializes defaults without overwriting", async () => {
   expect(await initializeConfiguration(root)).toHaveLength(2);
   expect((await loadConfig(path.join(root, ".reviewfn/config.json"))).version).toBe(1);
   await expect(initializeConfiguration(root)).rejects.toThrow(/overwrite/);
+});
+it("retains gate evidence through the CLI execution adapter and file artifact store", async () => {
+  const { root, head } = await fixture();
+  const store = new FileArtifactStore(path.join(root, "artifacts"));
+  const { request, host } = isolatedFixture(DEFAULT_POLICY, {
+    execution: { stdout: ["token", "fixture-output"].join(" ") },
+  });
+  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, root, commit: head });
+  expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
+  expect(receipt.commit).toBe(head);
+  if (!("stdout" in receipt)) throw new Error("Gate log reference is missing.");
+  const bytes = (await store.get(receipt.stdout.id))!;
+  expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
+  expect(sha256(bytes)).toBe(receipt.stdout.digest);
 });
 describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boundary", () => {
   it("binds receipt digests to the exact retained redacted log bytes", async () => {
