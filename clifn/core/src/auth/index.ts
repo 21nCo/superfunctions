@@ -356,10 +356,18 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           protectionUnreadable = protectionUnreadable && previous?.keychainUnreadable;
           checkCancellation(signal);
           if (error || !session || !staged) throw error;
+          const previousCredentials = previousSession ? [previousSession, ...(previousSession.cleanupBearers ?? [])] : [];
+          const scopeText = session.scopes.join(" ");
+          if (previousCredentials.some((credentials) => includesCredential(scopeText, credentials))) {
+            throw new CliAuthError("invalid_response", "The OAuth token response is invalid.");
+          }
           if (options.resolveAccount) {
             try {
               const account = await options.resolveAccount({ issuer, accessToken: session.accessToken, signal });
-              if (account !== null && (typeof account !== "string" || includesCredential(account, session))) throw new Error();
+              if (account !== null && (typeof account !== "string" ||
+                  [session, ...previousCredentials].some((credentials) => includesCredential(account, credentials)))) {
+                throw new Error();
+              }
               session.account = account;
             } catch {
               checkCancellation(signal);
@@ -493,7 +501,9 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
               cachedGrant: staged,
             })).warning;
           } else if (unstaged) {
-            warning = (await revokeGrant(fetcher, unstaged, async () => endpoints, session)).warning;
+            const { warning: unstagedWarning, remaining } = await revokeGrant(fetcher, unstaged, async () => endpoints, session);
+            warning = unstagedWarning;
+            if (remaining) await store.stage(remaining).catch(() => undefined);
           }
           const cleanup = revocationError(warning);
           if (cleanup) reportCleanup(cleanup);

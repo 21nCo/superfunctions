@@ -441,6 +441,28 @@ describe("CLI OAuth authentication", () => {
   );
 
   it.each([
+    ["scope", "invalid_response"],
+    ["account", "account_lookup_failed"],
+  ] as const)("rejects a replacement login %s containing a prior credential", async (field, code) => {
+    provider.state.independentRevocation = true;
+    const reader = await loggedInAuth();
+    const { expectNoStdout } = captureOutput();
+    const onRevocationWarning = vi.fn();
+    if (field === "scope") provider.state.responseScope = `memotron:${initialAccessToken}:read`;
+    const auth = createCliAuth({
+      ...options, onRevocationWarning,
+      resolveAccount: field === "account" ? async () => `account:${initialRefreshToken}:test` : undefined,
+    });
+    const exchange = issuedExchange("login");
+
+    await expect(exchange.start(auth)).rejects.toMatchObject({ code });
+    await expectIssuedGrantRevoked(exchange);
+    await expectPriorSessionKept(reader, false);
+    expect(onRevocationWarning).not.toHaveBeenCalled();
+    expectNoStdout();
+  });
+
+  it.each([
     ["missing expires_in", { expires_in: undefined }],
     ["string expires_in", { expires_in: "60" }],
     ["non-Bearer type", { token_type: "Other" }],
@@ -1069,11 +1091,14 @@ describe("CLI OAuth authentication", () => {
   });
 
   it.each([
-    ["login", false],
-    ["login", true],
-    ["refresh", false],
-    ["refresh", true],
-  ] as const)("revokes the unstaged %s exchange when both writes fail (shared refresh token: %s)", async (operation, shared) => {
+    { operation: "login", shared: false, retry: false },
+    { operation: "login", shared: true, retry: false },
+    { operation: "refresh", shared: false, retry: false },
+    { operation: "refresh", shared: true, retry: false },
+    { operation: "refresh", shared: false, retry: true },
+  ] as const)("revokes an unstaged $operation grant when both writes fail (shared: $shared, revocation retry: $retry)", async ({
+    operation, shared, retry,
+  }) => {
     provider.state.independentRevocation = true;
     const reader = await loggedInAuth();
     const { expectNoStdout } = captureOutput();
@@ -1081,15 +1106,23 @@ describe("CLI OAuth authentication", () => {
     const { renewing, newBearer, newRefresh, start } = issuedExchange(operation);
     provider.state.reuseLoginRefreshToken = shared;
     provider.state.rotateRefreshToken = !shared;
+    if (retry) provider.state.failRevocation = newRefresh;
     const auth = failProfileWrite("setProfile", renewing ? [2, 3] : [1, 2], { onRevocationWarning });
 
     await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
-    await expectIssuedGrantRevoked({ newBearer, newRefresh });
+    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: retry });
     await expectPriorSessionKept(reader, renewing, !renewing || shared);
     if (!renewing) await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
-    expect(onRevocationWarning).not.toHaveBeenCalled();
-    expectNoStdout();
+    if (retry) {
+      expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
+      provider.state.failRevocation = false;
+    } else expect(onRevocationWarning).not.toHaveBeenCalled();
     await reader.logout();
+    if (retry) {
+      await expectIssuedGrantRevoked({ newBearer, newRefresh });
+      expect(credentials().listProfiles()).toEqual([]);
+    }
+    expectNoStdout();
   });
 
   it.each(["expired", "revoked"] as const)("clears a session whose refresh grant is %s", async (failure) => {
