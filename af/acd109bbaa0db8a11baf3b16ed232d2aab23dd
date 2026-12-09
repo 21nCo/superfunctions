@@ -1,0 +1,25 @@
+docsfn/core/src/sanitize.ts
+  s_37fe05d949cb1e::t_4ac2f674d9400f 2-3,27-31,33,35,48-49,51,56-63,65-97,99
+docsfn/core/src/markdown.ts
+  s_37fe05d949cb1e::t_ee3f144b675c36 43-45,710,712-718
+docsfn/core/src/markdown.test.ts
+  s_37fe05d949cb1e::t_5106276fa43870 199
+docsfn/core/src/sanitize.test.ts
+  s_37fe05d949cb1e::t_5106276fa43870 16,22,36-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "afacd109bbaa0db8a11baf3b16ed232d2aab23dd",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
