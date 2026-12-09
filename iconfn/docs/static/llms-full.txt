@@ -120,12 +120,14 @@ These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fal
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
-Single-artwork React and Svelte icons without a `style` prop also support stroke
-tokens on direct `currentColor` geometry and simple local `use` instances revealed
-by host CSS or display animations. Fixed-colour siblings and inherited width
-expressions keep their widths. An icon given a `style` prop, an icon with style
-variants, sprites and complex reference graphs use artwork visible by default to
-determine token eligibility.
+Single-artwork React and Svelte icons whose visible artwork has no `currentColor`
+stroke also support stroke tokens on direct `currentColor` geometry and simple
+local `use` instances revealed by host CSS or display animations, as long as the
+icon has no `style` prop. In that scoped mode, fixed-colour siblings and inherited
+width expressions keep their widths. Icons whose visible strokes already enable
+the token, icons given a `style` prop, icons with style variants, sprites and
+complex reference graphs use artwork visible by default to determine token
+eligibility.
 
 ---
 
