@@ -80,6 +80,36 @@ describe("content tab selection from the URL fragment", () => {
   });
 });
 
+describe("nested content tab groups", () => {
+  it("selects the tab in the group that follows the anchor", async () => {
+    const { selectTabFromHash } = await import("./rails/tab-keys");
+    const group = (labels: string[], inner = "") => `<div data-docsfn-tabs="true"><div role="tablist">${labels
+      .map((label, i) => `<button role="tab" aria-selected="${i === 0}">${label}</button>`).join("")}</div><div role="tabpanel">${inner}</div></div>`;
+    document.body.innerHTML = group(["Overview", "Python"], `<span id="ruby" data-rails-tab-anchor></span>${group(["Ruby", "Python"])}`);
+    const clicked: string[] = [];
+    document.querySelectorAll<HTMLElement>('[role="tab"]').forEach((tab, i) => tab.addEventListener("click", () => clicked.push(`${i}:${tab.textContent}`)));
+    expect(selectTabFromHash("#ruby")).toBe(true);
+    expect(clicked).toEqual([]); // Ruby is already selected in the inner group
+    document.body.insertAdjacentHTML("afterbegin", '<span id="python" data-rails-tab-anchor></span>');
+    expect(selectTabFromHash("#python")).toBe(true);
+    expect(clicked).toEqual(["1:Python"]); // the outer group's tab, not the inner one
+    document.body.innerHTML = "";
+  });
+
+  it("lets the outer group claim a label slug before a nested group", async () => {
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const inner = { type: "tabs", tabs: [{ label: "Python", nodes: [] }, { label: "Ruby", nodes: [] }] };
+    const outer = { type: "tabs", tabs: [{ label: "Python", nodes: [inner] }] };
+    const result = addTabAnchors({ blocks: [outer] });
+    expect(result.blocks[0]).toEqual({ type: "list", html: '<span id="python" class="rails-tab-anchor" data-rails-tab-anchor></span>' });
+    const nested = (result.blocks[1] as typeof outer).tabs[0].nodes as Array<{ type: string; html?: string }>;
+    expect(nested.map((block) => block.html ?? block.type)).toEqual([
+      '<span id="ruby" class="rails-tab-anchor" data-rails-tab-anchor></span>',
+      "tabs",
+    ]);
+  });
+});
+
 describe("content tab anchors", () => {
   it("adds an anchor per tab label before its group, skipping heading slugs", async () => {
     const { addTabAnchors } = await import("./rails/tab-anchors");

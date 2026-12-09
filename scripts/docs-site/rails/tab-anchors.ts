@@ -38,6 +38,14 @@ function walk(blocks: Block[], taken: Set<string>): { blocks: Block[]; changed: 
       if (inner.changed) { next = { ...next, children: inner.blocks }; changed = true; }
     }
     if (block.type === "tabs" && Array.isArray(block.tabs)) {
+      // The group claims its own label slugs before any group nested in its panels.
+      for (const label of labels(block)) {
+        const slug = tabSlug(label);
+        if (!slug || taken.has(slug)) continue;
+        taken.add(slug);
+        out.push({ type: "list", html: `<span id="${slug}" class="rails-tab-anchor" data-rails-tab-anchor></span>` });
+        changed = true;
+      }
       let tabsChanged = false;
       const tabs = block.tabs.map((tab) => {
         if (!Array.isArray(tab.nodes)) return tab;
@@ -46,13 +54,6 @@ function walk(blocks: Block[], taken: Set<string>): { blocks: Block[]; changed: 
         return inner.changed ? { ...tab, nodes: inner.blocks } : tab;
       });
       if (tabsChanged) { next = { ...next, tabs }; changed = true; }
-      for (const label of labels(block)) {
-        const slug = tabSlug(label);
-        if (!slug || taken.has(slug)) continue;
-        taken.add(slug);
-        out.push({ type: "list", html: `<span id="${slug}" class="rails-tab-anchor" data-rails-tab-anchor></span>` });
-        changed = true;
-      }
     }
     out.push(next);
   }
